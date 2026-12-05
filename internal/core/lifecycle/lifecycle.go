@@ -175,3 +175,14 @@ func runTask(ctx context.Context, t Task) (err error) {
 	}()
 	return t.Run(ctx)
 }
+
+// CanceledDuringStartup reports whether err from a composition root's serve
+// function should be treated as a clean exit: an error occurred while
+// starting (before Run took over, running false) and the signal context
+// was already canceled, so the error is only a consequence of the stop
+// request. Errors returned by Run itself (running true) are never
+// suppressed: a failed task or an exceeded shutdown deadline after a stop
+// signal must still exit non-zero.
+func CanceledDuringStartup(ctx context.Context, running bool, err error) bool {
+	return err != nil && !running && ctx.Err() != nil
+}

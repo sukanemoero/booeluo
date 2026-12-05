@@ -108,8 +108,12 @@ func serve(ctx context.Context, cfg *config.Config, log *slog.Logger) (err error
 
 	startCtx, cancel := context.WithTimeout(ctx, startupTimeout)
 	defer cancel()
+	// A stop signal during startup is a clean exit; once lifecycle.Run
+	// owns the process, its errors (failed tasks, drain or shutdown
+	// timeout) always propagate, even though ctx is canceled by then.
+	running := false
 	defer func() {
-		if err != nil && ctx.Err() != nil {
+		if lifecycle.CanceledDuringStartup(ctx, running, err) {
 			log.Info("shutdown requested during startup", "reason", err)
 			err = nil
 		}
@@ -157,6 +161,7 @@ func serve(ctx context.Context, cfg *config.Config, log *slog.Logger) (err error
 	}
 	// lifecycle.Run registers its own signal handler too; ctx (canceled by a
 	// signal) covers the instant before it does.
+	running = true
 	return lifecycle.Run(ctx, lifecycle.Options{Logger: log, ShutdownTimeout: cfg.Shutdown.Timeout},
 		lifecycle.Task{Name: "outbox-relay", Run: relay.Run},
 		lifecycle.Task{Name: "nats-connection", Run: conn.Wait},

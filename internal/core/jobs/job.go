@@ -245,3 +245,22 @@ func StepRequiresProfile(name string) bool { return name == P0EmbeddingStep }
 
 // ValidStepName reports whether s is a valid step name.
 func ValidStepName(s string) bool { return stepNameRe.MatchString(s) }
+
+// ClaimRequest asks to start an attempt for a dispatched step (see the
+// persistence adapter's StepStore.Claim).
+type ClaimRequest struct {
+	StepID             string
+	DispatchGeneration int64
+	Owner              string
+	Lease              time.Duration
+}
+
+// EmbeddingResult describes a committed embedding completion.
+type EmbeddingResult struct {
+	EmbeddingID string
+	// Reused is true when an effective embedding for the same asset
+	// revision and profile already existed; it is kept unchanged (policy:
+	// the first committed result is the effective one) and the step still
+	// succeeds.
+	Reused bool
+}

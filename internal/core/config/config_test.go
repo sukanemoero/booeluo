@@ -31,6 +31,8 @@ nats:
   url: nats://nats:4222
   user: processing
   password_file: /run/secrets/nats_password
+worker:
+  drain_deadline: 4s
 `
 
 type fakeFS map[string]string

@@ -13,6 +13,7 @@ func TestRunFlags(t *testing.T) {
 		"no config":      {[]string{"-config", ""}, 2},
 		"extra argument": {[]string{"-config", "x.yaml", "extra"}, 2},
 		"bad timeout":    {[]string{"-config", "x.yaml", "-lock-timeout", "0s"}, 2},
+		"seed verify":    {[]string{"-config", "x.yaml", "-verify", "-seed-profiles"}, 2},
 		"fixture verify": {[]string{"-config", "x.yaml", "-verify", "-fixture-root", "d", "-register-fixture", "a.png"}, 2},
 	} {
 		t.Run(name, func(t *testing.T) {

@@ -7,6 +7,7 @@
 //	migrate -config ... -fixture-root testdata/fixtures \
 //	        -register-fixture images/cat.png                 # also register a fixture asset
 //
+//	migrate -config ... -seed-profiles                       # also register the built-in provider profiles
 //	migrate -config ... -provision-nats                      # also provision JetStream
 //	migrate -config ... -verify -provision-nats              # verify schema and JetStream only
 //
@@ -19,6 +20,12 @@
 // the durable embedding consumer if missing, accepts identical existing
 // ones, and fails (without changing anything) on incompatible drift. With
 // -verify it only checks them. Long-running roles never create streams.
+//
+// -seed-profiles is the explicit bootstrap of the built-in provider
+// profiles (P0: mock-embedding-v1 of the deterministic mock embedder). It is
+// idempotent: an identical existing profile is accepted, a different
+// definition under the same ID fails (profiles are immutable). Workers only
+// verify the profile at startup; they never register it.
 //
 // The configuration file may also be given with BOOELUO_CONFIG (role
 // "migrate"). Only the PostgreSQL section is used, plus the NATS section
@@ -43,6 +50,7 @@ import (
 	"github.com/sukanemoero/booeluo/internal/infrastructure/fixturefs"
 	"github.com/sukanemoero/booeluo/internal/infrastructure/natsjs"
 	"github.com/sukanemoero/booeluo/internal/infrastructure/postgres"
+	"github.com/sukanemoero/booeluo/internal/modules/embedding/mock"
 )
 
 type stringList []string
@@ -61,6 +69,7 @@ func run(args []string) int {
 	fixtureRoot := fs.String("fixture-root", "", "directory containing fixture files")
 	fixtureMax := fs.Int64("fixture-max-bytes", fixturefs.DefaultMaxBytes, "maximum fixture file size")
 	lockTimeout := fs.Duration("lock-timeout", postgres.DefaultMigrationLockTimeout, "maximum wait for the migration lock held by another migrator")
+	seedProfiles := fs.Bool("seed-profiles", false, "also register the built-in provider profiles (idempotent)")
 	provisionNATS := fs.Bool("provision-nats", false, "also provision (or with -verify, verify) the JetStream streams and consumers")
 	var fixtures stringList
 	fs.Var(&fixtures, "register-fixture", "fixture path relative to -fixture-root to register (repeatable)")
@@ -87,6 +96,11 @@ func run(args []string) int {
 		return 2
 	}
 
+	if *seedProfiles && *verify {
+		fmt.Fprintln(os.Stderr, "migrate: -seed-profiles cannot be combined with -verify")
+		return 2
+	}
+
 	opts := config.LoadOptions{Role: config.RoleMigrate, Path: *configPath}
 	if *provisionNATS {
 		opts.AlsoRequire = []config.Dependency{config.DependencyNATS}
@@ -105,7 +119,7 @@ func run(args []string) int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	if err := migrate(ctx, cfg, log, *verify, *lockTimeout, *fixtureRoot, *fixtureMax, fixtures); err != nil {
+	if err := migrate(ctx, cfg, log, *verify, *lockTimeout, *seedProfiles, *fixtureRoot, *fixtureMax, fixtures); err != nil {
 		log.Error("migrate failed", "error", err)
 		return 1
 	}
@@ -140,7 +154,10 @@ func provision(ctx context.Context, cfg *config.Config, log *slog.Logger, verify
 	return nil
 }
 
-func migrate(ctx context.Context, cfg *config.Config, log *slog.Logger, verifyOnly bool, lockTimeout time.Duration, fixtureRoot string, fixtureMax int64, fixtures []string) error {
+// builtinProfiles are the provider profiles registered by -seed-profiles.
+func builtinProfiles() []jobs.Profile { return []jobs.Profile{mock.Profile()} }
+
+func migrate(ctx context.Context, cfg *config.Config, log *slog.Logger, verifyOnly bool, lockTimeout time.Duration, seedProfiles bool, fixtureRoot string, fixtureMax int64, fixtures []string) error {
 	pc, err := postgres.PoolConfig(cfg.Postgres, "booeluo-migrate")
 	if err != nil {
 		return err
@@ -169,6 +186,18 @@ func migrate(ctx context.Context, cfg *config.Config, log *slog.Logger, verifyOn
 		return err
 	}
 	log.Info("migrations complete", "applied", len(applied))
+
+	if seedProfiles {
+		profiles := postgres.NewProfileStore(pool)
+		for _, p := range builtinProfiles() {
+			created, err := profiles.Register(ctx, p)
+			if err != nil {
+				return fmt.Errorf("seed profile %q: %w", p.ID, err)
+			}
+			log.Info("provider profile registered", "profile_id", p.ID, "dimension", p.Dimension,
+				"fingerprint", fmt.Sprintf("%x", p.Fingerprint()), "created", created)
+		}
+	}
 
 	if len(fixtures) == 0 {
 		return nil

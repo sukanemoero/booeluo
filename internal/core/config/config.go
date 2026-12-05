@@ -158,6 +158,54 @@ const (
 	MaxCoordinatorRetryBackoffMax    = jobs.MaxRetryDelay
 )
 
+// Worker bounds (role worker-embedding). They are tied to the provisioned
+// JetStream consumer contract (natsjs.EmbeddingConsumerConfig: AckWait 60s,
+// MaxDeliver 10, MaxAckPending 64, MaxRequestBatch 64, MaxRequestExpires
+// 30s), which this package must not import; a unit test in the natsjs
+// package checks the relationship:
+//   - MaxWorkerConcurrency <= MaxAckPending and MaxRequestBatch (a fetch
+//     never asks for more than the consumer allows in flight);
+//   - MaxWorkerRenewInterval <= AckWait/2 (InProgress is sent at least twice
+//     per ack window, so a running attempt is never redelivered);
+//   - MaxWorkerFetchMaxWait <= MaxRequestExpires;
+//   - WorkerConsumerAckWait == AckWait (fetch_max_wait + renew_interval +
+//     store_timeout must stay below it);
+//   - MaxWorkerHandlerTimeout <= AckWait x MaxDeliver (the broker's whole
+//     redelivery span; also well below the coordinator's default stale
+//     dispatch threshold).
+const (
+	MinWorkerConcurrency      = 1
+	MaxWorkerConcurrency      = 64
+	MinWorkerLeaseDuration    = 5 * time.Second
+	MaxWorkerLeaseDuration    = 10 * time.Minute
+	MinWorkerRenewInterval    = 500 * time.Millisecond
+	MaxWorkerRenewInterval    = 30 * time.Second
+	MinWorkerHandlerTimeout   = time.Second
+	MaxWorkerHandlerTimeout   = 10 * time.Minute
+	MinWorkerStoreTimeout     = 500 * time.Millisecond
+	MaxWorkerStoreTimeout     = time.Minute
+	MinWorkerFetchMaxWait     = 500 * time.Millisecond
+	MaxWorkerFetchMaxWait     = 30 * time.Second
+	MinWorkerNakDelay         = 100 * time.Millisecond
+	MaxWorkerNakDelay         = 5 * time.Minute
+	MinWorkerDrainDeadline    = time.Second
+	MaxWorkerDrainDeadline    = 5 * time.Minute
+	MinWorkerRetryBackoff     = 100 * time.Millisecond
+	MaxWorkerRetryBackoffBase = time.Hour
+	MaxWorkerRetryBackoffMax  = jobs.MaxRetryDelay
+	// WorkerConsumerAckWait is the AckWait of the provisioned embedding
+	// consumer. A delivery's ack timer is restarted (InProgress) on
+	// receipt and then at every renewal; fetch_max_wait + renew_interval +
+	// store_timeout must stay below it so a delivery is never redelivered
+	// while it is being fetched, claimed or worked on.
+	WorkerConsumerAckWait = 60 * time.Second
+	// DefaultWorkerFixtureRoot is where the Compose deployment mounts the
+	// read-only fixture volume.
+	DefaultWorkerFixtureRoot = "/var/lib/booeluo/fixtures"
+	MinWorkerMaxInputBytes   = 1
+	MaxWorkerMaxInputBytes   = 1 << 30
+)
+
 // Config is the validated configuration shared by every processing role.
 //
 // The final design is per-service: each role defines its own configuration
@@ -172,9 +220,9 @@ const (
 // resolved nor validated, and Load returns them zeroed so a role cannot use
 // an unvalidated dependency.
 //
-// Outbox and Coordinator are role-specific sections: each is validated and
-// populated only for its role (RoleOutbox, RoleCoordinator) and zeroed for
-// every other role.
+// Outbox, Coordinator and Worker are role-specific sections: each is
+// validated and populated only for its role (RoleOutbox, RoleCoordinator,
+// RoleWorkerEmbedding) and zeroed for every other role.
 type Config struct {
 	Role     Role           `yaml:"-"`
 	Log      LogConfig      `yaml:"log"`
@@ -184,6 +232,7 @@ type Config struct {
 	Outbox   OutboxConfig   `yaml:"outbox"`
 
 	Coordinator CoordinatorConfig `yaml:"coordinator"`
+	Worker      WorkerConfig      `yaml:"worker"`
 
 	// extra holds dependencies required in addition to the role's own
 	// (LoadOptions.AlsoRequire).
@@ -352,6 +401,44 @@ type CoordinatorConfig struct {
 	RetryBackoffMax  time.Duration `yaml:"retry_backoff_max"`
 }
 
+// WorkerConfig configures the embedding worker role (shared worker runtime
+// and input adapter).
+type WorkerConfig struct {
+	// Concurrency bounds attempts in flight and messages fetched (default
+	// 1).
+	Concurrency int `yaml:"concurrency"`
+	// LeaseDuration is the database lease of an attempt (database time).
+	LeaseDuration time.Duration `yaml:"lease_duration"`
+	// RenewInterval is the period of lease renewal and broker InProgress;
+	// at most half of lease_duration.
+	RenewInterval time.Duration `yaml:"renew_interval"`
+	// HandlerTimeout bounds one handler call.
+	HandlerTimeout time.Duration `yaml:"handler_timeout"`
+	// StoreTimeout bounds each database call and broker acknowledgement;
+	// at most lease_duration - renew_interval.
+	StoreTimeout time.Duration `yaml:"store_timeout"`
+	// FetchMaxWait bounds one pull request.
+	FetchMaxWait time.Duration `yaml:"fetch_max_wait"`
+	// NakDelay is the redelivery delay after a database or commit error.
+	NakDelay time.Duration `yaml:"nak_delay"`
+	// DrainDeadline bounds in-flight work after a stop signal; then the
+	// attempts are canceled and recorded as retryable. shutdown.timeout
+	// must exceed drain_deadline + 2 x store_timeout.
+	DrainDeadline time.Duration `yaml:"drain_deadline"`
+	// RetryBackoffBase and RetryBackoffMax configure the capped exponential
+	// backoff with full jitter before a transiently failed step is retried.
+	RetryBackoffBase time.Duration `yaml:"retry_backoff_base"`
+	RetryBackoffMax  time.Duration `yaml:"retry_backoff_max"`
+	// FixtureRoot is the directory of registered fixture inputs (read
+	// only). Default DefaultWorkerFixtureRoot.
+	FixtureRoot string `yaml:"fixture_root"`
+	// StagingRoot is the directory of staged mock inputs (read only).
+	// Optional: empty disables staged_mock inputs.
+	StagingRoot string `yaml:"staging_root"`
+	// MaxInputBytes bounds one input read.
+	MaxInputBytes int64 `yaml:"max_input_bytes"`
+}
+
 // defaults returns the baseline values applied before the YAML file.
 // Values with security impact (credentials, hosts) have no default. TLS to
 // PostgreSQL is off by default (sslmode disable) and enabled by configuration.
@@ -368,6 +455,13 @@ func defaults() Config {
 		Coordinator: CoordinatorConfig{
 			PollInterval: time.Second, BatchSize: 64, ReclaimBatchSize: 64, StaleDispatchAfter: 15 * time.Minute,
 			MaxRedispatches: 3, RetryBackoffBase: 2 * time.Second, RetryBackoffMax: 5 * time.Minute,
+		},
+		Worker: WorkerConfig{
+			Concurrency: 1, LeaseDuration: 30 * time.Second, RenewInterval: 10 * time.Second,
+			HandlerTimeout: 2 * time.Minute, StoreTimeout: 5 * time.Second, FetchMaxWait: 10 * time.Second,
+			NakDelay: 5 * time.Second, DrainDeadline: 15 * time.Second,
+			RetryBackoffBase: 2 * time.Second, RetryBackoffMax: 5 * time.Minute, MaxInputBytes: 64 << 20,
+			FixtureRoot: DefaultWorkerFixtureRoot,
 		},
 	}
 }
@@ -414,6 +508,18 @@ func (c *Config) Validate() error {
 	}
 	if c.Role == RoleCoordinator {
 		errs = append(errs, c.Coordinator.validate()...)
+	}
+	if c.Role == RoleWorkerEmbedding {
+		errs = append(errs, c.Worker.validate()...)
+		if c.Worker.DrainDeadline > 0 && c.Worker.StoreTimeout > 0 &&
+			c.Shutdown.Timeout <= c.Worker.DrainDeadline+2*c.Worker.StoreTimeout {
+			add("shutdown.timeout %s must exceed worker.drain_deadline + 2 x worker.store_timeout (%s)",
+				c.Shutdown.Timeout, c.Worker.DrainDeadline+2*c.Worker.StoreTimeout)
+		}
+		if c.Postgres.MaxConns > 0 && c.Postgres.MaxConns < 2*c.Worker.Concurrency+1 {
+			add("postgres.max_conns %d must be at least 2 x worker.concurrency + 1 (%d): each attempt renews its lease while its handler reads",
+				c.Postgres.MaxConns, 2*c.Worker.Concurrency+1)
+		}
 	}
 
 	return errors.Join(errs...)
@@ -552,6 +658,51 @@ func (o CoordinatorConfig) validate() []error {
 	durationIn("retry_backoff_base", o.RetryBackoffBase, MinCoordinatorRetryBackoff, MaxCoordinatorRetryBackoffBase)
 	if o.RetryBackoffMax < max(o.RetryBackoffBase, MinCoordinatorRetryBackoff) || o.RetryBackoffMax > MaxCoordinatorRetryBackoffMax {
 		add("coordinator.retry_backoff_max %s must be between retry_backoff_base and %s", o.RetryBackoffMax, MaxCoordinatorRetryBackoffMax)
+	}
+	return errs
+}
+
+func (w WorkerConfig) validate() []error {
+	var errs []error
+	add := func(format string, args ...any) { errs = append(errs, fmt.Errorf(format, args...)) }
+	durationIn := func(key string, v, lo, hi time.Duration) {
+		if v < lo || v > hi {
+			add("worker.%s %s must be between %s and %s", key, v, lo, hi)
+		}
+	}
+	if w.Concurrency < MinWorkerConcurrency || w.Concurrency > MaxWorkerConcurrency {
+		add("worker.concurrency %d must be between %d and %d", w.Concurrency, MinWorkerConcurrency, MaxWorkerConcurrency)
+	}
+	durationIn("lease_duration", w.LeaseDuration, MinWorkerLeaseDuration, MaxWorkerLeaseDuration)
+	durationIn("renew_interval", w.RenewInterval, MinWorkerRenewInterval, MaxWorkerRenewInterval)
+	if w.RenewInterval > 0 && 2*w.RenewInterval > w.LeaseDuration {
+		add("worker.renew_interval %s must be at most half of worker.lease_duration %s", w.RenewInterval, w.LeaseDuration)
+	}
+	durationIn("handler_timeout", w.HandlerTimeout, MinWorkerHandlerTimeout, MaxWorkerHandlerTimeout)
+	durationIn("store_timeout", w.StoreTimeout, MinWorkerStoreTimeout, MaxWorkerStoreTimeout)
+	if w.StoreTimeout > w.LeaseDuration-w.RenewInterval {
+		add("worker.store_timeout %s must be at most worker.lease_duration - worker.renew_interval (%s)", w.StoreTimeout, w.LeaseDuration-w.RenewInterval)
+	}
+	durationIn("fetch_max_wait", w.FetchMaxWait, MinWorkerFetchMaxWait, MaxWorkerFetchMaxWait)
+	if sum := w.FetchMaxWait + w.RenewInterval + w.StoreTimeout; sum >= WorkerConsumerAckWait {
+		add("worker.fetch_max_wait + worker.renew_interval + worker.store_timeout (%s) must be below the consumer AckWait %s", sum, WorkerConsumerAckWait)
+	}
+	durationIn("nak_delay", w.NakDelay, MinWorkerNakDelay, MaxWorkerNakDelay)
+	durationIn("drain_deadline", w.DrainDeadline, MinWorkerDrainDeadline, MaxWorkerDrainDeadline)
+	durationIn("retry_backoff_base", w.RetryBackoffBase, MinWorkerRetryBackoff, MaxWorkerRetryBackoffBase)
+	if w.RetryBackoffMax < max(w.RetryBackoffBase, MinWorkerRetryBackoff) || w.RetryBackoffMax > MaxWorkerRetryBackoffMax {
+		add("worker.retry_backoff_max %s must be between retry_backoff_base and %s", w.RetryBackoffMax, MaxWorkerRetryBackoffMax)
+	}
+	if strings.TrimSpace(w.FixtureRoot) == "" {
+		add("worker.fixture_root is required")
+	}
+	for _, f := range []struct{ key, val string }{{"fixture_root", w.FixtureRoot}, {"staging_root", w.StagingRoot}} {
+		if strings.ContainsAny(f.val, "\x00\n\r") {
+			add("worker.%s must be a single directory path", f.key)
+		}
+	}
+	if w.MaxInputBytes < MinWorkerMaxInputBytes || w.MaxInputBytes > MaxWorkerMaxInputBytes {
+		add("worker.max_input_bytes %d must be between %d and %d", w.MaxInputBytes, MinWorkerMaxInputBytes, MaxWorkerMaxInputBytes)
 	}
 	return errs
 }
