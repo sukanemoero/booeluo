@@ -53,9 +53,10 @@ The repository is a single Go module (`github.com/sukanemoero/booeluo`). Require
 ### Layout and conventions
 
 - `cmd/<role>/main.go` (added as roles become runnable) is the composition root: it loads `internal/core/config` for its role, builds the logger with `internal/core/logging`, wires concrete adapters by constructor injection, and runs long-lived work under `internal/core/lifecycle` (SIGINT/SIGTERM, bounded graceful shutdown). No other package reads global configuration or installs global state.
-- `internal/core/` holds the stable shared spine (configuration, lifecycle, logging) and `internal/core/jobs`, the processing domain contract: step states and the legal transition table, aggregate job status, error categories and typed errors, retry backoff, provider profiles, asset content references, vector validation and request hashing. It has no infrastructure dependencies.
-- `internal/infrastructure/` holds adapters: `postgres` (pool, transactions, migrations and the durable job primitives) and `fixturefs` (confined, verified fixture file reads). Consumers define the small interfaces they need; adapters expose concrete stores (`AssetStore`, `ProfileStore`, `JobStore`, `StepStore`) wired in `cmd/*`. Feature modules are added by later branches only when needed.
-- Configuration: `internal/core/config` is the shared loader and holds the settings common to every role. The final design is per-service: each role gets its own configuration schema, defaults, validation and file (for example `configs/api.yaml`), introduced in that role's feature branch and loaded through the shared loader. Each role resolves and validates only the dependencies it requires (`api`, `coordinator` and `migrate`: PostgreSQL; `outbox` and `worker-embedding`: PostgreSQL and NATS); there is no global mandatory dependency. During bootstrap, `configs/booeluo.example.yaml` is a shared secret-free example. Every key can be overridden by a `BOOELUO_*` environment variable. Passwords are never read from YAML; use `password_file` / `BOOELUO_*_PASSWORD_FILE` (preferred) or `BOOELUO_*_PASSWORD`.
+- `internal/core/` holds the stable shared spine (configuration, lifecycle, logging) and `internal/core/jobs`, the processing domain contract: step states and the legal transition table, aggregate job status, error categories and typed errors, retry backoff, provider profiles, asset content references, vector validation and request hashing. `internal/core/messaging` holds the broker-independent message contracts: the versioned dispatch envelope with its strict decoder, and the outbox record / publish acknowledgement types. Neither has infrastructure dependencies.
+- `internal/infrastructure/` holds adapters: `postgres` (pool, transactions, migrations and the durable job and outbox primitives), `natsjs` (NATS JetStream connection, topology provisioning, PubAck publisher; the only package importing nats.go) and `fixturefs` (confined, verified fixture file reads). Consumers define the small interfaces they need; adapters expose concrete stores (`AssetStore`, `ProfileStore`, `JobStore`, `StepStore`, `OutboxStore`) wired in `cmd/*`.
+- `internal/modules/` holds feature modules: `outbox` (the outbox publisher loop). A module depends on its own small interfaces and on `internal/core` only.
+- Configuration: `internal/core/config` is the shared loader and holds the settings common to every role. The final design is per-service: each role gets its own configuration schema, defaults, validation and file (for example `configs/api.yaml`), introduced in that role's feature branch and loaded through the shared loader. Each role resolves and validates only the dependencies it requires (`api`, `coordinator` and `migrate`: PostgreSQL; `outbox` and `worker-embedding`: PostgreSQL and NATS); there is no global mandatory dependency. An invocation may explicitly require more (`migrate -provision-nats` also loads NATS). Role-specific sections (currently `outbox:`) are validated only for their role. During bootstrap, `configs/booeluo.example.yaml` is a shared secret-free example. Every key can be overridden by a `BOOELUO_*` environment variable. Passwords are never read from YAML; use `password_file` / `BOOELUO_*_PASSWORD_FILE` (preferred) or `BOOELUO_*_PASSWORD`.
 - `Dockerfile` is a shared multi-stage build selected with `--build-arg SERVICE=<role>`; no role image is buildable until its `cmd/<role>` exists.
 
 ### Commands
@@ -64,13 +65,52 @@ The repository is a single Go module (`github.com/sukanemoero/booeluo`). Require
 make check          # gofmt check, go vet, go test, go build, compose config
 make test-race      # go test -race ./...
 make secrets-init   # create random local secrets in deploy/secrets/ (git-ignored, never overwritten)
-make compose-up     # start PostgreSQL/pgvector and NATS JetStream; waits for health checks
+make compose-up     # build role images, start PostgreSQL/pgvector, NATS JetStream, migrate (one-shot) and outbox
 make compose-down   # stop containers, keep durable volumes
 make migrate        # build bin/migrate
-make test-integration  # PostgreSQL integration tests; requires BOOELUO_TEST_POSTGRES_DSN
+make test-integration  # PostgreSQL (+ NATS when configured) integration tests; requires BOOELUO_TEST_POSTGRES_DSN
 ```
 
-`deploy/compose.yaml` currently runs only infrastructure: PostgreSQL 18 with pgvector and NATS JetStream, with durable named volumes, health checks, and host ports bound to `127.0.0.1` only (override with `BOOELUO_POSTGRES_HOST_PORT` / `BOOELUO_NATS_HOST_PORT`). Use `podman compose -p <name> -f deploy/compose.yaml ...` for an isolated project; volume names are project-scoped. `podman compose ... down -v` deletes data and should only be used deliberately. Image references are fully qualified (`docker.io/...`) so Podman never relies on short-name resolution.
+`deploy/compose.yaml` runs PostgreSQL 18 with pgvector and NATS JetStream (durable named volumes, health checks, host ports bound to `127.0.0.1` only; override with `BOOELUO_POSTGRES_HOST_PORT` / `BOOELUO_NATS_HOST_PORT`), the one-shot `migrate` service (migrations, then JetStream provisioning) and the `outbox` role, which starts only after `migrate` completed successfully (`service_completed_successfully`). Use `podman compose -p <name> -f deploy/compose.yaml ...` for an isolated project; volume names are project-scoped. `podman compose ... down -v` deletes data and should only be used deliberately. Image references are fully qualified (`docker.io/...`) so Podman never relies on short-name resolution.
+
+Role images are built from the shared `Dockerfile` and always tagged explicitly: `localhost/booeluo/processing-<role>:${BOOELUO_IMAGE_TAG:-0.1.0-p0}` (Compose `build:` without `image:` would tag `:latest`, which is never used). Third-party images are pinned by version tag and digest. Role containers run read-only, without capabilities, as a non-root user, with configuration mounted from `deploy/config/booeluo.compose.yaml` (`BOOELUO_CONFIG_FILE` selects another host file) and passwords as Compose secrets from `deploy/secrets/`. The outbox has no health check yet (no HTTP endpoint before the API branch); Compose reports it running once started.
+
+The compose provider must be Docker Compose v2.20.2 or later (`depends_on.required` was added in v2.20.2; verified with Docker Compose 5.8.1 as the `podman compose` provider). `make compose-up` runs `up -d --build --wait`: in Docker Compose 5.8.1 (`pkg/compose/up.go` / `start.go`, `getDependencyCondition`) `--wait` checks a service that another service depends on with `service_completed_successfully` for successful completion instead of running/healthy, so the exited one-shot `migrate` (exit 0) satisfies `--wait`, while a failed `migrate` makes it fail. Services disabled by a profile are skipped by dependency waits (`DisabledServices` in compose-go v2.17.0). This was checked against the upstream source; `compose up` itself was not run in this environment.
+
+### Compose profiles and external services
+
+The bundled infrastructure is optional and selected with Compose profiles:
+
+| Profile | Starts |
+|---|---|
+| `bundled` (default of `make compose-up`) | `postgres` and `nats` |
+| `bundled-postgres` | only `postgres` |
+| `bundled-nats` | only `nats` |
+| none | only the roles (`migrate`, `outbox`), using external services |
+
+`make compose-up` uses `COMPOSE_PROFILES=bundled`, so one command starts everything. To use external services, point the roles at them with environment variables and start without the corresponding profile. The role containers receive each supported `BOOELUO_*` variable only when it is set in the invoking shell (pass-through); otherwise the value from the mounted configuration file applies, which targets the bundled services:
+
+```bash
+# External PostgreSQL, bundled NATS
+BOOELUO_POSTGRES_HOST=db.internal BOOELUO_POSTGRES_SSLMODE=verify-full \
+  podman compose -f deploy/compose.yaml --profile bundled-nats up -d --build
+# Both external
+BOOELUO_POSTGRES_HOST=db.internal BOOELUO_NATS_URL=tls://nats.internal:4222 \
+  podman compose -f deploy/compose.yaml up -d --build      # or: make compose-up COMPOSE_PROFILES=
+```
+
+Pass-through variables: `BOOELUO_LOG_LEVEL`, `BOOELUO_LOG_FORMAT`, `BOOELUO_POSTGRES_HOST`, `_PORT`, `_DATABASE`, `_USER`, `_SSLMODE`, `_SSLROOTCERT`, `_SSLCERT`, `_SSLKEY`, `BOOELUO_NATS_URL`, `BOOELUO_NATS_USER`, `BOOELUO_NATS_TLS_CA_FILE`, `_CERT_FILE`, `_KEY_FILE`, `_SERVER_NAME`; plus `BOOELUO_CONFIG_FILE` (host configuration file to mount) and `BOOELUO_IMAGE_TAG`. A variable exported for a local `go run` (for example `BOOELUO_POSTGRES_HOST=127.0.0.1`) therefore also reaches the containers, and a variable set to an empty string is rejected at startup. Passwords for external services go into `deploy/secrets/postgres_password` / `nats_password`. The `depends_on` entries on `postgres` / `nats` are `required: false`, so a disabled profile does not block the roles; full external-service verification is part of the reliability branch.
+
+TLS certificate files are mounted with the optional overlay `deploy/compose.tls.yaml`, which bind-mounts `BOOELUO_TLS_DIR` read-only at `/run/tls`; reference the files by their `/run/tls/...` paths. The files (including private keys) must be readable by the container user 65532:
+
+```bash
+BOOELUO_TLS_DIR=$HOME/booeluo-tls \
+BOOELUO_POSTGRES_HOST=db.internal BOOELUO_POSTGRES_SSLMODE=verify-full BOOELUO_POSTGRES_SSLROOTCERT=/run/tls/pg-ca.pem \
+BOOELUO_NATS_URL=tls://nats.internal:4222 BOOELUO_NATS_TLS_CA_FILE=/run/tls/nats-ca.pem \
+  podman compose -f deploy/compose.yaml -f deploy/compose.tls.yaml up -d --build --wait
+```
+
+`make compose-config` validates the Compose file without profiles, with `bundled`, and with the TLS overlay plus TLS variables.
 
 ### External PostgreSQL and TLS
 
@@ -85,6 +125,69 @@ TLS is off by default (`sslmode: disable`) and fully configurable:
 | `sslcert` + `sslkey` / `BOOELUO_POSTGRES_SSLCERT` + `BOOELUO_POSTGRES_SSLKEY` | Client certificate and unencrypted PEM key for certificate authentication; set both or neither |
 
 Configuring TLS files while `sslmode` is `disable` is rejected so TLS can never be silently skipped. Certificate files are read when the pool is created; a missing or invalid file fails startup. Use `verify-full` for databases outside the private Compose network.
+
+### NATS configuration and TLS
+
+Roles that use NATS (`outbox`, `worker-embedding`, and `migrate -provision-nats`) read the `nats:` section; credentials are a user plus a password from `password_file` / `BOOELUO_NATS_PASSWORD_FILE` (never logged, never embedded in the URL; a URL with credentials is rejected). The connection is named after the role, connects only to the configured server (discovered cluster URLs are ignored), and is bounded: `connect_timeout` (default 5s) per attempt, no retry of the initial connection (the role exits non-zero and the container runtime restarts it), `reconnect_wait` (default 2s, plus jitter) and at most `max_reconnects` (default 60) attempts after a lost connection, after which the role exits non-zero. Publishes are not buffered while disconnected; they fail fast and the outbox retries from the database.
+
+TLS is off by default and fully configurable. The rule is explicit: **TLS is enabled exactly by a `tls://` URL.**
+
+| Setting (YAML / env) | Meaning |
+|---|---|
+| `url` / `BOOELUO_NATS_URL` | `nats://host:port` (plain) or `tls://host:port` (TLS, minimum TLS 1.2) |
+| `tls.ca_file` / `BOOELUO_NATS_TLS_CA_FILE` | CA bundle used to verify the server; optional, the system trust store is used otherwise |
+| `tls.cert_file` + `tls.key_file` / `BOOELUO_NATS_TLS_CERT_FILE` + `BOOELUO_NATS_TLS_KEY_FILE` | Client certificate and unencrypted PEM key for mutual TLS; set both or neither |
+| `tls.server_name` / `BOOELUO_NATS_TLS_SERVER_NAME` | Host name verified in the server certificate (default: the URL host) |
+
+Any `tls.*` setting with a `nats://` URL is rejected at startup, so TLS settings can never be silently ignored. Certificate files are read when the connection is created; a missing or invalid file fails startup. Server verification is never disabled. (A server that itself requires TLS still upgrades a `nats://` connection, verified against the system trust store.)
+
+### JetStream topology and provisioning
+
+| Resource | Configuration |
+|---|---|
+| Stream `IMAGEGRAPH_JOBS` | subjects `imagegraph.jobs.*`, WorkQueuePolicy, file storage, max 256 MiB / 1,000,000 messages / 7 days, max message 16 KiB, DiscardNew (a full stream rejects publishes; rows stay pending), duplicate window 10 minutes, 1 replica |
+| Stream `IMAGEGRAPH_EVENTS` | subjects `imagegraph.events.>`, LimitsPolicy, file storage, max 256 MiB / 1,000,000 messages / 24 hours, max message 16 KiB, DiscardOld, duplicate window 2 minutes; notifications only, SSE replay reads PostgreSQL |
+| Consumer `worker-embedding` on `IMAGEGRAPH_JOBS` | durable pull consumer, filter `imagegraph.jobs.embedding`, AckExplicit, AckWait 60s, MaxDeliver 10, MaxAckPending 64, MaxWaiting 128, max fetch batch 64, deliver all |
+
+Provisioning is an explicit one-shot step, never done implicitly by long-running roles:
+
+```bash
+BOOELUO_CONFIG=configs/booeluo.example.yaml go run ./cmd/migrate -provision-nats           # migrate, then create/check streams and consumer
+BOOELUO_CONFIG=configs/booeluo.example.yaml go run ./cmd/migrate -verify -provision-nats   # check only
+```
+
+The desired configurations set every behavior-relevant field explicitly, including the ones left at their safe values: streams compare subjects, retention, storage, discard (and discard-new-per-subject), all limits including max messages per subject and max consumers, duplicate window, replicas, compression, placement, mirror/sources/transforms/republish, sealed, no-ack, rollup headers, deny delete/purge, direct get, message TTL/counter/atomic/batch/schedule features; the consumer compares durable name, filters, deliver/ack/replay policy, AckWait, MaxDeliver, backoff, MaxAckPending, MaxWaiting, pull request bounds (batch 64, expires 30s, 1 MiB), replicas, push settings (must be absent: pull consumer), headers-only, memory storage, inactive threshold (0, never removed), rate limit, sampling, start position, priority settings and pause (a consumer paused until a future time is drift).
+
+Plain `migrate` never needs NATS. With `-provision-nats` it creates missing streams/consumers, accepts existing ones whose managed fields match (descriptions and server metadata are ignored), and fails with a list of differences on incompatible drift **without updating anything**; changing a stream or consumer is a deliberate operator migration. Concurrent provisioners are safe. The outbox role verifies the topology at startup and refuses to run if it is missing or incompatible. In Compose, the `migrate` service runs `-provision-nats`.
+
+### Dispatch messages
+
+Dispatch messages on `imagegraph.jobs.<step>` carry the versioned envelope (`internal/core/messaging`, `schema_version` 1):
+
+```json
+{"schema_version":1,"message_id":"<uuid>","job_id":"<uuid>","step_id":"<uuid>","asset_id":"<uuid>","asset_revision":1,
+ "dispatch_generation":1,"step":"embedding","profile_id":"mock-embedding-v1","trace_id":"<uuid>"}
+```
+
+They contain identities only: no image bytes, vectors, URLs, file paths or credentials. The decoder is strict: at most 4 KiB, a single flat JSON object, every field required and non-null, no unknown or duplicate fields (names match exactly and case-sensitively, so `JOB_ID` is rejected rather than aliased to `job_id`), lowercase UUIDs, positive revision and generation, valid step and profile IDs (profile required for `embedding`), and the subject must match the step. Unknown `schema_version` values are rejected as unsupported. `postgres.DispatchMessage(traceID)` is the `StepStore.Queue` message builder that writes this envelope into the outbox row (an empty trace ID gets a random one). Messages are notifications: workers load authoritative state from PostgreSQL and check the dispatch generation.
+
+### Outbox publisher
+
+`cmd/outbox` (role `outbox`, `outbox:` config section) publishes committed outbox rows (`internal/modules/outbox`, `postgres.OutboxStore`, `natsjs.Publisher`). Delivery is **at least once; there is no exactly-once claim**:
+
+- Claim: up to `batch_size` due `pending` rows (oldest due first) with `FOR UPDATE SKIP LOCKED`, setting `claimed_by` (unique per process) and `claim_expires_at = clock_timestamp() + claim_ttl`. Concurrent publishers never claim the same row; an expired claim (crashed publisher) is claimable again.
+- Validate: the payload is strictly decoded on its subject and must agree with the row's message ID, schema version, job and step. A malformed (poison) row is marked `dead` immediately and never published.
+- Publish: `PublishMsg` with header `Nats-Msg-Id` = the row's `message_id` (stable across retries; a deliberate redispatch gets a new row and dispatch generation) and the expected stream, then wait for the PubAck (bounded by `publish_timeout`). Only after the PubAck is the row marked `published` (with `published_at`), and only by its current claimant.
+- Publish errors are classified (`natsjs.ClassifyPublishError`):
+  - Broker unusable (`messaging.ErrBrokerUnusable`): no stream answers for the subject (stream missing or JetStream unavailable), the subject is captured by a different stream than expected, stream not found, JetStream not enabled, invalid subject. No attempt is counted; the row and the rest of the batch are released and the relay stops, so the process exits non-zero, is restarted by the container runtime and re-verifies the topology at startup (a briefly unavailable JetStream therefore causes restarts, not dead rows).
+  - Message rejected (`messaging.ErrMessageRejected`): the message exceeds the server's max payload or the stream's max message size. Only that row is marked `dead`.
+  - Everything else is transient (timeouts, lost or closed connection, full stream, other API errors) and follows the failure path below.
+- Failure (transient): `attempts + 1`, `next_attempt_at = clock_timestamp() + delay`, claim cleared, `last_error` recorded (truncated, no secrets). The delay is capped exponential backoff with equal jitter, uniform in [d/2, d] with d = min(`backoff_max`, `backoff_base` × 2^(attempt−1)); `backoff_max` is at most 5 minutes. After the first failed publish the rest of the batch is released without counting attempts. After any store failure the loop waits a poll interval before the next batch, so a failing database cannot cause a hot loop. When `attempts` reaches `max_attempts` the row becomes `dead` and an error is logged; dead rows are never retried automatically (recovery of the affected step is the Coordinator's job via database state).
+- Crash between PubAck and the database mark, or a PubAck lost to a timeout: the row is republished with the same `Nats-Msg-Id`, and within the jobs stream's 10-minute duplicate window JetStream acknowledges it as a duplicate and stores nothing new. The configuration caps guarantee that every retry of a row happens inside the window: the longest gap between two publishes of one row is max(`claim_ttl` ≤ 5m, `backoff_max` ≤ 5m) + `publish_timeout` (≤ 1m) + `poll_interval` (≤ 1m) + 10s store timeout ≈ 7m10s < 10m (enforced by a unit test). Duplicates can still reach consumers (broker redelivery after AckWait up to MaxDeliver, operator replays, broker state loss), so **consumers must be idempotent** and must not rely on broker deduplication.
+- Shutdown (SIGINT/SIGTERM): stop claiming, finish the row in flight (bounded by `publish_timeout` + 10s store timeout, which `shutdown.timeout` must exceed), release unattempted claims, close connections, exit 0. A claim in progress when shutdown begins runs to completion (bounded by the store timeout) and its rows are released rather than left to expire. The process handles signals from its first instruction through the end of the drain; a signal during startup exits 0, and a second signal terminates immediately. Losing NATS permanently (reconnects exhausted) or an unusable broker exits non-zero.
+- Startup checks: configuration, schema version (`Migrator.Verify`) and JetStream topology (`Verify`); the outbox never migrates or provisions.
+
+Counters (published, duplicates, failed, dead, mark failures, released) are kept in process and logged at shutdown; metrics export comes with the health/metrics endpoints of a later branch.
 
 ### Database migrations
 
@@ -107,7 +210,7 @@ Schema overview (`0001_init`): `assets` / `asset_revisions` (source type `fixtur
 Execution primitives (`postgres.StepStore`, used by later Coordinator/Worker branches):
 
 - Every transaction that changes a job's steps locks the job row first, then the step, serializing cancel, completion and reclaim per job.
-- `Queue`: `pending` (dependencies succeeded) or due `retry_wait` → `queued`, new dispatch generation and outbox row in the same transaction.
+- `Queue`: `pending` (dependencies succeeded) or due `retry_wait` → `queued`, new dispatch generation and outbox row in the same transaction; build the row with `postgres.DispatchMessage` (versioned dispatch envelope, see [Dispatch messages](#dispatch-messages)).
 - `Claim`: only a `queued` step with the matching dispatch generation; increments `attempt` and the fencing token and sets the lease from database time. Concurrent claims: exactly one wins.
 - `Renew`, `CompleteEmbedding`, `Fail`: require the same owner, fencing token and dispatch generation and an unexpired lease; otherwise `ErrFenced` / `ErrStaleDispatch` / `ErrLeaseLost` and nothing changes. Completion additionally requires the bound asset revision to be active with the accepted generation (`ErrInputInvalidated`) and a finite, non-zero vector of the profile dimension without subnormal components (`ErrInvalidVector`, also for pgvector input errors 22003/22P02 and the profile-dimension foreign key). If cancellation was requested, cancel wins: the step becomes `canceled` and no result is written.
 - One effective embedding per asset revision + profile: the first committed result stays effective; a later successful completion for the same pair reuses it (`Reused`) instead of adding a row.
@@ -138,7 +241,20 @@ BOOELUO_TEST_POSTGRES_DSN='postgres://it:it@127.0.0.1:55432/it?sslmode=disable' 
 podman rm -f booeluo-it-pg
 ```
 
-Each test creates and drops its own schema, so tests run in parallel. They cover migrations (clean, no-op re-run, checksum tamper, unknown versions, concurrent runs, lock timeout, step identity immutability), transaction rollback, request idempotency, uniqueness, competing claims, expired and fenced attempts, revision/cancel result guards, effective-result uniqueness, vector validation and gapless event cursors under concurrent appends.
+Each PostgreSQL test creates and drops its own schema, so tests run in parallel. They cover migrations (clean, no-op re-run, checksum tamper, unknown versions, concurrent runs, lock timeout, step identity immutability), transaction rollback, request idempotency, uniqueness, competing claims, expired and fenced attempts, revision/cancel result guards, effective-result uniqueness, vector validation and gapless event cursors under concurrent appends, and the outbox primitives (claims with expiry and fencing, backoff in database time, dead rows, release, concurrent publishers never claiming the same row).
+
+NATS integration tests (`internal/infrastructure/natsjs`, including the outbox end to end) additionally need a disposable NATS server with JetStream; they delete and recreate the `IMAGEGRAPH_*` streams and run serially:
+
+```bash
+podman run -d --name booeluo-it-nats -p 127.0.0.1:54222:4222 \
+  docker.io/library/nats:2.15.3-alpine3.22@sha256:558394a23dd3c36f2d3a64b51865fd09908010e80a542cea5e75c2af543ed62a \
+  -js --user it --pass itpass
+BOOELUO_TEST_POSTGRES_DSN=... BOOELUO_TEST_NATS_URL=nats://127.0.0.1:54222 \
+  BOOELUO_TEST_NATS_USER=it BOOELUO_TEST_NATS_PASSWORD=itpass make test-integration
+podman rm -f booeluo-it-nats
+```
+
+They cover provisioning (idempotent, verify-only, stream and consumer drift refused without modification), the end-to-end path from a queued step's outbox row to a consumed and validated envelope with `Nats-Msg-Id`, republish after PubAck deduplicated, an unavailable broker (row stays pending with recorded attempt and backoff, then dead after max attempts) and poison rows.
 
 Rootless Podman notes:
 

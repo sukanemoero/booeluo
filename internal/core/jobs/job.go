@@ -208,3 +208,6 @@ type Dispatch struct {
 	ProfileID          string
 	DispatchGeneration int64
 }
+
+// ValidStepName reports whether s is a valid step name.
+func ValidStepName(s string) bool { return stepNameRe.MatchString(s) }

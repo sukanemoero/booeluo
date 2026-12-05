@@ -7,12 +7,22 @@
 //	migrate -config ... -fixture-root testdata/fixtures \
 //	        -register-fixture images/cat.png                 # also register a fixture asset
 //
+//	migrate -config ... -provision-nats                      # also provision JetStream
+//	migrate -config ... -verify -provision-nats              # verify schema and JetStream only
+//
 // -lock-timeout bounds the wait for the migration lock held by a concurrent
 // migrator (default 60s). Re-registering a fixture whose asset revision was
 // invalidated (or whose asset was deleted) fails with exit status 1.
 //
-// The configuration file may also be given with BOOELUO_CONFIG. Only the
-// PostgreSQL section is used (role "migrate").
+// -provision-nats is the explicit one-shot JetStream bootstrap: after the
+// migrations it creates the IMAGEGRAPH_JOBS / IMAGEGRAPH_EVENTS streams and
+// the durable embedding consumer if missing, accepts identical existing
+// ones, and fails (without changing anything) on incompatible drift. With
+// -verify it only checks them. Long-running roles never create streams.
+//
+// The configuration file may also be given with BOOELUO_CONFIG (role
+// "migrate"). Only the PostgreSQL section is used, plus the NATS section
+// when -provision-nats is given; plain migrations never need NATS.
 package main
 
 import (
@@ -31,6 +41,7 @@ import (
 	"github.com/sukanemoero/booeluo/internal/core/jobs"
 	"github.com/sukanemoero/booeluo/internal/core/logging"
 	"github.com/sukanemoero/booeluo/internal/infrastructure/fixturefs"
+	"github.com/sukanemoero/booeluo/internal/infrastructure/natsjs"
 	"github.com/sukanemoero/booeluo/internal/infrastructure/postgres"
 )
 
@@ -50,6 +61,7 @@ func run(args []string) int {
 	fixtureRoot := fs.String("fixture-root", "", "directory containing fixture files")
 	fixtureMax := fs.Int64("fixture-max-bytes", fixturefs.DefaultMaxBytes, "maximum fixture file size")
 	lockTimeout := fs.Duration("lock-timeout", postgres.DefaultMigrationLockTimeout, "maximum wait for the migration lock held by another migrator")
+	provisionNATS := fs.Bool("provision-nats", false, "also provision (or with -verify, verify) the JetStream streams and consumers")
 	var fixtures stringList
 	fs.Var(&fixtures, "register-fixture", "fixture path relative to -fixture-root to register (repeatable)")
 	if err := fs.Parse(args); err != nil {
@@ -75,7 +87,11 @@ func run(args []string) int {
 		return 2
 	}
 
-	cfg, err := config.Load(config.LoadOptions{Role: config.RoleMigrate, Path: *configPath})
+	opts := config.LoadOptions{Role: config.RoleMigrate, Path: *configPath}
+	if *provisionNATS {
+		opts.AlsoRequire = []config.Dependency{config.DependencyNATS}
+	}
+	cfg, err := config.Load(opts)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
@@ -93,7 +109,35 @@ func run(args []string) int {
 		log.Error("migrate failed", "error", err)
 		return 1
 	}
+	if *provisionNATS {
+		if err := provision(ctx, cfg, log, *verify); err != nil {
+			log.Error("jetstream provisioning failed", "error", err)
+			return 1
+		}
+	}
 	return 0
+}
+
+// provision creates (or only verifies) the JetStream topology.
+func provision(ctx context.Context, cfg *config.Config, log *slog.Logger, verifyOnly bool) error {
+	conn, err := natsjs.Connect(ctx, cfg.NATS, string(cfg.Role), log)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	p := natsjs.NewProvisioner(conn.JetStream(), log)
+	if verifyOnly {
+		if err := p.Verify(ctx, natsjs.DefaultTopology()); err != nil {
+			return err
+		}
+		log.Info("jetstream topology verified")
+		return nil
+	}
+	if err := p.Provision(ctx, natsjs.DefaultTopology()); err != nil {
+		return err
+	}
+	log.Info("jetstream topology provisioned")
+	return nil
 }
 
 func migrate(ctx context.Context, cfg *config.Config, log *slog.Logger, verifyOnly bool, lockTimeout time.Duration, fixtureRoot string, fixtureMax int64, fixtures []string) error {

@@ -1,0 +1,187 @@
+// Command outbox is the outbox publisher role: it publishes committed
+// outbox rows from PostgreSQL to NATS JetStream and marks them published
+// after PubAck (see internal/modules/outbox for the delivery semantics).
+//
+//	outbox -config configs/booeluo.example.yaml
+//
+// The configuration file may also be given with BOOELUO_CONFIG. The role
+// uses the postgres, nats and outbox sections. At startup it verifies that
+// the database schema is migrated and that the JetStream topology exists and
+// is compatible (provision it with `migrate -provision-nats`); it never
+// creates or changes either. SIGINT/SIGTERM stop claiming, finish the row in
+// flight, release unattempted claims and exit 0 within shutdown.timeout.
+package main
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"flag"
+	"fmt"
+	"log/slog"
+	"os"
+	"os/signal"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/sukanemoero/booeluo/internal/core/config"
+	"github.com/sukanemoero/booeluo/internal/core/lifecycle"
+	"github.com/sukanemoero/booeluo/internal/core/logging"
+	"github.com/sukanemoero/booeluo/internal/infrastructure/natsjs"
+	"github.com/sukanemoero/booeluo/internal/infrastructure/postgres"
+	"github.com/sukanemoero/booeluo/internal/modules/outbox"
+)
+
+// storeTimeout bounds each database call for a claimed row, including the
+// final mark of the row in flight during shutdown.
+const storeTimeout = outbox.DefaultStoreTimeout
+
+// startupTimeout bounds connecting and verifying dependencies.
+const startupTimeout = time.Minute
+
+func main() {
+	os.Exit(run(os.Args[1:]))
+}
+
+func run(args []string) int {
+	// Signals are owned from the very start: a SIGINT/SIGTERM during
+	// startup ends the process cleanly instead of killing it, and the same
+	// context is the parent of lifecycle.Run, so there is no window in which
+	// neither handles signals. After the first signal the default action is
+	// restored, so a second signal terminates immediately.
+	sigCtx, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stopSignals()
+	go func() {
+		<-sigCtx.Done()
+		stopSignals()
+	}()
+
+	fs := flag.NewFlagSet("outbox", flag.ContinueOnError)
+	configPath := fs.String("config", os.Getenv("BOOELUO_CONFIG"), "configuration file (default $BOOELUO_CONFIG)")
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
+	}
+	if fs.NArg() > 0 {
+		fmt.Fprintf(os.Stderr, "outbox: unexpected arguments: %v\n", fs.Args())
+		return 2
+	}
+	if *configPath == "" {
+		fmt.Fprintln(os.Stderr, "outbox: -config or BOOELUO_CONFIG is required")
+		return 2
+	}
+
+	cfg, err := config.Load(config.LoadOptions{Role: config.RoleOutbox, Path: *configPath})
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	log, err := logging.New(os.Stderr, logging.Options{Level: cfg.Log.SlogLevel(), Format: cfg.Log.Format, Role: string(cfg.Role)})
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	if err := serve(sigCtx, cfg, log); err != nil {
+		log.Error("outbox failed", "error", err)
+		return 1
+	}
+	return 0
+}
+
+// serve runs the role until ctx (the signal context) is canceled. A
+// cancellation during startup is a clean exit (nil), not a failure.
+func serve(ctx context.Context, cfg *config.Config, log *slog.Logger) (err error) {
+	// The row in flight at shutdown is finished within publish timeout +
+	// store timeout; the shutdown deadline must leave room for it.
+	if need := cfg.Outbox.PublishTimeout + storeTimeout; cfg.Shutdown.Timeout <= need {
+		return fmt.Errorf("shutdown.timeout %s must exceed outbox.publish_timeout + %s store timeout (%s)", cfg.Shutdown.Timeout, storeTimeout, need)
+	}
+	owner, err := claimOwner()
+	if err != nil {
+		return err
+	}
+	log.Info("outbox starting", "outbox_owner", owner)
+
+	startCtx, cancel := context.WithTimeout(ctx, startupTimeout)
+	defer cancel()
+	defer func() {
+		if err != nil && ctx.Err() != nil {
+			log.Info("shutdown requested during startup", "reason", err)
+			err = nil
+		}
+	}()
+
+	pc, err := postgres.PoolConfig(cfg.Postgres, "booeluo-outbox")
+	if err != nil {
+		return err
+	}
+	pool, err := postgres.Connect(startCtx, pc)
+	if err != nil {
+		return err
+	}
+	defer pool.Close()
+	m, err := postgres.NewMigrator(pool, log)
+	if err != nil {
+		return err
+	}
+	if err := m.Verify(startCtx); err != nil {
+		return fmt.Errorf("database schema not ready (run migrate): %w", err)
+	}
+
+	conn, err := natsjs.Connect(startCtx, cfg.NATS, string(cfg.Role), log)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	if err := natsjs.NewProvisioner(conn.JetStream(), log).Verify(startCtx, natsjs.DefaultTopology()); err != nil {
+		return fmt.Errorf("jetstream topology not ready (run migrate -provision-nats): %w", err)
+	}
+
+	relay, err := outbox.New(postgres.NewOutboxStore(pool), natsjs.NewPublisher(conn.JetStream()), outbox.Options{
+		Owner:          owner,
+		BatchSize:      cfg.Outbox.BatchSize,
+		PollInterval:   cfg.Outbox.PollInterval,
+		ClaimTTL:       cfg.Outbox.ClaimTTL,
+		PublishTimeout: cfg.Outbox.PublishTimeout,
+		MaxAttempts:    cfg.Outbox.MaxAttempts,
+		Backoff:        outbox.Backoff{Base: cfg.Outbox.BackoffBase, Max: cfg.Outbox.BackoffMax},
+		StoreTimeout:   storeTimeout,
+		Logger:         log,
+	})
+	if err != nil {
+		return err
+	}
+	// lifecycle.Run registers its own signal handler too; ctx (canceled by a
+	// signal) covers the instant before it does.
+	return lifecycle.Run(ctx, lifecycle.Options{Logger: log, ShutdownTimeout: cfg.Shutdown.Timeout},
+		lifecycle.Task{Name: "outbox-relay", Run: relay.Run},
+		lifecycle.Task{Name: "nats-connection", Run: conn.Wait},
+	)
+}
+
+// claimOwner returns a per-process claim identity: host name plus a random
+// suffix, so a restarted process never resumes a predecessor's claims.
+func claimOwner() (string, error) {
+	host, err := os.Hostname()
+	if err != nil || host == "" {
+		host = "unknown"
+	}
+	host = strings.Map(func(r rune) rune {
+		if r < 0x21 || r > 0x7e {
+			return '_'
+		}
+		return r
+	}, host)
+	if len(host) > 64 {
+		host = host[:64]
+	}
+	var b [6]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", err
+	}
+	return "outbox-" + host + "-" + hex.EncodeToString(b[:]), nil
+}

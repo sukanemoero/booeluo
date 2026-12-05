@@ -33,6 +33,11 @@ type LoadOptions struct {
 	LookupEnv func(string) (string, bool)
 	// ReadFile defaults to os.ReadFile (with size limits enforced by Load).
 	ReadFile func(string) ([]byte, error)
+	// AlsoRequire lists dependencies to resolve and validate in addition to
+	// the role's own, for an invocation that explicitly needs them (for
+	// example `migrate -provision-nats`). Without it the role's
+	// dependencies are unchanged.
+	AlsoRequire []Dependency
 }
 
 // Load reads, overrides, resolves secrets for and validates the configuration.
@@ -64,6 +69,12 @@ func Load(opts LoadOptions) (*Config, error) {
 	if !cfg.Role.Valid() {
 		return nil, fmt.Errorf("config: role %q is not a known role", cfg.Role)
 	}
+	for _, d := range opts.AlsoRequire {
+		if d != DependencyPostgres && d != DependencyNATS {
+			return nil, fmt.Errorf("config: unknown dependency %q", d)
+		}
+	}
+	cfg.extra = append([]Dependency(nil), opts.AlsoRequire...)
 
 	if err := applyEnv(&cfg, opts.LookupEnv); err != nil {
 		return nil, fmt.Errorf("config: %w", err)
@@ -73,11 +84,14 @@ func Load(opts LoadOptions) (*Config, error) {
 	}
 	// Drop sections the role does not require so that an unvalidated
 	// dependency can never be used by the role.
-	if !cfg.Role.Requires(DependencyPostgres) {
+	if !cfg.Requires(DependencyPostgres) {
 		cfg.Postgres = PostgresConfig{}
 	}
-	if !cfg.Role.Requires(DependencyNATS) {
+	if !cfg.Requires(DependencyNATS) {
 		cfg.NATS = NATSConfig{}
+	}
+	if cfg.Role != RoleOutbox {
+		cfg.Outbox = OutboxConfig{}
 	}
 	if err := cfg.Validate(); err != nil {
 		return nil, fmt.Errorf("config: invalid configuration:\n%w", err)
@@ -149,6 +163,20 @@ func applyEnv(cfg *Config, lookup func(string) (string, bool)) error {
 		{"NATS_URL", str(&cfg.NATS.URL)},
 		{"NATS_USER", str(&cfg.NATS.User)},
 		{"NATS_PASSWORD_FILE", str(&cfg.NATS.PasswordFile)},
+		{"NATS_TLS_CA_FILE", str(&cfg.NATS.TLS.CAFile)},
+		{"NATS_TLS_CERT_FILE", str(&cfg.NATS.TLS.CertFile)},
+		{"NATS_TLS_KEY_FILE", str(&cfg.NATS.TLS.KeyFile)},
+		{"NATS_TLS_SERVER_NAME", str(&cfg.NATS.TLS.ServerName)},
+		{"NATS_CONNECT_TIMEOUT", duration(&cfg.NATS.ConnectTimeout)},
+		{"NATS_RECONNECT_WAIT", duration(&cfg.NATS.ReconnectWait)},
+		{"NATS_MAX_RECONNECTS", integer(&cfg.NATS.MaxReconnects)},
+		{"OUTBOX_BATCH_SIZE", integer(&cfg.Outbox.BatchSize)},
+		{"OUTBOX_POLL_INTERVAL", duration(&cfg.Outbox.PollInterval)},
+		{"OUTBOX_PUBLISH_TIMEOUT", duration(&cfg.Outbox.PublishTimeout)},
+		{"OUTBOX_CLAIM_TTL", duration(&cfg.Outbox.ClaimTTL)},
+		{"OUTBOX_MAX_ATTEMPTS", integer(&cfg.Outbox.MaxAttempts)},
+		{"OUTBOX_BACKOFF_BASE", duration(&cfg.Outbox.BackoffBase)},
+		{"OUTBOX_BACKOFF_MAX", duration(&cfg.Outbox.BackoffMax)},
 	}
 
 	var errs []error
@@ -172,14 +200,14 @@ func applyEnv(cfg *Config, lookup func(string) (string, bool)) error {
 // resolveSecrets resolves only the secrets of dependencies the role requires,
 // so a role never needs (or reads) credentials for services it does not use.
 func resolveSecrets(cfg *Config, lookup func(string) (string, bool), readFile func(string) ([]byte, error)) error {
-	if cfg.Role.Requires(DependencyPostgres) {
+	if cfg.Requires(DependencyPostgres) {
 		pg, err := resolveSecret("POSTGRES_PASSWORD", cfg.Postgres.PasswordFile, lookup, readFile)
 		if err != nil {
 			return err
 		}
 		cfg.Postgres.Password = pg
 	}
-	if cfg.Role.Requires(DependencyNATS) {
+	if cfg.Requires(DependencyNATS) {
 		nats, err := resolveSecret("NATS_PASSWORD", cfg.NATS.PasswordFile, lookup, readFile)
 		if err != nil {
 			return err

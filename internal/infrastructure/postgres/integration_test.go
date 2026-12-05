@@ -159,11 +159,8 @@ func (f *fixture) createJob(t *testing.T, key string, maxAttempts int) (jobs.Job
 	return j, steps[0]
 }
 
-func testMessage(d jobs.Dispatch) (OutboxMessage, error) {
-	b, err := json.Marshal(map[string]any{"schema_version": 1, "message_id": d.MessageID, "job_id": d.JobID,
-		"step_id": d.StepID, "dispatch_generation": d.DispatchGeneration, "step": d.StepName, "profile_id": d.ProfileID})
-	return OutboxMessage{Subject: "imagegraph.jobs.embedding", SchemaVersion: 1, Payload: b}, err
-}
+// testMessage builds the real versioned dispatch envelope.
+var testMessage = DispatchMessage("")
 
 func (f *fixture) queue(t *testing.T, stepID string) jobs.Dispatch {
 	t.Helper()

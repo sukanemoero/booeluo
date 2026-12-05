@@ -1,17 +1,73 @@
-# booeluo processing — local development infrastructure (P0 bootstrap).
+# booeluo processing — local development stack (P0).
 #
-# Contains only the infrastructure services: PostgreSQL with pgvector and NATS
-# JetStream. Application roles (api, coordinator, outbox, worker-embedding,
-# migrate) are added by later branches once they are runnable.
+# Services:
+#   postgres, nats   bundled infrastructure (Compose profiles below)
+#   migrate          one-shot: schema migrations + JetStream provisioning
+#   outbox           outbox publisher role
+# The api, coordinator and worker-embedding roles are added by later branches
+# once they are runnable.
+#
+# Bundled infrastructure is optional. Profiles:
+#   bundled            postgres + nats (what `make compose-up` starts)
+#   bundled-postgres   only postgres
+#   bundled-nats       only nats
+# Without a profile only the roles start and must reach external services
+# configured through BOOELUO_* variables (see README.md), e.g.
+#   BOOELUO_POSTGRES_HOST=db.internal podman compose -f deploy/compose.yaml --profile bundled-nats up -d
+# TLS certificate files are mounted with the optional overlay
+# deploy/compose.tls.yaml (BOOELUO_TLS_DIR -> /run/tls, read-only).
+#
+# Requires Docker Compose v2.20.2 or later as the compose provider
+# (depends_on.required). `up --wait` treats migrate as a one-shot because
+# outbox depends on it with service_completed_successfully.
+#
+# Role images are built from the shared Dockerfile and always carry an explicit
+# tag (BOOELUO_IMAGE_TAG, default 0.1.0-p0), never latest. Third-party images
+# are pinned by version tag and digest.
 #
 # Credentials come from files under deploy/secrets/ (git-ignored). Create them
-# from the *.example templates before `podman compose up` (or `docker compose up`); see README.md.
+# with `make secrets-init` (or from the *.example templates) before starting.
 # Host ports are published on 127.0.0.1 only. NATS monitoring is not published.
 
 name: booeluo
 
+# Shared settings of the booeluo role containers.
+x-role: &role
+  restart: unless-stopped
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  networks:
+    - backend
+  volumes:
+    - ${BOOELUO_CONFIG_FILE:-./config/booeluo.compose.yaml}:/etc/booeluo/config.yaml:ro
+  environment: &role-env
+    BOOELUO_CONFIG: /etc/booeluo/config.yaml
+    # Pass-through overrides: each variable is passed only when it is set in
+    # the invoking shell (an unset one reaches the container as a bare name,
+    # which the process sees as unset). Defaults live in the mounted config
+    # file, which targets the bundled services. A variable set to an empty
+    # string is rejected by the loader.
+    BOOELUO_LOG_LEVEL:
+    BOOELUO_LOG_FORMAT:
+    BOOELUO_POSTGRES_HOST:
+    BOOELUO_POSTGRES_PORT:
+    BOOELUO_POSTGRES_DATABASE:
+    BOOELUO_POSTGRES_USER:
+    BOOELUO_POSTGRES_SSLMODE:
+    BOOELUO_POSTGRES_SSLROOTCERT:
+    BOOELUO_POSTGRES_SSLCERT:
+    BOOELUO_POSTGRES_SSLKEY:
+    BOOELUO_NATS_URL:
+    BOOELUO_NATS_USER:
+    BOOELUO_NATS_TLS_CA_FILE:
+    BOOELUO_NATS_TLS_CERT_FILE:
+    BOOELUO_NATS_TLS_KEY_FILE:
+    BOOELUO_NATS_TLS_SERVER_NAME:
+
 services:
   postgres:
+    profiles: [bundled, bundled-postgres]
     # pgvector 0.8.7 on PostgreSQL 18 (Debian bookworm), pinned by digest.
     image: docker.io/pgvector/pgvector:0.8.7-pg18-bookworm@sha256:38681dc6eaf55308e2a4c6de392d131652dcfac70e1263e35cd9b5ea3fe39782
     restart: unless-stopped
@@ -46,6 +102,7 @@ services:
           memory: 1g
 
   nats:
+    profiles: [bundled, bundled-nats]
     # NATS server 2.15.3 (Alpine 3.22), pinned by digest. Alpine variant is used
     # because its shell and wget are needed for the secret entrypoint and
     # healthcheck.
@@ -78,6 +135,70 @@ services:
       resources:
         limits:
           memory: 512m
+
+  migrate:
+    <<: *role
+    # One-shot: apply migrations, then provision (create or verify) the
+    # JetStream streams and consumer. Fails on incompatible drift.
+    image: localhost/booeluo/processing-migrate:${BOOELUO_IMAGE_TAG:-0.1.0-p0}
+    build:
+      context: ..
+      dockerfile: Dockerfile
+      args:
+        SERVICE: migrate
+    command: ["-provision-nats"]
+    restart: "no"
+    secrets:
+      - postgres_password
+      - nats_password
+    environment:
+      <<: *role-env
+      BOOELUO_POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
+      BOOELUO_NATS_PASSWORD_FILE: /run/secrets/nats_password
+    depends_on:
+      # Not required: with the bundled profiles disabled, external services
+      # are used instead.
+      postgres:
+        condition: service_healthy
+        required: false
+      nats:
+        condition: service_healthy
+        required: false
+    deploy:
+      resources:
+        limits:
+          memory: 128m
+
+  outbox:
+    <<: *role
+    image: localhost/booeluo/processing-outbox:${BOOELUO_IMAGE_TAG:-0.1.0-p0}
+    build:
+      context: ..
+      dockerfile: Dockerfile
+      args:
+        SERVICE: outbox
+    secrets:
+      - postgres_password
+      - nats_password
+    environment:
+      <<: *role-env
+      BOOELUO_POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
+      BOOELUO_NATS_PASSWORD_FILE: /run/secrets/nats_password
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+        required: false
+      nats:
+        condition: service_healthy
+        required: false
+    # shutdown.timeout (30s) plus margin; the process exits on its own first.
+    stop_grace_period: 40s
+    deploy:
+      resources:
+        limits:
+          memory: 128m
 
 # Network and volume names are project-scoped (e.g. booeluo_postgres-data), so
 # an isolated test project started with `-p <name>` never touches dev data.

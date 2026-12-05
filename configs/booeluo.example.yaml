@@ -9,8 +9,9 @@
 # BOOELUO_LOG_LEVEL=debug or BOOELUO_POSTGRES_HOST=postgres.
 #
 # Each role resolves and validates only the dependencies it requires:
-# api, coordinator and migrate use postgres only; outbox and worker-embedding
-# use postgres and nats. Sections a role does not require are ignored.
+# api, coordinator and migrate use postgres only (migrate also nats with
+# -provision-nats); outbox and worker-embedding use postgres and nats.
+# Sections a role does not require are ignored.
 
 log:
   level: info # debug | info | warn | error
@@ -38,6 +39,32 @@ postgres:
   password_file: deploy/secrets/postgres_password
 
 nats:
+  # TLS is off by default and enabled exactly by a tls:// URL. A tls:// URL
+  # without a tls block verifies the server against the system trust store.
+  # tls.* settings with a nats:// URL are rejected. cert_file and key_file
+  # enable mutual TLS and must be set together (unencrypted PEM key).
+  # Env overrides: BOOELUO_NATS_URL, BOOELUO_NATS_TLS_CA_FILE, _CERT_FILE,
+  # _KEY_FILE, _SERVER_NAME.
   url: nats://127.0.0.1:4222
   user: processing
   password_file: deploy/secrets/nats_password
+  # tls:
+  #   ca_file: /run/secrets/nats_ca.pem
+  #   cert_file: /run/secrets/nats_client.pem
+  #   key_file: /run/secrets/nats_client.key
+  #   server_name: nats.internal
+  connect_timeout: 5s # 1s .. 1m, per connection attempt
+  reconnect_wait: 2s # 100ms .. 1m, plus client jitter
+  max_reconnects: 60 # 1 .. 10000; then the role exits non-zero and is restarted
+
+# Outbox publisher role only (ignored by other roles). Env overrides:
+# BOOELUO_OUTBOX_BATCH_SIZE, _POLL_INTERVAL, _PUBLISH_TIMEOUT, _CLAIM_TTL,
+# _MAX_ATTEMPTS, _BACKOFF_BASE, _BACKOFF_MAX.
+outbox:
+  batch_size: 16 # 1 .. 500 rows claimed per iteration
+  poll_interval: 1s # 100ms .. 1m idle wait
+  publish_timeout: 5s # 500ms .. 1m, publish + PubAck wait
+  claim_ttl: 2m # 5s .. 5m; must exceed batch_size * publish_timeout
+  max_attempts: 20 # 1 .. 1000 failed publishes, then the row is dead
+  backoff_base: 1s # capped exponential backoff with jitter
+  backoff_max: 5m # backoff_base .. 5m: every retry stays within the JetStream duplicate window

@@ -5,6 +5,9 @@
 GO               ?= go
 CONTAINER_ENGINE ?= podman
 COMPOSE          ?= $(CONTAINER_ENGINE) compose -f deploy/compose.yaml
+# Compose profiles for the bundled infrastructure (see deploy/compose.yaml).
+# Set COMPOSE_PROFILES= (empty) to use external PostgreSQL/NATS only.
+COMPOSE_PROFILES ?= bundled
 
 .PHONY: all check fmt fmt-check vet test test-race test-integration build migrate compose-config compose-up compose-down secrets-init
 
@@ -27,24 +30,35 @@ test:
 test-race:
 	$(GO) test -race ./...
 
-# PostgreSQL integration tests (real PostgreSQL 18 + pgvector). Requires
-# BOOELUO_TEST_POSTGRES_DSN, e.g.
+# Integration tests (real PostgreSQL 18 + pgvector, and NATS JetStream).
+# Requires BOOELUO_TEST_POSTGRES_DSN, e.g.
 #   postgres://user:pass@127.0.0.1:5432/db?sslmode=disable
 # Each test creates and drops its own schema; the role must be allowed to
 # create schemas and (once per database) the vector extension.
+# NATS tests additionally need BOOELUO_TEST_NATS_URL, BOOELUO_TEST_NATS_USER
+# and BOOELUO_TEST_NATS_PASSWORD (skipped otherwise). They delete and
+# recreate the IMAGEGRAPH_* streams: use a disposable NATS server only.
 test-integration:
 	@test -n "$$BOOELUO_TEST_POSTGRES_DSN" || { echo "BOOELUO_TEST_POSTGRES_DSN is required"; exit 1; }
-	$(GO) test -count=1 -race ./internal/infrastructure/postgres/...
+	$(GO) test -count=1 -race ./internal/infrastructure/postgres/... ./internal/infrastructure/natsjs/...
 
 build:
 	$(GO) build ./...
 
-# One-shot schema migration binary: bin/migrate -config <file> [-verify]
+# One-shot schema migration binary: bin/migrate -config <file> [-verify] [-provision-nats]
 migrate:
 	$(GO) build -o bin/migrate ./cmd/migrate
 
+# Validates the Compose file with and without the bundled infrastructure,
+# and with the TLS overlay plus TLS settings (placeholder paths; nothing is
+# read or started).
 compose-config:
-	$(COMPOSE) config --quiet
+	COMPOSE_PROFILES= $(COMPOSE) config --quiet
+	COMPOSE_PROFILES=bundled $(COMPOSE) config --quiet
+	COMPOSE_PROFILES=bundled-nats BOOELUO_TLS_DIR=/nonexistent/booeluo-tls \
+	  BOOELUO_POSTGRES_SSLMODE=verify-full BOOELUO_POSTGRES_SSLROOTCERT=/run/tls/pg-ca.pem \
+	  BOOELUO_NATS_URL=tls://nats.internal:4222 BOOELUO_NATS_TLS_CA_FILE=/run/tls/nats-ca.pem \
+	  $(COMPOSE) -f deploy/compose.tls.yaml config --quiet
 
 # Creates local secret files with random values if they do not exist yet.
 # Never overwrites existing secrets. The directory is private to the current
@@ -59,10 +73,15 @@ secrets-init:
 	    printf '%s\n' "$$v" > "$$p" && chmod 644 "$$p" && echo "created $$p"; fi; \
 	done
 
+# Builds the role images (explicit tags, never latest) and starts the stack:
+# bundled PostgreSQL and NATS (profile "bundled"), the one-shot migrate
+# (migrations + JetStream provisioning) and the outbox publisher. --wait
+# accepts the exited migrate (exit 0) because outbox depends on it with
+# service_completed_successfully (Docker Compose v2.20.2+ provider).
 compose-up: secrets-init
-	$(COMPOSE) up -d --wait
+	COMPOSE_PROFILES=$(COMPOSE_PROFILES) $(COMPOSE) up -d --build --wait
 
 # Stops containers but keeps volumes (durable data). Remove volumes manually
 # with `$(COMPOSE) down -v` only when intended.
 compose-down:
-	$(COMPOSE) down
+	COMPOSE_PROFILES=$(COMPOSE_PROFILES) $(COMPOSE) down

@@ -1,0 +1,18 @@
+# Optional overlay: mounts a host directory with TLS files (CA bundles,
+# client certificates and keys) read-only at /run/tls in the role containers.
+#
+#   BOOELUO_TLS_DIR=/path/to/tls \
+#   BOOELUO_NATS_URL=tls://nats.internal:4222 BOOELUO_NATS_TLS_CA_FILE=/run/tls/nats-ca.pem \
+#   BOOELUO_POSTGRES_SSLMODE=verify-full BOOELUO_POSTGRES_SSLROOTCERT=/run/tls/pg-ca.pem \
+#   podman compose -f deploy/compose.yaml -f deploy/compose.tls.yaml up -d --build
+#
+# The containers run as UID/GID 65532: the files (including private keys)
+# must be readable by that user. Keys are never part of an image.
+
+services:
+  migrate:
+    volumes:
+      - ${BOOELUO_TLS_DIR:?set BOOELUO_TLS_DIR to the host directory holding the TLS files}:/run/tls:ro
+  outbox:
+    volumes:
+      - ${BOOELUO_TLS_DIR:?set BOOELUO_TLS_DIR to the host directory holding the TLS files}:/run/tls:ro

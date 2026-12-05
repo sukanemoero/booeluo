@@ -63,3 +63,6 @@ func (p Profile) Fingerprint() [32]byte {
 	return RequestHash("profile.v1", p.ID, string(p.Capability), p.Provider, p.Model,
 		p.ModelRevision, strconv.Itoa(p.Dimension), p.PreprocessingFingerprint)
 }
+
+// ValidProfileID reports whether s is a valid provider profile ID.
+func ValidProfileID(s string) bool { return profileIDRe.MatchString(s) }
