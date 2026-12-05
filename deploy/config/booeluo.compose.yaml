@@ -1,0 +1,35 @@
+# Configuration mounted into the booeluo role containers by deploy/compose.yaml
+# (at /etc/booeluo/config.yaml). It targets the bundled Compose services; to
+# use external PostgreSQL/NATS, override the BOOELUO_* variables documented in
+# README.md or mount another file with BOOELUO_CONFIG_FILE. No secrets here:
+# passwords are Compose secrets mounted under /run/secrets/.
+
+log:
+  level: info
+  format: json
+
+shutdown:
+  timeout: 30s
+
+postgres:
+  host: postgres
+  port: 5432
+  database: booeluo_processing
+  user: booeluo_processing
+  sslmode: disable
+  max_conns: 4
+  password_file: /run/secrets/postgres_password
+
+nats:
+  url: nats://nats:4222
+  user: processing
+  password_file: /run/secrets/nats_password
+
+outbox:
+  batch_size: 16
+  poll_interval: 1s
+  publish_timeout: 5s
+  claim_ttl: 2m
+  max_attempts: 20
+  backoff_base: 1s
+  backoff_max: 5m

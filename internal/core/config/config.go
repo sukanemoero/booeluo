@@ -101,6 +101,42 @@ const (
 	MaxPostgresMaxConns = 100
 )
 
+// NATS connection bounds.
+const (
+	MinNATSConnectTimeout = time.Second
+	MaxNATSConnectTimeout = time.Minute
+	MinNATSReconnectWait  = 100 * time.Millisecond
+	MaxNATSReconnectWait  = time.Minute
+	MinNATSMaxReconnects  = 1
+	MaxNATSMaxReconnects  = 10000
+)
+
+// Outbox publisher bounds (role outbox).
+const (
+	MinOutboxBatchSize      = 1
+	MaxOutboxBatchSize      = 500
+	MinOutboxPollInterval   = 100 * time.Millisecond
+	MaxOutboxPollInterval   = time.Minute
+	MinOutboxPublishTimeout = 500 * time.Millisecond
+	MaxOutboxPublishTimeout = time.Minute
+	MinOutboxClaimTTL       = 5 * time.Second
+	MinOutboxMaxAttempts    = 1
+	MaxOutboxMaxAttempts    = 1000
+	MinOutboxBackoff        = 100 * time.Millisecond
+	MaxOutboxBackoffBase    = time.Minute
+	// MaxOutboxClaimTTL and MaxOutboxBackoffCap bound the time between two
+	// publishes of the same message ID: a retry happens at most
+	// max(claim_ttl, backoff_max) + publish_timeout + poll_interval (+ the
+	// relay's store timeout) after the previous attempt. With these caps
+	// that stays below the 10-minute JetStream duplicate window of the jobs
+	// stream (natsjs.DuplicateWindow, enforced by a unit test), so a
+	// republish of a message the broker already stored is deduplicated.
+	// Consumers must still tolerate duplicates (redelivery, operator
+	// replays, broker state loss).
+	MaxOutboxClaimTTL   = 5 * time.Minute
+	MaxOutboxBackoffCap = 5 * time.Minute
+)
+
 // Config is the validated configuration shared by every processing role.
 //
 // The final design is per-service: each role defines its own configuration
@@ -110,15 +146,39 @@ const (
 // structure holds only the settings common to all roles.
 //
 // Postgres and NATS are populated only when Role requires them (see
-// Role.Dependencies). Sections a role does not require are neither resolved
-// nor validated, and Load returns them zeroed so a role cannot use an
-// unvalidated dependency.
+// Role.Dependencies) or the caller explicitly asks for them
+// (LoadOptions.AlsoRequire). Sections that are not required are neither
+// resolved nor validated, and Load returns them zeroed so a role cannot use
+// an unvalidated dependency.
+//
+// Outbox is a role-specific section: it is validated and populated only for
+// RoleOutbox and zeroed for every other role.
 type Config struct {
 	Role     Role           `yaml:"-"`
 	Log      LogConfig      `yaml:"log"`
 	Shutdown ShutdownConfig `yaml:"shutdown"`
 	Postgres PostgresConfig `yaml:"postgres"`
 	NATS     NATSConfig     `yaml:"nats"`
+	Outbox   OutboxConfig   `yaml:"outbox"`
+
+	// extra holds dependencies required in addition to the role's own
+	// (LoadOptions.AlsoRequire).
+	extra []Dependency
+}
+
+// Requires reports whether this configuration resolved and validated
+// dependency d, either because the role requires it or because the caller
+// asked for it explicitly.
+func (c *Config) Requires(d Dependency) bool {
+	if c.Role.Requires(d) {
+		return true
+	}
+	for _, x := range c.extra {
+		if x == d {
+			return true
+		}
+	}
+	return false
 }
 
 // LogConfig controls structured logging.
@@ -166,11 +226,79 @@ type PostgresConfig struct {
 
 // NATSConfig describes how to reach NATS JetStream. No connection is opened by
 // this package.
+//
+// TLS rule: TLS is enabled exactly when the URL scheme is tls://. A tls://
+// URL without a tls block verifies the server against the system trust
+// store. Setting any tls.* field with a nats:// URL is rejected, so TLS
+// settings can never be silently ignored. (A server that itself requires
+// TLS still upgrades a nats:// connection; the client then verifies it with
+// the system trust store.)
 type NATSConfig struct {
-	URL          string `yaml:"url"`
-	User         string `yaml:"user"`
-	PasswordFile string `yaml:"password_file"`
-	Password     Secret `yaml:"-"`
+	URL          string        `yaml:"url"`
+	User         string        `yaml:"user"`
+	PasswordFile string        `yaml:"password_file"`
+	Password     Secret        `yaml:"-"`
+	TLS          NATSTLSConfig `yaml:"tls"`
+	// ConnectTimeout bounds a single connection attempt.
+	ConnectTimeout time.Duration `yaml:"connect_timeout"`
+	// ReconnectWait is the base wait between reconnection attempts (the
+	// client adds jitter).
+	ReconnectWait time.Duration `yaml:"reconnect_wait"`
+	// MaxReconnects bounds consecutive reconnection attempts after a lost
+	// connection; afterwards the connection is closed and the role exits
+	// non-zero so the container runtime restarts it.
+	MaxReconnects int `yaml:"max_reconnects"`
+}
+
+// NATSTLSConfig holds optional TLS file paths. Files are read when the
+// connection is created; a missing or invalid file fails startup.
+type NATSTLSConfig struct {
+	// CAFile is a PEM CA bundle used to verify the server. Optional: the
+	// system trust store is used without it.
+	CAFile string `yaml:"ca_file"`
+	// CertFile and KeyFile are a client certificate and its unencrypted
+	// PEM private key for mutual TLS; set both or neither.
+	CertFile string `yaml:"cert_file"`
+	KeyFile  string `yaml:"key_file"`
+	// ServerName overrides the host name verified in the server
+	// certificate (default: the URL host).
+	ServerName string `yaml:"server_name"`
+}
+
+// Configured reports whether any TLS setting is present.
+func (t NATSTLSConfig) Configured() bool { return t != (NATSTLSConfig{}) }
+
+// TLSEnabled reports whether the connection uses TLS (tls:// URL).
+func (n NATSConfig) TLSEnabled() bool {
+	u, err := url.Parse(n.URL)
+	return err == nil && u.Scheme == "tls"
+}
+
+// OutboxConfig configures the outbox publisher role.
+//
+// Every claimed batch is published sequentially, each publish bounded by
+// PublishTimeout, so ClaimTTL must exceed BatchSize * PublishTimeout; a
+// claim that still expires mid-batch only causes a republish with the same
+// message ID (deduplicated by JetStream within its duplicate window).
+type OutboxConfig struct {
+	// BatchSize bounds the rows claimed per iteration.
+	BatchSize int `yaml:"batch_size"`
+	// PollInterval is the idle wait when no row is due.
+	PollInterval time.Duration `yaml:"poll_interval"`
+	// PublishTimeout bounds one publish including the wait for PubAck.
+	PublishTimeout time.Duration `yaml:"publish_timeout"`
+	// ClaimTTL is the claim lifetime (database time); expired claims are
+	// claimable again.
+	ClaimTTL time.Duration `yaml:"claim_ttl"`
+	// MaxAttempts bounds failed publish attempts per row; the row is then
+	// marked dead.
+	MaxAttempts int `yaml:"max_attempts"`
+	// BackoffBase and BackoffMax configure the capped exponential retry
+	// backoff (with jitter) between failed attempts. BackoffMax is capped
+	// (MaxOutboxBackoffCap) so retries stay within the broker's duplicate
+	// window.
+	BackoffBase time.Duration `yaml:"backoff_base"`
+	BackoffMax  time.Duration `yaml:"backoff_max"`
 }
 
 // defaults returns the baseline values applied before the YAML file.
@@ -181,6 +309,11 @@ func defaults() Config {
 		Log:      LogConfig{Level: "info", Format: "json"},
 		Shutdown: ShutdownConfig{Timeout: 30 * time.Second},
 		Postgres: PostgresConfig{Port: 5432, MaxConns: 10, SSLMode: "disable"},
+		NATS:     NATSConfig{ConnectTimeout: 5 * time.Second, ReconnectWait: 2 * time.Second, MaxReconnects: 60},
+		Outbox: OutboxConfig{
+			BatchSize: 16, PollInterval: time.Second, PublishTimeout: 5 * time.Second,
+			ClaimTTL: 2 * time.Minute, MaxAttempts: 20, BackoffBase: time.Second, BackoffMax: 5 * time.Minute,
+		},
 	}
 }
 
@@ -215,11 +348,14 @@ func (c *Config) Validate() error {
 		add("shutdown.timeout %s must be between %s and %s", c.Shutdown.Timeout, MinShutdownTimeout, MaxShutdownTimeout)
 	}
 
-	if c.Role.Requires(DependencyPostgres) {
+	if c.Requires(DependencyPostgres) {
 		errs = append(errs, c.Postgres.validate()...)
 	}
-	if c.Role.Requires(DependencyNATS) {
+	if c.Requires(DependencyNATS) {
 		errs = append(errs, c.NATS.validate()...)
+	}
+	if c.Role == RoleOutbox {
+		errs = append(errs, c.Outbox.validate()...)
 	}
 
 	return errors.Join(errs...)
@@ -279,6 +415,60 @@ func (n NATSConfig) validate() []error {
 	}
 	if n.Password.Empty() {
 		add("nats password is required (BOOELUO_NATS_PASSWORD_FILE, nats.password_file or BOOELUO_NATS_PASSWORD)")
+	}
+	t := n.TLS
+	for _, f := range []struct{ key, val string }{
+		{"ca_file", t.CAFile}, {"cert_file", t.CertFile}, {"key_file", t.KeyFile},
+	} {
+		if strings.ContainsAny(f.val, "\x00\n\r") {
+			add("nats.tls.%s must be a single file path", f.key)
+		}
+	}
+	if t.ServerName != "" && (strings.ContainsAny(t.ServerName, " /?#@:\x00\n\r") || len(t.ServerName) > 253) {
+		add("nats.tls.server_name %q must be a host name", t.ServerName)
+	}
+	if (t.CertFile == "") != (t.KeyFile == "") {
+		add("nats.tls.cert_file and nats.tls.key_file must be set together")
+	}
+	if t.Configured() && !n.TLSEnabled() {
+		add("nats TLS settings are configured but nats.url does not use the tls:// scheme; use tls://host:port to enable TLS")
+	}
+	if n.ConnectTimeout < MinNATSConnectTimeout || n.ConnectTimeout > MaxNATSConnectTimeout {
+		add("nats.connect_timeout %s must be between %s and %s", n.ConnectTimeout, MinNATSConnectTimeout, MaxNATSConnectTimeout)
+	}
+	if n.ReconnectWait < MinNATSReconnectWait || n.ReconnectWait > MaxNATSReconnectWait {
+		add("nats.reconnect_wait %s must be between %s and %s", n.ReconnectWait, MinNATSReconnectWait, MaxNATSReconnectWait)
+	}
+	if n.MaxReconnects < MinNATSMaxReconnects || n.MaxReconnects > MaxNATSMaxReconnects {
+		add("nats.max_reconnects %d must be between %d and %d", n.MaxReconnects, MinNATSMaxReconnects, MaxNATSMaxReconnects)
+	}
+	return errs
+}
+
+func (o OutboxConfig) validate() []error {
+	var errs []error
+	add := func(format string, args ...any) { errs = append(errs, fmt.Errorf(format, args...)) }
+	durationIn := func(key string, v, lo, hi time.Duration) {
+		if v < lo || v > hi {
+			add("outbox.%s %s must be between %s and %s", key, v, lo, hi)
+		}
+	}
+	if o.BatchSize < MinOutboxBatchSize || o.BatchSize > MaxOutboxBatchSize {
+		add("outbox.batch_size %d must be between %d and %d", o.BatchSize, MinOutboxBatchSize, MaxOutboxBatchSize)
+	}
+	durationIn("poll_interval", o.PollInterval, MinOutboxPollInterval, MaxOutboxPollInterval)
+	durationIn("publish_timeout", o.PublishTimeout, MinOutboxPublishTimeout, MaxOutboxPublishTimeout)
+	durationIn("claim_ttl", o.ClaimTTL, MinOutboxClaimTTL, MaxOutboxClaimTTL)
+	if o.MaxAttempts < MinOutboxMaxAttempts || o.MaxAttempts > MaxOutboxMaxAttempts {
+		add("outbox.max_attempts %d must be between %d and %d", o.MaxAttempts, MinOutboxMaxAttempts, MaxOutboxMaxAttempts)
+	}
+	durationIn("backoff_base", o.BackoffBase, MinOutboxBackoff, MaxOutboxBackoffBase)
+	if o.BackoffMax < max(o.BackoffBase, MinOutboxBackoff) || o.BackoffMax > MaxOutboxBackoffCap {
+		add("outbox.backoff_max %s must be between backoff_base and %s (retries of a message must stay within the broker duplicate window)", o.BackoffMax, MaxOutboxBackoffCap)
+	}
+	if o.BatchSize >= MinOutboxBatchSize && o.BatchSize <= MaxOutboxBatchSize &&
+		o.ClaimTTL <= time.Duration(o.BatchSize)*o.PublishTimeout {
+		add("outbox.claim_ttl %s must exceed batch_size * publish_timeout (%s)", o.ClaimTTL, time.Duration(o.BatchSize)*o.PublishTimeout)
 	}
 	return errs
 }
