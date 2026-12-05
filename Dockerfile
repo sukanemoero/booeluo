@@ -3,9 +3,9 @@
 #   podman build --build-arg SERVICE=<role> -t processing-<role> .
 #   (or: docker build ...; base images are fully qualified for both engines)
 #
-# SERVICE must be one of the known roles and ./cmd/<role> must exist. As of the
-# bootstrap branch no role is runnable yet, so every build fails fast with a
-# clear message; roles become buildable as their branches add cmd/<role>.
+# SERVICE must be one of the known roles and ./cmd/<role> must exist. Currently
+# only `migrate` is implemented; other roles fail fast with a clear message
+# until their branches add cmd/<role>.
 #
 # The runtime image is `scratch`: a single static binary, CA certificates, no
 # shell, non-root user, exec-form entrypoint (receives SIGTERM directly).
