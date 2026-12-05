@@ -1,0 +1,210 @@
+package jobs
+
+import (
+	"encoding/json"
+	"fmt"
+	"regexp"
+	"time"
+)
+
+// Bounds for job and step identity fields.
+const (
+	MaxIdentityLen   = 128
+	MaxStepsPerJob   = 32
+	MaxPlanBytes     = 64 << 10
+	MaxMaxAttempts   = 100
+	MaxLeaseDuration = time.Hour
+	MaxRetryDelay    = 24 * time.Hour
+)
+
+var (
+	stepNameRe    = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
+	planVersionRe = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
+	identityRe    = regexp.MustCompile(`^[\x21-\x7e]{1,128}$`)
+)
+
+// StepSpec declares one logical step of a job's immutable plan.
+type StepSpec struct {
+	// Name is unique within the job, e.g. "embedding".
+	Name string
+	// DependsOn names steps declared earlier in the same plan. Requiring
+	// earlier declaration keeps the dependency graph acyclic.
+	DependsOn []string
+	// ProfileID binds the provider profile this step uses ("" if none).
+	ProfileID string
+	// MaxAttempts bounds worker attempts, including attempts lost to lease
+	// expiry.
+	MaxAttempts int
+}
+
+// NewJob is an accepted job request with its bound immutable plan.
+type NewJob struct {
+	// Principal and Scope identify the caller and endpoint the idempotency
+	// key belongs to.
+	Principal      string
+	Scope          string
+	IdempotencyKey string
+	// RequestHash binds the key to the request content (see RequestHash).
+	RequestHash [32]byte
+
+	AssetID       string
+	AssetRevision int
+
+	// PlanVersion names the fixed execution plan; Plan is its JSON document
+	// including profile bindings. Both are immutable once accepted.
+	PlanVersion string
+	Plan        json.RawMessage
+	Steps       []StepSpec
+}
+
+// Validate checks the request and its plan.
+func (j NewJob) Validate() error {
+	for name, v := range map[string]string{"principal": j.Principal, "scope": j.Scope, "idempotency key": j.IdempotencyKey} {
+		if !identityRe.MatchString(v) {
+			return fmt.Errorf("%w: %s must be 1..%d printable ASCII characters without spaces", ErrInvalidArgument, name, MaxIdentityLen)
+		}
+	}
+	if j.RequestHash == ([32]byte{}) {
+		return fmt.Errorf("%w: request hash is missing", ErrInvalidArgument)
+	}
+	if j.AssetID == "" {
+		return fmt.Errorf("%w: asset id is required", ErrInvalidArgument)
+	}
+	if j.AssetRevision < 1 {
+		return fmt.Errorf("%w: asset revision must be positive", ErrInvalidArgument)
+	}
+	if !planVersionRe.MatchString(j.PlanVersion) {
+		return fmt.Errorf("%w: plan version %q must match %s", ErrInvalidArgument, j.PlanVersion, planVersionRe)
+	}
+	if len(j.Plan) == 0 || len(j.Plan) > MaxPlanBytes || !json.Valid(j.Plan) {
+		return fmt.Errorf("%w: plan must be a valid JSON document of at most %d bytes", ErrInvalidArgument, MaxPlanBytes)
+	}
+	return ValidateSteps(j.Steps)
+}
+
+// ValidateSteps checks step names, uniqueness, attempt bounds and that every
+// dependency refers to an earlier step.
+func ValidateSteps(steps []StepSpec) error {
+	if len(steps) == 0 || len(steps) > MaxStepsPerJob {
+		return fmt.Errorf("%w: a plan needs 1..%d steps", ErrInvalidArgument, MaxStepsPerJob)
+	}
+	seen := make(map[string]bool, len(steps))
+	for _, s := range steps {
+		if !stepNameRe.MatchString(s.Name) {
+			return fmt.Errorf("%w: step name %q must match %s", ErrInvalidArgument, s.Name, stepNameRe)
+		}
+		if seen[s.Name] {
+			return fmt.Errorf("%w: duplicate step %q", ErrInvalidArgument, s.Name)
+		}
+		if s.MaxAttempts < 1 || s.MaxAttempts > MaxMaxAttempts {
+			return fmt.Errorf("%w: step %q max attempts must be 1..%d", ErrInvalidArgument, s.Name, MaxMaxAttempts)
+		}
+		if s.ProfileID != "" && !profileIDRe.MatchString(s.ProfileID) {
+			return fmt.Errorf("%w: step %q profile id %q is invalid", ErrInvalidArgument, s.Name, s.ProfileID)
+		}
+		deps := make(map[string]bool, len(s.DependsOn))
+		for _, d := range s.DependsOn {
+			if !seen[d] || deps[d] {
+				return fmt.Errorf("%w: step %q dependency %q must name a distinct earlier step", ErrInvalidArgument, s.Name, d)
+			}
+			deps[d] = true
+		}
+		seen[s.Name] = true
+	}
+	return nil
+}
+
+// ValidateOwner checks a worker lease owner identity.
+func ValidateOwner(owner string) error {
+	if !identityRe.MatchString(owner) {
+		return fmt.Errorf("%w: lease owner must be 1..%d printable ASCII characters without spaces", ErrInvalidArgument, MaxIdentityLen)
+	}
+	return nil
+}
+
+// ValidateLeaseDuration checks a lease or extension duration.
+func ValidateLeaseDuration(d time.Duration) error {
+	if d <= 0 || d > MaxLeaseDuration {
+		return fmt.Errorf("%w: lease duration %s must be in (0, %s]", ErrInvalidArgument, d, MaxLeaseDuration)
+	}
+	return nil
+}
+
+// Job is the durable state of an accepted job.
+type Job struct {
+	ID                string
+	Principal         string
+	Scope             string
+	IdempotencyKey    string
+	RequestHash       [32]byte
+	AssetID           string
+	AssetRevision     int
+	AssetGeneration   int64
+	PlanVersion       string
+	Plan              json.RawMessage
+	State             State
+	LastEventSeq      int64
+	CreatedAt         time.Time
+	UpdatedAt         time.Time
+	CancelRequestedAt *time.Time
+	FinishedAt        *time.Time
+}
+
+// Step is the durable state of one logical step.
+type Step struct {
+	ID                 string
+	JobID              string
+	Name               string
+	DependsOn          []string
+	ProfileID          string
+	State              State
+	Attempt            int
+	MaxAttempts        int
+	LeaseOwner         string
+	LeaseExpiresAt     *time.Time
+	FencingToken       int64
+	DispatchGeneration int64
+	DueAt              *time.Time
+	ErrorCategory      ErrorCategory
+	ErrorCode          string
+	ErrorMessage       string
+	CreatedAt          time.Time
+	UpdatedAt          time.Time
+	StartedAt          *time.Time
+	FinishedAt         *time.Time
+}
+
+// Lease is the proof of ownership a worker attempt presents for renewal,
+// completion and failure. All fields are checked against durable state.
+type Lease struct {
+	JobID              string
+	StepID             string
+	Owner              string
+	Attempt            int
+	FencingToken       int64
+	DispatchGeneration int64
+	ExpiresAt          time.Time
+}
+
+// Event is a persisted job event. Seq is a per-job cursor assigned in commit
+// order without gaps, safe for replay (e.g. SSE Last-Event-ID).
+type Event struct {
+	JobID     string
+	Seq       int64
+	Type      string
+	Payload   json.RawMessage
+	CreatedAt time.Time
+}
+
+// Dispatch identifies one (re)dispatch of a queued step. Messages carry it;
+// a worker may only claim the step for the same DispatchGeneration.
+type Dispatch struct {
+	MessageID          string
+	JobID              string
+	StepID             string
+	StepName           string
+	AssetID            string
+	AssetRevision      int
+	ProfileID          string
+	DispatchGeneration int64
+}

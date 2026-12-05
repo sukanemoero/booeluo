@@ -1,0 +1,104 @@
+package jobs
+
+import (
+	"errors"
+	"fmt"
+)
+
+// Sentinel errors returned (wrapped) by domain checks and persistence
+// adapters. Callers match them with errors.Is.
+var (
+	// ErrNotFound: the referenced record does not exist.
+	ErrNotFound = errors.New("not found")
+	// ErrConflict: the request conflicts with existing durable state, e.g. an
+	// idempotency key replayed with a different request, or different
+	// content registered under an existing key.
+	ErrConflict = errors.New("conflict")
+	// ErrInvalidArgument: the input violates a domain rule.
+	ErrInvalidArgument = errors.New("invalid argument")
+	// ErrInvalidTransition: the requested state change is not legal from the
+	// current durable state.
+	ErrInvalidTransition = errors.New("invalid state transition")
+	// ErrFenced: the caller's attempt is no longer the lease owner (another
+	// owner or a newer fencing token holds or held the step).
+	ErrFenced = errors.New("attempt fenced")
+	// ErrLeaseLost: the caller still holds the latest token but its lease has
+	// expired; the attempt must stop and leave recovery to reclaim.
+	ErrLeaseLost = errors.New("lease lost")
+	// ErrStaleDispatch: the dispatch generation does not match the step's
+	// current generation; the message is obsolete.
+	ErrStaleDispatch = errors.New("stale dispatch")
+	// ErrCanceled: the job or step was canceled; results are not accepted.
+	ErrCanceled = errors.New("canceled")
+	// ErrInputInvalidated: the bound asset revision or generation is no longer
+	// active; results for it are not accepted.
+	ErrInputInvalidated = errors.New("input invalidated")
+	// ErrInvalidVector: an embedding vector is malformed.
+	ErrInvalidVector = errors.New("invalid vector")
+)
+
+// ErrorCategory classifies an attempt failure for retry decisions.
+type ErrorCategory string
+
+// Error categories.
+const (
+	// CategoryTransient failures may succeed on a later attempt (timeouts,
+	// unavailable dependencies, lost leases).
+	CategoryTransient ErrorCategory = "transient"
+	// CategoryPermanent failures will not succeed by retrying (invalid input,
+	// incompatible profile, schema or authorization errors).
+	CategoryPermanent ErrorCategory = "permanent"
+)
+
+// Valid reports whether c is a known category.
+func (c ErrorCategory) Valid() bool {
+	return c == CategoryTransient || c == CategoryPermanent
+}
+
+// Error-code and message bounds persisted with a failed attempt.
+const (
+	MaxErrorCodeLen    = 64
+	MaxErrorMessageLen = 1024
+)
+
+// Error codes assigned by the persistence layer itself.
+const (
+	// CodeLeaseExpired is recorded when an expired lease is reclaimed.
+	CodeLeaseExpired = "lease_expired"
+)
+
+// Failure describes a failed attempt reported by its owner.
+type Failure struct {
+	Category ErrorCategory
+	// Code is a short machine-readable code, e.g. "input_hash_mismatch".
+	Code string
+	// Message is a safe, human-readable reason. It must not contain
+	// secrets, file system paths or image content.
+	Message string
+}
+
+// Validate checks the failure fields.
+func (f Failure) Validate() error {
+	if !f.Category.Valid() {
+		return fmt.Errorf("%w: error category %q", ErrInvalidArgument, f.Category)
+	}
+	if !validCode(f.Code) {
+		return fmt.Errorf("%w: error code must match [a-z0-9_.]{1,%d}", ErrInvalidArgument, MaxErrorCodeLen)
+	}
+	if len(f.Message) > MaxErrorMessageLen {
+		return fmt.Errorf("%w: error message exceeds %d bytes", ErrInvalidArgument, MaxErrorMessageLen)
+	}
+	return nil
+}
+
+func validCode(s string) bool {
+	if len(s) == 0 || len(s) > MaxErrorCodeLen {
+		return false
+	}
+	for _, r := range s {
+		if !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '_' || r == '.') {
+			return false
+		}
+	}
+	return true
+}

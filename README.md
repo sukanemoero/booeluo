@@ -53,7 +53,8 @@ The repository is a single Go module (`github.com/sukanemoero/booeluo`). Require
 ### Layout and conventions
 
 - `cmd/<role>/main.go` (added as roles become runnable) is the composition root: it loads `internal/core/config` for its role, builds the logger with `internal/core/logging`, wires concrete adapters by constructor injection, and runs long-lived work under `internal/core/lifecycle` (SIGINT/SIGTERM, bounded graceful shutdown). No other package reads global configuration or installs global state.
-- `internal/core/` holds the stable shared spine (configuration, lifecycle, logging). Feature modules and adapters are added by later branches only when needed.
+- `internal/core/` holds the stable shared spine (configuration, lifecycle, logging) and `internal/core/jobs`, the processing domain contract: step states and the legal transition table, aggregate job status, error categories and typed errors, retry backoff, provider profiles, asset content references, vector validation and request hashing. It has no infrastructure dependencies.
+- `internal/infrastructure/` holds adapters: `postgres` (pool, transactions, migrations and the durable job primitives) and `fixturefs` (confined, verified fixture file reads). Consumers define the small interfaces they need; adapters expose concrete stores (`AssetStore`, `ProfileStore`, `JobStore`, `StepStore`) wired in `cmd/*`. Feature modules are added by later branches only when needed.
 - Configuration: `internal/core/config` is the shared loader and holds the settings common to every role. The final design is per-service: each role gets its own configuration schema, defaults, validation and file (for example `configs/api.yaml`), introduced in that role's feature branch and loaded through the shared loader. Each role resolves and validates only the dependencies it requires (`api`, `coordinator` and `migrate`: PostgreSQL; `outbox` and `worker-embedding`: PostgreSQL and NATS); there is no global mandatory dependency. During bootstrap, `configs/booeluo.example.yaml` is a shared secret-free example. Every key can be overridden by a `BOOELUO_*` environment variable. Passwords are never read from YAML; use `password_file` / `BOOELUO_*_PASSWORD_FILE` (preferred) or `BOOELUO_*_PASSWORD`.
 - `Dockerfile` is a shared multi-stage build selected with `--build-arg SERVICE=<role>`; no role image is buildable until its `cmd/<role>` exists.
 
@@ -65,9 +66,61 @@ make test-race      # go test -race ./...
 make secrets-init   # create random local secrets in deploy/secrets/ (git-ignored, never overwritten)
 make compose-up     # start PostgreSQL/pgvector and NATS JetStream; waits for health checks
 make compose-down   # stop containers, keep durable volumes
+make migrate        # build bin/migrate
+make test-integration  # PostgreSQL integration tests; requires BOOELUO_TEST_POSTGRES_DSN
 ```
 
 `deploy/compose.yaml` currently runs only infrastructure: PostgreSQL 18 with pgvector and NATS JetStream, with durable named volumes, health checks, and host ports bound to `127.0.0.1` only (override with `BOOELUO_POSTGRES_HOST_PORT` / `BOOELUO_NATS_HOST_PORT`). Use `podman compose -p <name> -f deploy/compose.yaml ...` for an isolated project; volume names are project-scoped. `podman compose ... down -v` deletes data and should only be used deliberately. Image references are fully qualified (`docker.io/...`) so Podman never relies on short-name resolution.
+
+### Database migrations
+
+The schema is defined by versioned SQL files embedded in the binaries (`internal/infrastructure/postgres/migrations/NNNN_name.sql`). Migrations run only through the one-shot `cmd/migrate` command, never during application startup:
+
+```bash
+BOOELUO_CONFIG=configs/booeluo.example.yaml go run ./cmd/migrate           # apply pending migrations
+BOOELUO_CONFIG=configs/booeluo.example.yaml go run ./cmd/migrate -verify   # check only; non-zero exit if not up to date
+```
+
+- Each migration runs in its own transaction together with its `schema_migrations` record (version, name, SHA-256 checksum). A database-wide PostgreSQL advisory lock serializes concurrent runs; re-running is a no-op.
+- The migrator refuses to run (and `-verify` fails) when an applied migration's checksum differs from the embedded file, when the database records a migration unknown to the binary, or when applied versions have a gap. Never edit an applied migration; add a new, higher-numbered file.
+- Application roles call `Migrator.Verify` at startup and must report not ready on `ErrSchemaNotMigrated` / `ErrSchemaIncompatible`.
+- Migrations apply to the connection's current schema. `0001_init` creates the `vector` extension in `public` (`CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public`), so the migrating role must be allowed to create it (the Compose database owner is).
+
+Schema overview (`0001_init`): `assets` / `asset_revisions` (source type `fixture|staged_mock`, verified SHA-256 and size, safe relative storage reference, revision lifecycle, asset generation), immutable `provider_profiles`, `jobs` (request identity unique per principal + scope + idempotency key and bound to a request hash, bound asset revision/generation, immutable plan, aggregate state, per-job event cursor), `job_steps` (unique per job and name, dependencies, state, attempts, lease owner/expiry, fencing token, dispatch generation, due time, error), `job_events` (gapless per-job `seq`), `outbox` (unique `message_id`, subject, versioned JSON payload, publish status and retry/claim metadata) and `embeddings` (pgvector, one effective result per asset revision + profile, dimension enforced against the profile, attempt provenance). State vocabularies and invariants are CHECK constraints; leases and due times use database time.
+
+Execution primitives (`postgres.StepStore`, used by later Coordinator/Worker branches):
+
+- Every transaction that changes a job's steps locks the job row first, then the step, serializing cancel, completion and reclaim per job.
+- `Queue`: `pending` (dependencies succeeded) or due `retry_wait` → `queued`, new dispatch generation and outbox row in the same transaction.
+- `Claim`: only a `queued` step with the matching dispatch generation; increments `attempt` and the fencing token and sets the lease from database time. Concurrent claims: exactly one wins.
+- `Renew`, `CompleteEmbedding`, `Fail`: require the same owner, fencing token and dispatch generation and an unexpired lease; otherwise `ErrFenced` / `ErrStaleDispatch` / `ErrLeaseLost` and nothing changes. Completion additionally requires the bound asset revision to be active with the accepted generation (`ErrInputInvalidated`) and a finite, non-zero vector of the profile dimension (`ErrInvalidVector`). If cancellation was requested, cancel wins: the step becomes `canceled` and no result is written.
+- One effective embedding per asset revision + profile: the first committed result stays effective; a later successful completion for the same pair reuses it (`Reused`) instead of adding a row.
+- Retry policy: transient failures go to `retry_wait` (due after a caller-supplied capped exponential backoff, `jobs.RetryPolicy`) while `attempt < max_attempts`; permanent failures and exhausted attempts are `failed`.
+- Expired leases (`ReclaimExpired`): the expired attempt counts toward `max_attempts`. A `running` step goes to `retry_wait` (or `failed`, code `lease_expired`, when attempts are exhausted); `cancel_requested` becomes `canceled`. Reclaim bumps the fencing token, so the old holder is fenced immediately.
+
+### Fixture registration
+
+Fixtures are registered explicitly, never from message or request paths. `cmd/migrate` can register files under a fixture root after migrating:
+
+```bash
+go run ./cmd/migrate -config <file> -fixture-root testdata/fixtures -register-fixture images/sample.png
+```
+
+The reference must be a clean relative path inside the root; traversal, symbolic links, non-regular files and files over `-fixture-max-bytes` (default 64 MiB) are rejected. The file's SHA-256 and size are verified and stored with the relative reference only. Re-registering identical content is a no-op; different content under the same reference is a conflict. Fixtures must be small, synthetic, non-private files.
+
+### Integration tests
+
+`go test ./...` skips PostgreSQL tests unless `BOOELUO_TEST_POSTGRES_DSN` is set. Run them against a disposable PostgreSQL 18 + pgvector instance (never a database holding real data):
+
+```bash
+podman run -d --name booeluo-it-pg -p 127.0.0.1:55432:5432 \
+  -e POSTGRES_USER=it -e POSTGRES_PASSWORD=it -e POSTGRES_DB=it \
+  docker.io/pgvector/pgvector:0.8.7-pg18-bookworm@sha256:38681dc6eaf55308e2a4c6de392d131652dcfac70e1263e35cd9b5ea3fe39782
+BOOELUO_TEST_POSTGRES_DSN='postgres://it:it@127.0.0.1:55432/it?sslmode=disable' make test-integration
+podman rm -f booeluo-it-pg
+```
+
+Each test creates and drops its own schema, so tests run in parallel. They cover migrations (clean, no-op re-run, checksum tamper, unknown versions, concurrent runs), transaction rollback, request idempotency, uniqueness, competing claims, expired and fenced attempts, revision/cancel result guards, effective-result uniqueness, vector validation and gapless event cursors under concurrent appends.
 
 Rootless Podman notes:
 

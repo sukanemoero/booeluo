@@ -6,7 +6,7 @@ GO               ?= go
 CONTAINER_ENGINE ?= podman
 COMPOSE          ?= $(CONTAINER_ENGINE) compose -f deploy/compose.yaml
 
-.PHONY: all check fmt fmt-check vet test test-race build compose-config compose-up compose-down secrets-init
+.PHONY: all check fmt fmt-check vet test test-race test-integration build migrate compose-config compose-up compose-down secrets-init
 
 all: check
 
@@ -27,8 +27,21 @@ test:
 test-race:
 	$(GO) test -race ./...
 
+# PostgreSQL integration tests (real PostgreSQL 18 + pgvector). Requires
+# BOOELUO_TEST_POSTGRES_DSN, e.g.
+#   postgres://user:pass@127.0.0.1:5432/db?sslmode=disable
+# Each test creates and drops its own schema; the role must be allowed to
+# create schemas and (once per database) the vector extension.
+test-integration:
+	@test -n "$$BOOELUO_TEST_POSTGRES_DSN" || { echo "BOOELUO_TEST_POSTGRES_DSN is required"; exit 1; }
+	$(GO) test -count=1 -race ./internal/infrastructure/postgres/...
+
 build:
 	$(GO) build ./...
+
+# One-shot schema migration binary: bin/migrate -config <file> [-verify]
+migrate:
+	$(GO) build -o bin/migrate ./cmd/migrate
 
 compose-config:
 	$(COMPOSE) config --quiet
