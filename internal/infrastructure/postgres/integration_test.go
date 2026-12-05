@@ -128,14 +128,20 @@ func content(ref, data string) jobs.AssetContent {
 }
 
 func (f *fixture) newJobRequest(key string, maxAttempts int) jobs.NewJob {
+	steps := []jobs.StepSpec{{Name: "embedding", ProfileID: f.profile.ID, MaxAttempts: maxAttempts}}
+	hash, err := jobs.JobRequest{AssetID: f.asset.ID, AssetRevision: f.asset.Revision, PlanVersion: "p0-embedding-v1",
+		ProfileBindings: jobs.ProfileBindings(steps)}.Hash()
+	if err != nil {
+		panic(err)
+	}
 	return jobs.NewJob{
 		Principal: "dev", Scope: "POST/v1/jobs", IdempotencyKey: key,
-		RequestHash:   jobs.RequestHash(f.asset.ID, "1", "p0-embedding-v1", f.profile.ID),
+		RequestHash:   hash,
 		AssetID:       f.asset.ID,
 		AssetRevision: f.asset.Revision,
 		PlanVersion:   "p0-embedding-v1",
 		Plan:          json.RawMessage(`{"steps":[{"name":"embedding","profile":"mock-embedding-v1"}]}`),
-		Steps:         []jobs.StepSpec{{Name: "embedding", ProfileID: f.profile.ID, MaxAttempts: maxAttempts}},
+		Steps:         steps,
 	}
 }
 
@@ -266,6 +272,78 @@ func TestIntegrationMigrateConcurrent(t *testing.T) {
 	}
 }
 
+func TestIntegrationMigrateLockTimeout(t *testing.T) {
+	pool := emptySchemaPool(t)
+	ctx := testCtx(t)
+	// Another migrator holds the database-wide migration lock.
+	holder, err := pool.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := holder.Exec(ctx, "SELECT pg_advisory_lock($1)", migrationLockKey); err != nil {
+		t.Fatal(err)
+	}
+	held := true
+	unlock := func() {
+		if held {
+			held = false
+			if _, err := holder.Exec(context.Background(), "SELECT pg_advisory_unlock($1)", migrationLockKey); err != nil {
+				t.Errorf("unlock: %v", err)
+			}
+			holder.Release()
+		}
+	}
+	t.Cleanup(unlock)
+
+	m, err := NewMigrator(pool, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.LockTimeout = 300 * time.Millisecond
+	applied, err := m.Apply(ctx)
+	wantErr(t, err, ErrMigrationLockTimeout)
+	if len(applied) != 0 {
+		t.Fatalf("applied %v while locked out", applied)
+	}
+	var exists bool
+	if err := pool.QueryRow(ctx, "SELECT to_regclass(quote_ident(current_schema()) || '.schema_migrations') IS NOT NULL").Scan(&exists); err != nil || exists {
+		t.Fatalf("schema changed while locked out: exists=%v err=%v", exists, err)
+	}
+
+	// Once the holder releases the lock, the same migrator proceeds.
+	unlock()
+	m.LockTimeout = 0 // default
+	if applied, err := m.Apply(ctx); err != nil || len(applied) != len(m.migrations) {
+		t.Fatalf("apply after release = %v, %v", applied, err)
+	}
+}
+
+func TestIntegrationForeignKeyNames(t *testing.T) {
+	pool := migratedPool(t)
+	ctx := testCtx(t)
+	rows, err := pool.Query(ctx, `SELECT conname FROM pg_constraint
+		WHERE contype = 'f' AND connamespace = current_schema()::regnamespace`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	names, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]bool{}
+	for _, n := range names {
+		got[n] = true
+		if _, ok := foreignKeyErrors[n]; !ok {
+			t.Errorf("foreign key %s has no domain error mapping", n)
+		}
+	}
+	for n := range foreignKeyErrors {
+		if !got[n] {
+			t.Errorf("mapped foreign key %s does not exist in the schema", n)
+		}
+	}
+}
+
 func TestIntegrationMigrateIncompatible(t *testing.T) {
 	pool := migratedPool(t)
 	ctx := testCtx(t)
@@ -352,6 +430,47 @@ func TestIntegrationRegisterFixture(t *testing.T) {
 	wantErr(t, err, jobs.ErrConflict)
 	_, _, err = f.assets.Register(ctx, content("../escape.png", "x"))
 	wantErr(t, err, jobs.ErrInvalidArgument)
+
+	// Re-registering an invalidated revision or a deleted asset is an
+	// explicit error, not a silent no-op, and does not revive it.
+	bird, _, err := f.assets.Register(ctx, content("images/bird.png", "bird"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.assets.InvalidateRevision(ctx, bird.ID, 1); err != nil {
+		t.Fatal(err)
+	}
+	_, created, err = f.assets.Register(ctx, content("images/bird.png", "bird"))
+	wantErr(t, err, jobs.ErrInputInvalidated)
+	if created {
+		t.Error("created reported for an invalidated asset")
+	}
+	if got, err := f.assets.Get(ctx, bird.ID); err != nil || got.RevisionLifecycle != jobs.RevisionInvalidated || got.Generation != 2 {
+		t.Fatalf("invalidated asset = %+v, %v", got, err)
+	}
+	_, _, err = f.assets.Register(ctx, content("images/bird.png", "other"))
+	wantErr(t, err, jobs.ErrConflict)
+	fish, _, err := f.assets.Register(ctx, content("images/fish.png", "fish"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.pool.Exec(ctx, "UPDATE assets SET lifecycle = 'deleted', generation = generation + 1 WHERE id = $1", fish.ID); err != nil {
+		t.Fatal(err)
+	}
+	_, _, err = f.assets.Register(ctx, content("images/fish.png", "fish"))
+	wantErr(t, err, jobs.ErrInputInvalidated)
+
+	// Invalidation of unknown assets or revisions.
+	wantErr(t, f.assets.InvalidateRevision(ctx, "00000000-0000-0000-0000-000000000000", 1), jobs.ErrNotFound)
+	wantErr(t, f.assets.InvalidateRevision(ctx, f.asset.ID, 2), jobs.ErrNotFound)
+	wantErr(t, f.assets.InvalidateRevision(ctx, "not-a-uuid", 1), jobs.ErrInvalidArgument)
+	// Idempotent: a second invalidation does not bump the generation again.
+	if err := f.assets.InvalidateRevision(ctx, bird.ID, 1); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := f.assets.Get(ctx, bird.ID); got.Generation != 2 {
+		t.Fatalf("repeated invalidation bumped generation to %d", got.Generation)
+	}
 
 	// Concurrent registration of the same new key creates one asset.
 	var wg sync.WaitGroup
@@ -836,6 +955,7 @@ func TestIntegrationVectorValidation(t *testing.T) {
 		"nan":       {1, float32(math.NaN()), 0, 0},
 		"inf":       {1, float32(math.Inf(-1)), 0, 0},
 		"zero":      {0, 0, 0, 0},
+		"subnormal": {1, math.SmallestNonzeroFloat32, 0, 0},
 	} {
 		_, err := f.steps.CompleteEmbedding(ctx, l, v)
 		if !errors.Is(err, jobs.ErrInvalidVector) {
@@ -848,17 +968,64 @@ func TestIntegrationVectorValidation(t *testing.T) {
 	// The database also rejects a vector whose dimension differs from the
 	// profile's, independent of application validation.
 	_, err := f.pool.Exec(ctx, `INSERT INTO embeddings (asset_id, asset_revision, profile_id, dimension, embedding, job_id, step_id, attempt, fencing_token)
-		VALUES ($1, 1, $2, 4, '[1,2,3]'::vector, $3, $4, 1, 1)`, f.asset.ID, f.profile.ID, s.JobID, s.ID)
+		VALUES ($1, 1, $2, 4, '[1,2,3]'::public.vector, $3, $4, 1, 1)`, f.asset.ID, f.profile.ID, s.JobID, s.ID)
 	if pgCode(err) != pgCheckViolation {
 		t.Fatalf("dimension check: %v", err)
 	}
 	_, err = f.pool.Exec(ctx, `INSERT INTO embeddings (asset_id, asset_revision, profile_id, dimension, embedding, job_id, step_id, attempt, fencing_token)
-		VALUES ($1, 1, $2, 3, '[1,2,3]'::vector, $3, $4, 1, 1)`, f.asset.ID, f.profile.ID, s.JobID, s.ID)
-	if pgCode(err) != pgForeignKeyViolation {
+		VALUES ($1, 1, $2, 3, '[1,2,3]'::public.vector, $3, $4, 1, 1)`, f.asset.ID, f.profile.ID, s.JobID, s.ID)
+	if pgCode(err) != pgForeignKeyViolation || !errors.Is(mapErr(err), jobs.ErrInvalidVector) {
 		t.Fatalf("profile dimension foreign key: %v", err)
+	}
+	// pgvector input errors on the cast used by CompleteEmbedding map to
+	// ErrInvalidVector (22003 out of float32 range, 22P02 unparsable).
+	for lit, code := range map[string]string{"[3.5e38,1,1,1]": pgNumericValueOutOfRange, "[1,x,1,1]": pgInvalidTextRepresentation} {
+		var dims int
+		err := f.pool.QueryRow(ctx, "SELECT vector_dims($1::text::public.vector)", lit).Scan(&dims)
+		if pgCode(err) != code || !errors.Is(mapVectorErr(err), jobs.ErrInvalidVector) {
+			t.Errorf("%s: %v", lit, err)
+		}
 	}
 	if _, err := f.steps.CompleteEmbedding(ctx, l, goodVector); err != nil {
 		t.Fatalf("valid vector: %v", err)
+	}
+}
+
+func TestIntegrationStepIdentityImmutable(t *testing.T) {
+	f := newFixture(t)
+	ctx := testCtx(t)
+	j, s := f.createJob(t, "key-imm", 3)
+	j2, _ := f.createJob(t, "key-imm-2", 3)
+	other := jobs.Profile{ID: "mock-embedding-v2", Capability: jobs.CapabilityEmbedding, Provider: "mock",
+		Model: "sha256-mock", ModelRevision: "2", Dimension: testDim, PreprocessingFingerprint: "raw-bytes-v1"}
+	if _, err := f.profiles.Register(ctx, other); err != nil {
+		t.Fatal(err)
+	}
+	for name, set := range map[string]string{
+		"job_id":       "job_id = '" + j2.ID + "'",
+		"name":         "name = 'renamed'",
+		"depends_on":   "depends_on = '{embedding}'",
+		"profile_id":   "profile_id = 'mock-embedding-v2'",
+		"profile_null": "profile_id = NULL",
+		"max_attempts": "max_attempts = 5",
+	} {
+		_, err := f.pool.Exec(ctx, "UPDATE job_steps SET "+set+" WHERE id = $1", s.ID)
+		if pgCode(err) != pgIntegrityViolation || !errors.Is(mapErr(err), jobs.ErrConflict) {
+			t.Errorf("%s: update not rejected: %v", name, err)
+		}
+	}
+	// Setting identity columns to their current values and changing
+	// execution state are allowed.
+	if _, err := f.pool.Exec(ctx, "UPDATE job_steps SET name = name, max_attempts = max_attempts, updated_at = now() WHERE id = $1", s.ID); err != nil {
+		t.Fatalf("no-op identity update: %v", err)
+	}
+	l := f.claim(t, f.queue(t, s.ID), "w-1", time.Minute)
+	if _, err := f.steps.CompleteEmbedding(ctx, l, goodVector); err != nil {
+		t.Fatalf("state updates blocked: %v", err)
+	}
+	st := f.step(t, s.ID)
+	if st.State != jobs.StateSucceeded || st.Name != "embedding" || st.MaxAttempts != 3 || st.ProfileID != f.profile.ID || st.JobID != j.ID {
+		t.Fatalf("step = %+v", st)
 	}
 }
 

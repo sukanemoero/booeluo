@@ -273,9 +273,12 @@ type EmbeddingResult struct {
 //
 // Stale attempts get jobs.ErrFenced, jobs.ErrLeaseLost or
 // jobs.ErrStaleDispatch; invalidated input gets jobs.ErrInputInvalidated;
-// an invalid vector gets jobs.ErrInvalidVector. In all these cases nothing
-// changes. If cancellation was requested, cancel wins: the step becomes
-// canceled, no result is written and jobs.ErrCanceled is returned.
+// an invalid vector (rejected by jobs.ValidateVector, by pgvector's input
+// parser or by the profile dimension key) gets jobs.ErrInvalidVector; a
+// deadlock or serialization failure gets jobs.ErrRetryable. In all these
+// cases nothing changes. If cancellation was requested, cancel wins: the
+// step becomes canceled, no result is written and jobs.ErrCanceled is
+// returned.
 func (s *StepStore) CompleteEmbedding(ctx context.Context, l jobs.Lease, vector []float32) (EmbeddingResult, error) {
 	var res EmbeddingResult
 	var outcome error
@@ -318,7 +321,7 @@ func (s *StepStore) CompleteEmbedding(ctx context.Context, l jobs.Lease, vector 
 		err = tx.QueryRow(ctx, `
 			INSERT INTO embeddings (asset_id, asset_revision, profile_id, dimension, embedding,
 			                        job_id, step_id, attempt, fencing_token)
-			VALUES ($1, $2, $3, $4, $5::text::vector, $6, $7, $8, $9)
+			VALUES ($1, $2, $3, $4, $5::text::public.vector, $6, $7, $8, $9)
 			ON CONFLICT (asset_id, asset_revision, profile_id) DO NOTHING
 			RETURNING id`,
 			job.AssetID, job.AssetRevision, p.ID, p.Dimension, FormatVector(vector),
@@ -329,7 +332,7 @@ func (s *StepStore) CompleteEmbedding(ctx context.Context, l jobs.Lease, vector 
 				job.AssetID, job.AssetRevision, p.ID).Scan(&res.EmbeddingID)
 		}
 		if err != nil {
-			return mapErr(fmt.Errorf("postgres: write embedding: %w", err))
+			return mapVectorErr(fmt.Errorf("postgres: write embedding: %w", err))
 		}
 		if _, err := tx.Exec(ctx, `
 			UPDATE job_steps SET state = 'succeeded', lease_owner = NULL, lease_expires_at = NULL,

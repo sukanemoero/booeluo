@@ -1,12 +1,17 @@
 package postgres
 
 import (
+	"errors"
+	"fmt"
 	"math"
 	"strings"
 	"testing"
 	"testing/fstest"
 
+	"github.com/jackc/pgx/v5/pgconn"
+
 	"github.com/sukanemoero/booeluo/internal/core/config"
+	"github.com/sukanemoero/booeluo/internal/core/jobs"
 )
 
 func TestFormatVector(t *testing.T) {
@@ -24,7 +29,8 @@ func TestLoadMigrations(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(ms) == 0 || ms[0].Version != 1 || len(ms[0].Checksum) != 64 {
+	if len(ms) != 2 || ms[0].Version != 1 || len(ms[0].Checksum) != 64 ||
+		ms[0].Name != "init" || ms[1].Name != "job_steps_immutable" {
 		t.Fatalf("embedded migrations = %+v", ms)
 	}
 	ok := fstest.MapFS{
@@ -65,5 +71,73 @@ func TestPoolConfig(t *testing.T) {
 	cfg.MaxConns = 0
 	if _, err := PoolConfig(cfg, ""); err == nil {
 		t.Error("unbounded pool accepted")
+	}
+}
+
+func TestMapErr(t *testing.T) {
+	pg := func(code, constraint string) error {
+		return fmt.Errorf("postgres: op: %w", &pgconn.PgError{Code: code, ConstraintName: constraint, Message: "m"})
+	}
+	tests := []struct {
+		name string
+		err  error
+		want error
+	}{
+		{"deadlock", pg("40P01", ""), jobs.ErrRetryable},
+		{"serialization", pg("40001", ""), jobs.ErrRetryable},
+		{"unique", pg("23505", "jobs_principal_scope_idempotency_key_key"), jobs.ErrConflict},
+		{"immutable trigger", pg("23000", ""), jobs.ErrConflict},
+		{"fk missing asset", pg("23503", "jobs_asset_id_asset_revision_fkey"), jobs.ErrNotFound},
+		{"fk missing profile", pg("23503", "job_steps_profile_id_fkey"), jobs.ErrNotFound},
+		{"fk missing job", pg("23503", "outbox_job_id_fkey"), jobs.ErrNotFound},
+		{"fk profile dimension", pg("23503", "embeddings_profile_id_dimension_fkey"), jobs.ErrInvalidVector},
+		{"fk unknown", pg("23503", "something_else_fkey"), jobs.ErrInvalidArgument},
+		{"check", pg("23514", "x_check"), jobs.ErrInvalidArgument},
+		{"invalid text", pg("22P02", ""), jobs.ErrInvalidArgument},
+		{"encoding", pg("22021", ""), jobs.ErrInvalidArgument},
+	}
+	for _, tc := range tests {
+		got := mapErr(tc.err)
+		if !errors.Is(got, tc.want) {
+			t.Errorf("%s: mapErr = %v, want %v", tc.name, got, tc.want)
+		}
+		for _, other := range []error{jobs.ErrRetryable, jobs.ErrConflict, jobs.ErrNotFound, jobs.ErrInvalidVector, jobs.ErrInvalidArgument} {
+			if other != tc.want && errors.Is(got, other) {
+				t.Errorf("%s: also matches %v", tc.name, other)
+			}
+		}
+		// Idempotent: mapping a mapped error changes nothing.
+		if again := mapErr(got); again.Error() != got.Error() {
+			t.Errorf("%s: not idempotent: %v", tc.name, again)
+		}
+	}
+	if mapErr(nil) != nil {
+		t.Error("nil not preserved")
+	}
+	plain := errors.New("plain")
+	if mapErr(plain) != plain {
+		t.Error("non-PostgreSQL error changed")
+	}
+	domain := fmt.Errorf("%w: x", jobs.ErrFenced)
+	if mapErr(domain) != domain {
+		t.Error("domain error changed")
+	}
+	if mapErr(pg("57014", "")).Error() != pg("57014", "").Error() {
+		t.Error("unknown SQLSTATE changed")
+	}
+}
+
+func TestMapVectorErr(t *testing.T) {
+	for _, code := range []string{"22P02", "22003"} {
+		err := mapVectorErr(fmt.Errorf("write: %w", &pgconn.PgError{Code: code}))
+		if !errors.Is(err, jobs.ErrInvalidVector) {
+			t.Errorf("%s: %v", code, err)
+		}
+	}
+	if err := mapVectorErr(&pgconn.PgError{Code: "40P01"}); !errors.Is(err, jobs.ErrRetryable) {
+		t.Errorf("deadlock: %v", err)
+	}
+	if err := mapVectorErr(&pgconn.PgError{Code: "23503", ConstraintName: "embeddings_profile_id_dimension_fkey"}); !errors.Is(err, jobs.ErrInvalidVector) {
+		t.Errorf("dimension fk: %v", err)
 	}
 }

@@ -7,6 +7,10 @@
 //	migrate -config ... -fixture-root testdata/fixtures \
 //	        -register-fixture images/cat.png                 # also register a fixture asset
 //
+// -lock-timeout bounds the wait for the migration lock held by a concurrent
+// migrator (default 60s). Re-registering a fixture whose asset revision was
+// invalidated (or whose asset was deleted) fails with exit status 1.
+//
 // The configuration file may also be given with BOOELUO_CONFIG. Only the
 // PostgreSQL section is used (role "migrate").
 package main
@@ -21,8 +25,10 @@ import (
 	"os/signal"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/sukanemoero/booeluo/internal/core/config"
+	"github.com/sukanemoero/booeluo/internal/core/jobs"
 	"github.com/sukanemoero/booeluo/internal/core/logging"
 	"github.com/sukanemoero/booeluo/internal/infrastructure/fixturefs"
 	"github.com/sukanemoero/booeluo/internal/infrastructure/postgres"
@@ -43,9 +49,21 @@ func run(args []string) int {
 	verify := fs.Bool("verify", false, "only verify that the schema is fully migrated and compatible")
 	fixtureRoot := fs.String("fixture-root", "", "directory containing fixture files")
 	fixtureMax := fs.Int64("fixture-max-bytes", fixturefs.DefaultMaxBytes, "maximum fixture file size")
+	lockTimeout := fs.Duration("lock-timeout", postgres.DefaultMigrationLockTimeout, "maximum wait for the migration lock held by another migrator")
 	var fixtures stringList
 	fs.Var(&fixtures, "register-fixture", "fixture path relative to -fixture-root to register (repeatable)")
 	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
+	}
+	if fs.NArg() > 0 {
+		fmt.Fprintf(os.Stderr, "migrate: unexpected arguments: %v\n", fs.Args())
+		return 2
+	}
+	if *lockTimeout <= 0 {
+		fmt.Fprintln(os.Stderr, "migrate: -lock-timeout must be positive")
 		return 2
 	}
 	if *configPath == "" {
@@ -71,14 +89,14 @@ func run(args []string) int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	if err := migrate(ctx, cfg, log, *verify, *fixtureRoot, *fixtureMax, fixtures); err != nil {
+	if err := migrate(ctx, cfg, log, *verify, *lockTimeout, *fixtureRoot, *fixtureMax, fixtures); err != nil {
 		log.Error("migrate failed", "error", err)
 		return 1
 	}
 	return 0
 }
 
-func migrate(ctx context.Context, cfg *config.Config, log *slog.Logger, verifyOnly bool, fixtureRoot string, fixtureMax int64, fixtures []string) error {
+func migrate(ctx context.Context, cfg *config.Config, log *slog.Logger, verifyOnly bool, lockTimeout time.Duration, fixtureRoot string, fixtureMax int64, fixtures []string) error {
 	pc, err := postgres.PoolConfig(cfg.Postgres, "booeluo-migrate")
 	if err != nil {
 		return err
@@ -94,6 +112,7 @@ func migrate(ctx context.Context, cfg *config.Config, log *slog.Logger, verifyOn
 	if err != nil {
 		return err
 	}
+	m.LockTimeout = lockTimeout
 	if verifyOnly {
 		if err := m.Verify(ctx); err != nil {
 			return err
@@ -124,6 +143,10 @@ func migrate(ctx context.Context, cfg *config.Config, log *slog.Logger, verifyOn
 			continue
 		}
 		a, created, err := assets.Register(ctx, content)
+		if errors.Is(err, jobs.ErrInputInvalidated) {
+			errs = append(errs, fmt.Errorf("register fixture %q: existing asset is invalidated or deleted and is not revived: %w", ref, err))
+			continue
+		}
 		if err != nil {
 			errs = append(errs, fmt.Errorf("register fixture %q: %w", ref, err))
 			continue

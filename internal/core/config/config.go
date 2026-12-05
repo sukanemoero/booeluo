@@ -145,11 +145,20 @@ type ShutdownConfig struct {
 // PostgresConfig describes how to reach the processing PostgreSQL database.
 // No connection is opened by this package.
 type PostgresConfig struct {
-	Host         string `yaml:"host"`
-	Port         int    `yaml:"port"`
-	Database     string `yaml:"database"`
-	User         string `yaml:"user"`
-	SSLMode      string `yaml:"sslmode"`
+	Host     string `yaml:"host"`
+	Port     int    `yaml:"port"`
+	Database string `yaml:"database"`
+	User     string `yaml:"user"`
+	// SSLMode follows libpq: disable (default), allow, prefer, require,
+	// verify-ca, verify-full. TLS is off unless configured.
+	SSLMode string `yaml:"sslmode"`
+	// SSLRootCert is a CA bundle file used to verify the server. Optional:
+	// without it, verify-ca/verify-full use the system trust store.
+	SSLRootCert string `yaml:"sslrootcert"`
+	// SSLCert and SSLKey are a client certificate and its (unencrypted)
+	// private key file for certificate authentication; set both or neither.
+	SSLCert      string `yaml:"sslcert"`
+	SSLKey       string `yaml:"sslkey"`
 	MaxConns     int    `yaml:"max_conns"`
 	PasswordFile string `yaml:"password_file"`
 	Password     Secret `yaml:"-"`
@@ -165,12 +174,13 @@ type NATSConfig struct {
 }
 
 // defaults returns the baseline values applied before the YAML file.
-// Values with security impact (sslmode, credentials, hosts) have no default.
+// Values with security impact (credentials, hosts) have no default. TLS to
+// PostgreSQL is off by default (sslmode disable) and enabled by configuration.
 func defaults() Config {
 	return Config{
 		Log:      LogConfig{Level: "info", Format: "json"},
 		Shutdown: ShutdownConfig{Timeout: 30 * time.Second},
-		Postgres: PostgresConfig{Port: 5432, MaxConns: 10},
+		Postgres: PostgresConfig{Port: 5432, MaxConns: 10, SSLMode: "disable"},
 	}
 }
 
@@ -233,6 +243,19 @@ func (p PostgresConfig) validate() []error {
 	}
 	if !validSSLModes[p.SSLMode] {
 		add("postgres.sslmode %q must be one of disable, allow, prefer, require, verify-ca, verify-full", p.SSLMode)
+	}
+	for _, f := range []struct{ key, val string }{
+		{"sslrootcert", p.SSLRootCert}, {"sslcert", p.SSLCert}, {"sslkey", p.SSLKey},
+	} {
+		if strings.ContainsAny(f.val, "\x00\n\r") {
+			add("postgres.%s must be a single file path", f.key)
+		}
+	}
+	if (p.SSLCert == "") != (p.SSLKey == "") {
+		add("postgres.sslcert and postgres.sslkey must be set together")
+	}
+	if p.SSLMode == "disable" && (p.SSLRootCert != "" || p.SSLCert != "" || p.SSLKey != "") {
+		add("postgres TLS files are configured but postgres.sslmode is disable; set require, verify-ca or verify-full")
 	}
 	if p.MaxConns < MinPostgresMaxConns || p.MaxConns > MaxPostgresMaxConns {
 		add("postgres.max_conns %d must be between %d and %d", p.MaxConns, MinPostgresMaxConns, MaxPostgresMaxConns)
