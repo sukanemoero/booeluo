@@ -7,6 +7,10 @@
 #
 # Every key can be overridden with an environment variable, e.g.
 # BOOELUO_LOG_LEVEL=debug or BOOELUO_POSTGRES_HOST=postgres.
+#
+# Each role resolves and validates only the dependencies it requires:
+# api, coordinator and migrate use postgres only; outbox and worker-embedding
+# use postgres and nats. Sections a role does not require are ignored.
 
 log:
   level: info # debug | info | warn | error

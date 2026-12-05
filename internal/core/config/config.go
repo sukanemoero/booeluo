@@ -43,6 +43,52 @@ func (r Role) Valid() bool {
 	return false
 }
 
+// Dependency is an external infrastructure dependency a role may require.
+type Dependency string
+
+// Infrastructure dependencies validated by this package.
+const (
+	DependencyPostgres Dependency = "postgres"
+	DependencyNATS     Dependency = "nats"
+)
+
+// roleDependencies lists, per role, the infrastructure it requires. Only these
+// sections are resolved and validated; there is no global mandatory
+// dependency. Feature branches extend a role's entry only when its code needs
+// the dependency.
+//
+//   - api: PostgreSQL only. Accepted jobs and their outbox records are committed
+//     to PostgreSQL; status and SSE are served from PostgreSQL, so status
+//     reads keep working during a broker outage.
+//   - coordinator: PostgreSQL only. It schedules by writing outbox rows.
+//   - outbox: PostgreSQL and NATS. It publishes committed outbox records.
+//   - worker-embedding: PostgreSQL and NATS. It consumes JetStream work and
+//     commits results to PostgreSQL.
+//   - migrate: PostgreSQL only.
+var roleDependencies = map[Role][]Dependency{
+	RoleAPI:             {DependencyPostgres},
+	RoleCoordinator:     {DependencyPostgres},
+	RoleOutbox:          {DependencyPostgres, DependencyNATS},
+	RoleWorkerEmbedding: {DependencyPostgres, DependencyNATS},
+	RoleMigrate:         {DependencyPostgres},
+}
+
+// Dependencies returns a copy of the infrastructure dependencies required by
+// r. It returns nil for an unknown role.
+func (r Role) Dependencies() []Dependency {
+	return append([]Dependency(nil), roleDependencies[r]...)
+}
+
+// Requires reports whether r requires dependency d.
+func (r Role) Requires(d Dependency) bool {
+	for _, x := range roleDependencies[r] {
+		if x == d {
+			return true
+		}
+	}
+	return false
+}
+
 // Shutdown bounds accepted for Config.Shutdown.Timeout.
 const (
 	MinShutdownTimeout = time.Second
@@ -62,6 +108,11 @@ const (
 // in the feature branch that introduces it, reusing this package's loader for
 // YAML decoding, environment overrides and secret resolution. This shared
 // structure holds only the settings common to all roles.
+//
+// Postgres and NATS are populated only when Role requires them (see
+// Role.Dependencies). Sections a role does not require are neither resolved
+// nor validated, and Load returns them zeroed so a role cannot use an
+// unvalidated dependency.
 type Config struct {
 	Role     Role           `yaml:"-"`
 	Log      LogConfig      `yaml:"log"`
@@ -154,7 +205,20 @@ func (c *Config) Validate() error {
 		add("shutdown.timeout %s must be between %s and %s", c.Shutdown.Timeout, MinShutdownTimeout, MaxShutdownTimeout)
 	}
 
-	p := c.Postgres
+	if c.Role.Requires(DependencyPostgres) {
+		errs = append(errs, c.Postgres.validate()...)
+	}
+	if c.Role.Requires(DependencyNATS) {
+		errs = append(errs, c.NATS.validate()...)
+	}
+
+	return errors.Join(errs...)
+}
+
+func (p PostgresConfig) validate() []error {
+	var errs []error
+	add := func(format string, args ...any) { errs = append(errs, fmt.Errorf(format, args...)) }
+
 	if strings.TrimSpace(p.Host) == "" || strings.ContainsAny(p.Host, " /?#@") {
 		add("postgres.host %q must be a non-empty host name or address", p.Host)
 	}
@@ -177,7 +241,13 @@ func (c *Config) Validate() error {
 		add("postgres password is required (BOOELUO_POSTGRES_PASSWORD_FILE, postgres.password_file or BOOELUO_POSTGRES_PASSWORD)")
 	}
 
-	n := c.NATS
+	return errs
+}
+
+func (n NATSConfig) validate() []error {
+	var errs []error
+	add := func(format string, args ...any) { errs = append(errs, fmt.Errorf(format, args...)) }
+
 	if err := validateNATSURL(n.URL); err != nil {
 		add("nats.url: %w", err)
 	}
@@ -187,8 +257,7 @@ func (c *Config) Validate() error {
 	if n.Password.Empty() {
 		add("nats password is required (BOOELUO_NATS_PASSWORD_FILE, nats.password_file or BOOELUO_NATS_PASSWORD)")
 	}
-
-	return errors.Join(errs...)
+	return errs
 }
 
 func parseLogLevel(s string) (slog.Level, error) {

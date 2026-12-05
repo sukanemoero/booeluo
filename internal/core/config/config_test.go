@@ -336,3 +336,98 @@ func TestExampleConfig(t *testing.T) {
 		}
 	}
 }
+
+func TestRoleDependencies(t *testing.T) {
+	tests := []struct {
+		role     Role
+		postgres bool
+		nats     bool
+	}{
+		{RoleAPI, true, false},
+		{RoleCoordinator, true, false},
+		{RoleOutbox, true, true},
+		{RoleWorkerEmbedding, true, true},
+		{RoleMigrate, true, false},
+		{"unknown", false, false},
+	}
+	for _, tt := range tests {
+		if got := tt.role.Requires(DependencyPostgres); got != tt.postgres {
+			t.Errorf("%s requires postgres = %v, want %v", tt.role, got, tt.postgres)
+		}
+		if got := tt.role.Requires(DependencyNATS); got != tt.nats {
+			t.Errorf("%s requires nats = %v, want %v", tt.role, got, tt.nats)
+		}
+	}
+	for _, r := range []Role{RoleAPI, RoleCoordinator, RoleOutbox, RoleWorkerEmbedding, RoleMigrate} {
+		if len(r.Dependencies()) == 0 {
+			t.Errorf("%s has no dependencies declared", r)
+		}
+	}
+	deps := RoleMigrate.Dependencies()
+	deps[0] = DependencyNATS
+	if RoleMigrate.Requires(DependencyNATS) {
+		t.Fatal("Dependencies returned a shared slice")
+	}
+}
+
+// A role that does not require NATS must load without any NATS section,
+// secret or environment, must not read the NATS secret file, and must not
+// expose NATS settings it never validated.
+func TestLoadSkipsUnrequiredNATS(t *testing.T) {
+	noNATS := validYAML[:strings.Index(validYAML, "nats:")]
+	for _, role := range []Role{RoleAPI, RoleCoordinator, RoleMigrate} {
+		t.Run(string(role)+"/absent", func(t *testing.T) {
+			files := baseFS(noNATS)
+			delete(files, "/run/secrets/nats_password")
+			cfg, err := Load(LoadOptions{Role: role, Path: "/etc/booeluo/config.yaml", LookupEnv: fakeEnv{}.lookup, ReadFile: files.read})
+			if err != nil {
+				t.Fatalf("Load: %v", err)
+			}
+			if cfg.Postgres.Password.Reveal() != "pg-secret-value" {
+				t.Error("postgres password not resolved")
+			}
+			if cfg.NATS != (NATSConfig{}) {
+				t.Errorf("NATS = %+v, want zero", cfg.NATS)
+			}
+		})
+		t.Run(string(role)+"/present-but-invalid", func(t *testing.T) {
+			bad := strings.Replace(validYAML, "url: nats://nats:4222", "url: http://bad", 1)
+			files := baseFS(bad)
+			delete(files, "/run/secrets/nats_password")  // must not be read
+			env := fakeEnv{"BOOELUO_NATS_PASSWORD": "x"} // must not conflict
+			cfg, err := Load(LoadOptions{Role: role, Path: "/etc/booeluo/config.yaml", LookupEnv: env.lookup, ReadFile: files.read})
+			if err != nil {
+				t.Fatalf("Load: %v", err)
+			}
+			if cfg.NATS != (NATSConfig{}) {
+				t.Errorf("NATS = %+v, want zero", cfg.NATS)
+			}
+		})
+	}
+}
+
+func TestLoadRequiresNATSForMessagingRoles(t *testing.T) {
+	noNATS := validYAML[:strings.Index(validYAML, "nats:")]
+	for _, role := range []Role{RoleOutbox, RoleWorkerEmbedding} {
+		files := baseFS(noNATS)
+		_, err := Load(LoadOptions{Role: role, Path: "/etc/booeluo/config.yaml", LookupEnv: fakeEnv{}.lookup, ReadFile: files.read})
+		if err == nil {
+			t.Fatalf("%s: Load succeeded without NATS configuration", role)
+		}
+		for _, want := range []string{"nats.url", "nats.user", "nats password is required"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("%s: error %q does not contain %q", role, err, want)
+			}
+		}
+	}
+}
+
+func TestLoadRequiresPostgresForEveryRole(t *testing.T) {
+	for _, role := range []Role{RoleAPI, RoleCoordinator, RoleOutbox, RoleWorkerEmbedding, RoleMigrate} {
+		files := baseFS(strings.Replace(validYAML, "  password_file: /run/secrets/postgres_password\n", "", 1))
+		_, err := Load(LoadOptions{Role: role, Path: "/etc/booeluo/config.yaml", LookupEnv: fakeEnv{}.lookup, ReadFile: files.read})
+		if err == nil || !strings.Contains(err.Error(), "postgres password is required") {
+			t.Errorf("%s: err = %v, want postgres password required", role, err)
+		}
+	}
+}

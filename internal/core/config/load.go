@@ -61,12 +61,23 @@ func Load(opts LoadOptions) (*Config, error) {
 		return nil, fmt.Errorf("config: parse %s: %w", opts.Path, err)
 	}
 	cfg.Role = opts.Role
+	if !cfg.Role.Valid() {
+		return nil, fmt.Errorf("config: role %q is not a known role", cfg.Role)
+	}
 
 	if err := applyEnv(&cfg, opts.LookupEnv); err != nil {
 		return nil, fmt.Errorf("config: %w", err)
 	}
 	if err := resolveSecrets(&cfg, opts.LookupEnv, opts.ReadFile); err != nil {
 		return nil, fmt.Errorf("config: %w", err)
+	}
+	// Drop sections the role does not require so that an unvalidated
+	// dependency can never be used by the role.
+	if !cfg.Role.Requires(DependencyPostgres) {
+		cfg.Postgres = PostgresConfig{}
+	}
+	if !cfg.Role.Requires(DependencyNATS) {
+		cfg.NATS = NATSConfig{}
 	}
 	if err := cfg.Validate(); err != nil {
 		return nil, fmt.Errorf("config: invalid configuration:\n%w", err)
@@ -155,18 +166,23 @@ func applyEnv(cfg *Config, lookup func(string) (string, bool)) error {
 	return errors.Join(errs...)
 }
 
+// resolveSecrets resolves only the secrets of dependencies the role requires,
+// so a role never needs (or reads) credentials for services it does not use.
 func resolveSecrets(cfg *Config, lookup func(string) (string, bool), readFile func(string) ([]byte, error)) error {
-	pg, err := resolveSecret("POSTGRES_PASSWORD", cfg.Postgres.PasswordFile, lookup, readFile)
-	if err != nil {
-		return err
+	if cfg.Role.Requires(DependencyPostgres) {
+		pg, err := resolveSecret("POSTGRES_PASSWORD", cfg.Postgres.PasswordFile, lookup, readFile)
+		if err != nil {
+			return err
+		}
+		cfg.Postgres.Password = pg
 	}
-	cfg.Postgres.Password = pg
-
-	nats, err := resolveSecret("NATS_PASSWORD", cfg.NATS.PasswordFile, lookup, readFile)
-	if err != nil {
-		return err
+	if cfg.Role.Requires(DependencyNATS) {
+		nats, err := resolveSecret("NATS_PASSWORD", cfg.NATS.PasswordFile, lookup, readFile)
+		if err != nil {
+			return err
+		}
+		cfg.NATS.Password = nats
 	}
-	cfg.NATS.Password = nats
 	return nil
 }
 
