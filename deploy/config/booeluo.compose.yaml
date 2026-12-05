@@ -1,7 +1,7 @@
 # Configuration mounted into the booeluo role containers by deploy/compose.yaml
 # (at /etc/booeluo/config.yaml). It targets the bundled Compose services; to
 # use external PostgreSQL/NATS, override the BOOELUO_* variables documented in
-# README.md or mount another file with BOOELUO_CONFIG_FILE. No secrets here:
+# docs/configuration.md or mount another file with BOOELUO_CONFIG_FILE. No secrets here:
 # passwords are Compose secrets mounted under /run/secrets/.
 
 log:
