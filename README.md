@@ -69,6 +69,12 @@ make compose-down   # stop containers, keep durable volumes
 
 `deploy/compose.yaml` currently runs only infrastructure: PostgreSQL 18 with pgvector and NATS JetStream, with durable named volumes, health checks, and host ports bound to `127.0.0.1` only (override with `BOOELUO_POSTGRES_HOST_PORT` / `BOOELUO_NATS_HOST_PORT`). Use `podman compose -p <name> -f deploy/compose.yaml ...` for an isolated project; volume names are project-scoped. `podman compose ... down -v` deletes data and should only be used deliberately. Image references are fully qualified (`docker.io/...`) so Podman never relies on short-name resolution.
 
+Rootless Podman notes:
+
+- Compose health checks (and therefore `up --wait`) are run by Podman through systemd user timers, and the default network's DNS (`aardvark-dns`) is started through the systemd user bus. Both need a normal logged-in systemd user session (`XDG_RUNTIME_DIR=/run/user/<uid>`).
+- `restart: unless-stopped` restarts crashed containers; restarting containers after a reboot additionally requires `systemctl --user enable podman-restart.service`.
+- Memory limits require the cgroup v2 memory controller to be delegated to the user (the default on current systemd distributions).
+
 ## Branches
 
 - `main`: Default branch for stable baseline and reviewed changes.
