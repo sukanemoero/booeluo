@@ -109,6 +109,10 @@ func TestValidateVector(t *testing.T) {
 		{"negative zero only", []float32{float32(math.Copysign(0, -1))}, 1, false},
 		{"bad profile dimension", []float32{1}, 0, false},
 		{"too large dimension", []float32{1}, MaxVectorDimension + 1, false},
+		{"smallest normal", []float32{math.SmallestNonzeroFloat32 * (1 << 23), 0}, 2, true},
+		{"max float32", []float32{math.MaxFloat32, -math.MaxFloat32}, 2, true},
+		{"subnormal", []float32{1, math.SmallestNonzeroFloat32}, 2, false},
+		{"negative subnormal", []float32{1, -0x1p-127}, 2, false},
 	}
 	for _, tc := range tests {
 		err := ValidateVector(tc.v, tc.dim)
@@ -134,6 +138,63 @@ func TestRequestHash(t *testing.T) {
 	}
 	if RequestHash() == RequestHash("") {
 		t.Error("empty field not distinguished")
+	}
+}
+
+func TestJobRequestHash(t *testing.T) {
+	base := JobRequest{AssetID: "a1", AssetRevision: 1, PlanVersion: "p0-embedding-v1",
+		ProfileBindings: map[string]string{"embedding": "mock-embedding-v1", "tags": "mock-tags-v1"}}
+	h, err := base.Hash()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Map order and nil/empty options do not matter.
+	same := base
+	same.ProfileBindings = map[string]string{"tags": "mock-tags-v1", "embedding": "mock-embedding-v1"}
+	same.Options = map[string]string{}
+	if h2, err := same.Hash(); err != nil || h2 != h {
+		t.Errorf("equivalent request hashes differently: %v", err)
+	}
+	// Every covered field changes the hash.
+	for name, mut := range map[string]func(*JobRequest){
+		"asset":    func(r *JobRequest) { r.AssetID = "a2" },
+		"revision": func(r *JobRequest) { r.AssetRevision = 2 },
+		"plan":     func(r *JobRequest) { r.PlanVersion = "p0-embedding-v2" },
+		"profile": func(r *JobRequest) {
+			r.ProfileBindings = map[string]string{"embedding": "mock-embedding-v2", "tags": "mock-tags-v1"}
+		},
+		"step":   func(r *JobRequest) { r.ProfileBindings = map[string]string{"embedding": "mock-embedding-v1"} },
+		"option": func(r *JobRequest) { r.Options = map[string]string{"force": "true"} },
+	} {
+		r := base
+		mut(&r)
+		got, err := r.Hash()
+		if err != nil || got == h {
+			t.Errorf("%s: hash unchanged or error %v", name, err)
+		}
+	}
+	// A binding cannot be confused with an option.
+	a := JobRequest{AssetID: "a", AssetRevision: 1, PlanVersion: "p", ProfileBindings: map[string]string{"x": "y"}}
+	b := JobRequest{AssetID: "a", AssetRevision: 1, PlanVersion: "p", Options: map[string]string{"x": "y"}}
+	ha, _ := a.Hash()
+	hb, _ := b.Hash()
+	if ha == hb {
+		t.Error("bindings and options are ambiguous")
+	}
+	for name, r := range map[string]JobRequest{
+		"no asset":    {AssetRevision: 1, PlanVersion: "p"},
+		"no revision": {AssetID: "a", PlanVersion: "p"},
+		"no plan":     {AssetID: "a", AssetRevision: 1},
+		"bad binding": {AssetID: "a", AssetRevision: 1, PlanVersion: "p", ProfileBindings: map[string]string{"embedding": ""}},
+		"bad option":  {AssetID: "a", AssetRevision: 1, PlanVersion: "p", Options: map[string]string{"": "x"}},
+	} {
+		if _, err := r.Hash(); !errors.Is(err, ErrInvalidArgument) {
+			t.Errorf("%s: err = %v", name, err)
+		}
+	}
+	steps := []StepSpec{{Name: "decode", MaxAttempts: 1}, {Name: "embedding", ProfileID: "mock-embedding-v1", MaxAttempts: 3}}
+	if got := ProfileBindings(steps); len(got) != 1 || got["embedding"] != "mock-embedding-v1" {
+		t.Errorf("ProfileBindings = %v", got)
 	}
 }
 
@@ -164,12 +225,19 @@ func TestFailureValidate(t *testing.T) {
 	if err := ok.Validate(); err != nil {
 		t.Fatal(err)
 	}
+	if err := (Failure{Category: CategoryPermanent, Code: "x", Message: "unicode ok: 画像"}).Validate(); err != nil {
+		t.Errorf("valid UTF-8 rejected: %v", err)
+	}
 	bad := []Failure{
 		{Category: "maybe", Code: "x"},
 		{Category: CategoryPermanent, Code: ""},
 		{Category: CategoryPermanent, Code: "Has Space"},
 		{Category: CategoryPermanent, Code: strings.Repeat("a", MaxErrorCodeLen+1)},
 		{Category: CategoryPermanent, Code: "x", Message: strings.Repeat("m", MaxErrorMessageLen+1)},
+		{Category: CategoryPermanent, Code: "x", Message: "nul\x00byte"},
+		{Category: CategoryPermanent, Code: "x", Message: "bad \xff utf8"},
+		{Category: CategoryPermanent, Code: "x\x00"},
+		{Category: CategoryPermanent, Code: "\xff"},
 	}
 	for _, f := range bad {
 		if err := f.Validate(); !errors.Is(err, ErrInvalidArgument) {

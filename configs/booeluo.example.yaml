@@ -24,7 +24,16 @@ postgres:
   port: 5432
   database: booeluo_processing
   user: booeluo_processing
-  sslmode: disable # local Compose network only; use verify-full elsewhere
+  # TLS is off by default (sslmode disable). For an external or managed
+  # PostgreSQL use require / verify-ca / verify-full. sslrootcert is optional
+  # (verify-* falls back to the system trust store); sslcert and sslkey enable
+  # client-certificate authentication and must be set together. Unencrypted
+  # PEM keys only. Env overrides: BOOELUO_POSTGRES_SSLMODE, _SSLROOTCERT,
+  # _SSLCERT, _SSLKEY.
+  sslmode: disable
+  # sslrootcert: /run/secrets/postgres_ca.pem
+  # sslcert: /run/secrets/postgres_client.pem
+  # sslkey: /run/secrets/postgres_client.key
   max_conns: 10 # 1 .. 100
   password_file: deploy/secrets/postgres_password
 

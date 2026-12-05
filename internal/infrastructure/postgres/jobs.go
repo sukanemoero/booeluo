@@ -353,21 +353,3 @@ func scanJob(row pgx.Row) (jobs.Job, error) {
 	j.Plan = plan
 	return j, nil
 }
-
-// mapErr converts PostgreSQL constraint and input errors into domain errors.
-func mapErr(err error) error {
-	if err == nil {
-		return nil
-	}
-	switch pgCode(err) {
-	case pgUniqueViolation:
-		return fmt.Errorf("%w: %v", jobs.ErrConflict, err)
-	case pgForeignKeyViolation:
-		return fmt.Errorf("%w: referenced record: %v", jobs.ErrNotFound, err)
-	case pgCheckViolation, pgInvalidTextRepresentation:
-		return fmt.Errorf("%w: %v", jobs.ErrInvalidArgument, err)
-	case pgIntegrityViolation:
-		return fmt.Errorf("%w: %v", jobs.ErrConflict, err)
-	}
-	return err
-}

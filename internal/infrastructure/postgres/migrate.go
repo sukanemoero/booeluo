@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"sort"
 	"strconv"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -28,6 +29,22 @@ var ErrSchemaNotMigrated = errors.New("postgres: schema is not migrated")
 // not know, a recorded checksum differs from the embedded file, or applied
 // versions have a gap. Nothing is applied in this state.
 var ErrSchemaIncompatible = errors.New("postgres: schema is incompatible")
+
+// ErrMigrationLockTimeout: another migrator held the migration advisory lock
+// for longer than the configured lock timeout. Nothing was applied.
+var ErrMigrationLockTimeout = errors.New("postgres: timed out waiting for the migration lock")
+
+// Migration lock timing.
+const (
+	// DefaultMigrationLockTimeout bounds the wait for the migration lock
+	// when Migrator.LockTimeout is zero.
+	DefaultMigrationLockTimeout = 60 * time.Second
+	// migrationUnlockTimeout bounds releasing the lock, independent of the
+	// caller's (possibly canceled) context.
+	migrationUnlockTimeout = 5 * time.Second
+	// migrationLockPoll is the interval between pg_try_advisory_lock calls.
+	migrationLockPoll = 250 * time.Millisecond
+)
 
 // migrationLockKey is the pg_advisory_lock key serializing migrations
 // (arbitrary constant, "booeluo1" in ASCII). It is database-wide on purpose:
@@ -89,6 +106,12 @@ func Migrations() ([]Migration, error) {
 // Migrator applies and verifies migrations in the connection's current
 // schema (the first schema on search_path).
 type Migrator struct {
+	// LockTimeout bounds how long Apply waits for the database-wide
+	// migration lock held by another migrator; zero selects
+	// DefaultMigrationLockTimeout. Advisory locks ignore lock_timeout, so
+	// Apply polls pg_try_advisory_lock until the deadline.
+	LockTimeout time.Duration
+
 	pool       *pgxpool.Pool
 	migrations []Migration
 	log        *slog.Logger
@@ -120,6 +143,8 @@ type appliedMigration struct {
 // transaction together with its schema_migrations record, while holding a
 // database-wide advisory lock. It refuses to run when the recorded history
 // is incompatible. It returns the versions applied (empty when up to date).
+// If the lock is not obtained within LockTimeout it returns
+// ErrMigrationLockTimeout.
 func (m *Migrator) Apply(ctx context.Context) ([]int, error) {
 	conn, err := m.pool.Acquire(ctx)
 	if err != nil {
@@ -127,13 +152,18 @@ func (m *Migrator) Apply(ctx context.Context) ([]int, error) {
 	}
 	defer conn.Release()
 
-	if _, err := conn.Exec(ctx, "SELECT pg_advisory_lock($1)", migrationLockKey); err != nil {
-		return nil, fmt.Errorf("postgres: migration lock: %w", err)
+	if err := m.lock(ctx, conn.Conn()); err != nil {
+		return nil, err
 	}
 	defer func() {
-		if _, err := conn.Exec(context.WithoutCancel(ctx), "SELECT pg_advisory_unlock($1)", migrationLockKey); err != nil {
-			// Never return a connection that may still hold the lock.
-			_ = conn.Conn().Close(context.WithoutCancel(ctx))
+		uctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), migrationUnlockTimeout)
+		defer cancel()
+		var released bool
+		if err := conn.QueryRow(uctx, "SELECT pg_advisory_unlock($1)", migrationLockKey).Scan(&released); err != nil || !released {
+			// Never return a connection that may still hold the lock;
+			// closing the session releases it.
+			m.log.Warn("migration lock release failed; closing connection", "error", err)
+			_ = conn.Conn().Close(uctx)
 		}
 	}()
 
@@ -170,6 +200,44 @@ func (m *Migrator) Apply(ctx context.Context) ([]int, error) {
 		done = append(done, mg.Version)
 	}
 	return done, nil
+}
+
+// lock polls pg_try_advisory_lock until it succeeds, ctx ends or the lock
+// timeout elapses.
+func (m *Migrator) lock(ctx context.Context, conn *pgx.Conn) error {
+	timeout := m.LockTimeout
+	if timeout <= 0 {
+		timeout = DefaultMigrationLockTimeout
+	}
+	deadline := time.Now().Add(timeout)
+	for logged := false; ; logged = true {
+		var ok bool
+		if err := conn.QueryRow(ctx, "SELECT pg_try_advisory_lock($1)", migrationLockKey).Scan(&ok); err != nil {
+			// The outcome is unknown (e.g. canceled mid-call); closing the
+			// session guarantees the pool never keeps a lock holder.
+			cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), migrationUnlockTimeout)
+			_ = conn.Close(cctx)
+			cancel()
+			return fmt.Errorf("postgres: migration lock: %w", err)
+		}
+		if ok {
+			return nil
+		}
+		wait := time.Until(deadline)
+		if wait <= 0 {
+			return fmt.Errorf("%w (waited %s)", ErrMigrationLockTimeout, timeout)
+		}
+		if !logged {
+			m.log.Info("waiting for the migration lock held by another migrator", "timeout", timeout)
+		}
+		t := time.NewTimer(min(wait, migrationLockPoll))
+		select {
+		case <-ctx.Done():
+			t.Stop()
+			return fmt.Errorf("postgres: migration lock: %w", ctx.Err())
+		case <-t.C:
+		}
+	}
 }
 
 // Verify checks that every embedded migration is applied with a matching

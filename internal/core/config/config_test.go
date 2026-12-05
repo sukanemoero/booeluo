@@ -431,3 +431,52 @@ func TestLoadRequiresPostgresForEveryRole(t *testing.T) {
 		}
 	}
 }
+
+func TestPostgresTLSDefaultsAndValidation(t *testing.T) {
+	noSSL := strings.Replace(validYAML, "  sslmode: disable\n", "", 1)
+	cfg, err := Load(LoadOptions{Role: RoleMigrate, Path: "/etc/booeluo/config.yaml", LookupEnv: fakeEnv{}.lookup, ReadFile: baseFS(noSSL).read})
+	if err != nil {
+		t.Fatalf("Load without sslmode: %v", err)
+	}
+	if cfg.Postgres.SSLMode != "disable" || cfg.Postgres.SSLRootCert != "" || cfg.Postgres.SSLCert != "" || cfg.Postgres.SSLKey != "" {
+		t.Fatalf("TLS must be off by default: %+v", cfg.Postgres)
+	}
+
+	withTLS := strings.Replace(validYAML, "  sslmode: disable\n",
+		"  sslmode: verify-full\n  sslrootcert: /run/tls/ca.pem\n  sslcert: /run/tls/client.pem\n  sslkey: /run/tls/client.key\n", 1)
+	cfg, err = Load(LoadOptions{Role: RoleMigrate, Path: "/etc/booeluo/config.yaml", LookupEnv: fakeEnv{}.lookup, ReadFile: baseFS(withTLS).read})
+	if err != nil {
+		t.Fatalf("Load with TLS: %v", err)
+	}
+	if cfg.Postgres.SSLRootCert != "/run/tls/ca.pem" || cfg.Postgres.SSLCert != "/run/tls/client.pem" || cfg.Postgres.SSLKey != "/run/tls/client.key" {
+		t.Fatalf("TLS settings not loaded: %+v", cfg.Postgres)
+	}
+
+	// verify-full without a CA file uses the system trust store.
+	sysTrust := strings.Replace(validYAML, "sslmode: disable", "sslmode: verify-full", 1)
+	if _, err := Load(LoadOptions{Role: RoleMigrate, Path: "/etc/booeluo/config.yaml", LookupEnv: fakeEnv{}.lookup, ReadFile: baseFS(sysTrust).read}); err != nil {
+		t.Fatalf("verify-full with system trust store: %v", err)
+	}
+
+	env := fakeEnv{
+		"BOOELUO_POSTGRES_SSLMODE":     "verify-ca",
+		"BOOELUO_POSTGRES_SSLROOTCERT": "/env/ca.pem",
+	}
+	cfg, err = Load(LoadOptions{Role: RoleMigrate, Path: "/etc/booeluo/config.yaml", LookupEnv: env.lookup, ReadFile: baseFS(validYAML).read})
+	if err != nil || cfg.Postgres.SSLMode != "verify-ca" || cfg.Postgres.SSLRootCert != "/env/ca.pem" {
+		t.Fatalf("env TLS override: %+v %v", cfg, err)
+	}
+
+	bad := []struct{ name, yaml, want string }{
+		{"cert without key", strings.Replace(validYAML, "sslmode: disable", "sslmode: require\n  sslcert: /c.pem", 1), "must be set together"},
+		{"key without cert", strings.Replace(validYAML, "sslmode: disable", "sslmode: require\n  sslkey: /c.key", 1), "must be set together"},
+		{"files with disable", strings.Replace(validYAML, "sslmode: disable", "sslmode: disable\n  sslrootcert: /ca.pem", 1), "sslmode is disable"},
+		{"multi-line path", strings.Replace(validYAML, "sslmode: disable", "sslmode: require\n  sslrootcert: \"/a\\n/b\"", 1), "single file path"},
+	}
+	for _, tt := range bad {
+		_, err := Load(LoadOptions{Role: RoleMigrate, Path: "/etc/booeluo/config.yaml", LookupEnv: fakeEnv{}.lookup, ReadFile: baseFS(tt.yaml).read})
+		if err == nil || !strings.Contains(err.Error(), tt.want) {
+			t.Errorf("%s: err = %v, want %q", tt.name, err, tt.want)
+		}
+	}
+}

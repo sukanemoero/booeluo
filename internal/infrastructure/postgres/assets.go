@@ -25,7 +25,10 @@ func NewAssetStore(pool *pgxpool.Pool) *AssetStore { return &AssetStore{pool: po
 // It is idempotent: registering identical content (same digest and size)
 // under an existing key returns the existing asset with created=false.
 // Different content under an existing key returns jobs.ErrConflict; P0 does
-// not create new revisions implicitly.
+// not create new revisions implicitly. Identical content under a key whose
+// current revision was invalidated, or whose asset was deleted, returns
+// jobs.ErrInputInvalidated: the asset is not usable and re-registering does
+// not revive it.
 func (s *AssetStore) Register(ctx context.Context, c jobs.AssetContent) (asset jobs.Asset, created bool, err error) {
 	if err := c.Validate(); err != nil {
 		return jobs.Asset{}, false, err
@@ -53,13 +56,20 @@ func (s *AssetStore) Register(ctx context.Context, c jobs.AssetContent) (asset j
 		if err != nil {
 			return err
 		}
-		if !created && (asset.Content.SHA256 != c.SHA256 || asset.Content.Size != c.Size) {
+		if created {
+			return nil
+		}
+		if asset.Content.SHA256 != c.SHA256 || asset.Content.Size != c.Size {
 			return fmt.Errorf("%w: asset %q is already registered with different content", jobs.ErrConflict, c.StorageRef)
+		}
+		if asset.Lifecycle != jobs.AssetActive || asset.RevisionLifecycle != jobs.RevisionActive {
+			return fmt.Errorf("%w: asset %q (id %s) is %s with revision %d %s; it cannot be re-registered",
+				jobs.ErrInputInvalidated, c.StorageRef, asset.ID, asset.Lifecycle, asset.Revision, asset.RevisionLifecycle)
 		}
 		return nil
 	})
 	if err != nil {
-		return jobs.Asset{}, false, err
+		return jobs.Asset{}, false, mapErr(err)
 	}
 	return asset, created, nil
 }
@@ -72,13 +82,21 @@ func (s *AssetStore) Get(ctx context.Context, id string) (jobs.Asset, error) {
 // InvalidateRevision marks an asset revision invalidated and bumps the
 // asset generation, so in-flight attempts bound to it can no longer commit
 // results. It is idempotent for an already invalidated revision.
+//
+// Lock order: the assets row, then the asset_revisions row, the same order
+// in which JobStore.Create and StepStore.CompleteEmbedding take their share
+// locks.
 func (s *AssetStore) InvalidateRevision(ctx context.Context, assetID string, revision int) error {
-	return WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+	return mapErr(WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		var one int
+		err := tx.QueryRow(ctx, `SELECT 1 FROM assets WHERE id = $1 FOR UPDATE`, assetID).Scan(&one)
+		if err != nil {
+			return wrapNotFound(err, "asset")
+		}
 		var lc string
-		err := tx.QueryRow(ctx, `
-			SELECT r.lifecycle FROM assets a
-			JOIN asset_revisions r ON r.asset_id = a.id
-			WHERE a.id = $1 AND r.revision = $2
+		err = tx.QueryRow(ctx, `
+			SELECT lifecycle FROM asset_revisions
+			WHERE asset_id = $1 AND revision = $2
 			FOR UPDATE`, assetID, revision).Scan(&lc)
 		if err != nil {
 			return wrapNotFound(err, "asset revision")
@@ -91,7 +109,7 @@ func (s *AssetStore) InvalidateRevision(ctx context.Context, assetID string, rev
 		}
 		_, err = tx.Exec(ctx, `UPDATE assets SET generation = generation + 1, updated_at = now() WHERE id = $1`, assetID)
 		return err
-	})
+	}))
 }
 
 const assetSelect = `

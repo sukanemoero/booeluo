@@ -3,6 +3,8 @@ package jobs
 import (
 	"errors"
 	"fmt"
+	"strings"
+	"unicode/utf8"
 )
 
 // Sentinel errors returned (wrapped) by domain checks and persistence
@@ -33,8 +35,12 @@ var (
 	// ErrInputInvalidated: the bound asset revision or generation is no longer
 	// active; results for it are not accepted.
 	ErrInputInvalidated = errors.New("input invalidated")
-	// ErrInvalidVector: an embedding vector is malformed.
+	// ErrInvalidVector: an embedding vector is malformed or does not match
+	// the profile's dimension.
 	ErrInvalidVector = errors.New("invalid vector")
+	// ErrRetryable: transient DB conflict (deadlock or serialization
+	// failure); nothing was committed. Retry the whole operation.
+	ErrRetryable = errors.New("transient database conflict; retry the operation")
 )
 
 // ErrorCategory classifies an attempt failure for retry decisions.
@@ -77,7 +83,10 @@ type Failure struct {
 	Message string
 }
 
-// Validate checks the failure fields.
+// Validate checks the failure fields. The code must match
+// [a-z0-9_.]{1,MaxErrorCodeLen} (so it is ASCII without NUL bytes); the
+// message must be valid UTF-8 without NUL bytes and at most
+// MaxErrorMessageLen bytes.
 func (f Failure) Validate() error {
 	if !f.Category.Valid() {
 		return fmt.Errorf("%w: error category %q", ErrInvalidArgument, f.Category)
@@ -87,6 +96,10 @@ func (f Failure) Validate() error {
 	}
 	if len(f.Message) > MaxErrorMessageLen {
 		return fmt.Errorf("%w: error message exceeds %d bytes", ErrInvalidArgument, MaxErrorMessageLen)
+	}
+	// PostgreSQL text cannot store NUL bytes or invalid UTF-8.
+	if !utf8.ValidString(f.Message) || strings.IndexByte(f.Message, 0) >= 0 {
+		return fmt.Errorf("%w: error message must be valid UTF-8 without NUL bytes", ErrInvalidArgument)
 	}
 	return nil
 }
