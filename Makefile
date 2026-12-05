@@ -40,7 +40,7 @@ test-race:
 # recreate the IMAGEGRAPH_* streams: use a disposable NATS server only.
 test-integration:
 	@test -n "$$BOOELUO_TEST_POSTGRES_DSN" || { echo "BOOELUO_TEST_POSTGRES_DSN is required"; exit 1; }
-	$(GO) test -count=1 -race ./internal/infrastructure/postgres/... ./internal/infrastructure/natsjs/...
+	$(GO) test -count=1 -race ./internal/infrastructure/postgres/... ./internal/infrastructure/natsjs/... ./internal/modules/coordinator/...
 
 build:
 	$(GO) build ./...
@@ -75,9 +75,10 @@ secrets-init:
 
 # Builds the role images (explicit tags, never latest) and starts the stack:
 # bundled PostgreSQL and NATS (profile "bundled"), the one-shot migrate
-# (migrations + JetStream provisioning) and the outbox publisher. --wait
-# accepts the exited migrate (exit 0) because outbox depends on it with
-# service_completed_successfully (Docker Compose v2.20.2+ provider).
+# (migrations + JetStream provisioning), the coordinator and the outbox
+# publisher. --wait accepts the exited migrate (exit 0) because coordinator
+# and outbox depend on it with service_completed_successfully (Docker
+# Compose v2.20.2+ provider).
 compose-up: secrets-init
 	COMPOSE_PROFILES=$(COMPOSE_PROFILES) $(COMPOSE) up -d --build --wait
 

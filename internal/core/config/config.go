@@ -18,6 +18,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/sukanemoero/booeluo/internal/core/jobs"
 )
 
 // Role identifies the long-running or one-shot process a binary implements.
@@ -137,6 +139,25 @@ const (
 	MaxOutboxBackoffCap = 5 * time.Minute
 )
 
+// Coordinator bounds (role coordinator). Limits that the coordinator module
+// and the domain enforce again are taken from internal/core/jobs (single
+// source of truth), so a configuration that passes validation is always
+// accepted by coordinator.New. The batch limit matches the PostgreSQL
+// adapter's postgres.MaxScheduleBatch and postgres.MaxReclaimBatch (an
+// adapter this package must not import; a unit test there checks it).
+const (
+	MinCoordinatorPollInterval       = 100 * time.Millisecond
+	MaxCoordinatorPollInterval       = time.Minute
+	MinCoordinatorBatchSize          = 1
+	MaxCoordinatorBatchSize          = 1000
+	MinCoordinatorStaleDispatchAfter = 30 * time.Second
+	MaxCoordinatorStaleDispatchAfter = jobs.MaxStaleDispatchAfter
+	MaxCoordinatorRedispatches       = jobs.MaxRedispatches
+	MinCoordinatorRetryBackoff       = 100 * time.Millisecond
+	MaxCoordinatorRetryBackoffBase   = time.Hour
+	MaxCoordinatorRetryBackoffMax    = jobs.MaxRetryDelay
+)
+
 // Config is the validated configuration shared by every processing role.
 //
 // The final design is per-service: each role defines its own configuration
@@ -151,8 +172,9 @@ const (
 // resolved nor validated, and Load returns them zeroed so a role cannot use
 // an unvalidated dependency.
 //
-// Outbox is a role-specific section: it is validated and populated only for
-// RoleOutbox and zeroed for every other role.
+// Outbox and Coordinator are role-specific sections: each is validated and
+// populated only for its role (RoleOutbox, RoleCoordinator) and zeroed for
+// every other role.
 type Config struct {
 	Role     Role           `yaml:"-"`
 	Log      LogConfig      `yaml:"log"`
@@ -160,6 +182,8 @@ type Config struct {
 	Postgres PostgresConfig `yaml:"postgres"`
 	NATS     NATSConfig     `yaml:"nats"`
 	Outbox   OutboxConfig   `yaml:"outbox"`
+
+	Coordinator CoordinatorConfig `yaml:"coordinator"`
 
 	// extra holds dependencies required in addition to the role's own
 	// (LoadOptions.AlsoRequire).
@@ -301,6 +325,33 @@ type OutboxConfig struct {
 	BackoffMax  time.Duration `yaml:"backoff_max"`
 }
 
+// CoordinatorConfig configures the coordinator role (scheduling ticks).
+type CoordinatorConfig struct {
+	// PollInterval is the wait between ticks when no phase hit its batch
+	// limit (and after a failed tick).
+	PollInterval time.Duration `yaml:"poll_interval"`
+	// BatchSize bounds the candidates of each scheduling phase per tick
+	// (queue, dependency settlement, dispatch recovery).
+	BatchSize int `yaml:"batch_size"`
+	// ReclaimBatchSize bounds expired leases reclaimed per tick.
+	ReclaimBatchSize int `yaml:"reclaim_batch_size"`
+	// StaleDispatchAfter is the base time a published dispatch may stay
+	// unclaimed before the step is redispatched; it doubles with every
+	// redispatch of the step (up to 16x). Keep it above the broker's
+	// redelivery span (jobs consumer AckWait 60s x MaxDeliver 10 = 10m)
+	// plus normal queueing delay; the default is 15m.
+	StaleDispatchAfter time.Duration `yaml:"stale_dispatch_after"`
+	// MaxRedispatches is the redispatch budget per step (lost dispatches;
+	// reset only by an explicit job retry). 0 fails a step at its first
+	// lost dispatch.
+	MaxRedispatches int `yaml:"max_redispatches"`
+	// RetryBackoffBase and RetryBackoffMax configure the capped exponential
+	// backoff with full jitter before a step whose lease expired is due
+	// again.
+	RetryBackoffBase time.Duration `yaml:"retry_backoff_base"`
+	RetryBackoffMax  time.Duration `yaml:"retry_backoff_max"`
+}
+
 // defaults returns the baseline values applied before the YAML file.
 // Values with security impact (credentials, hosts) have no default. TLS to
 // PostgreSQL is off by default (sslmode disable) and enabled by configuration.
@@ -313,6 +364,10 @@ func defaults() Config {
 		Outbox: OutboxConfig{
 			BatchSize: 16, PollInterval: time.Second, PublishTimeout: 5 * time.Second,
 			ClaimTTL: 2 * time.Minute, MaxAttempts: 20, BackoffBase: time.Second, BackoffMax: 5 * time.Minute,
+		},
+		Coordinator: CoordinatorConfig{
+			PollInterval: time.Second, BatchSize: 64, ReclaimBatchSize: 64, StaleDispatchAfter: 15 * time.Minute,
+			MaxRedispatches: 3, RetryBackoffBase: 2 * time.Second, RetryBackoffMax: 5 * time.Minute,
 		},
 	}
 }
@@ -356,6 +411,9 @@ func (c *Config) Validate() error {
 	}
 	if c.Role == RoleOutbox {
 		errs = append(errs, c.Outbox.validate()...)
+	}
+	if c.Role == RoleCoordinator {
+		errs = append(errs, c.Coordinator.validate()...)
 	}
 
 	return errors.Join(errs...)
@@ -469,6 +527,31 @@ func (o OutboxConfig) validate() []error {
 	if o.BatchSize >= MinOutboxBatchSize && o.BatchSize <= MaxOutboxBatchSize &&
 		o.ClaimTTL <= time.Duration(o.BatchSize)*o.PublishTimeout {
 		add("outbox.claim_ttl %s must exceed batch_size * publish_timeout (%s)", o.ClaimTTL, time.Duration(o.BatchSize)*o.PublishTimeout)
+	}
+	return errs
+}
+
+func (o CoordinatorConfig) validate() []error {
+	var errs []error
+	add := func(format string, args ...any) { errs = append(errs, fmt.Errorf(format, args...)) }
+	durationIn := func(key string, v, lo, hi time.Duration) {
+		if v < lo || v > hi {
+			add("coordinator.%s %s must be between %s and %s", key, v, lo, hi)
+		}
+	}
+	intIn := func(key string, v, lo, hi int) {
+		if v < lo || v > hi {
+			add("coordinator.%s %d must be between %d and %d", key, v, lo, hi)
+		}
+	}
+	durationIn("poll_interval", o.PollInterval, MinCoordinatorPollInterval, MaxCoordinatorPollInterval)
+	intIn("batch_size", o.BatchSize, MinCoordinatorBatchSize, MaxCoordinatorBatchSize)
+	intIn("reclaim_batch_size", o.ReclaimBatchSize, MinCoordinatorBatchSize, MaxCoordinatorBatchSize)
+	durationIn("stale_dispatch_after", o.StaleDispatchAfter, MinCoordinatorStaleDispatchAfter, MaxCoordinatorStaleDispatchAfter)
+	intIn("max_redispatches", o.MaxRedispatches, 0, MaxCoordinatorRedispatches)
+	durationIn("retry_backoff_base", o.RetryBackoffBase, MinCoordinatorRetryBackoff, MaxCoordinatorRetryBackoffBase)
+	if o.RetryBackoffMax < max(o.RetryBackoffBase, MinCoordinatorRetryBackoff) || o.RetryBackoffMax > MaxCoordinatorRetryBackoffMax {
+		add("coordinator.retry_backoff_max %s must be between retry_backoff_base and %s", o.RetryBackoffMax, MaxCoordinatorRetryBackoffMax)
 	}
 	return errs
 }

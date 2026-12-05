@@ -12,7 +12,11 @@
 //     completion, reclaim and event cursors cannot interleave.
 //   - Transactions that lock an asset lock the assets row before its
 //     asset_revisions row (InvalidateRevision, JobStore.Create,
-//     CompleteEmbedding).
+//     CompleteEmbedding). Transactions that lock a job, its steps and its
+//     asset do so in that order (job, step, asset).
+//   - The Coordinator's batch primitives (SchedulerStore) lock each job with
+//     FOR UPDATE SKIP LOCKED and re-check conditions under the lock, so
+//     concurrent coordinators never duplicate a transition.
 //   - PostgreSQL errors are mapped to domain errors (mapErr); deadlocks and
 //     serialization failures become jobs.ErrRetryable.
 //   - Conditional updates on owner, fencing token, lease expiry and dispatch

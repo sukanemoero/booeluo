@@ -3,9 +3,10 @@
 # Services:
 #   postgres, nats   bundled infrastructure (Compose profiles below)
 #   migrate          one-shot: schema migrations + JetStream provisioning
+#   coordinator      scheduling role (PostgreSQL only)
 #   outbox           outbox publisher role
-# The api, coordinator and worker-embedding roles are added by later branches
-# once they are runnable.
+# The api and worker-embedding roles are added by later branches once they
+# are runnable.
 #
 # Bundled infrastructure is optional. Profiles:
 #   bundled            postgres + nats (what `make compose-up` starts)
@@ -19,7 +20,7 @@
 #
 # Requires Docker Compose v2.20.2 or later as the compose provider
 # (depends_on.required). `up --wait` treats migrate as a one-shot because
-# outbox depends on it with service_completed_successfully.
+# coordinator and outbox depend on it with service_completed_successfully.
 #
 # Role images are built from the shared Dockerfile and always carry an explicit
 # tag (BOOELUO_IMAGE_TAG, default 0.1.0-p0), never latest. Third-party images
@@ -164,6 +165,42 @@ services:
       nats:
         condition: service_healthy
         required: false
+    deploy:
+      resources:
+        limits:
+          memory: 128m
+
+  coordinator:
+    <<: *role
+    image: localhost/booeluo/processing-coordinator:${BOOELUO_IMAGE_TAG:-0.1.0-p0}
+    build:
+      context: ..
+      dockerfile: Dockerfile
+      args:
+        SERVICE: coordinator
+    # PostgreSQL only: dispatches reach NATS through outbox rows. Coordinator
+    # settings (coordinator: section of the mounted config) can be overridden
+    # with BOOELUO_COORDINATOR_* variables passed through below.
+    secrets:
+      - postgres_password
+    environment:
+      <<: *role-env
+      BOOELUO_POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
+      BOOELUO_COORDINATOR_POLL_INTERVAL:
+      BOOELUO_COORDINATOR_BATCH_SIZE:
+      BOOELUO_COORDINATOR_RECLAIM_BATCH_SIZE:
+      BOOELUO_COORDINATOR_STALE_DISPATCH_AFTER:
+      BOOELUO_COORDINATOR_MAX_REDISPATCHES:
+      BOOELUO_COORDINATOR_RETRY_BACKOFF_BASE:
+      BOOELUO_COORDINATOR_RETRY_BACKOFF_MAX:
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+        required: false
+    # shutdown.timeout (30s) plus margin; the process exits on its own first.
+    stop_grace_period: 40s
     deploy:
       resources:
         limits:

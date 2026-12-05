@@ -13,6 +13,9 @@ services:
   migrate:
     volumes:
       - ${BOOELUO_TLS_DIR:?set BOOELUO_TLS_DIR to the host directory holding the TLS files}:/run/tls:ro
+  coordinator:
+    volumes:
+      - ${BOOELUO_TLS_DIR:?set BOOELUO_TLS_DIR to the host directory holding the TLS files}:/run/tls:ro
   outbox:
     volumes:
       - ${BOOELUO_TLS_DIR:?set BOOELUO_TLS_DIR to the host directory holding the TLS files}:/run/tls:ro

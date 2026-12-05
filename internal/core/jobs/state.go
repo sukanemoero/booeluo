@@ -58,20 +58,42 @@ func (s State) Leased() bool {
 // transitions is the explicit legal transition table. Anything not listed is
 // illegal.
 //
-//	pending          -> queued | canceled
-//	queued           -> running | canceled
+//	pending          -> queued | canceled | failed | superseded
+//	queued           -> running | queued | canceled | failed | superseded
 //	running          -> succeeded | retry_wait | failed | cancel_requested | superseded
-//	retry_wait       -> queued | canceled
+//	retry_wait       -> queued | canceled | failed | superseded
 //	cancel_requested -> canceled
 //
 // running -> retry_wait/failed is also the path taken when a lease expires
 // and the attempt is reclaimed. cancel_requested -> canceled happens when the
 // owning attempt acknowledges cancellation or its lease expires.
+//
+// Coordinator transitions added with the scheduler (P0 branch 04):
+//
+//   - queued -> queued: deliberate redispatch of a queued step whose dispatch
+//     was lost (dead outbox row, or published but never claimed within the
+//     stale threshold). It bumps the dispatch generation, so the old message
+//     is fenced at claim time (ErrStaleDispatch).
+//   - queued -> failed: the redispatch budget is exhausted
+//     (CodeRedispatchExhausted).
+//   - pending | retry_wait | queued -> failed: the step's dispatch message
+//     cannot be built or fails validation deterministically
+//     (CodeDispatchInvalid), so retrying every tick could never succeed.
+//   - pending -> canceled: also used for dependents of a failed, canceled or
+//     superseded step (CodeDependencyFailed / CodeDependencyCanceled).
+//   - pending | queued | retry_wait -> superseded: the bound input revision is
+//     no longer active (CodeInputInvalidated), detected when scheduling,
+//     redispatching or claiming; pending -> superseded also propagates a
+//     superseded dependency. running -> superseded is reported by the owning
+//     attempt (StepStore.Supersede).
+//
+// An explicit job retry (see CanRetryReset) is not part of this table: it is
+// an authorized operation outside the runtime, never taken automatically.
 var transitions = map[State][]State{
-	StatePending:         {StateQueued, StateCanceled},
-	StateQueued:          {StateRunning, StateCanceled},
+	StatePending:         {StateQueued, StateCanceled, StateFailed, StateSuperseded},
+	StateQueued:          {StateRunning, StateQueued, StateCanceled, StateFailed, StateSuperseded},
 	StateRunning:         {StateSucceeded, StateRetryWait, StateFailed, StateCancelRequested, StateSuperseded},
-	StateRetryWait:       {StateQueued, StateCanceled},
+	StateRetryWait:       {StateQueued, StateCanceled, StateFailed, StateSuperseded},
 	StateCancelRequested: {StateCanceled},
 	StateSucceeded:       nil,
 	StateFailed:          nil,

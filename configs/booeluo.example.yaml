@@ -68,3 +68,18 @@ outbox:
   max_attempts: 20 # 1 .. 1000 failed publishes, then the row is dead
   backoff_base: 1s # capped exponential backoff with jitter
   backoff_max: 5m # backoff_base .. 5m: every retry stays within the JetStream duplicate window
+
+# Coordinator role only (ignored by other roles). Env overrides:
+# BOOELUO_COORDINATOR_POLL_INTERVAL, _BATCH_SIZE, _RECLAIM_BATCH_SIZE,
+# _STALE_DISPATCH_AFTER, _MAX_REDISPATCHES, _RETRY_BACKOFF_BASE, _RETRY_BACKOFF_MAX.
+coordinator:
+  poll_interval: 1s # 100ms .. 1m idle wait between ticks
+  batch_size: 64 # 1 .. 1000 candidates per phase per tick (queue, settle, recover)
+  reclaim_batch_size: 64 # 1 .. 1000 expired leases reclaimed per tick
+  # 30s .. 24h: a published dispatch still unclaimed after this (doubling per
+  # redispatch, up to 16x) is redispatched. Keep it above the jobs consumer's
+  # redelivery span (AckWait 60s x MaxDeliver 10 = 10m) plus queueing delay.
+  stale_dispatch_after: 15m
+  max_redispatches: 3 # 0 .. 100 lost dispatches per step, then failed (redispatch_exhausted)
+  retry_backoff_base: 2s # backoff before a step whose lease expired is due again
+  retry_backoff_max: 5m # retry_backoff_base .. 24h

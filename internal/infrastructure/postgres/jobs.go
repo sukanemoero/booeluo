@@ -27,6 +27,10 @@ const (
 	EventStepCancelRequested = "step.cancel_requested"
 	EventStepCanceled        = "step.canceled"
 	EventStepLeaseExpired    = "step.lease_expired"
+	EventStepRedispatched    = "step.redispatched"
+	EventStepSuperseded      = "step.superseded"
+	EventStepReset           = "step.reset"
+	EventJobRetried          = "job.retried"
 )
 
 // Event listing bounds.
@@ -83,12 +87,12 @@ func (s *JobStore) Create(ctx context.Context, nj jobs.NewJob) (job jobs.Job, cr
 		var id string
 		err = tx.QueryRow(ctx, `
 			INSERT INTO jobs (principal, scope, idempotency_key, request_hash, asset_id, asset_revision,
-			                  asset_generation, plan_version, plan)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+			                  asset_generation, plan_version, plan, trace_id)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, coalesce(NULLIF($10, '')::uuid, gen_random_uuid()))
 			ON CONFLICT (principal, scope, idempotency_key) DO NOTHING
 			RETURNING id`,
 			nj.Principal, nj.Scope, nj.IdempotencyKey, nj.RequestHash[:], nj.AssetID, nj.AssetRevision,
-			gen, nj.PlanVersion, []byte(nj.Plan)).Scan(&id)
+			gen, nj.PlanVersion, []byte(nj.Plan), nj.TraceID).Scan(&id)
 		if errors.Is(err, pgx.ErrNoRows) {
 			// A concurrent request with the same key committed first.
 			existing, found, err := findJobByKey(ctx, tx, nj)
@@ -204,6 +208,116 @@ func (s *JobStore) RequestCancel(ctx context.Context, jobID string) (jobs.Job, e
 		return err
 	})
 	return job, mapErr(err)
+}
+
+// Retry explicitly retries a failed job on its original, immutable plan:
+// failed steps and steps canceled because a dependency failed or was
+// canceled (jobs.CanRetryReset) go back to pending with a fresh budget
+// (attempt and redispatch_count reset to 0, error and dispatch record
+// cleared). Fencing token and dispatch generation are kept, so messages and
+// attempts of earlier rounds stay fenced. Succeeded steps keep their result
+// and are not rerun. The plan, profile bindings and step definitions are
+// unchanged (immutability triggers). jobs.retry_count is incremented and a
+// job.retried event plus one step.reset event per step are recorded; the
+// Coordinator then schedules the steps as usual.
+//
+// Refusals (nothing changes):
+//   - jobs.ErrCanceled: cancellation of the job was requested.
+//   - jobs.ErrInvalidTransition: the job is not failed (succeeded,
+//     canceled, superseded and in-progress jobs are never retried), a step
+//     is still in progress, nothing is retryable, or the job reached
+//     jobs.MaxJobRetries.
+//   - jobs.ErrInputInvalidated: the bound asset revision is no longer
+//     active, the asset generation moved, or a step was superseded; the job
+//     is never revived on invalidated input.
+//
+// Authorization is the caller's (API) responsibility.
+func (s *JobStore) Retry(ctx context.Context, jobID string) (jobs.Job, error) {
+	var job jobs.Job
+	err := WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		j, err := getJob(ctx, tx, jobID, true)
+		if err != nil {
+			return err
+		}
+		if j.CancelRequestedAt != nil {
+			return fmt.Errorf("%w: job cancellation was requested; a canceled job is never retried", jobs.ErrCanceled)
+		}
+		if j.State != jobs.StateFailed {
+			return fmt.Errorf("%w: job is %s; only failed jobs can be retried", jobs.ErrInvalidTransition, j.State)
+		}
+		if j.RetryCount >= jobs.MaxJobRetries {
+			return fmt.Errorf("%w: job reached the retry limit of %d", jobs.ErrInvalidTransition, jobs.MaxJobRetries)
+		}
+		rows, err := tx.Query(ctx, stepSelect+" WHERE job_id = $1 ORDER BY created_at, name FOR UPDATE", jobID)
+		if err != nil {
+			return err
+		}
+		steps, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (jobs.Step, error) { return scanStep(r) })
+		if err != nil {
+			return err
+		}
+		var reset []jobs.Step
+		for _, st := range steps {
+			switch {
+			case st.State == jobs.StateSuperseded:
+				return fmt.Errorf("%w: step %s was superseded", jobs.ErrInputInvalidated, st.Name)
+			case !st.State.Terminal() && st.State != jobs.StatePending:
+				return fmt.Errorf("%w: step %s is still %s", jobs.ErrInvalidTransition, st.Name, st.State)
+			case jobs.CanRetryReset(st):
+				reset = append(reset, st)
+			}
+		}
+		if len(reset) == 0 {
+			return fmt.Errorf("%w: no step can be retried", jobs.ErrInvalidTransition)
+		}
+		active, err := inputActive(ctx, tx, j)
+		if err != nil {
+			return err
+		}
+		if !active {
+			return fmt.Errorf("%w: bound input revision is no longer active", jobs.ErrInputInvalidated)
+		}
+		ids := make([]string, len(reset))
+		names := make([]string, len(reset))
+		for i, st := range reset {
+			ids[i], names[i] = st.ID, st.Name
+		}
+		if _, err := tx.Exec(ctx, `
+			UPDATE job_steps
+			SET state = 'pending', attempt = 0, redispatch_count = 0, lease_owner = NULL, lease_expires_at = NULL,
+			    due_at = NULL, dispatched_at = NULL, dispatch_message_id = NULL,
+			    error_category = NULL, error_code = NULL, error_message = NULL, finished_at = NULL, updated_at = now()
+			WHERE id = ANY ($1)`, ids); err != nil {
+			return mapErr(err)
+		}
+		var count int
+		if err := tx.QueryRow(ctx, `UPDATE jobs SET retry_count = retry_count + 1, updated_at = now()
+			WHERE id = $1 RETURNING retry_count`, jobID).Scan(&count); err != nil {
+			return mapErr(err)
+		}
+		if _, err := appendEvent(ctx, tx, jobID, EventJobRetried, map[string]any{
+			"retry_count": count, "plan_version": j.PlanVersion, "steps": names,
+		}); err != nil {
+			return err
+		}
+		for _, st := range reset {
+			if _, err := appendEvent(ctx, tx, jobID, EventStepReset, map[string]any{
+				"step_id": st.ID, "step": st.Name, "previous_state": st.State,
+				"previous_attempt": st.Attempt, "previous_error_code": st.ErrorCode,
+			}); err != nil {
+				return err
+			}
+		}
+		if _, err := refreshJobState(ctx, tx, jobID, j.State); err != nil {
+			return err
+		}
+		job, err = getJob(ctx, tx, jobID, false)
+		return err
+	})
+	if err != nil {
+		return jobs.Job{}, mapErr(err)
+	}
+	return job, nil
 }
 
 func transitionSteps(ctx context.Context, tx pgx.Tx, jobID, sql, event string) error {
@@ -327,7 +441,8 @@ func refreshJobState(ctx context.Context, tx pgx.Tx, jobID string, prev jobs.Sta
 
 const jobSelect = `
 	SELECT id, principal, scope, idempotency_key, request_hash, asset_id, asset_revision, asset_generation,
-	       plan_version, plan, state, last_event_seq, created_at, updated_at, cancel_requested_at, finished_at
+	       plan_version, plan, state, trace_id::text, retry_count, last_event_seq, created_at, updated_at,
+	       cancel_requested_at, finished_at
 	FROM jobs`
 
 // getJob reads a job, optionally locking its row (FOR UPDATE). Every
@@ -344,7 +459,7 @@ func scanJob(row pgx.Row) (jobs.Job, error) {
 	var j jobs.Job
 	var hash, plan []byte
 	err := row.Scan(&j.ID, &j.Principal, &j.Scope, &j.IdempotencyKey, &hash, &j.AssetID, &j.AssetRevision,
-		&j.AssetGeneration, &j.PlanVersion, &plan, &j.State, &j.LastEventSeq, &j.CreatedAt, &j.UpdatedAt,
+		&j.AssetGeneration, &j.PlanVersion, &plan, &j.State, &j.TraceID, &j.RetryCount, &j.LastEventSeq, &j.CreatedAt, &j.UpdatedAt,
 		&j.CancelRequestedAt, &j.FinishedAt)
 	if err != nil {
 		return jobs.Job{}, wrapNotFound(err, "job")

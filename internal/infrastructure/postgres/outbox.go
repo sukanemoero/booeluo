@@ -28,10 +28,16 @@ const (
 
 // DispatchMessage returns a StepStore.Queue message builder that encodes the
 // versioned dispatch envelope (messaging.Dispatch) on imagegraph.jobs.<step>.
-// An empty traceID gets a fresh random trace ID per dispatch.
+// The envelope carries traceID when it is non-empty, otherwise the job's
+// persisted trace ID (jobs.Dispatch.TraceID); only if both are empty a fresh
+// random trace ID is used.
 func DispatchMessage(traceID string) func(jobs.Dispatch) (OutboxMessage, error) {
 	return func(d jobs.Dispatch) (OutboxMessage, error) {
-		env, err := messaging.NewDispatch(d, traceID)
+		t := traceID
+		if t == "" {
+			t = d.TraceID
+		}
+		env, err := messaging.NewDispatch(d, t)
 		if err != nil {
 			return OutboxMessage{}, err
 		}

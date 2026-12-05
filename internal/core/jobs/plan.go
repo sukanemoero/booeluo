@@ -1,0 +1,127 @@
+package jobs
+
+import (
+	"encoding/json"
+	"fmt"
+)
+
+// Fixed P0 execution plan. A plan is versioned and immutable: changing a
+// step, its dependencies, profile binding or attempt bound requires a new
+// plan version, and accepted jobs keep the plan (and its steps) they were
+// created with. There is no workflow language: plans are Go values built
+// here and materialized as job_steps rows when a job is accepted.
+const (
+	// P0PlanVersion names the P0 plan: one embedding step.
+	P0PlanVersion = "p0-embedding-v1"
+	// P0EmbeddingStep is the name of the P0 embedding step.
+	P0EmbeddingStep = "embedding"
+	// P0EmbeddingProfileID is the pinned provider profile of the P0
+	// embedding step (the deterministic mock embedder).
+	P0EmbeddingProfileID = "mock-embedding-v1"
+	// P0EmbeddingMaxAttempts bounds worker attempts of the embedding step,
+	// including attempts lost to lease expiry.
+	P0EmbeddingMaxAttempts = 3
+)
+
+// Plan is a versioned execution plan: an ordered list of steps whose
+// dependencies name earlier steps (so the graph is acyclic).
+type Plan struct {
+	Version string
+	Steps   []StepSpec
+}
+
+// P0EmbeddingPlan returns the fixed P0 plan.
+func P0EmbeddingPlan() Plan {
+	return Plan{
+		Version: P0PlanVersion,
+		Steps: []StepSpec{{
+			Name:        P0EmbeddingStep,
+			ProfileID:   P0EmbeddingProfileID,
+			MaxAttempts: P0EmbeddingMaxAttempts,
+		}},
+	}
+}
+
+// Validate checks the plan version and steps (ValidateSteps, which also
+// enforces StepRequiresProfile, the rule the dispatch envelope applies).
+func (p Plan) Validate() error {
+	if !planVersionRe.MatchString(p.Version) {
+		return fmt.Errorf("%w: plan version %q must match %s", ErrInvalidArgument, p.Version, planVersionRe)
+	}
+	return ValidateSteps(p.Steps)
+}
+
+// planDocument is the canonical JSON form persisted in jobs.plan.
+type planDocument struct {
+	Version string         `json:"version"`
+	Steps   []stepDocument `json:"steps"`
+}
+
+type stepDocument struct {
+	Name        string   `json:"name"`
+	DependsOn   []string `json:"depends_on"`
+	ProfileID   string   `json:"profile_id,omitempty"`
+	MaxAttempts int      `json:"max_attempts"`
+}
+
+// Document returns the canonical JSON document of a valid plan, persisted
+// with the job as the record of its bound plan and profile bindings.
+func (p Plan) Document() (json.RawMessage, error) {
+	if err := p.Validate(); err != nil {
+		return nil, err
+	}
+	doc := planDocument{Version: p.Version, Steps: make([]stepDocument, len(p.Steps))}
+	for i, s := range p.Steps {
+		deps := append([]string{}, s.DependsOn...)
+		doc.Steps[i] = stepDocument{Name: s.Name, DependsOn: deps, ProfileID: s.ProfileID, MaxAttempts: s.MaxAttempts}
+	}
+	b, err := json.Marshal(doc)
+	if err != nil {
+		return nil, fmt.Errorf("%w: plan document: %v", ErrInvalidArgument, err)
+	}
+	if len(b) > MaxPlanBytes {
+		return nil, fmt.Errorf("%w: plan document exceeds %d bytes", ErrInvalidArgument, MaxPlanBytes)
+	}
+	return b, nil
+}
+
+// Submission is the caller-supplied part of a job request.
+type Submission struct {
+	Principal      string
+	Scope          string
+	IdempotencyKey string
+	AssetID        string
+	AssetRevision  int
+	// TraceID is optional (see NewJob.TraceID).
+	TraceID string
+}
+
+// NewJob binds a submission to the plan: it fills the plan version,
+// document, steps (copied) and the canonical request hash
+// (JobRequest.Hash over asset, revision, plan version and profile
+// bindings), and validates the result.
+func (p Plan) NewJob(s Submission) (NewJob, error) {
+	doc, err := p.Document()
+	if err != nil {
+		return NewJob{}, err
+	}
+	steps := make([]StepSpec, len(p.Steps))
+	for i, st := range p.Steps {
+		st.DependsOn = append([]string(nil), st.DependsOn...)
+		steps[i] = st
+	}
+	hash, err := JobRequest{AssetID: s.AssetID, AssetRevision: s.AssetRevision, PlanVersion: p.Version,
+		ProfileBindings: ProfileBindings(steps)}.Hash()
+	if err != nil {
+		return NewJob{}, err
+	}
+	nj := NewJob{
+		Principal: s.Principal, Scope: s.Scope, IdempotencyKey: s.IdempotencyKey, RequestHash: hash,
+		AssetID: s.AssetID, AssetRevision: s.AssetRevision,
+		PlanVersion: p.Version, Plan: doc, Steps: steps, TraceID: s.TraceID,
+	}
+	if err := nj.Validate(); err != nil {
+		return NewJob{}, err
+	}
+	return nj, nil
+}

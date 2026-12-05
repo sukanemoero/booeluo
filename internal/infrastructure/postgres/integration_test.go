@@ -1042,6 +1042,14 @@ func TestIntegrationEventCursor(t *testing.T) {
 	go func() {
 		var cursor int64
 		for {
+			// Sample done before reading: only a read that started after
+			// every writer committed may end the replay.
+			finished := false
+			select {
+			case <-done:
+				finished = true
+			default:
+			}
 			evs, err := f.jobs.ListEvents(ctx, j.ID, cursor, 50)
 			if err != nil {
 				readerErr <- err
@@ -1054,17 +1062,13 @@ func TestIntegrationEventCursor(t *testing.T) {
 				}
 				cursor = e.Seq
 			}
-			select {
-			case <-done:
-				if len(evs) == 0 {
-					if cursor != 1+writers*perWriter {
-						readerErr <- fmt.Errorf("reader stopped at %d", cursor)
-						return
-					}
-					readerErr <- nil
+			if finished && len(evs) == 0 {
+				if cursor != 1+writers*perWriter {
+					readerErr <- fmt.Errorf("reader stopped at %d", cursor)
 					return
 				}
-			default:
+				readerErr <- nil
+				return
 			}
 		}
 	}()
