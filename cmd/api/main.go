@@ -18,6 +18,13 @@
 // mock inputs written under api.uploads.staging_root, which must exist and
 // be writable) and runs the staging cleanup loop (internal/modules/cleanup):
 // the api is the only writer of the staging directory.
+//
+// With -healthcheck the binary does not run the role: it loads the same
+// configuration, probes the role's readiness endpoint on loopback and exits
+// 0 when ready, 1 otherwise (the container health check; scratch images
+// have no shell or HTTP client). The api probes its own /health/ready
+// (api.listen_address; an unspecified host is probed on 127.0.0.1, HTTPS
+// without certificate verification when api.tls is set).
 package main
 
 import (
@@ -37,17 +44,23 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sukanemoero/booeluo/internal/core/config"
+	corehealth "github.com/sukanemoero/booeluo/internal/core/health"
 	"github.com/sukanemoero/booeluo/internal/core/lifecycle"
 	"github.com/sukanemoero/booeluo/internal/core/logging"
 	"github.com/sukanemoero/booeluo/internal/infrastructure/postgres"
 	"github.com/sukanemoero/booeluo/internal/infrastructure/staging"
 	"github.com/sukanemoero/booeluo/internal/modules/api"
 	"github.com/sukanemoero/booeluo/internal/modules/cleanup"
+	"github.com/sukanemoero/booeluo/internal/runtime/health"
 )
 
 // startupReadinessTimeout bounds the informational readiness check logged
 // at startup.
 const startupReadinessTimeout = 5 * time.Second
+
+// healthcheckTimeout bounds the -healthcheck probe (below the Compose
+// health check timeout).
+const healthcheckTimeout = 5 * time.Second
 
 func main() {
 	os.Exit(run(os.Args[1:]))
@@ -63,6 +76,7 @@ func run(args []string) int {
 
 	fs := flag.NewFlagSet("api", flag.ContinueOnError)
 	configPath := fs.String("config", os.Getenv("BOOELUO_CONFIG"), "configuration file (default $BOOELUO_CONFIG)")
+	healthcheck := fs.Bool("healthcheck", false, "probe this role's readiness endpoint on loopback and exit 0 when ready (container health check)")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
@@ -81,6 +95,9 @@ func run(args []string) int {
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
+	}
+	if *healthcheck {
+		return health.CheckCommand(os.Stderr, cfg.API.ListenAddress, cfg.API.TLS.Enabled(), healthcheckTimeout)
 	}
 	log, err := logging.New(os.Stderr, logging.Options{Level: cfg.Log.SlogLevel(), Format: cfg.Log.Format, Role: string(cfg.Role)})
 	if err != nil {
@@ -133,18 +150,6 @@ func httpServer(a config.APIConfig, h http.Handler, log *slog.Logger) *http.Serv
 	}
 }
 
-// readiness adapts the PostgreSQL readiness check: schema problems are
-// reported as api.ErrSchemaNotReady.
-type readiness struct{ r *postgres.Readiness }
-
-func (r readiness) Ready(ctx context.Context) error {
-	err := r.r.Ready(ctx)
-	if errors.Is(err, postgres.ErrSchemaNotMigrated) || errors.Is(err, postgres.ErrSchemaIncompatible) {
-		return fmt.Errorf("%w: %w", api.ErrSchemaNotReady, err)
-	}
-	return err
-}
-
 // serve runs the role until ctx (the signal context) is canceled.
 func serve(ctx context.Context, cfg *config.Config, log *slog.Logger) (err error) {
 	if cfg.Role != config.RoleAPI {
@@ -185,15 +190,22 @@ func serve(ctx context.Context, cfg *config.Config, log *slog.Logger) (err error
 		return fmt.Errorf("postgres: create pool: %w", err)
 	}
 	defer pool.Close()
-	pr, err := postgres.NewReadiness(pool)
+	// Readiness (GET /health/ready): PostgreSQL answers and the schema is
+	// verified (required); with uploads also the staging check (optional:
+	// reported, but status reads and fixture jobs keep working without
+	// it). NATS is not a dependency of the api.
+	schema, err := postgres.NewSchemaCheck(pool)
 	if err != nil {
 		return err
 	}
-	ready := readiness{pr}
+	checks := []corehealth.Registration{
+		{Checker: postgres.NewDatabaseCheck(pool), Required: true},
+		{Checker: schema, Required: true},
+	}
 	jobStore := postgres.NewJobStore(pool)
 	stores := api.Stores{
 		Jobs: jobStore, Assets: postgres.NewAssetStore(pool), Results: postgres.NewResultStore(pool),
-		Status: postgres.NewStatusStore(pool), Readiness: ready,
+		Status: postgres.NewStatusStore(pool),
 	}
 	tasks := []lifecycle.Task{}
 	if up := cfg.API.Uploads; up.Enabled {
@@ -203,6 +215,7 @@ func serve(ctx context.Context, cfg *config.Config, log *slog.Logger) (err error
 		}
 		defer st.Close()
 		stores.Uploads, stores.Staging = jobStore, st
+		checks = append(checks, corehealth.Registration{Checker: staging.NewCheck(st), Required: false})
 		rec, err := cleanup.New(st, postgres.NewStagingStore(pool), cleanupOptions(up.Cleanup, log))
 		if err != nil {
 			return err
@@ -213,6 +226,11 @@ func serve(ctx context.Context, cfg *config.Config, log *slog.Logger) (err error
 		log.Info("staged uploads enabled", "max_bytes", up.MaxBytes, "max_pixels", up.MaxPixels,
 			"allowed_formats", up.AllowedFormats, "quota_bytes", u.Quota, "used_bytes", u.Used)
 	}
+	ready, err := corehealth.NewAggregator(corehealth.AggregatorOptions{Kind: "readiness", Logger: log}, checks...)
+	if err != nil {
+		return err
+	}
+	stores.Readiness = ready
 	srv, err := api.New(stores, opts)
 	if err != nil {
 		return err
@@ -229,8 +247,8 @@ func serve(ctx context.Context, cfg *config.Config, log *slog.Logger) (err error
 	hs.RegisterOnShutdown(srv.CloseStreams)
 
 	rctx, cancel := context.WithTimeout(ctx, startupReadinessTimeout)
-	if err := ready.Ready(rctx); err != nil {
-		log.Warn("api starting while not ready", "error", err)
+	if rep := ready.Report(rctx); !rep.Ready() {
+		log.Warn("api starting while not ready", "failing", rep.Failing())
 	}
 	cancel()
 	log.Info("api listening", "address", ln.Addr().String(), "tls", tlsConfig != nil, "principals", len(opts.Principals))

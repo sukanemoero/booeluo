@@ -876,3 +876,25 @@ func TestRunDrainDeadlineCountsFromShutdown(t *testing.T) {
 	default:
 	}
 }
+
+// Slot loops record progress on every fetch cycle, also when nothing
+// arrives (liveness does not depend on work or dependencies).
+func TestSlotProgress(t *testing.T) {
+	r := newRuntime(t, &fakeSource{}, newSteps(), funcHandler(func(context.Context, Task) (Commit, error) { return nil, nil }), testOptions())
+	start := r.OldestSlotProgress()
+	if start.IsZero() || time.Since(start) > time.Minute {
+		t.Fatalf("initial progress %v", start)
+	}
+	cancel, done := runAsync(r)
+	deadline := time.Now().Add(10 * time.Second)
+	for !r.OldestSlotProgress().After(start) {
+		if time.Now().After(deadline) {
+			t.Fatal("slot progress did not advance")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}

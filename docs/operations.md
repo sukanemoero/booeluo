@@ -11,6 +11,9 @@ How to run the booeluo stack with Compose, what the one-shot `migrate` step does
 - [Fixtures and provider profiles](#fixtures-and-provider-profiles)
 - [Running a role outside Compose](#running-a-role-outside-compose)
 - [Health and metrics](#health-and-metrics)
+- [Monitoring (planned)](#monitoring-planned)
+- [Acceptance test stack](#acceptance-test-stack)
+- [Recovery](#recovery)
 - [Known limits](#known-limits)
 
 ## Running with Compose
@@ -35,20 +38,21 @@ The `compose-*` targets use Podman by default (`podman compose`, which delegates
 | `outbox` | outbox publisher |
 | `worker-embedding` | embedding worker |
 
-- `make compose-up` runs `up -d --build --wait` with `COMPOSE_PROFILES=bundled`. The roles depend on `migrate` with `service_completed_successfully`, so they start only after it exited 0, and `--wait` accepts the exited one-shot service; a failed `migrate` makes `--wait` fail.
+- `make compose-up` runs `up -d --build --wait` with `COMPOSE_PROFILES=bundled` (override with `COMPOSE_PROFILES=`, `bundled-postgres` or `bundled-nats`). Start order: `migrate` waits until the bundled `postgres` and `nats` are healthy; `api`, `coordinator`, `outbox` and `worker-embedding` wait until `migrate` exited 0 (`service_completed_successfully`) and until the bundled services they use are healthy. All dependencies on `postgres` and `nats` are `required: false`, so a disabled profile does not block anything. `--wait` accepts the exited one-shot `migrate` and returns once every long-running service reports healthy; a failed `migrate` or a role that never becomes healthy makes it fail.
+- Every long-running role has a health check that runs the role binary itself, `/app -healthcheck`, because the scratch images contain no shell or HTTP client (see [Health and metrics](#health-and-metrics)). Interval 10s, timeout 8s, 3 retries, 60s start period.
 - Host ports are bound to `127.0.0.1` only. Do not publish PostgreSQL, NATS or the API on other interfaces without TLS and a reason.
 - `BOOELUO_FIXTURE_DIR` (default `testdata/fixtures`, a small generated synthetic image) is mounted read-only at `/var/lib/booeluo/fixtures` into `migrate`, which registers `BOOELUO_FIXTURE_REF` (default `images/gradient-4x4.ppm`), and into `worker-embedding`.
 - The named volume `staging` is mounted at `/var/lib/booeluo/staging`, read-write in `api` and read-only in `worker-embedding`. Uploads are enabled in [deploy/config/booeluo.compose.yaml](../deploy/config/booeluo.compose.yaml).
-- Role containers run with a read-only root file system, no capabilities, `no-new-privileges`, as a non-root user (UID/GID 65532), with memory limits and `restart: unless-stopped`. Configuration is mounted at `/etc/booeluo/config.yaml` (`BOOELUO_CONFIG_FILE` selects another host file) and passwords and tokens as Compose secrets under `/run/secrets/`.
-- `make compose-down` keeps the volumes. `podman compose -f deploy/compose.yaml down -v` deletes all data, including the database; use it only on purpose.
-- Use `podman compose -p <name> -f deploy/compose.yaml ...` for an isolated project. Volume and network names are project-scoped, so a test project never touches the default project's data.
-- `make compose-config` validates the Compose file without profiles, with `bundled`, and with the TLS overlay plus TLS variables; it starts nothing.
+- Role containers run as one replica each with a read-only root file system, no capabilities, `no-new-privileges`, as a non-root user (UID/GID 65532), with memory limits and `restart: unless-stopped`. Every stop grace period exceeds the configured `shutdown.timeout` (30s): 40s for the four roles, `migrate` and NATS, 60s for PostgreSQL. Configuration is mounted at `/etc/booeluo/config.yaml` (`BOOELUO_CONFIG_FILE` selects another host file) and passwords and tokens as Compose secrets under `/run/secrets/`.
+- `make compose-down` stops and removes the containers with the same profiles and keeps the volumes. `podman compose -f deploy/compose.yaml down -v` deletes all data, including the database; use it only on purpose.
+- Use `podman compose -p <name> -f deploy/compose.yaml ...` for an isolated project. Volume and network names are project-scoped, so a test project never touches the default project's data. The acceptance runner does this for you (see [Acceptance test stack](#acceptance-test-stack)).
+- `make compose-config` validates the Compose file without profiles, with `bundled`, with the TLS overlay plus TLS variables, and with the acceptance overlays; it starts nothing.
 
 To use external PostgreSQL or NATS instead of the bundled containers, see [configuration.md](configuration.md#external-services-and-compose-profiles).
 
 ## Rootless Podman
 
-- Compose health checks (and therefore `up --wait`) are run by Podman through systemd user timers, and the default network's DNS (`aardvark-dns`) is started through the systemd user bus. Both need a normal logged-in systemd user session (`XDG_RUNTIME_DIR=/run/user/<uid>`).
+- Compose health checks (and therefore `up --wait`) are run by Podman through systemd user timers, and the default network's DNS (`aardvark-dns`) is started through the systemd user bus. Both need a normal logged-in systemd user session (`XDG_RUNTIME_DIR=/run/user/<uid>`). Without one, health checks never run (`up --wait` hangs until its timeout) and service names do not resolve; the acceptance runner's isolated mode exists for such environments, but it is a test setup, not a way to run the stack.
 - `restart: unless-stopped` restarts crashed containers. Restarting containers after a reboot also requires `systemctl --user enable podman-restart.service`.
 - Memory limits require the cgroup v2 memory controller to be delegated to the user, which is the default on current systemd distributions.
 - Image references are fully qualified (`docker.io/...`, `localhost/...`), so Podman never relies on short-name resolution.
@@ -136,21 +140,64 @@ Keep in mind that the example file leaves `api.uploads` disabled and `worker.sta
 
 ## Health and metrics
 
-Only the api role has an HTTP endpoint:
+The api serves on its main listener:
 
 - `GET /health/live` (no authentication): 200 while the process serves.
-- `GET /health/ready` (no authentication): 200 when PostgreSQL answers and the schema is verified, otherwise 503 with `database_unavailable` or `schema_not_ready`. NATS is not a dependency of the api.
+- `GET /health/ready` (no authentication): 200 when no required check fails, otherwise 503 (see below). NATS is not a dependency of the api.
 - `GET /metrics` (admin token): Prometheus text format 0.0.4.
 - `GET /v1/workers` (admin token): lease owners derived from active step leases.
 
-The api image has no shell or HTTP client, so Compose cannot run a health check for it; probe the endpoints from the host:
+The coordinator, outbox and worker have no API. When `health.listen_address` (`BOOELUO_HEALTH_LISTEN_ADDRESS`) is set, each serves `GET /health/live` and `GET /health/ready` on that loopback-only address (disabled when unset, which is the default outside Compose); Compose sets 127.0.0.1:9101 (coordinator), :9102 (outbox) and :9103 (worker-embedding) inside each container's own network namespace, and nothing is published. These listeners serve health only, no metrics.
+
+**Live** means the role's main loop is making progress, whatever the state of its dependencies; a database or broker outage never makes a role "not live":
+
+| Role | Live when |
+|---|---|
+| coordinator | the tick loop completed a tick (failed ticks count) within max(10 × `poll_interval`, 2m) |
+| outbox | the relay loop completed an iteration (failed ones count) within max(10 × `poll_interval`, `claim_ttl` + 20s + 1m) |
+| worker-embedding | every slot loop started a fetch cycle within `fetch_max_wait` + `handler_timeout` + 4 × `store_timeout` + 30s + 1m |
+
+**Ready** (what the Compose health check, `service_healthy` and `up --wait` use) means that no *required* check fails. The checks are `internal/core/health` checkers implemented next to their adapters; each returns `ok`, `degraded` or `failing` with a fixed code:
+
+| Check | Implemented in | Fails (code) |
+|---|---|---|
+| `coordinator_loop`, `outbox_loop`, `worker_slots` | `internal/core/health` (progress) | main loop stalled (`loop_stalled`); also the liveness checks |
+| `postgres` | `internal/infrastructure/postgres` | no answer to a ping (`database_unavailable`) |
+| `schema` | `internal/infrastructure/postgres` | migrations missing or not matching (`schema_not_ready`), pgvector not installed (`pgvector_missing`), database unreachable |
+| `profile` | `internal/infrastructure/postgres` | pinned provider profile not registered (`profile_missing`) or different (`profile_mismatch`) |
+| `nats` | `internal/infrastructure/natsjs` | connection not established (`nats_disconnected`) |
+| `jetstream` | `internal/infrastructure/natsjs` | streams or the consumer missing (`stream_missing`), incompatible (`stream_drift`) or JetStream not answering (`jetstream_unavailable`) |
+| `staging` | `internal/infrastructure/staging` | staging directory not writable (`staging_not_writable`); degraded when less than 10% of the quota is left (`staging_quota_low`) or the file system has less free space than the unused quota (`staging_space_low`) |
+| `fixtures`, `staging_inputs` | `internal/infrastructure/fixturefs` | input directory not readable (`fixtures_unreadable`, `staging_unreadable`) |
+
+| Role | Required checks | Optional checks |
+|---|---|---|
+| api | `postgres`, `schema` | `staging` (when uploads are enabled) |
+| coordinator | `coordinator_loop`, `postgres`, `schema` | — |
+| outbox | `outbox_loop`, `postgres`, `schema`, `nats`, `jetstream` | — |
+| worker-embedding | `worker_slots`, `postgres`, `schema`, `nats`, `jetstream` (streams and the durable consumer), `profile`, `fixtures`, `staging_inputs` (when a staging root is configured) | — |
+
+The checks of a role run concurrently, each bounded by 2s (a check that does not answer in time fails with `check_timeout`), and the result is cached for one second, so frequent probes do not hammer PostgreSQL or the broker. A role opens its listener only after its startup checks passed, so before that it is not ready either.
+
+Responses carry fixed check names only, never error text, versions, hosts or latencies:
+
+```json
+{"status":"ready"}
+{"status":"not_ready","failing":["postgres","schema"]}
+{"status":"ready","failing":["staging"]}
+```
+
+`failing` lists every failing check; a failing optional check (the api's `staging`) is listed while the role stays ready. `/health/live` answers `{"status":"live"}` or `{"status":"not_live","failing":["worker_slots"]}`. The details (code, duration, wrapped error) are logged by the role when a check changes state (`health check changed` as a warning, `health check recovered` as info), not on every probe.
+
+The container health check is `/app -healthcheck`: the binary loads the same configuration, probes its own readiness URL on loopback (the api's `api.listen_address`, with `0.0.0.0` probed as `127.0.0.1` and HTTPS without certificate verification when the api serves TLS) and exits 0 or 1. Run it by hand with:
 
 ```bash
+podman compose -f deploy/compose.yaml exec outbox /app -healthcheck && echo ready
 curl -s http://127.0.0.1:8080/health/ready
 curl -s http://127.0.0.1:8080/metrics -H "Authorization: Bearer $(cat deploy/secrets/api_admin_token)"
 ```
 
-The coordinator, outbox and worker have no health endpoint. They log a summary of their counters at shutdown, and exit non-zero on unrecoverable errors so the container runtime restarts them. Their state is visible through the durable-state gauges on the api's `/metrics`.
+A role whose dependency is down keeps running and retries; it is reported unhealthy, but Compose does **not** restart a container for being unhealthy (`restart: unless-stopped` acts only when the process exits). Fatal conditions therefore still end the process with a non-zero exit so the restart policy applies: the NATS connection lost for longer than `nats.max_reconnects` attempts, an unusable broker topology in the outbox, a failed task, or an exceeded shutdown deadline. A wedged main loop is reported as not live and not ready, but is not restarted automatically; restart the container by hand. The coordinator, outbox and worker log a summary of their counters at shutdown; their state is visible through the durable-state gauges on the api's `/metrics`.
 
 Metrics on `/metrics`:
 
@@ -162,6 +209,55 @@ Metrics on `/metrics`:
 - Staging: `booeluo_staging_used_bytes`, `booeluo_staging_reserved_bytes`, `booeluo_staging_quota_bytes`, `booeluo_staging_files`, `booeluo_staging_temp_files`, `booeluo_staging_unexpected_entries`, and the cleanup counters `booeluo_staging_cleanup_runs_total`, `booeluo_staging_cleanup_failed_runs_total`, `booeluo_staging_cleanup_temps_removed_total`, `booeluo_staging_cleanup_released_total`, `booeluo_staging_cleanup_released_files_removed_total`, `booeluo_staging_cleanup_orphans_removed_total`, `booeluo_staging_cleanup_inactive_removed_total`.
 
 Labels are route patterns, methods, status codes, states and rejection reasons only; job, step, worker and request IDs never appear.
+
+## Monitoring (planned)
+
+Not implemented. Today every role writes structured JSON logs to stdout, and the api exposes admin-only `/metrics` in Prometheus text format; the coordinator, outbox and worker expose only liveness and readiness, no metrics. The planned direction is a Prometheus-based setup (scraping the api's `/metrics` and, later, per-role metrics, with dashboards and alerting), but no Prometheus, Grafana, Loki or Alertmanager service, scrape configuration or additional metrics endpoint exists yet.
+
+## Acceptance test stack
+
+[tests/acceptance/](../tests/acceptance) holds two runners. Both need an explicit test project name, `BOOELUO_ACC_PROJECT=booeluo-acc-<name>`, refuse any other name (including the default project `booeluo`) and remove only what they created. The results of the latest runs are recorded in [acceptance.md](acceptance.md).
+
+**Compose stack** ([stack.sh](../tests/acceptance/stack.sh)): builds the images under their own tag (`0.1.0-p0-acc`), starts `deploy/compose.yaml` as project `<name>` with test-only random secrets in `${TMPDIR:-/tmp}/booeluo-acc/<name>/secrets` (never `deploy/secrets/`), runs the end-to-end check, restarts the roles and re-runs `migrate`, checks again (earlier jobs must still be there), and removes the project with `down -v`, which deletes only that project's volumes. BOOELUO_* variables of your shell are ignored.
+
+```bash
+# Normal environment: service DNS and engine health checks (`up --wait`).
+BOOELUO_ACC_PROJECT=booeluo-acc-mine make acceptance                       # podman compose
+BOOELUO_ACC_PROJECT=booeluo-acc-mine make acceptance CONTAINER_ENGINE=docker
+
+# Step by step (the same script):
+export BOOELUO_ACC_PROJECT=booeluo-acc-mine
+tests/acceptance/stack.sh up        # build, start, wait healthy
+tests/acceptance/stack.sh e2e       # seed (migrate) is part of up; submit, observe, assert
+tests/acceptance/stack.sh status    # or: logs [lines]
+tests/acceptance/stack.sh restart   # stop roles, migrate again, start, wait healthy
+tests/acceptance/stack.sh down      # remove containers, network and this project's volumes
+```
+
+The end-to-end check waits 20s first (longer than the worker drain deadline), submits the registered fixture over HTTP, follows the SSE stream to its end, resumes it from the middle and compares, checks the snapshot (succeeded, result available, dimension 8), compares the stored vector with the mock embedding of the fixture bytes, replays the request, uploads a generated PNG and checks its vector, replay (200) and conflicting content (409), and reads `/metrics`. Host ports default to 18090 (api), 55450 (PostgreSQL) and 54240 (NATS), all on 127.0.0.1; change them with `BOOELUO_ACC_API_PORT`, `BOOELUO_ACC_PG_PORT` and `BOOELUO_ACC_NATS_PORT`. `BOOELUO_ACC_KEEP=1` leaves the project running after `run`.
+
+**Isolated mode** (`make acceptance-isolated`, `BOOELUO_ACC_MODE=isolated`) is only for environments without container DNS or health check scheduling, such as rootless Podman without a systemd user session. It adds [compose.isolated.yaml](../tests/acceptance/compose.isolated.yaml): host networking with loopback-only ports, engine health checks removed and dependencies on `postgres`/`nats` relaxed to "started". The script then starts PostgreSQL and NATS first, waits with the same probes the health checks use (`pg_isready`, NATS `/healthz`), starts the rest and runs `/app -healthcheck` in every role container itself. Everything else, including the images, read-only roots and secrets, is the same. For example, with a separate Podman API socket and the standalone compose binary:
+
+```bash
+DOCKER_HOST=unix:///path/to/podman.sock BOOELUO_ACC_COMPOSE=docker-compose BOOELUO_ACC_PROJECT=booeluo-acc-mine make acceptance-isolated
+```
+
+**Fault injection** ([faults.sh](../tests/acceptance/faults.sh), `make test-acceptance`): builds the role binaries, starts a dedicated PostgreSQL and NATS container named `<name>-pg` and `<name>-nats` on loopback ports 55450 and 54240, and runs the scenarios of [faults_test.go](../tests/acceptance/faults_test.go) against real processes. Each scenario creates its own database and resets the JetStream streams; at the end exactly those two containers are removed with their anonymous volumes. They are never shared with `make test-integration` or `make test-e2e`. `RUN=<regexp>` selects scenarios, `BOOELUO_ACC_ENGINE` the container CLI (default `$(CONTAINER_ENGINE)`), `BOOELUO_ACC_KEEP=1` keeps the containers.
+
+```bash
+BOOELUO_ACC_PROJECT=booeluo-acc-faults make test-acceptance
+BOOELUO_ACC_PROJECT=booeluo-acc-faults make test-acceptance RUN='^TestAccNATSOutage$'
+```
+
+## Recovery
+
+What to do after common failures of a running stack. All of these keep the durable state in PostgreSQL; none of them needs deleting a volume.
+
+- **A role crashed or was killed.** `restart: unless-stopped` restarts it. Work it held is recovered from the database: an expired worker lease is reclaimed by the coordinator and retried, an outbox claim expires after `outbox.claim_ttl` and the row is republished with the same message ID, an interrupted scheduling or acceptance transaction rolled back entirely. Clients replay requests with the same `Idempotency-Key` and get the existing job.
+- **NATS was unavailable.** Jobs are still accepted and readable. Outbox rows stay pending with recorded attempts and backoff and are published when the broker returns (a row that exhausts `outbox.max_attempts` is marked dead and the coordinator redispatches the step within its redispatch budget); outbox and worker report unhealthy meanwhile and reconnect on their own (up to `nats.max_reconnects`, then they exit and are restarted).
+- **PostgreSQL was unavailable.** Every role reports unhealthy and retries; nothing is acknowledged as done while the database is down. When it returns, interrupted attempts are reclaimed after their lease expires.
+- **A job failed.** Inspect `GET /v1/jobs/<id>` (step error category and code) and retry it explicitly with `POST /v1/jobs/<id>/retry` once the cause is fixed.
+- **Restarting everything.** `make compose-down` then `make compose-up` keeps all volumes; `migrate` runs again and is idempotent.
 
 ## Known limits
 

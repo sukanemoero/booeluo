@@ -134,7 +134,15 @@ type Relay struct {
 	log   *slog.Logger
 
 	published, duplicates, failed, dead, markFailed, released atomic.Int64
+	// progress is the time (Unix nanoseconds) the run loop last completed
+	// an iteration, successful or not (liveness).
+	progress atomic.Int64
 }
+
+// LastProgress returns when the run loop last completed an iteration,
+// failed ones included (initially the construction time). A stale value
+// means the loop is wedged, not that a dependency is unavailable.
+func (r *Relay) LastProgress() time.Time { return time.Unix(0, r.progress.Load()) }
 
 // New returns a Relay.
 func New(store Store, pub Publisher, opts Options) (*Relay, error) {
@@ -155,7 +163,9 @@ func New(store Store, pub Publisher, opts Options) (*Relay, error) {
 	if log == nil {
 		log = slog.Default()
 	}
-	return &Relay{store: store, pub: pub, opts: opts, log: log.With("outbox_owner", opts.Owner)}, nil
+	r := &Relay{store: store, pub: pub, opts: opts, log: log.With("outbox_owner", opts.Owner)}
+	r.progress.Store(time.Now().UnixNano())
+	return r, nil
 }
 
 // Stats returns the current counters.
@@ -183,6 +193,7 @@ func (r *Relay) Run(ctx context.Context) error {
 		case <-timer.C:
 		}
 		res, err := r.RunOnce(ctx)
+		r.progress.Store(time.Now().UnixNano())
 		if errors.Is(err, messaging.ErrBrokerUnusable) {
 			r.logStopped()
 			return err

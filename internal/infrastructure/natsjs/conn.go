@@ -165,6 +165,10 @@ func Connect(ctx context.Context, cfg config.NATSConfig, name string, log *slog.
 // JetStream returns the JetStream context.
 func (c *Conn) JetStream() jetstream.JetStream { return c.js }
 
+// Connected reports whether the connection is currently established (not
+// disconnected, reconnecting or closed). Used for role readiness.
+func (c *Conn) Connected() bool { return c.nc != nil && c.nc.IsConnected() }
+
 // Closed is closed when the connection is permanently closed (reconnect
 // attempts exhausted or Close called).
 func (c *Conn) Closed() <-chan struct{} { return c.closed }

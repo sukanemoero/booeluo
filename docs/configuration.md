@@ -15,7 +15,7 @@ All booeluo binaries read one YAML file, given with `-config <file>` or the `BOO
 - Built-in defaults apply to keys the file leaves out; they are listed in the tables below. Connection settings (host, database, user, URL, passwords, API principals) have no defaults and must be configured.
 - Every key listed below can be overridden with an environment variable named `BOOELUO_` plus the upper-cased path, for example `BOOELUO_POSTGRES_HOST`, `BOOELUO_WORKER_CONCURRENCY` or `BOOELUO_API_SSE_MAX_DURATION`. Durations use Go syntax (`30s`, `5m`), lists are comma-separated (`BOOELUO_API_UPLOADS_ALLOWED_FORMATS=png,jpeg`). The API principal list itself is YAML only; each principal's token file can be overridden with `BOOELUO_API_PRINCIPAL_<NAME>_TOKEN_FILE` (name upper-cased).
 - A variable that is set but empty is an error, so a typo cannot silently fall back to a default.
-- Each role resolves and validates only what it needs. `api`, `coordinator` and `migrate` use PostgreSQL; `outbox` and `worker-embedding` use PostgreSQL and NATS; `migrate -provision-nats` also loads NATS. Role sections (`outbox:`, `coordinator:`, `worker:`, `api:`) are validated only for their own role, so one shared file can hold all of them.
+- Each role resolves and validates only what it needs. `api`, `coordinator` and `migrate` use PostgreSQL; `outbox` and `worker-embedding` use PostgreSQL and NATS; `migrate -provision-nats` also loads NATS. Role sections (`outbox:`, `coordinator:`, `worker:`, `api:`, and `health:` for the three roles without an HTTP API) are validated only for the roles that use them, so one shared file can hold all of them.
 - All validation errors are reported together at startup, and the process exits non-zero.
 
 ## Secrets
@@ -127,6 +127,14 @@ Additional rules for the worker role:
 - `shutdown.timeout` must exceed `drain_deadline` + 2 × `store_timeout`.
 - `postgres.max_conns` must be at least 2 × `concurrency` + 1.
 
+### `health` (coordinator, outbox and worker-embedding)
+
+| Key | Default | Allowed |
+|---|---|---|
+| `listen_address` | empty (disabled) | loopback `host:port` only: `127.0.0.0/8`, `::1` or `localhost`, port 1..65535 |
+
+A small HTTP listener with `GET /health/live` (200 while the role's main loop makes progress, independent of dependencies) and `GET /health/ready` (200 when the role is live and its dependencies are available; otherwise 503 with the name of the failed check; cached for one second). The exact conditions per role are in [operations.md](operations.md#health-and-metrics). It exists for the container health check: `<role> -healthcheck` loads the same configuration, probes this endpoint and exits 0 or 1. The endpoints are unauthenticated, so non-loopback addresses are rejected. The api ignores this section; its `-healthcheck` probes `/health/ready` on its own `api.listen_address`. Compose sets `BOOELUO_HEALTH_LISTEN_ADDRESS` per role (127.0.0.1:9101 coordinator, :9102 outbox, :9103 worker-embedding); processes that share a network namespace need distinct ports.
+
 ### `api` (api role only)
 
 | Key | Default | Allowed |
@@ -220,9 +228,9 @@ The bundled PostgreSQL and NATS containers are optional and selected with Compos
 
 The role containers mount [deploy/config/booeluo.compose.yaml](../deploy/config/booeluo.compose.yaml), which targets the bundled services. To use external ones, start without the corresponding profile and point the roles at them with environment variables. Compose passes each supported variable through only when it is set in the invoking shell; otherwise the value from the mounted file applies.
 
-Pass-through variables for every role: `BOOELUO_LOG_LEVEL`, `BOOELUO_LOG_FORMAT`, `BOOELUO_POSTGRES_HOST`, `BOOELUO_POSTGRES_PORT`, `BOOELUO_POSTGRES_DATABASE`, `BOOELUO_POSTGRES_USER`, `BOOELUO_POSTGRES_SSLMODE`, `BOOELUO_POSTGRES_SSLROOTCERT`, `BOOELUO_POSTGRES_SSLCERT`, `BOOELUO_POSTGRES_SSLKEY`, `BOOELUO_NATS_URL`, `BOOELUO_NATS_USER`, `BOOELUO_NATS_TLS_CA_FILE`, `BOOELUO_NATS_TLS_CERT_FILE`, `BOOELUO_NATS_TLS_KEY_FILE`, `BOOELUO_NATS_TLS_SERVER_NAME`. In addition, the `api` service passes the `BOOELUO_API_*` settings (including TLS and uploads, but not `BOOELUO_API_UPLOADS_STAGING_ROOT`), the `coordinator` the `BOOELUO_COORDINATOR_*` settings and `worker-embedding` the `BOOELUO_WORKER_*` timing and size settings (not the fixture or staging roots, which are fixed by the volume mounts). The outbox section can only be changed through the mounted file.
+Pass-through variables for every role container (`migrate` included): `BOOELUO_LOG_LEVEL`, `BOOELUO_LOG_FORMAT`, `BOOELUO_POSTGRES_HOST`, `BOOELUO_POSTGRES_PORT`, `BOOELUO_POSTGRES_DATABASE`, `BOOELUO_POSTGRES_USER`, `BOOELUO_POSTGRES_SSLMODE`, `BOOELUO_POSTGRES_SSLROOTCERT`, `BOOELUO_POSTGRES_SSLCERT`, `BOOELUO_POSTGRES_SSLKEY`, `BOOELUO_NATS_URL`, `BOOELUO_NATS_USER`, `BOOELUO_NATS_TLS_CA_FILE`, `BOOELUO_NATS_TLS_CERT_FILE`, `BOOELUO_NATS_TLS_KEY_FILE`, `BOOELUO_NATS_TLS_SERVER_NAME`. In addition, the `api` service passes the `BOOELUO_API_*` settings (including TLS and uploads, but not `BOOELUO_API_UPLOADS_STAGING_ROOT`), the `coordinator` the `BOOELUO_COORDINATOR_*` settings and `worker-embedding` the `BOOELUO_WORKER_*` timing and size settings (not the fixture or staging roots, which are fixed by the volume mounts). The outbox section can only be changed through the mounted file. `BOOELUO_HEALTH_LISTEN_ADDRESS` is set by Compose itself for `coordinator`, `outbox` and `worker-embedding` (see below).
 
-Compose-level variables: `BOOELUO_CONFIG_FILE` (host configuration file to mount instead of the default), `BOOELUO_IMAGE_TAG`, `BOOELUO_API_HOST_PORT`, `BOOELUO_POSTGRES_HOST_PORT`, `BOOELUO_NATS_HOST_PORT`, `BOOELUO_FIXTURE_DIR`, `BOOELUO_FIXTURE_REF` and `BOOELUO_TLS_DIR`.
+Compose-level variables: `BOOELUO_CONFIG_FILE` (host configuration file to mount instead of the default), `BOOELUO_IMAGE_TAG`, `BOOELUO_API_HOST_PORT`, `BOOELUO_POSTGRES_HOST_PORT`, `BOOELUO_NATS_HOST_PORT`, `BOOELUO_FIXTURE_DIR`, `BOOELUO_FIXTURE_REF`, `BOOELUO_TLS_DIR`, and `BOOELUO_COORDINATOR_HEALTH_ADDRESS`, `BOOELUO_OUTBOX_HEALTH_ADDRESS`, `BOOELUO_WORKER_HEALTH_ADDRESS` (each role's loopback readiness listener, default `127.0.0.1:9101`, `:9102`, `:9103`; they must stay loopback addresses).
 
 Because the variables are passed through, a variable you exported for a local `go run` (for example `BOOELUO_POSTGRES_HOST=127.0.0.1`) also reaches the containers. Passwords for external services go into `deploy/secrets/postgres_password` and `deploy/secrets/nats_password`.
 
@@ -236,4 +244,4 @@ BOOELUO_POSTGRES_HOST=db.internal BOOELUO_NATS_URL=tls://nats.internal:4222 \
   make compose-up COMPOSE_PROFILES=
 ```
 
-The `depends_on` entries on `postgres` and `nats` are marked `required: false`, so a disabled profile does not block the roles. Running against external services has been validated with `make compose-config` but not yet exercised end to end.
+Start order: `migrate` waits for `postgres` and `nats` to be healthy, and `api`, `coordinator`, `outbox` and `worker-embedding` wait for `migrate` to exit 0 (`service_completed_successfully`); the roles also wait for the bundled services they use to be healthy. All `depends_on` entries on `postgres` and `nats` are marked `required: false`, so a disabled profile does not block anything and the roles connect to the external services instead. `make compose-up` (`up --wait`) then waits until every role's health check passes, which with external services means they are reachable, migrated and, for NATS, connected. Running against external services has been validated with `make compose-config` but not yet exercised end to end.

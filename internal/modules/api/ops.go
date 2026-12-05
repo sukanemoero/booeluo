@@ -2,7 +2,6 @@ package api
 
 import (
 	"bytes"
-	"errors"
 	"net/http"
 
 	"github.com/sukanemoero/booeluo/internal/core/jobs"
@@ -10,9 +9,10 @@ import (
 
 type healthBody struct {
 	Status string `json:"status"`
-	// Reason is a fixed code when not ready: database_unavailable or
-	// schema_not_ready (run migrate).
-	Reason string `json:"reason,omitempty"`
+	// Failing lists the names of failing checks (fixed identifiers such
+	// as postgres, schema, staging); details are logged on transitions,
+	// never returned.
+	Failing []string `json:"failing,omitempty"`
 }
 
 // live reports process liveness; it never touches a dependency.
@@ -20,19 +20,16 @@ func (s *Server) live(w http.ResponseWriter, r *http.Request, _ *principal) {
 	s.writeJSON(w, r, http.StatusOK, healthBody{Status: "ok"})
 }
 
-// ready reports whether the database is reachable and its schema verified.
-// The broker is not a dependency of the API role.
+// ready reports whether every required check passes (PostgreSQL reachable
+// and schema verified; see cmd/api). The broker is not a dependency of the
+// API role. Failing checks, including optional ones, are named.
 func (s *Server) ready(w http.ResponseWriter, r *http.Request, _ *principal) {
-	if err := s.st.Readiness.Ready(r.Context()); err != nil {
-		reason := "database_unavailable"
-		if errors.Is(err, ErrSchemaNotReady) {
-			reason = "schema_not_ready"
-		}
-		s.log.Warn("not ready", "request_id", requestID(r.Context()), "reason", reason, "error", err)
-		s.writeJSON(w, r, http.StatusServiceUnavailable, healthBody{Status: "not_ready", Reason: reason})
+	rep := s.st.Readiness.Report(r.Context())
+	if !rep.Ready() {
+		s.writeJSON(w, r, http.StatusServiceUnavailable, healthBody{Status: "not_ready", Failing: rep.Failing()})
 		return
 	}
-	s.writeJSON(w, r, http.StatusOK, healthBody{Status: "ready"})
+	s.writeJSON(w, r, http.StatusOK, healthBody{Status: "ready", Failing: rep.Failing()})
 }
 
 // metricsHandler serves the Prometheus text exposition. Durable state
@@ -101,7 +98,7 @@ func (s *Server) workers(w http.ResponseWriter, r *http.Request, _ *principal) {
 		Note: "derived from durable step leases; there is no heartbeat registry in P0, so idle workers are not listed " +
 			"and an expired lease is listed until the coordinator reclaims it",
 		Workers: make([]workerView, 0, len(ws)),
-		API:     apiStatus{Role: "api", Ready: s.st.Readiness.Ready(r.Context()) == nil},
+		API:     apiStatus{Role: "api", Ready: s.st.Readiness.Report(r.Context()).Ready()},
 	}
 	for _, x := range ws {
 		out.Workers = append(out.Workers, workerView{Owner: x.Owner, ActiveSteps: x.ActiveSteps,

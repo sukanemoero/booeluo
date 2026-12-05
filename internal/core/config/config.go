@@ -14,8 +14,10 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -235,6 +237,10 @@ type Config struct {
 	Coordinator CoordinatorConfig `yaml:"coordinator"`
 	Worker      WorkerConfig      `yaml:"worker"`
 	API         APIConfig         `yaml:"api"`
+	// Health is the loopback readiness listener of the roles without an
+	// HTTP API (coordinator, outbox, worker-embedding); zeroed for the
+	// other roles (the api serves /health/* on its own listener).
+	Health HealthConfig `yaml:"health"`
 
 	// extra holds dependencies required in addition to the role's own
 	// (LoadOptions.AlsoRequire).
@@ -278,6 +284,38 @@ func (c *Config) Requires(d Dependency) bool {
 		}
 	}
 	return false
+}
+
+// HealthConfig configures the readiness listener of the coordinator,
+// outbox and worker-embedding roles (GET /health/live and /health/ready,
+// used by the container health check `<role> -healthcheck`).
+type HealthConfig struct {
+	// ListenAddress is a loopback host:port (127.0.0.0/8, ::1 or
+	// localhost). Empty (the default) disables the listener. Non-loopback
+	// addresses are rejected: the endpoints are unauthenticated.
+	ListenAddress string `yaml:"listen_address"`
+}
+
+// usesHealthListener reports whether r uses HealthConfig.
+func (r Role) usesHealthListener() bool {
+	return r == RoleCoordinator || r == RoleOutbox || r == RoleWorkerEmbedding
+}
+
+func (h HealthConfig) validate() []error {
+	if h.ListenAddress == "" {
+		return nil
+	}
+	host, port, err := net.SplitHostPort(h.ListenAddress)
+	if err != nil {
+		return []error{fmt.Errorf("health.listen_address %q must be host:port", h.ListenAddress)}
+	}
+	if p, err := strconv.Atoi(port); err != nil || p < 1 || p > 65535 {
+		return []error{fmt.Errorf("health.listen_address %q must have a port between 1 and 65535", h.ListenAddress)}
+	}
+	if ip := net.ParseIP(host); host != "localhost" && (ip == nil || !ip.IsLoopback()) {
+		return []error{fmt.Errorf("health.listen_address %q must use a loopback host (127.0.0.1, ::1 or localhost): the endpoints are unauthenticated", h.ListenAddress)}
+	}
+	return nil
 }
 
 // LogConfig controls structured logging.
@@ -548,6 +586,9 @@ func (c *Config) Validate() error {
 	}
 	if c.Role == RoleCoordinator {
 		errs = append(errs, c.Coordinator.validate()...)
+	}
+	if c.Role.usesHealthListener() {
+		errs = append(errs, c.Health.validate()...)
 	}
 	if c.Role == RoleAPI {
 		errs = append(errs, c.API.validate()...)

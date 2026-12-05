@@ -198,3 +198,26 @@ func TestRunBacklogAndShutdown(t *testing.T) {
 		t.Fatalf("stats = %+v", s)
 	}
 }
+
+// The loop records progress after every tick.
+func TestLastProgressAdvances(t *testing.T) {
+	c, err := New(newFake(), testOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := c.LastProgress()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- c.Run(ctx) }()
+	deadline := time.Now().Add(10 * time.Second)
+	for !c.LastProgress().After(start) {
+		if time.Now().After(deadline) {
+			t.Fatal("progress did not advance")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}

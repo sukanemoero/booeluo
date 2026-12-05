@@ -9,7 +9,7 @@ COMPOSE          ?= $(CONTAINER_ENGINE) compose -f deploy/compose.yaml
 # Set COMPOSE_PROFILES= (empty) to use external PostgreSQL/NATS only.
 COMPOSE_PROFILES ?= bundled
 
-.PHONY: all check fmt fmt-check vet test test-race test-integration test-e2e build migrate compose-config compose-up compose-down secrets-init
+.PHONY: all check fmt fmt-check vet test test-race test-integration test-e2e test-acceptance acceptance acceptance-isolated build migrate compose-config compose-up compose-down secrets-init
 
 all: check
 
@@ -60,8 +60,8 @@ migrate:
 	$(GO) build -o bin/migrate ./cmd/migrate
 
 # Validates the Compose file with and without the bundled infrastructure,
-# and with the TLS overlay plus TLS settings (placeholder paths; nothing is
-# read or started).
+# with the TLS overlay plus TLS settings, and with the acceptance overlays
+# (placeholder paths and ports; nothing is read or started).
 compose-config:
 	COMPOSE_PROFILES= $(COMPOSE) config --quiet
 	COMPOSE_PROFILES=bundled $(COMPOSE) config --quiet
@@ -70,6 +70,9 @@ compose-config:
 	  BOOELUO_NATS_URL=tls://nats.internal:4222 BOOELUO_NATS_TLS_CA_FILE=/run/tls/nats-ca.pem \
 	  BOOELUO_API_TLS_CERT_FILE=/run/tls/api.pem BOOELUO_API_TLS_KEY_FILE=/run/tls/api.key \
 	  $(COMPOSE) -f deploy/compose.tls.yaml config --quiet
+	COMPOSE_PROFILES=bundled BOOELUO_ACC_SECRETS_DIR=/nonexistent/booeluo-acc BOOELUO_ACC_PG_PORT=55450 \
+	  BOOELUO_ACC_NATS_PORT=54240 BOOELUO_ACC_NATS_MON_PORT=54241 BOOELUO_ACC_API_PORT=18090 \
+	  $(COMPOSE) -f tests/acceptance/compose.acceptance.yaml -f tests/acceptance/compose.isolated.yaml config --quiet
 
 # Creates local secret files (database and broker passwords, API bearer
 # tokens) with random values if they do not exist yet.
@@ -86,12 +89,14 @@ secrets-init:
 	done
 
 # Builds the role images (explicit tags, never latest) and starts the stack:
-# bundled PostgreSQL and NATS (profile "bundled"), the one-shot migrate
-# (migrations, profile seeding, fixture registration, JetStream
-# provisioning), the API, the coordinator, the outbox publisher and the
-# embedding worker. --wait accepts the exited migrate (exit 0) because the roles
-# depend on it with service_completed_successfully (Docker
-# Compose v2.20.2+ provider).
+# bundled PostgreSQL and NATS (COMPOSE_PROFILES, default "bundled"), the
+# one-shot migrate (migrations, profile seeding, fixture registration,
+# JetStream provisioning), then the api, coordinator, outbox and
+# worker-embedding, which all depend on migrate with
+# service_completed_successfully. --wait accepts the exited migrate (exit 0)
+# and waits until postgres, nats and every role report healthy (role health
+# checks run `/app -healthcheck`; needs an engine that runs health checks,
+# e.g. Podman with a systemd user session). Docker Compose v2.20.2+ provider.
 compose-up: secrets-init
 	COMPOSE_PROFILES=$(COMPOSE_PROFILES) $(COMPOSE) up -d --build --wait
 
@@ -99,3 +104,30 @@ compose-up: secrets-init
 # with `$(COMPOSE) down -v` only when intended.
 compose-down:
 	COMPOSE_PROFILES=$(COMPOSE_PROFILES) $(COMPOSE) down
+
+# Acceptance tests (tests/acceptance, docs/acceptance.md). Every target
+# requires an explicit test project name, BOOELUO_ACC_PROJECT=booeluo-acc-<name>
+# (the scripts refuse anything else), and touches only that project's
+# containers and volumes.
+#
+# acceptance: Compose stack in the normal environment (service DNS, engine
+# health checks, `up --wait`): build, start, end-to-end check, restart,
+# check again, then remove the test project with its volumes.
+acceptance:
+	@test -n "$$BOOELUO_ACC_PROJECT" || { echo "BOOELUO_ACC_PROJECT=booeluo-acc-<name> is required"; exit 1; }
+	BOOELUO_ACC_MODE=normal BOOELUO_ACC_COMPOSE="$${BOOELUO_ACC_COMPOSE:-$(CONTAINER_ENGINE) compose}" tests/acceptance/stack.sh run
+
+# acceptance-isolated: the same in an environment without container DNS or
+# health check scheduling (host networking + loopback ports, health checks
+# run by the script; tests/acceptance/compose.isolated.yaml).
+acceptance-isolated:
+	@test -n "$$BOOELUO_ACC_PROJECT" || { echo "BOOELUO_ACC_PROJECT=booeluo-acc-<name> is required"; exit 1; }
+	BOOELUO_ACC_MODE=isolated BOOELUO_ACC_COMPOSE="$${BOOELUO_ACC_COMPOSE:-$(CONTAINER_ENGINE) compose}" tests/acceptance/stack.sh run
+
+# test-acceptance: process-level fault injection (built role binaries against
+# a dedicated PostgreSQL and NATS container pair named <project>-pg and
+# <project>-nats, removed afterwards). Never shares a broker with
+# test-integration or test-e2e. RUN=<regexp> selects scenarios.
+test-acceptance:
+	@test -n "$$BOOELUO_ACC_PROJECT" || { echo "BOOELUO_ACC_PROJECT=booeluo-acc-<name> is required"; exit 1; }
+	BOOELUO_ACC_ENGINE="$${BOOELUO_ACC_ENGINE:-$(CONTAINER_ENGINE)}" tests/acceptance/faults.sh '$(or $(RUN),^TestAcc)'

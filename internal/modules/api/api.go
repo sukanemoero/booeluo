@@ -30,6 +30,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sukanemoero/booeluo/internal/core/health"
 	"github.com/sukanemoero/booeluo/internal/core/jobs"
 )
 
@@ -68,16 +69,12 @@ type StatusStore interface {
 	Stats(ctx context.Context) (jobs.Stats, error)
 }
 
-// Readiness checks the role's dependencies. It returns an error wrapping
-// ErrSchemaNotReady when the database is reachable but its schema is not
-// migrated to this binary's version.
+// Readiness reports the role's dependency checks (an
+// internal/core/health aggregator in production). The role is ready when
+// no required check fails.
 type Readiness interface {
-	Ready(ctx context.Context) error
+	Report(ctx context.Context) health.Report
 }
-
-// ErrSchemaNotReady marks a readiness failure caused by the schema rather
-// than connectivity.
-var ErrSchemaNotReady = errors.New("database schema not ready")
 
 // Stores bundles the module's collaborators.
 type Stores struct {

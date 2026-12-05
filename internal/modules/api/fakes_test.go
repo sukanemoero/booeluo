@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sukanemoero/booeluo/internal/core/health"
 	"github.com/sukanemoero/booeluo/internal/core/jobs"
 )
 
@@ -38,17 +39,19 @@ type fakeStore struct {
 	assets  map[string]jobs.Asset // by id
 	results map[string]jobs.EmbeddingRecord
 
-	createErr  error
-	stagedErr  error
-	findErr    error
-	getHook    func(ctx context.Context, id string) error
-	eventsErr  error
-	retryFn    func(id string) (jobs.Job, error)
-	statsErr   error
-	readyErr   error
-	workers    []jobs.WorkerLease
-	listCalls  []jobs.JobListQuery
-	eventCalls int
+	createErr error
+	stagedErr error
+	findErr   error
+	getHook   func(ctx context.Context, id string) error
+	eventsErr error
+	retryFn   func(id string) (jobs.Job, error)
+	statsErr  error
+	readyErr  error
+	// readyFailing names the failing check when readyErr is set.
+	readyFailing string
+	workers      []jobs.WorkerLease
+	listCalls    []jobs.JobListQuery
+	eventCalls   int
 }
 
 func newFakeStore() *fakeStore {
@@ -273,7 +276,19 @@ func (f *fakeStore) Stats(context.Context) (jobs.Stats, error) {
 		ActiveLeaseOwners: 1}, nil
 }
 
-func (f *fakeStore) Ready(context.Context) error { return f.readyErr }
+// Report fails the check named readyFailing (default postgres) when
+// readyErr is set.
+func (f *fakeStore) Report(context.Context) health.Report {
+	if f.readyErr == nil {
+		return health.Report{Status: health.StatusOK, Checks: []health.CheckReport{{Name: "postgres", Required: true, Result: health.OK()}}}
+	}
+	name := f.readyFailing
+	if name == "" {
+		name = "postgres"
+	}
+	return health.Report{Status: health.StatusFailing, Checks: []health.CheckReport{{Name: name, Required: true,
+		Result: health.Failing(health.CodeDatabaseUnavailable, f.readyErr)}}}
+}
 
 // fakeClock is a manually advanced clock.
 type fakeClock struct {

@@ -269,6 +269,24 @@ type Runtime struct {
 	now func() time.Time
 
 	fetched, acked, naked, termed, claimed, succeeded, failed, superseded, leaseLost, commitErrs, inFlight atomic.Int64
+	// slotProgress holds, per slot loop, the time (Unix nanoseconds) the
+	// loop last passed the top of its cycle (liveness).
+	slotProgress []atomic.Int64
+}
+
+// OldestSlotProgress returns the oldest time any slot loop last started a
+// fetch cycle (initially the construction time). A slot cycle takes at most
+// fetch_max_wait, plus one attempt (handler_timeout and the bounded store
+// calls) or one fetch error backoff (at most 30s); a value older than that
+// means a slot is wedged. Dependency outages do not stop the cycles.
+func (r *Runtime) OldestSlotProgress() time.Time {
+	oldest := int64(0)
+	for i := range r.slotProgress {
+		if v := r.slotProgress[i].Load(); oldest == 0 || v < oldest {
+			oldest = v
+		}
+	}
+	return time.Unix(0, oldest)
 }
 
 // New returns a Runtime.
@@ -292,8 +310,12 @@ func New(src Source, steps StepStore, jobReader JobReader, h Handler, opts Optio
 	if log == nil {
 		log = slog.Default()
 	}
-	return &Runtime{src: src, steps: steps, jobs: jobReader, handler: h, opts: opts, now: time.Now,
-		log: log.With("worker_owner", opts.Owner, "step", h.Step())}, nil
+	r := &Runtime{src: src, steps: steps, jobs: jobReader, handler: h, opts: opts, now: time.Now,
+		log: log.With("worker_owner", opts.Owner, "step", h.Step()), slotProgress: make([]atomic.Int64, opts.Concurrency)}
+	for i := range r.slotProgress {
+		r.slotProgress[i].Store(time.Now().UnixNano())
+	}
+	return r, nil
 }
 
 // Stats returns the current counters.
@@ -341,8 +363,8 @@ func (r *Runtime) Run(ctx context.Context) error {
 	// and a slot is refilled as soon as its attempt ends, independently of
 	// fetches pending in other slots.
 	var wg sync.WaitGroup
-	for range r.opts.Concurrency {
-		wg.Go(func() { r.slotLoop(ctx, hardCtx) })
+	for i := range r.opts.Concurrency {
+		wg.Go(func() { r.slotLoop(ctx, hardCtx, &r.slotProgress[i]) })
 	}
 
 	// Drain begins only when shutdown is requested: the drain deadline
@@ -371,9 +393,10 @@ func (r *Runtime) Run(ctx context.Context) error {
 
 // slotLoop fetches one message at a time and processes it, until ctx is
 // canceled. Attempts run under hardCtx (canceled at the drain deadline).
-func (r *Runtime) slotLoop(ctx, hardCtx context.Context) {
+func (r *Runtime) slotLoop(ctx, hardCtx context.Context, progress *atomic.Int64) {
 	backoff := time.Duration(0)
 	for ctx.Err() == nil {
+		progress.Store(time.Now().UnixNano())
 		fctx, cancel := context.WithTimeout(ctx, r.opts.FetchMaxWait)
 		ds, err := r.src.Fetch(fctx, 1)
 		cancel()

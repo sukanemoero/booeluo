@@ -16,6 +16,14 @@
 // in-flight attempts finish within worker.drain_deadline, then cancel them
 // (recorded as retryable worker_shutdown failures), close connections and
 // exit 0 within shutdown.timeout.
+//
+// With -healthcheck the binary does not run the role: it loads the same
+// configuration, probes the role's readiness endpoint on loopback and exits
+// 0 when ready, 1 otherwise (the container health check; scratch images
+// have no shell or HTTP client). The worker serves the readiness
+// endpoint on health.listen_address (BOOELUO_HEALTH_LISTEN_ADDRESS, loopback
+// only; disabled when empty): ready means PostgreSQL reachable with a
+// verified schema and the NATS connection established.
 package main
 
 import (
@@ -33,6 +41,7 @@ import (
 	"time"
 
 	"github.com/sukanemoero/booeluo/internal/core/config"
+	corehealth "github.com/sukanemoero/booeluo/internal/core/health"
 	"github.com/sukanemoero/booeluo/internal/core/jobs"
 	"github.com/sukanemoero/booeluo/internal/core/lifecycle"
 	"github.com/sukanemoero/booeluo/internal/core/logging"
@@ -41,11 +50,16 @@ import (
 	"github.com/sukanemoero/booeluo/internal/infrastructure/postgres"
 	"github.com/sukanemoero/booeluo/internal/modules/embedding"
 	"github.com/sukanemoero/booeluo/internal/modules/embedding/mock"
+	"github.com/sukanemoero/booeluo/internal/runtime/health"
 	"github.com/sukanemoero/booeluo/internal/runtime/worker"
 )
 
 // startupTimeout bounds connecting and verifying dependencies.
 const startupTimeout = time.Minute
+
+// healthcheckTimeout bounds the -healthcheck probe (below the Compose
+// health check timeout).
+const healthcheckTimeout = 5 * time.Second
 
 func main() {
 	os.Exit(run(os.Args[1:]))
@@ -64,6 +78,7 @@ func run(args []string) int {
 
 	fs := flag.NewFlagSet("worker-embedding", flag.ContinueOnError)
 	configPath := fs.String("config", os.Getenv("BOOELUO_CONFIG"), "configuration file (default $BOOELUO_CONFIG)")
+	healthcheck := fs.Bool("healthcheck", false, "probe this role's readiness endpoint on loopback and exit 0 when ready (container health check)")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
@@ -83,6 +98,9 @@ func run(args []string) int {
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
+	}
+	if *healthcheck {
+		return health.CheckCommand(os.Stderr, cfg.Health.ListenAddress, false, healthcheckTimeout)
 	}
 	log, err := logging.New(os.Stderr, logging.Options{Level: cfg.Log.SlogLevel(), Format: cfg.Log.Format, Role: string(cfg.Role)})
 	if err != nil {
@@ -199,14 +217,46 @@ func serve(ctx context.Context, cfg *config.Config, log *slog.Logger) (err error
 	if err != nil {
 		return err
 	}
+	tasks := []lifecycle.Task{
+		{Name: "worker-runtime", Run: rt.Run},
+		{Name: "nats-connection", Run: conn.Wait},
+	}
+	// Health: live while every slot loop starts fetch cycles within
+	// workerLiveness; ready when also PostgreSQL answers with a verified
+	// schema, NATS is connected, the JetStream topology including the
+	// durable consumer is present and compatible, the pinned provider
+	// profile is registered, and the input roots are readable.
+	if cfg.Health.ListenAddress != "" {
+		schema, err := postgres.NewSchemaCheck(pool)
+		if err != nil {
+			return err
+		}
+		ready := []corehealth.Registration{
+			{Checker: postgres.NewDatabaseCheck(pool), Required: true},
+			{Checker: schema, Required: true},
+			{Checker: natsjs.NewConnectionCheck(conn), Required: true},
+			{Checker: natsjs.NewTopologyCheck(conn, natsjs.DefaultTopology()), Required: true},
+			{Checker: postgres.NewProfileCheck(profiles, embedder.Profile()), Required: true},
+			{Checker: fixturefs.NewDirCheck(fixturefs.CheckFixtures, cfg.Worker.FixtureRoot, fixturefs.CodeFixturesUnreadable), Required: true},
+		}
+		if cfg.Worker.StagingRoot != "" {
+			ready = append(ready, corehealth.Registration{Required: true,
+				Checker: fixturefs.NewDirCheck(fixturefs.CheckStaging, cfg.Worker.StagingRoot, fixturefs.CodeStagingUnreadable)})
+		}
+		hs, err := health.ListenRole(cfg.Health.ListenAddress, log,
+			[]corehealth.Checker{corehealth.Progress("worker_slots", rt.OldestSlotProgress, workerLiveness(cfg.Worker), nil)}, ready)
+		if err != nil {
+			return err
+		}
+		defer hs.Close()
+		log.Info("health listener started", "address", hs.Addr())
+		tasks = append(tasks, lifecycle.Task{Name: "health", Run: hs.Run})
+	}
 	// lifecycle.Run registers its own signal handler too; ctx (canceled by a
 	// signal) covers the instant before it does. Connections are closed by
 	// the deferred calls after the runtime has drained.
 	running = true
-	return lifecycle.Run(ctx, lifecycle.Options{Logger: log, ShutdownTimeout: cfg.Shutdown.Timeout},
-		lifecycle.Task{Name: "worker-runtime", Run: rt.Run},
-		lifecycle.Task{Name: "nats-connection", Run: conn.Wait},
-	)
+	return lifecycle.Run(ctx, lifecycle.Options{Logger: log, ShutdownTimeout: cfg.Shutdown.Timeout}, tasks...)
 }
 
 // profileGetter reads a provider profile.
@@ -252,4 +302,12 @@ func workerOwner() (string, error) {
 		return "", err
 	}
 	return "worker-embedding-" + host + "-" + hex.EncodeToString(b[:]), nil
+}
+
+// workerLiveness is how long a slot loop may go without starting a fetch
+// cycle: one fetch (fetch_max_wait), one attempt (handler_timeout plus the
+// bounded claim, commit and settle calls) or the maximum fetch error
+// backoff (30s), plus a minute.
+func workerLiveness(w config.WorkerConfig) time.Duration {
+	return w.FetchMaxWait + w.HandlerTimeout + 4*w.StoreTimeout + 30*time.Second + time.Minute
 }
