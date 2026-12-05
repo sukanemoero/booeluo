@@ -111,7 +111,9 @@ func WithTx(ctx context.Context, db TxBeginner, fn func(pgx.Tx) error) (err erro
 		return err
 	}
 	if err = tx.Commit(ctx); err != nil {
-		return fmt.Errorf("postgres: commit: %w", err)
+		// The server may or may not have committed (e.g. the connection
+		// broke after COMMIT was sent).
+		return fmt.Errorf("postgres: commit: %w: %w", jobs.ErrCommitOutcomeUnknown, err)
 	}
 	return nil
 }

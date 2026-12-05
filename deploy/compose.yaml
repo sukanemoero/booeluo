@@ -15,6 +15,13 @@
 # /var/lib/booeluo/fixtures in migrate (which registers BOOELUO_FIXTURE_REF,
 # default images/gradient-4x4.ppm) and worker-embedding (which reads it).
 #
+# Staged mock uploads: the named volume `staging` is mounted at
+# /var/lib/booeluo/staging read-write in api (POST /v1/uploads writes it and
+# the api's cleanup loop removes files nothing needs) and read-only in
+# worker-embedding. It is bounded scratch storage for mock inputs
+# (api.uploads.quota_bytes), not permanent or backed-up image storage. The
+# root file systems stay read-only; the volume is the only writable path.
+#
 # Bundled infrastructure is optional. Profiles:
 #   bundled            postgres + nats (what `make compose-up` starts)
 #   bundled-postgres   only postgres
@@ -208,6 +215,11 @@ services:
     # BOOELUO_API_TLS_CERT_FILE / BOOELUO_API_TLS_KEY_FILE).
     ports:
       - "127.0.0.1:${BOOELUO_API_HOST_PORT:-8080}:8080"
+    volumes:
+      - ${BOOELUO_CONFIG_FILE:-./config/booeluo.compose.yaml}:/etc/booeluo/config.yaml:ro
+      # Staged mock uploads (read-write; the image creates the mount point
+      # owned by the container user so a new volume is writable).
+      - staging:/var/lib/booeluo/staging
     secrets:
       - postgres_password
       - api_admin_token
@@ -231,6 +243,15 @@ services:
       BOOELUO_API_SSE_MAX_DURATION:
       BOOELUO_API_SSE_MAX_CONNECTIONS:
       BOOELUO_API_SSE_BATCH_SIZE:
+      BOOELUO_API_UPLOADS_ENABLED:
+      BOOELUO_API_UPLOADS_MAX_BYTES:
+      BOOELUO_API_UPLOADS_MAX_PIXELS:
+      BOOELUO_API_UPLOADS_ALLOWED_FORMATS:
+      BOOELUO_API_UPLOADS_QUOTA_BYTES:
+      BOOELUO_API_UPLOADS_CLEANUP_INTERVAL:
+      BOOELUO_API_UPLOADS_CLEANUP_ORPHAN_GRACE:
+      BOOELUO_API_UPLOADS_CLEANUP_RETENTION:
+      BOOELUO_API_UPLOADS_CLEANUP_BATCH_SIZE:
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -321,12 +342,15 @@ services:
       args:
         SERVICE: worker-embedding
     # One replica, one attempt in flight by default (worker.concurrency).
-    # Inputs are read only from the read-only fixture volume; worker
-    # settings (worker: section of the mounted config) can be overridden
-    # with BOOELUO_WORKER_* variables passed through below.
+    # Inputs are read only from the read-only fixture mount and the
+    # read-only staging volume; worker settings (worker: section of the
+    # mounted config) can be overridden with BOOELUO_WORKER_* variables
+    # passed through below. worker.max_input_bytes must be at least
+    # api.uploads.max_bytes.
     volumes:
       - ${BOOELUO_CONFIG_FILE:-./config/booeluo.compose.yaml}:/etc/booeluo/config.yaml:ro
       - ${BOOELUO_FIXTURE_DIR:-../testdata/fixtures}:/var/lib/booeluo/fixtures:ro
+      - staging:/var/lib/booeluo/staging:ro
     secrets:
       - postgres_password
       - nats_password
@@ -370,6 +394,8 @@ networks:
 volumes:
   postgres-data: {}
   nats-data: {}
+  # Staged mock uploads (api read-write, worker-embedding read-only).
+  staging: {}
 
 secrets:
   postgres_password:

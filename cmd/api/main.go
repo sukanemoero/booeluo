@@ -13,6 +13,11 @@
 // stays up and /health/ready reports not ready until the schema verifies.
 // SIGINT/SIGTERM close event streams, stop accepting connections and
 // drain in-flight requests within shutdown.timeout.
+//
+// With api.uploads.enabled the role also serves POST /v1/uploads (staged
+// mock inputs written under api.uploads.staging_root, which must exist and
+// be writable) and runs the staging cleanup loop (internal/modules/cleanup):
+// the api is the only writer of the staging directory.
 package main
 
 import (
@@ -35,7 +40,9 @@ import (
 	"github.com/sukanemoero/booeluo/internal/core/lifecycle"
 	"github.com/sukanemoero/booeluo/internal/core/logging"
 	"github.com/sukanemoero/booeluo/internal/infrastructure/postgres"
+	"github.com/sukanemoero/booeluo/internal/infrastructure/staging"
 	"github.com/sukanemoero/booeluo/internal/modules/api"
+	"github.com/sukanemoero/booeluo/internal/modules/cleanup"
 )
 
 // startupReadinessTimeout bounds the informational readiness check logged
@@ -87,13 +94,23 @@ func run(args []string) int {
 	return 0
 }
 
+// The staging store serves both the upload handler and the cleanup loop.
+var (
+	_ api.Staging   = (*staging.Store)(nil)
+	_ cleanup.Files = (*staging.Store)(nil)
+	_ cleanup.Store = (*postgres.StagingStore)(nil)
+)
+
 // options maps the validated api section to module options.
 func options(a config.APIConfig, log *slog.Logger) api.Options {
 	ps := make([]api.PrincipalConfig, len(a.Principals))
 	for i, p := range a.Principals {
 		ps[i] = api.PrincipalConfig{Name: p.Name, Admin: p.Role == config.APIRoleAdmin, Token: p.Token.Reveal()}
 	}
+	formats, _ := a.Uploads.Formats() // validated by config.Load
 	return api.Options{
+		Uploads: api.UploadOptions{Enabled: a.Uploads.Enabled, MaxBytes: a.Uploads.MaxBytes, MaxPixels: a.Uploads.MaxPixels,
+			AllowedFormats: formats},
 		Principals: ps, MaxBodyBytes: a.MaxBodyBytes, RequestTimeout: a.RequestTimeout, WriteTimeout: a.WriteTimeout,
 		DefaultPageSize: a.DefaultPageSize, MaxPageSize: a.MaxPageSize,
 		SSE: api.SSEOptions{PollInterval: a.SSE.PollInterval, KeepaliveInterval: a.SSE.KeepaliveInterval,
@@ -173,10 +190,30 @@ func serve(ctx context.Context, cfg *config.Config, log *slog.Logger) (err error
 		return err
 	}
 	ready := readiness{pr}
-	srv, err := api.New(api.Stores{
-		Jobs: postgres.NewJobStore(pool), Assets: postgres.NewAssetStore(pool), Results: postgres.NewResultStore(pool),
+	jobStore := postgres.NewJobStore(pool)
+	stores := api.Stores{
+		Jobs: jobStore, Assets: postgres.NewAssetStore(pool), Results: postgres.NewResultStore(pool),
 		Status: postgres.NewStatusStore(pool), Readiness: ready,
-	}, opts)
+	}
+	tasks := []lifecycle.Task{}
+	if up := cfg.API.Uploads; up.Enabled {
+		st, err := staging.Open(up.StagingRoot, up.QuotaBytes)
+		if err != nil {
+			return fmt.Errorf("open staging root: %w", err)
+		}
+		defer st.Close()
+		stores.Uploads, stores.Staging = jobStore, st
+		rec, err := cleanup.New(st, postgres.NewStagingStore(pool), cleanupOptions(up.Cleanup, log))
+		if err != nil {
+			return err
+		}
+		opts.ExtraMetrics = append(opts.ExtraMetrics, rec.WriteMetrics)
+		tasks = append(tasks, lifecycle.Task{Name: "staging-cleanup", Run: rec.Run})
+		u := st.Usage()
+		log.Info("staged uploads enabled", "max_bytes", up.MaxBytes, "max_pixels", up.MaxPixels,
+			"allowed_formats", up.AllowedFormats, "quota_bytes", u.Quota, "used_bytes", u.Used)
+	}
+	srv, err := api.New(stores, opts)
 	if err != nil {
 		return err
 	}
@@ -199,11 +236,16 @@ func serve(ctx context.Context, cfg *config.Config, log *slog.Logger) (err error
 	log.Info("api listening", "address", ln.Addr().String(), "tls", tlsConfig != nil, "principals", len(opts.Principals))
 
 	running = true
-	return lifecycle.Run(ctx, lifecycle.Options{Logger: log, ShutdownTimeout: cfg.Shutdown.Timeout},
-		lifecycle.Task{Name: "http", Run: func(taskCtx context.Context) error {
-			return serveHTTP(taskCtx, hs, ln, cfg.Shutdown.Timeout, log)
-		}},
-	)
+	tasks = append(tasks, lifecycle.Task{Name: "http", Run: func(taskCtx context.Context) error {
+		return serveHTTP(taskCtx, hs, ln, cfg.Shutdown.Timeout, log)
+	}})
+	return lifecycle.Run(ctx, lifecycle.Options{Logger: log, ShutdownTimeout: cfg.Shutdown.Timeout}, tasks...)
+}
+
+// cleanupOptions maps the validated api.uploads.cleanup section.
+func cleanupOptions(c config.APIStagingCleanupConfig, log *slog.Logger) cleanup.Options {
+	return cleanup.Options{Interval: c.Interval, OrphanGrace: c.OrphanGrace, Retention: c.Retention,
+		BatchSize: c.BatchSize, Logger: log}
 }
 
 // serveHTTP serves until ctx is canceled, then shuts down gracefully:

@@ -21,6 +21,9 @@ import (
 	"time"
 
 	"github.com/sukanemoero/booeluo/internal/core/config"
+	"github.com/sukanemoero/booeluo/internal/core/media"
+	"github.com/sukanemoero/booeluo/internal/infrastructure/postgres"
+	"github.com/sukanemoero/booeluo/internal/modules/cleanup"
 )
 
 func TestRunFlags(t *testing.T) {
@@ -218,5 +221,35 @@ func TestServeTLS(t *testing.T) {
 	}
 	if err := stop(); err != nil {
 		t.Fatalf("serve = %v", err)
+	}
+}
+
+func TestUploadWiring(t *testing.T) {
+	// One batch bound across config, module and adapter.
+	if config.MaxAPICleanupBatchSize != cleanup.MaxBatchSize || cleanup.MaxBatchSize != postgres.MaxStagedLookup {
+		t.Fatal("cleanup batch bounds differ")
+	}
+	if config.MaxAPIUploadMaxBytes > config.MaxWorkerMaxInputBytes {
+		t.Fatal("uploads may exceed what a worker can read")
+	}
+	a := validConfig("127.0.0.1:0").API
+	a.Uploads = config.APIUploadsConfig{Enabled: true, StagingRoot: "/x", MaxBytes: 1000, MaxPixels: 99,
+		AllowedFormats: []string{"ppm", "png"}, QuotaBytes: 5000,
+		Cleanup: config.APIStagingCleanupConfig{Interval: time.Minute, OrphanGrace: time.Hour, Retention: 2 * time.Hour, BatchSize: 7}}
+	o := options(a, nil)
+	if !o.Uploads.Enabled || o.Uploads.MaxBytes != 1000 || o.Uploads.MaxPixels != 99 || len(o.Uploads.AllowedFormats) != 2 ||
+		o.Uploads.AllowedFormats[0] != media.PPM {
+		t.Fatalf("upload options = %+v", o.Uploads)
+	}
+	c := cleanupOptions(a.Uploads.Cleanup, nil)
+	if c.Validate() != nil || c.BatchSize != 7 || c.Retention != 2*time.Hour || c.OrphanGrace != time.Hour {
+		t.Fatalf("cleanup options = %+v", c)
+	}
+	// A missing staging root fails startup.
+	cfg := validConfig("127.0.0.1:0")
+	cfg.API.Uploads = a.Uploads
+	cfg.API.Uploads.StagingRoot = filepath.Join(t.TempDir(), "missing")
+	if err := serve(context.Background(), cfg, quietLog()); err == nil || !strings.Contains(err.Error(), "staging") {
+		t.Fatalf("missing staging root = %v", err)
 	}
 }

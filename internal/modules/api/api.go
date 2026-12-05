@@ -22,6 +22,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"regexp"
@@ -85,6 +86,10 @@ type Stores struct {
 	Results   ResultStore
 	Status    StatusStore
 	Readiness Readiness
+	// Uploads and Staging serve POST /v1/uploads; required only when
+	// Options.Uploads.Enabled.
+	Uploads UploadStore
+	Staging Staging
 }
 
 // PrincipalConfig declares one API caller.
@@ -127,7 +132,12 @@ type Options struct {
 	DefaultPageSize int
 	MaxPageSize     int
 	SSE             SSEOptions
-	Logger          *slog.Logger
+	// Uploads configures POST /v1/uploads (disabled by default).
+	Uploads UploadOptions
+	// ExtraMetrics are appended to GET /metrics (e.g. staging cleanup
+	// counters); each writes complete Prometheus text-format families.
+	ExtraMetrics []func(io.Writer) error
+	Logger       *slog.Logger
 	// Now and NewTicker default to the real clock; tests inject fakes.
 	Now       func() time.Time
 	NewTicker func(time.Duration) Ticker
@@ -166,6 +176,7 @@ func (o Options) Validate() error {
 	if s.KeepaliveInterval < s.PollInterval {
 		add("api: SSE keepalive interval must be at least the poll interval")
 	}
+	errs = append(errs, o.Uploads.validate()...)
 	return errors.Join(errs...)
 }
 
@@ -191,6 +202,9 @@ type Server struct {
 func New(st Stores, opts Options) (*Server, error) {
 	if st.Jobs == nil || st.Assets == nil || st.Results == nil || st.Status == nil || st.Readiness == nil {
 		return nil, errors.New("api: every store is required")
+	}
+	if opts.Uploads.Enabled && (st.Uploads == nil || st.Staging == nil) {
+		return nil, errors.New("api: uploads require the upload store and the staging storage")
 	}
 	if err := opts.Validate(); err != nil {
 		return nil, err
@@ -248,11 +262,17 @@ type routeSpec struct {
 	h               handlerFunc
 }
 
+// selfTimed routes apply api.request_timeout themselves: an upload body is
+// bounded by the server read timeout, and only the database phase after
+// the body was read gets the request timeout.
+var selfTimed = map[string]bool{http.MethodPost + " /v1/uploads": true}
+
 var routeTable = []routeSpec{
 	{http.MethodGet, "/health/live", authNone, false, (*Server).live},
 	{http.MethodGet, "/health/ready", authNone, false, (*Server).ready},
 	{http.MethodGet, "/metrics", authAdmin, false, (*Server).metricsHandler},
 	{http.MethodPost, "/v1/jobs", authClient, false, (*Server).createJob},
+	{http.MethodPost, "/v1/uploads", authClient, false, (*Server).upload},
 	{http.MethodGet, "/v1/jobs", authClient, false, (*Server).listJobs},
 	{http.MethodGet, "/v1/jobs/{id}", authClient, false, (*Server).getJob},
 	{http.MethodGet, "/v1/jobs/{id}/events", authClient, true, (*Server).jobEvents},
@@ -373,7 +393,7 @@ func (s *Server) wrap(rt routeSpec) http.Handler {
 				return
 			}
 		}
-		if !rt.stream {
+		if !rt.stream && !selfTimed[rt.method+" "+rt.pattern] {
 			ctx, cancel := context.WithTimeout(r.Context(), s.opts.RequestTimeout)
 			defer cancel()
 			r = r.WithContext(ctx)

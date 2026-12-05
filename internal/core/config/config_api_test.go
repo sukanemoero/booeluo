@@ -181,3 +181,128 @@ func TestAPIExampleTokensAreInvalid(t *testing.T) {
 		}
 	}
 }
+
+func TestAPIUploadsConfig(t *testing.T) {
+	cfg, err := loadRole(t, RoleAPI, validYAML, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u := cfg.API.Uploads
+	if u.Enabled || u.StagingRoot != "" || u.MaxBytes != 16<<20 || u.MaxPixels != 4096*4096 || u.QuotaBytes != 1<<30 ||
+		strings.Join(u.AllowedFormats, ",") != "png,jpeg,ppm" ||
+		u.Cleanup != (APIStagingCleanupConfig{Interval: time.Minute, OrphanGrace: time.Hour, Retention: 24 * time.Hour, BatchSize: 100}) {
+		t.Fatalf("upload defaults = %+v", u)
+	}
+	if f, err := u.Formats(); err != nil || len(f) != 3 {
+		t.Fatalf("formats = %v %v", f, err)
+	}
+
+	env := fakeEnv{
+		"BOOELUO_API_UPLOADS_ENABLED":              "true",
+		"BOOELUO_API_UPLOADS_STAGING_ROOT":         "/var/lib/booeluo/staging",
+		"BOOELUO_API_UPLOADS_MAX_BYTES":            "1048576",
+		"BOOELUO_API_UPLOADS_MAX_PIXELS":           "1000000",
+		"BOOELUO_API_UPLOADS_ALLOWED_FORMATS":      "png, ppm",
+		"BOOELUO_API_UPLOADS_QUOTA_BYTES":          "10485760",
+		"BOOELUO_API_UPLOADS_CLEANUP_INTERVAL":     "30s",
+		"BOOELUO_API_UPLOADS_CLEANUP_ORPHAN_GRACE": "15m",
+		"BOOELUO_API_UPLOADS_CLEANUP_RETENTION":    "2h",
+		"BOOELUO_API_UPLOADS_CLEANUP_BATCH_SIZE":   "10",
+	}
+	cfg, err = loadRole(t, RoleAPI, validYAML, env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u = cfg.API.Uploads
+	if !u.Enabled || u.StagingRoot != "/var/lib/booeluo/staging" || u.MaxBytes != 1<<20 || u.MaxPixels != 1e6 ||
+		strings.Join(u.AllowedFormats, ",") != "png,ppm" || u.QuotaBytes != 10<<20 ||
+		u.Cleanup != (APIStagingCleanupConfig{Interval: 30 * time.Second, OrphanGrace: 15 * time.Minute, Retention: 2 * time.Hour, BatchSize: 10}) {
+		t.Fatalf("env overrides = %+v", u)
+	}
+
+	bad := map[string]string{
+		"BOOELUO_API_UPLOADS_ENABLED":              "yes please",
+		"BOOELUO_API_UPLOADS_ALLOWED_FORMATS":      "png,,ppm",
+		"BOOELUO_API_UPLOADS_CLEANUP_ORPHAN_GRACE": "soon",
+	}
+	for k, v := range bad {
+		if _, err := loadRole(t, RoleAPI, validYAML, fakeEnv{k: v}); err == nil || !strings.Contains(err.Error(), k) {
+			t.Errorf("%s=%q: err = %v", k, v, err)
+		}
+	}
+
+	invalid := []struct {
+		env  fakeEnv
+		want string
+	}{
+		{fakeEnv{"BOOELUO_API_UPLOADS_ENABLED": "true"}, "api.uploads.staging_root"},
+		{fakeEnv{"BOOELUO_API_UPLOADS_ENABLED": "true", "BOOELUO_API_UPLOADS_STAGING_ROOT": "relative/dir"}, "api.uploads.staging_root"},
+		{fakeEnv{"BOOELUO_API_UPLOADS_ENABLED": "true", "BOOELUO_API_UPLOADS_STAGING_ROOT": "/"}, "api.uploads.staging_root"},
+		{fakeEnv{"BOOELUO_API_UPLOADS_MAX_BYTES": "10"}, "api.uploads.max_bytes"},
+		{fakeEnv{"BOOELUO_API_UPLOADS_MAX_BYTES": "536870912"}, "api.uploads.max_bytes"},
+		{fakeEnv{"BOOELUO_API_UPLOADS_MAX_PIXELS": "0"}, "api.uploads.max_pixels"},
+		{fakeEnv{"BOOELUO_API_UPLOADS_QUOTA_BYTES": "1024"}, "api.uploads.quota_bytes"},
+		{fakeEnv{"BOOELUO_API_UPLOADS_ALLOWED_FORMATS": "gif"}, "api.uploads.allowed_formats"},
+		{fakeEnv{"BOOELUO_API_UPLOADS_ALLOWED_FORMATS": "png,png"}, "api.uploads.allowed_formats"},
+		{fakeEnv{"BOOELUO_API_UPLOADS_CLEANUP_INTERVAL": "100ms"}, "api.uploads.cleanup.interval"},
+		{fakeEnv{"BOOELUO_API_UPLOADS_CLEANUP_ORPHAN_GRACE": "5m"}, "api.uploads.cleanup.orphan_grace"},
+		{fakeEnv{"BOOELUO_API_UPLOADS_CLEANUP_RETENTION": "1s"}, "api.uploads.cleanup.retention"},
+		{fakeEnv{"BOOELUO_API_UPLOADS_CLEANUP_BATCH_SIZE": "1001"}, "api.uploads.cleanup.batch_size"},
+	}
+	for _, c := range invalid {
+		if _, err := loadRole(t, RoleAPI, validYAML, c.env); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%v: err = %v, want %s", c.env, err, c.want)
+		}
+	}
+	// The grace period outlasts the longest possible upload.
+	if MinAPICleanupOrphanGrace <= MaxAPIReadTimeout+MaxAPIRequestTimeout {
+		t.Error("orphan grace may be shorter than an upload")
+	}
+	// Other roles ignore an invalid uploads section.
+	if _, err := loadRole(t, RoleCoordinator, validYAML, fakeEnv{"BOOELUO_API_UPLOADS_MAX_BYTES": "10"}); err != nil {
+		t.Errorf("coordinator validated api.uploads: %v", err)
+	}
+}
+
+// The shared Compose configuration configures both the api (uploads) and
+// the worker (staging root): it loads for both roles and keeps the worker
+// able to read every accepted upload. Shrinking the worker bound below the
+// upload bound fails for both roles.
+func TestComposeConfigUploadWorkerBound(t *testing.T) {
+	raw, err := os.ReadFile("../../../deploy/config/booeluo.compose.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := fakeFS{"/etc/booeluo/config.yaml": string(raw),
+		"/run/secrets/postgres_password": "pg-secret", "/run/secrets/nats_password": "nats-secret",
+		"/run/secrets/api_admin_token": testAdminToken, "/run/secrets/api_client_token": testClientToken}
+	load := func(role Role, env fakeEnv) (*Config, error) {
+		return Load(LoadOptions{Role: role, Path: "/etc/booeluo/config.yaml", LookupEnv: env.lookup, ReadFile: files.read})
+	}
+	api, err := load(RoleAPI, fakeEnv{})
+	if err != nil {
+		t.Fatalf("api: %v", err)
+	}
+	wrk, err := load(RoleWorkerEmbedding, fakeEnv{})
+	if err != nil {
+		t.Fatalf("worker: %v", err)
+	}
+	if !api.API.Uploads.Enabled || wrk.Worker.StagingRoot == "" || wrk.Worker.StagingRoot != api.API.Uploads.StagingRoot ||
+		wrk.Worker.MaxInputBytes < api.API.Uploads.MaxBytes {
+		t.Fatalf("compose: uploads %+v, worker staging %q max_input_bytes %d", api.API.Uploads, wrk.Worker.StagingRoot, wrk.Worker.MaxInputBytes)
+	}
+	small := fakeEnv{"BOOELUO_WORKER_MAX_INPUT_BYTES": "1024"}
+	for _, role := range []Role{RoleAPI, RoleWorkerEmbedding} {
+		if _, err := load(role, small); err == nil || !strings.Contains(err.Error(), "api.uploads.max_bytes") {
+			t.Errorf("%s with a too small worker bound: %v", role, err)
+		}
+	}
+	// Other roles do not check it; uploads disabled lifts the rule.
+	if _, err := load(RoleCoordinator, small); err != nil {
+		t.Errorf("coordinator: %v", err)
+	}
+	small["BOOELUO_API_UPLOADS_ENABLED"] = "false"
+	if _, err := load(RoleWorkerEmbedding, small); err != nil {
+		t.Errorf("uploads disabled: %v", err)
+	}
+}

@@ -17,6 +17,18 @@ import (
 // job request identity rule).
 var idempotencyKeyRe = regexp.MustCompile(`^[\x21-\x7e]{1,128}$`)
 
+// idempotencyKey returns the single, valid Idempotency-Key header.
+func idempotencyKey(r *http.Request) (string, *apiError) {
+	key := r.Header.Get("Idempotency-Key")
+	if len(r.Header.Values("Idempotency-Key")) != 1 || key == "" {
+		return "", badRequest("idempotency_key_required", "exactly one Idempotency-Key header is required")
+	}
+	if !idempotencyKeyRe.MatchString(key) {
+		return "", badRequest("invalid_idempotency_key", "Idempotency-Key must be 1..128 printable ASCII characters without spaces")
+	}
+	return key, nil
+}
+
 // jobPath returns the canonical location of a job.
 func jobPath(id string) string { return "/v1/jobs/" + id }
 
@@ -146,13 +158,9 @@ type createJobRequest struct {
 const maxRevision = 1<<31 - 1
 
 func (s *Server) createJob(w http.ResponseWriter, r *http.Request, p *principal) {
-	key := r.Header.Get("Idempotency-Key")
-	if len(r.Header.Values("Idempotency-Key")) != 1 || key == "" {
-		s.writeError(w, r, badRequest("idempotency_key_required", "exactly one Idempotency-Key header is required"))
-		return
-	}
-	if !idempotencyKeyRe.MatchString(key) {
-		s.writeError(w, r, badRequest("invalid_idempotency_key", "Idempotency-Key must be 1..128 printable ASCII characters without spaces"))
+	key, e := idempotencyKey(r)
+	if e != nil {
+		s.writeError(w, r, e)
 		return
 	}
 	var req createJobRequest

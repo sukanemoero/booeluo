@@ -22,8 +22,10 @@ info:
     * Request bodies are limited (`api.max_body_bytes`, default 16 KiB) and
       decoded strictly (unknown fields are rejected). Non-stream requests are
       bounded by `api.request_timeout`.
-    * P0 accepts only registered fixture assets; staged uploads are a later
-      increment. Nothing here stores images permanently.
+    * Jobs use registered fixture assets (`POST /v1/jobs`) or bounded mock
+      uploads (`POST /v1/uploads`, when enabled). Staged uploads live in a
+      Processing-owned scratch area that is NOT permanent or backed-up image
+      storage; nothing here stores images permanently.
 servers:
   - url: http://127.0.0.1:8080
     description: Default loopback listener (TLS optional, off by default)
@@ -147,6 +149,167 @@ paths:
         '401': {$ref: '#/components/responses/Unauthorized'}
         '500': {$ref: '#/components/responses/Internal'}
         '503': {$ref: '#/components/responses/Unavailable'}
+  /v1/uploads:
+    post:
+      tags: [jobs]
+      operationId: uploadStagedInput
+      summary: Upload a mock input image and submit a job for it
+      description: |
+        Stages a small image as a **mock** input (source type `staged_mock`)
+        and accepts a `p0-embedding-v1` job for it. Staging is bounded
+        scratch storage, not permanent or backed-up image storage: the file
+        is deleted by the cleanup policy once no job needs it any more
+        (after `api.uploads.cleanup.retention` without job activity), after
+        which a failed job for it can no longer be retried.
+
+        Request: the raw image bytes as the body (no multipart), with
+        `Content-Type` `image/png`, `image/jpeg` or
+        `image/x-portable-pixmap` (as allowed by
+        `api.uploads.allowed_formats`). No query parameters.
+
+        Limits and checks, in order (nothing is stored for a rejected
+        request):
+        * `Idempotency-Key` header (required; 1..128 printable ASCII).
+        * `Content-Type` must be an allowed image type (`415
+          unsupported_media_type`).
+        * `Content-Length` is required (`411 length_required`; chunked
+          bodies are refused so every upload reserves exactly its size).
+          At most `api.uploads.max_bytes` (default 16 MiB; `413
+          upload_too_large`); an empty body is `400 empty_body`; a body
+          shorter than `Content-Length` (client aborted) is `400
+          body_incomplete` and is never accepted.
+        * Format detected from the magic bytes (`415
+          unsupported_image_format`) must equal `Content-Type` (`415
+          content_type_mismatch`); only the header is decoded, from the
+          first 128 KiB (`422 invalid_image` when malformed or truncated);
+          width x height at most `api.uploads.max_pixels` (`422
+          too_many_pixels`). These checks run before any file is created.
+        * The staging quota `api.uploads.quota_bytes` (finalized files plus
+          uploads in progress, each reserving its `Content-Length`): `507
+          staging_quota_exceeded`; a full staging file
+          system: `507 insufficient_storage`; other storage errors: `503
+          staging_unavailable`.
+
+        Idempotency: keys are scoped to the principal and this endpoint
+        (`POST/v1/uploads`) and bound to the content identity (SHA-256,
+        size, detected format, plan version and profile bindings). The key
+        is checked after the body was hashed and before the file is
+        finalized:
+        * Same key, same content: `200 OK` with the existing job and
+          `Idempotent-Replayed: true`; no new file is kept.
+        * Same key, different content: `409 idempotency_conflict`.
+        * Concurrent requests with the same key create exactly one job; the
+          other requests' files are removed.
+
+        Timeouts: the body is bounded by the server read timeout
+        (`api.read_timeout`); `api.request_timeout` starts after the body
+        was read and bounds the database phase (the key lookup before the
+        body has its own `request_timeout`).
+
+        Durability: the body is streamed to a temporary file under the
+        staging root (generated name) while hashing; the file is fsynced,
+        hard-linked under a generated key (never replacing a file), the
+        temporary name removed and the directories fsynced; then the
+        asset, its revision and the job are committed in one transaction.
+        `202` is returned only after that commit. If the commit fails no
+        `202` is returned and the file is removed (or, when the commit
+        outcome is unknown, left for replay or for the cleanup loop, which
+        removes unregistered files after a grace period).
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/RequestId'
+      requestBody:
+        required: true
+        content:
+          image/png:
+            schema: {type: string, format: binary}
+          image/jpeg:
+            schema: {type: string, format: binary}
+          image/x-portable-pixmap:
+            schema: {type: string, format: binary}
+      responses:
+        '202':
+          description: Input staged and job accepted (durably committed).
+          headers:
+            Location: {$ref: '#/components/headers/Location'}
+            X-Request-Id: {$ref: '#/components/headers/XRequestId'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/UploadResponse'}
+              examples:
+                accepted: {$ref: '#/components/examples/UploadAccepted'}
+        '200':
+          description: Idempotent replay; the existing job (no new file kept).
+          headers:
+            Location: {$ref: '#/components/headers/Location'}
+            Idempotent-Replayed:
+              description: Always `true` on a replay.
+              schema: {type: string, enum: ['true']}
+            X-Request-Id: {$ref: '#/components/headers/XRequestId'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/UploadResponse'}
+        '400':
+          description: Missing or invalid `Idempotency-Key`, query parameters, empty body, body shorter than Content-Length (`body_incomplete`) or unreadable body.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+              example: {error: {code: empty_body, message: the upload body is empty, request_id: 6e0c8a56-2b8b-4f35-9a63-1d2b0c7f9e10}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404':
+          description: Uploads are disabled on this server (`uploads_disabled`).
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+              example: {error: {code: uploads_disabled, message: staged uploads are not enabled on this server, request_id: 6e0c8a56-2b8b-4f35-9a63-1d2b0c7f9e10}}
+        '411':
+          description: Content-Length is required (`length_required`).
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+              example: {error: {code: length_required, message: uploads require a Content-Length header, request_id: 6e0c8a56-2b8b-4f35-9a63-1d2b0c7f9e10}}
+        '409':
+          description: The Idempotency-Key was used for different content.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+              example: {error: {code: idempotency_conflict, message: this Idempotency-Key was already used for a different request, request_id: 6e0c8a56-2b8b-4f35-9a63-1d2b0c7f9e10}}
+        '413':
+          description: The body exceeds `api.uploads.max_bytes` (`upload_too_large`).
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+              example: {error: {code: upload_too_large, message: the upload exceeds the size limit, request_id: 6e0c8a56-2b8b-4f35-9a63-1d2b0c7f9e10}}
+        '415':
+          description: Content-Type not allowed (`unsupported_media_type`), content not an accepted format (`unsupported_image_format`) or not matching Content-Type (`content_type_mismatch`).
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+              example: {error: {code: content_type_mismatch, message: Content-Type does not match the image content, request_id: 6e0c8a56-2b8b-4f35-9a63-1d2b0c7f9e10}}
+        '422':
+          description: Malformed or truncated image header or a dimension above 2^31-1 (`invalid_image`), or width x height above `api.uploads.max_pixels` (`too_many_pixels`).
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+              example: {error: {code: too_many_pixels, message: the image exceeds the pixel limit, request_id: 6e0c8a56-2b8b-4f35-9a63-1d2b0c7f9e10}}
+        '500': {$ref: '#/components/responses/Internal'}
+        '503':
+          description: Database or staging storage temporarily unavailable (`unavailable`, `timeout`, `staging_unavailable`). Nothing was accepted.
+          headers:
+            Retry-After:
+              schema: {type: integer}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+        '507':
+          description: Staging quota exhausted (`staging_quota_exceeded`) or staging file system full (`insufficient_storage`). Nothing was stored.
+          headers:
+            Retry-After:
+              schema: {type: integer}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+              example: {error: {code: staging_quota_exceeded, message: the staging quota is exhausted; retry later, request_id: 6e0c8a56-2b8b-4f35-9a63-1d2b0c7f9e10}}
   /v1/jobs/{id}:
     get:
       tags: [jobs]
@@ -530,6 +693,28 @@ components:
           properties:
             self: {type: string}
             events: {type: string}
+    UploadResponse:
+      description: The accepted job plus the staged mock input. The storage key is internal and never returned.
+      allOf:
+        - $ref: '#/components/schemas/JobSummary'
+        - type: object
+          required: [input]
+          properties:
+            input:
+              type: object
+              required: [source_type, sha256, size_bytes, format, width, height, storage, permanent]
+              properties:
+                source_type: {type: string, enum: [staged_mock]}
+                sha256: {type: string, pattern: '^[0-9a-f]{64}$'}
+                size_bytes: {type: integer, minimum: 1}
+                format: {type: string, enum: [png, jpeg, ppm]}
+                width: {type: integer, minimum: 1}
+                height: {type: integer, minimum: 1}
+                storage:
+                  type: string
+                  enum: [mock_staging]
+                  description: Bounded mock staging; not permanent or backed-up storage.
+                permanent: {type: boolean, enum: [false]}
     Step:
       type: object
       required: [name, state, depends_on, profile_id, attempt, max_attempts, created_at, updated_at, started_at, finished_at, due_at, error]
@@ -653,6 +838,29 @@ components:
         cancel_requested_at: null
         finished_at: null
         links: {self: /v1/jobs/9b2e4c1a-7d3f-4e8a-b5c6-0f1e2d3c4b5a, events: /v1/jobs/9b2e4c1a-7d3f-4e8a-b5c6-0f1e2d3c4b5a/events}
+    UploadAccepted:
+      value:
+        id: 9b2e4c1a-7d3f-4e8a-b5c6-0f1e2d3c4b5a
+        state: pending
+        plan_version: p0-embedding-v1
+        asset: {id: 3f1c2a9e-5b7d-4c11-9a3e-2f0d6b8c4e21, revision: 1}
+        trace_id: 6e0c8a56-2b8b-4f35-9a63-1d2b0c7f9e10
+        retry_count: 0
+        last_event_seq: 1
+        created_at: '2026-12-06T10:00:00.123456Z'
+        updated_at: '2026-12-06T10:00:00.123456Z'
+        cancel_requested_at: null
+        finished_at: null
+        links: {self: /v1/jobs/9b2e4c1a-7d3f-4e8a-b5c6-0f1e2d3c4b5a, events: /v1/jobs/9b2e4c1a-7d3f-4e8a-b5c6-0f1e2d3c4b5a/events}
+        input:
+          source_type: staged_mock
+          sha256: 6d1a3c0f5e1b9e0a4c2d8f7b3a5e6c9d0b1f2e3a4c5d6e7f8a9b0c1d2e3f4a5b
+          size_bytes: 75
+          format: png
+          width: 4
+          height: 4
+          storage: mock_staging
+          permanent: false
     JobSnapshotSucceeded:
       value:
         id: 9b2e4c1a-7d3f-4e8a-b5c6-0f1e2d3c4b5a

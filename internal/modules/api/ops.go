@@ -48,6 +48,11 @@ func (s *Server) metricsHandler(w http.ResponseWriter, r *http.Request, _ *princ
 	}
 	var buf bytes.Buffer
 	err = s.metrics.write(&buf, stats)
+	for _, extra := range s.opts.ExtraMetrics {
+		if err == nil {
+			err = extra(&buf)
+		}
+	}
 	if err != nil {
 		s.writeError(w, r, errInternal)
 		return

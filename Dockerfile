@@ -29,9 +29,14 @@ RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
     CGO_ENABLED=0 GOOS=linux go build -trimpath -buildvcs=false -ldflags="-s -w" \
       -o /out/app "./cmd/${SERVICE}"
+# Mount point of the staging volume, owned by the runtime user: a new named
+# volume is initialized from it (copy-up), so the read-only root keeps one
+# writable directory for the api role. Unused by the other roles.
+RUN install -d /out/staging
 
 FROM scratch AS runtime
 COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 COPY --from=build /out/app /app
+COPY --from=build --chown=65532:65532 /out/staging /var/lib/booeluo/staging
 USER 65532:65532
 ENTRYPOINT ["/app"]
