@@ -127,6 +127,14 @@ func Run(parent context.Context, opts Options, tasks ...Task) error {
 		cancel(context.Cause(parent))
 	case r := <-results:
 		record(r)
+		if parent.Err() != nil {
+			// The parent was canceled and the task observed it through
+			// ctx before this select saw parent.Done(): this is a
+			// parent-initiated shutdown, not a task exiting on its own.
+			log.Info("shutdown requested", "reason", context.Cause(parent))
+			cancel(context.Cause(parent))
+			break
+		}
 		cause := ErrTaskExited
 		if r.err != nil && !errors.Is(r.err, context.Canceled) {
 			cause = r.err

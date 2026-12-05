@@ -62,6 +62,19 @@ func TestParentCancelStopsAllTasks(t *testing.T) {
 	}
 }
 
+// Regression: with the parent already canceled, a task may return before
+// Run observes parent.Done(). That must still be a clean parent-initiated
+// shutdown, never ErrTaskExited.
+func TestParentCancelRaceIsNotTaskExit(t *testing.T) {
+	for i := 0; i < 500; i++ {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		if err := Run(ctx, opts(time.Second), blocking("a", nil, nil), blocking("b", nil, nil)); err != nil {
+			t.Fatalf("iteration %d: Run = %v, want nil", i, err)
+		}
+	}
+}
+
 func TestSignalTriggersGracefulShutdown(t *testing.T) {
 	started := make(chan struct{}, 1)
 	var cause atomic.Value
