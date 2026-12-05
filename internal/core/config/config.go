@@ -1,0 +1,232 @@
+// Package config loads and validates the shared runtime configuration of
+// booeluo processing roles.
+//
+// Configuration is read from a YAML file, then selectively overridden by
+// BOOELUO_* environment variables. Secrets (passwords) are never accepted from
+// YAML: they come from an environment variable or, preferably, from a mounted
+// secret file referenced by a *_FILE variable or a *_file YAML key.
+//
+// The resulting Config is validated as a whole; any invalid value causes Load
+// to fail so that a process never starts with a partially valid configuration.
+package config
+
+import (
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/url"
+	"regexp"
+	"strings"
+	"time"
+)
+
+// Role identifies the long-running or one-shot process a binary implements.
+// It is supplied by the composition root (cmd/*), not by the config file.
+type Role string
+
+// Known processing roles. Roles are declared here so the configuration can be
+// validated per role; their binaries are added by later branches.
+const (
+	RoleAPI             Role = "api"
+	RoleCoordinator     Role = "coordinator"
+	RoleOutbox          Role = "outbox"
+	RoleWorkerEmbedding Role = "worker-embedding"
+	RoleMigrate         Role = "migrate"
+)
+
+// Valid reports whether r is a known role.
+func (r Role) Valid() bool {
+	switch r {
+	case RoleAPI, RoleCoordinator, RoleOutbox, RoleWorkerEmbedding, RoleMigrate:
+		return true
+	}
+	return false
+}
+
+// Shutdown bounds accepted for Config.Shutdown.Timeout.
+const (
+	MinShutdownTimeout = time.Second
+	MaxShutdownTimeout = 10 * time.Minute
+)
+
+// Postgres connection pool bounds.
+const (
+	MinPostgresMaxConns = 1
+	MaxPostgresMaxConns = 100
+)
+
+// Config is the validated configuration shared by every processing role.
+//
+// The final design is per-service: each role defines its own configuration
+// schema, defaults and validation (and its own file, e.g. configs/api.yaml)
+// in the feature branch that introduces it, reusing this package's loader for
+// YAML decoding, environment overrides and secret resolution. This shared
+// structure holds only the settings common to all roles.
+type Config struct {
+	Role     Role           `yaml:"-"`
+	Log      LogConfig      `yaml:"log"`
+	Shutdown ShutdownConfig `yaml:"shutdown"`
+	Postgres PostgresConfig `yaml:"postgres"`
+	NATS     NATSConfig     `yaml:"nats"`
+}
+
+// LogConfig controls structured logging.
+type LogConfig struct {
+	// Level is one of debug, info, warn, error.
+	Level string `yaml:"level"`
+	// Format is json or text.
+	Format string `yaml:"format"`
+}
+
+// SlogLevel returns the parsed slog level. It is only meaningful on a
+// validated Config.
+func (l LogConfig) SlogLevel() slog.Level {
+	lvl, _ := parseLogLevel(l.Level)
+	return lvl
+}
+
+// ShutdownConfig bounds graceful shutdown.
+type ShutdownConfig struct {
+	// Timeout is the maximum time allowed to drain after a stop signal.
+	Timeout time.Duration `yaml:"timeout"`
+}
+
+// PostgresConfig describes how to reach the processing PostgreSQL database.
+// No connection is opened by this package.
+type PostgresConfig struct {
+	Host         string `yaml:"host"`
+	Port         int    `yaml:"port"`
+	Database     string `yaml:"database"`
+	User         string `yaml:"user"`
+	SSLMode      string `yaml:"sslmode"`
+	MaxConns     int    `yaml:"max_conns"`
+	PasswordFile string `yaml:"password_file"`
+	Password     Secret `yaml:"-"`
+}
+
+// NATSConfig describes how to reach NATS JetStream. No connection is opened by
+// this package.
+type NATSConfig struct {
+	URL          string `yaml:"url"`
+	User         string `yaml:"user"`
+	PasswordFile string `yaml:"password_file"`
+	Password     Secret `yaml:"-"`
+}
+
+// defaults returns the baseline values applied before the YAML file.
+// Values with security impact (sslmode, credentials, hosts) have no default.
+func defaults() Config {
+	return Config{
+		Log:      LogConfig{Level: "info", Format: "json"},
+		Shutdown: ShutdownConfig{Timeout: 30 * time.Second},
+		Postgres: PostgresConfig{Port: 5432, MaxConns: 10},
+	}
+}
+
+var (
+	identRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_\-]{0,62}$`)
+
+	validSSLModes = map[string]bool{
+		"disable": true, "allow": true, "prefer": true,
+		"require": true, "verify-ca": true, "verify-full": true,
+	}
+)
+
+// Validate checks every field and returns all problems joined together.
+func (c *Config) Validate() error {
+	var errs []error
+	add := func(format string, args ...any) { errs = append(errs, fmt.Errorf(format, args...)) }
+
+	if !c.Role.Valid() {
+		add("role %q is not a known role", c.Role)
+	}
+
+	if _, err := parseLogLevel(c.Log.Level); err != nil {
+		add("log.level: %w", err)
+	}
+	switch c.Log.Format {
+	case "json", "text":
+	default:
+		add("log.format %q must be json or text", c.Log.Format)
+	}
+
+	if c.Shutdown.Timeout < MinShutdownTimeout || c.Shutdown.Timeout > MaxShutdownTimeout {
+		add("shutdown.timeout %s must be between %s and %s", c.Shutdown.Timeout, MinShutdownTimeout, MaxShutdownTimeout)
+	}
+
+	p := c.Postgres
+	if strings.TrimSpace(p.Host) == "" || strings.ContainsAny(p.Host, " /?#@") {
+		add("postgres.host %q must be a non-empty host name or address", p.Host)
+	}
+	if p.Port < 1 || p.Port > 65535 {
+		add("postgres.port %d must be between 1 and 65535", p.Port)
+	}
+	if !identRe.MatchString(p.Database) {
+		add("postgres.database %q must match %s", p.Database, identRe)
+	}
+	if !identRe.MatchString(p.User) {
+		add("postgres.user %q must match %s", p.User, identRe)
+	}
+	if !validSSLModes[p.SSLMode] {
+		add("postgres.sslmode %q must be one of disable, allow, prefer, require, verify-ca, verify-full", p.SSLMode)
+	}
+	if p.MaxConns < MinPostgresMaxConns || p.MaxConns > MaxPostgresMaxConns {
+		add("postgres.max_conns %d must be between %d and %d", p.MaxConns, MinPostgresMaxConns, MaxPostgresMaxConns)
+	}
+	if p.Password.Empty() {
+		add("postgres password is required (BOOELUO_POSTGRES_PASSWORD_FILE, postgres.password_file or BOOELUO_POSTGRES_PASSWORD)")
+	}
+
+	n := c.NATS
+	if err := validateNATSURL(n.URL); err != nil {
+		add("nats.url: %w", err)
+	}
+	if !identRe.MatchString(n.User) {
+		add("nats.user %q must match %s", n.User, identRe)
+	}
+	if n.Password.Empty() {
+		add("nats password is required (BOOELUO_NATS_PASSWORD_FILE, nats.password_file or BOOELUO_NATS_PASSWORD)")
+	}
+
+	return errors.Join(errs...)
+}
+
+func parseLogLevel(s string) (slog.Level, error) {
+	switch s {
+	case "debug":
+		return slog.LevelDebug, nil
+	case "info":
+		return slog.LevelInfo, nil
+	case "warn":
+		return slog.LevelWarn, nil
+	case "error":
+		return slog.LevelError, nil
+	}
+	return 0, fmt.Errorf("%q must be one of debug, info, warn, error", s)
+}
+
+func validateNATSURL(raw string) error {
+	if raw == "" {
+		return errors.New("must not be empty")
+	}
+	if strings.Contains(raw, ",") {
+		return errors.New("multiple server URLs are not supported in P0")
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return errors.New("is not a valid URL")
+	}
+	if u.Scheme != "nats" && u.Scheme != "tls" {
+		return fmt.Errorf("scheme %q must be nats or tls", u.Scheme)
+	}
+	if u.User != nil {
+		return errors.New("must not embed credentials; use nats.user and a password file")
+	}
+	if u.Hostname() == "" {
+		return errors.New("must include a host")
+	}
+	if u.Path != "" && u.Path != "/" || u.RawQuery != "" || u.Fragment != "" {
+		return errors.New("must not include a path, query or fragment")
+	}
+	return nil
+}

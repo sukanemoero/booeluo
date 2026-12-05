@@ -1,0 +1,220 @@
+package config
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"strconv"
+	"strings"
+	"time"
+
+	"go.yaml.in/yaml/v3"
+)
+
+// EnvPrefix is the prefix of every environment variable read by Load.
+const EnvPrefix = "BOOELUO_"
+
+// Size limits for files read during loading.
+const (
+	maxConfigFileBytes = 1 << 20 // 1 MiB
+	maxSecretFileBytes = 4 << 10 // 4 KiB
+)
+
+// LoadOptions controls Load. Zero-valued function fields default to the
+// process environment and file system.
+type LoadOptions struct {
+	// Role is the role of the calling binary. Required.
+	Role Role
+	// Path is the YAML configuration file. Required.
+	Path string
+	// LookupEnv defaults to os.LookupEnv.
+	LookupEnv func(string) (string, bool)
+	// ReadFile defaults to os.ReadFile (with size limits enforced by Load).
+	ReadFile func(string) ([]byte, error)
+}
+
+// Load reads, overrides, resolves secrets for and validates the configuration.
+// Errors never include secret values.
+func Load(opts LoadOptions) (*Config, error) {
+	if opts.LookupEnv == nil {
+		opts.LookupEnv = os.LookupEnv
+	}
+	if opts.ReadFile == nil {
+		opts.ReadFile = readFileLimited
+	}
+	if opts.Path == "" {
+		return nil, errors.New("config: path is required")
+	}
+
+	raw, err := opts.ReadFile(opts.Path)
+	if err != nil {
+		return nil, fmt.Errorf("config: read %s: %w", opts.Path, err)
+	}
+	if len(raw) > maxConfigFileBytes {
+		return nil, fmt.Errorf("config: %s exceeds %d bytes", opts.Path, maxConfigFileBytes)
+	}
+
+	cfg := defaults()
+	if err := decodeStrict(raw, &cfg); err != nil {
+		return nil, fmt.Errorf("config: parse %s: %w", opts.Path, err)
+	}
+	cfg.Role = opts.Role
+
+	if err := applyEnv(&cfg, opts.LookupEnv); err != nil {
+		return nil, fmt.Errorf("config: %w", err)
+	}
+	if err := resolveSecrets(&cfg, opts.LookupEnv, opts.ReadFile); err != nil {
+		return nil, fmt.Errorf("config: %w", err)
+	}
+	if err := cfg.Validate(); err != nil {
+		return nil, fmt.Errorf("config: invalid configuration:\n%w", err)
+	}
+	return &cfg, nil
+}
+
+// decodeStrict decodes exactly one YAML document and rejects unknown keys.
+func decodeStrict(raw []byte, cfg *Config) error {
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return errors.New("file is empty")
+	}
+	dec := yaml.NewDecoder(bytes.NewReader(raw))
+	dec.KnownFields(true)
+	if err := dec.Decode(cfg); err != nil {
+		return err
+	}
+	var extra any
+	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
+		return errors.New("multiple YAML documents are not allowed")
+	}
+	return nil
+}
+
+type envBinding struct {
+	name string
+	set  func(string) error
+}
+
+func applyEnv(cfg *Config, lookup func(string) (string, bool)) error {
+	str := func(dst *string) func(string) error {
+		return func(v string) error { *dst = v; return nil }
+	}
+	integer := func(dst *int) func(string) error {
+		return func(v string) error {
+			n, err := strconv.Atoi(v)
+			if err != nil {
+				return errors.New("must be an integer")
+			}
+			*dst = n
+			return nil
+		}
+	}
+	duration := func(dst *time.Duration) func(string) error {
+		return func(v string) error {
+			d, err := time.ParseDuration(v)
+			if err != nil {
+				return errors.New("must be a Go duration such as 30s")
+			}
+			*dst = d
+			return nil
+		}
+	}
+
+	bindings := []envBinding{
+		{"LOG_LEVEL", str(&cfg.Log.Level)},
+		{"LOG_FORMAT", str(&cfg.Log.Format)},
+		{"SHUTDOWN_TIMEOUT", duration(&cfg.Shutdown.Timeout)},
+		{"POSTGRES_HOST", str(&cfg.Postgres.Host)},
+		{"POSTGRES_PORT", integer(&cfg.Postgres.Port)},
+		{"POSTGRES_DATABASE", str(&cfg.Postgres.Database)},
+		{"POSTGRES_USER", str(&cfg.Postgres.User)},
+		{"POSTGRES_SSLMODE", str(&cfg.Postgres.SSLMode)},
+		{"POSTGRES_MAX_CONNS", integer(&cfg.Postgres.MaxConns)},
+		{"POSTGRES_PASSWORD_FILE", str(&cfg.Postgres.PasswordFile)},
+		{"NATS_URL", str(&cfg.NATS.URL)},
+		{"NATS_USER", str(&cfg.NATS.User)},
+		{"NATS_PASSWORD_FILE", str(&cfg.NATS.PasswordFile)},
+	}
+
+	var errs []error
+	for _, b := range bindings {
+		name := EnvPrefix + b.name
+		v, ok := lookup(name)
+		if !ok {
+			continue
+		}
+		if v == "" {
+			errs = append(errs, fmt.Errorf("%s is set but empty", name))
+			continue
+		}
+		if err := b.set(v); err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", name, err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func resolveSecrets(cfg *Config, lookup func(string) (string, bool), readFile func(string) ([]byte, error)) error {
+	pg, err := resolveSecret("POSTGRES_PASSWORD", cfg.Postgres.PasswordFile, lookup, readFile)
+	if err != nil {
+		return err
+	}
+	cfg.Postgres.Password = pg
+
+	nats, err := resolveSecret("NATS_PASSWORD", cfg.NATS.PasswordFile, lookup, readFile)
+	if err != nil {
+		return err
+	}
+	cfg.NATS.Password = nats
+	return nil
+}
+
+// resolveSecret reads a secret from either a file or a direct environment
+// variable. Configuring both is rejected as ambiguous.
+func resolveSecret(name, file string, lookup func(string) (string, bool), readFile func(string) ([]byte, error)) (Secret, error) {
+	envName := EnvPrefix + name
+	direct, hasDirect := lookup(envName)
+	if hasDirect && direct == "" {
+		return Secret{}, fmt.Errorf("%s is set but empty", envName)
+	}
+	if hasDirect && file != "" {
+		return Secret{}, fmt.Errorf("%s and a password file are both configured; use only one", envName)
+	}
+	if hasDirect {
+		return NewSecret(direct), nil
+	}
+	if file == "" {
+		return Secret{}, nil
+	}
+
+	raw, err := readFile(file)
+	if err != nil {
+		// Do not wrap the raw error text beyond the OS error; it contains
+		// only the path, never the content.
+		return Secret{}, fmt.Errorf("read %s secret file: %w", strings.ToLower(name), err)
+	}
+	if len(raw) > maxSecretFileBytes {
+		return Secret{}, fmt.Errorf("%s secret file exceeds %d bytes", strings.ToLower(name), maxSecretFileBytes)
+	}
+	v := strings.TrimSuffix(string(raw), "\n")
+	v = strings.TrimSuffix(v, "\r")
+	if v == "" {
+		return Secret{}, fmt.Errorf("%s secret file is empty", strings.ToLower(name))
+	}
+	if strings.ContainsAny(v, "\r\n\x00") {
+		return Secret{}, fmt.Errorf("%s secret file must contain a single line", strings.ToLower(name))
+	}
+	return NewSecret(v), nil
+}
+
+// readFileLimited reads at most one byte beyond the larger size limit so that
+// oversized files are detected without reading them fully into memory.
+func readFileLimited(path string) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return io.ReadAll(io.LimitReader(f, maxConfigFileBytes+1))
+}
