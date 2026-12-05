@@ -61,5 +61,5 @@ flowchart TD
 
 ## Branches
 
-- `master`: Stable baseline and reviewed changes.
+- `main`: Default branch for stable baseline and reviewed changes.
 - `dev`: Active development and integration.
