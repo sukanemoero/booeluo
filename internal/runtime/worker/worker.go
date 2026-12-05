@@ -345,6 +345,9 @@ func (r *Runtime) Run(ctx context.Context) error {
 		wg.Go(func() { r.slotLoop(ctx, hardCtx) })
 	}
 
+	// Drain begins only when shutdown is requested: the drain deadline
+	// is measured from the stop signal, never from startup.
+	<-ctx.Done()
 	r.log.Info("worker draining", "in_flight", r.inFlight.Load(), "drain_deadline", r.opts.DrainDeadline)
 	done := make(chan struct{})
 	go func() {
