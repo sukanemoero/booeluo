@@ -1,0 +1,34 @@
+# Example shared configuration for booeluo processing roles (local development).
+#
+# This file contains no secrets. Passwords are supplied only through mounted
+# secret files (password_file / BOOELUO_*_PASSWORD_FILE) or, for ad-hoc local
+# runs, BOOELUO_*_PASSWORD environment variables. A "password" key here is
+# rejected.
+#
+# Every key can be overridden with an environment variable, e.g.
+# BOOELUO_LOG_LEVEL=debug or BOOELUO_POSTGRES_HOST=postgres.
+#
+# Each role resolves and validates only the dependencies it requires:
+# api, coordinator and migrate use postgres only; outbox and worker-embedding
+# use postgres and nats. Sections a role does not require are ignored.
+
+log:
+  level: info # debug | info | warn | error
+  format: json # json | text
+
+shutdown:
+  timeout: 30s # 1s .. 10m; graceful drain deadline after SIGTERM/SIGINT
+
+postgres:
+  host: 127.0.0.1
+  port: 5432
+  database: booeluo_processing
+  user: booeluo_processing
+  sslmode: disable # local Compose network only; use verify-full elsewhere
+  max_conns: 10 # 1 .. 100
+  password_file: deploy/secrets/postgres_password
+
+nats:
+  url: nats://127.0.0.1:4222
+  user: processing
+  password_file: deploy/secrets/nats_password

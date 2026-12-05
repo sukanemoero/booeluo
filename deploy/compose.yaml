@@ -1,0 +1,95 @@
+# booeluo processing — local development infrastructure (P0 bootstrap).
+#
+# Contains only the infrastructure services: PostgreSQL with pgvector and NATS
+# JetStream. Application roles (api, coordinator, outbox, worker-embedding,
+# migrate) are added by later branches once they are runnable.
+#
+# Credentials come from files under deploy/secrets/ (git-ignored). Create them
+# from the *.example templates before `podman compose up` (or `docker compose up`); see README.md.
+# Host ports are published on 127.0.0.1 only. NATS monitoring is not published.
+
+name: booeluo
+
+services:
+  postgres:
+    # pgvector 0.8.7 on PostgreSQL 18 (Debian bookworm), pinned by digest.
+    image: docker.io/pgvector/pgvector:0.8.7-pg18-bookworm@sha256:38681dc6eaf55308e2a4c6de392d131652dcfac70e1263e35cd9b5ea3fe39782
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: booeluo_processing
+      POSTGRES_DB: booeluo_processing
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
+    secrets:
+      - postgres_password
+    volumes:
+      # PostgreSQL 18+ images keep PGDATA under /var/lib/postgresql/18/docker;
+      # the volume must be mounted at /var/lib/postgresql.
+      - postgres-data:/var/lib/postgresql
+    ports:
+      - "127.0.0.1:${BOOELUO_POSTGRES_HOST_PORT:-5432}:5432"
+    networks:
+      - backend
+    shm_size: 256mb
+    healthcheck:
+      # TCP check: the init-time temporary server listens on the Unix socket
+      # only, so this does not report ready before initialization finishes.
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-p", "5432", "-U", "booeluo_processing", "-d", "booeluo_processing"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 30s
+    # The image's STOPSIGNAL is SIGINT (fast shutdown); allow time to finish.
+    stop_grace_period: 60s
+    deploy:
+      resources:
+        limits:
+          memory: 1g
+
+  nats:
+    # NATS server 2.15.3 (Alpine 3.22), pinned by digest. Alpine variant is used
+    # because its shell and wget are needed for the secret entrypoint and
+    # healthcheck.
+    image: docker.io/library/nats:2.15.3-alpine3.22@sha256:558394a23dd3c36f2d3a64b51865fd09908010e80a542cea5e75c2af543ed62a
+    restart: unless-stopped
+    # Export the password from the secret file only into the server process
+    # environment, then exec so nats-server is PID 1 and receives SIGTERM.
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - 'NATS_PROCESSING_PASSWORD="$$(cat /run/secrets/nats_password)"; export NATS_PROCESSING_PASSWORD; exec nats-server --config /etc/nats/booeluo/nats-server.conf'
+    command: []
+    secrets:
+      - nats_password
+    volumes:
+      - ./nats/nats-server.conf:/etc/nats/booeluo/nats-server.conf:ro
+      - nats-data:/data
+    ports:
+      - "127.0.0.1:${BOOELUO_NATS_HOST_PORT:-4222}:4222"
+    networks:
+      - backend
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8222/healthz?js-enabled-only=true"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 10s
+    stop_grace_period: 30s
+    deploy:
+      resources:
+        limits:
+          memory: 512m
+
+# Network and volume names are project-scoped (e.g. booeluo_postgres-data), so
+# an isolated test project started with `-p <name>` never touches dev data.
+networks:
+  backend: {}
+
+volumes:
+  postgres-data: {}
+  nats-data: {}
+
+secrets:
+  postgres_password:
+    file: ./secrets/postgres_password
+  nats_password:
+    file: ./secrets/nats_password

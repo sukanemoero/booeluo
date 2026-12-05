@@ -1,0 +1,37 @@
+# Shared multi-stage build for booeluo processing role images.
+#
+#   podman build --build-arg SERVICE=<role> -t processing-<role> .
+#   (or: docker build ...; base images are fully qualified for both engines)
+#
+# SERVICE must be one of the known roles and ./cmd/<role> must exist. As of the
+# bootstrap branch no role is runnable yet, so every build fails fast with a
+# clear message; roles become buildable as their branches add cmd/<role>.
+#
+# The runtime image is `scratch`: a single static binary, CA certificates, no
+# shell, non-root user, exec-form entrypoint (receives SIGTERM directly).
+# No credentials are baked in; they are mounted at runtime as secret files.
+
+# Go 1.27.4 on Debian trixie, pinned by digest.
+ARG GO_IMAGE=docker.io/library/golang:1.27.4-trixie@sha256:0265811751813d84b20ece57dc7af6c2f9832595c5e8dc3d138f05aca9f9bf28
+
+FROM ${GO_IMAGE} AS build
+ARG SERVICE
+RUN case "${SERVICE}" in \
+      api|coordinator|outbox|worker-embedding|migrate) ;; \
+      *) echo "invalid SERVICE '${SERVICE}': expected api|coordinator|outbox|worker-embedding|migrate" >&2; exit 1 ;; \
+    esac
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN --mount=type=cache,target=/go/pkg/mod go mod download && go mod verify
+COPY . .
+RUN test -f "cmd/${SERVICE}/main.go" || { echo "cmd/${SERVICE} is not implemented yet" >&2; exit 1; }
+RUN --mount=type=cache,target=/go/pkg/mod \
+    --mount=type=cache,target=/root/.cache/go-build \
+    CGO_ENABLED=0 GOOS=linux go build -trimpath -buildvcs=false -ldflags="-s -w" \
+      -o /out/app "./cmd/${SERVICE}"
+
+FROM scratch AS runtime
+COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+COPY --from=build /out/app /app
+USER 65532:65532
+ENTRYPOINT ["/app"]

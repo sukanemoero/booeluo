@@ -1,0 +1,22 @@
+# Build output
+/bin/
+/dist/
+*.test
+*.out
+coverage.*
+
+# Local secrets: only *.example templates are committed.
+/deploy/secrets/*
+!/deploy/secrets/*.example
+
+# Local environment and configuration overrides
+.env
+.env.*
+!.env.example
+/configs/*.local.yaml
+
+# Editors / OS
+.idea/
+.vscode/
+*.swp
+.DS_Store
