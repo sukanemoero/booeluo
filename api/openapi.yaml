@@ -1,6 +1,6 @@
 openapi: 3.1.0
 info:
-  title: booeluo processing API (P0)
+  title: booeluo processing API
   version: 0.1.0-p0
   description: |
     Fixture-backed job submission, status, event streams and operations
@@ -193,8 +193,9 @@ paths:
         Idempotency: keys are scoped to the principal and this endpoint
         (`POST/v1/uploads`) and bound to the content identity (SHA-256,
         size, detected format, plan version and profile bindings). The key
-        is checked after the body was hashed and before the file is
-        finalized:
+        is looked up after the header checks and before the body is
+        streamed or any file is written; for an existing job the body is
+        only hashed to compare the content identity:
         * Same key, same content: `200 OK` with the existing job and
           `Idempotent-Replayed: true`; no new file is kept.
         * Same key, different content: `409 idempotency_conflict`.

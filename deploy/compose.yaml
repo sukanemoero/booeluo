@@ -1,4 +1,4 @@
-# booeluo processing — local development stack (P0).
+# booeluo processing — local development stack.
 #
 # Services:
 #   postgres, nats   bundled infrastructure (Compose profiles below)
@@ -27,7 +27,7 @@
 #   bundled-postgres   only postgres
 #   bundled-nats       only nats
 # Without a profile only the roles start and must reach external services
-# configured through BOOELUO_* variables (see README.md), e.g.
+# configured through BOOELUO_* variables (see docs/configuration.md), e.g.
 #   BOOELUO_POSTGRES_HOST=db.internal podman compose -f deploy/compose.yaml --profile bundled-nats up -d
 # TLS certificate files are mounted with the optional overlay
 # deploy/compose.tls.yaml (BOOELUO_TLS_DIR -> /run/tls, read-only).
