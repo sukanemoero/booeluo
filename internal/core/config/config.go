@@ -239,6 +239,30 @@ type Config struct {
 	// extra holds dependencies required in addition to the role's own
 	// (LoadOptions.AlsoRequire).
 	extra []Dependency
+	// crossRole holds violations of rules spanning two roles' sections,
+	// found by Load before it drops the other roles' sections.
+	crossRole []error
+}
+
+// crossRoleErrors checks rules that relate the sections of two roles. They
+// apply only when one file configures both (as the shared Compose file
+// does) and are reported to both roles. With separate files per role the
+// operator must keep them by hand:
+//
+//   - worker.max_input_bytes >= api.uploads.max_bytes when the api accepts
+//     uploads (api.uploads.enabled) and the worker reads staged inputs
+//     (worker.staging_root set); otherwise an accepted upload could never be
+//     read by the worker.
+func crossRoleErrors(c *Config) []error {
+	if c.Role != RoleAPI && c.Role != RoleWorkerEmbedding {
+		return nil
+	}
+	u, w := c.API.Uploads, c.Worker
+	if u.Enabled && w.StagingRoot != "" && w.MaxInputBytes < u.MaxBytes {
+		return []error{fmt.Errorf("worker.max_input_bytes %d must be at least api.uploads.max_bytes %d: the worker could not read accepted uploads",
+			w.MaxInputBytes, u.MaxBytes)}
+	}
+	return nil
 }
 
 // Requires reports whether this configuration resolved and validated
@@ -471,6 +495,12 @@ func defaults() Config {
 			IdleTimeout: time.Minute, RequestTimeout: 10 * time.Second, DefaultPageSize: 20, MaxPageSize: 100,
 			SSE: APISSEConfig{PollInterval: time.Second, KeepaliveInterval: 15 * time.Second,
 				MaxDuration: 30 * time.Minute, MaxConnections: 64, BatchSize: 100},
+			Uploads: APIUploadsConfig{
+				MaxBytes: 16 << 20, MaxPixels: 4096 * 4096, AllowedFormats: []string{"png", "jpeg", "ppm"},
+				QuotaBytes: 1 << 30,
+				Cleanup: APIStagingCleanupConfig{Interval: time.Minute, OrphanGrace: time.Hour,
+					Retention: 24 * time.Hour, BatchSize: 100},
+			},
 		},
 	}
 }
@@ -492,6 +522,7 @@ func (c *Config) Validate() error {
 	if !c.Role.Valid() {
 		add("role %q is not a known role", c.Role)
 	}
+	errs = append(errs, c.crossRole...)
 
 	if _, err := parseLogLevel(c.Log.Level); err != nil {
 		add("log.level: %w", err)

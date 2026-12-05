@@ -84,50 +84,58 @@ func (s *JobStore) Create(ctx context.Context, nj jobs.NewJob) (job jobs.Job, cr
 			return fmt.Errorf("%w: asset revision is not active", jobs.ErrInputInvalidated)
 		}
 
-		var id string
-		err = tx.QueryRow(ctx, `
-			INSERT INTO jobs (principal, scope, idempotency_key, request_hash, asset_id, asset_revision,
-			                  asset_generation, plan_version, plan, trace_id)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, coalesce(NULLIF($10, '')::uuid, gen_random_uuid()))
-			ON CONFLICT (principal, scope, idempotency_key) DO NOTHING
-			RETURNING id`,
-			nj.Principal, nj.Scope, nj.IdempotencyKey, nj.RequestHash[:], nj.AssetID, nj.AssetRevision,
-			gen, nj.PlanVersion, []byte(nj.Plan), nj.TraceID).Scan(&id)
-		if errors.Is(err, pgx.ErrNoRows) {
-			// A concurrent request with the same key committed first.
-			existing, found, err := findJobByKey(ctx, tx, nj)
-			if err == nil && !found {
-				err = fmt.Errorf("%w: idempotency key race", jobs.ErrConflict)
-			}
-			job = existing
-			return err
-		}
-		if err != nil {
-			return mapErr(fmt.Errorf("postgres: insert job: %w", err))
-		}
-		for _, st := range nj.Steps {
-			deps := st.DependsOn
-			if deps == nil {
-				deps = []string{}
-			}
-			if _, err := tx.Exec(ctx, `
-				INSERT INTO job_steps (job_id, name, depends_on, profile_id, max_attempts)
-				VALUES ($1, $2, $3, NULLIF($4, ''), $5)`,
-				id, st.Name, deps, st.ProfileID, st.MaxAttempts); err != nil {
-				return mapErr(fmt.Errorf("postgres: insert step %q: %w", st.Name, err))
-			}
-		}
-		if _, err := appendEvent(ctx, tx, id, EventJobAccepted, map[string]any{"plan_version": nj.PlanVersion}); err != nil {
-			return err
-		}
-		created = true
-		job, err = getJob(ctx, tx, id, false)
+		job, created, err = insertJob(ctx, tx, nj, gen)
 		return err
 	})
 	if err != nil {
 		return jobs.Job{}, false, err
 	}
 	return job, created, nil
+}
+
+// insertJob inserts an accepted job bound to an active asset revision with
+// generation gen, its pending steps and the job.accepted event, in tx. A
+// concurrent request with the same (principal, scope, key) that committed
+// first is returned instead (inserted=false), or jobs.ErrConflict when its
+// request hash differs.
+func insertJob(ctx context.Context, tx pgx.Tx, nj jobs.NewJob, gen int64) (job jobs.Job, inserted bool, err error) {
+	var id string
+	err = tx.QueryRow(ctx, `
+		INSERT INTO jobs (principal, scope, idempotency_key, request_hash, asset_id, asset_revision,
+		                  asset_generation, plan_version, plan, trace_id)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, coalesce(NULLIF($10, '')::uuid, gen_random_uuid()))
+		ON CONFLICT (principal, scope, idempotency_key) DO NOTHING
+		RETURNING id`,
+		nj.Principal, nj.Scope, nj.IdempotencyKey, nj.RequestHash[:], nj.AssetID, nj.AssetRevision,
+		gen, nj.PlanVersion, []byte(nj.Plan), nj.TraceID).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		// A concurrent request with the same key committed first.
+		existing, found, err := findJobByKey(ctx, tx, nj)
+		if err == nil && !found {
+			err = fmt.Errorf("%w: idempotency key race", jobs.ErrConflict)
+		}
+		return existing, false, err
+	}
+	if err != nil {
+		return jobs.Job{}, false, mapErr(fmt.Errorf("postgres: insert job: %w", err))
+	}
+	for _, st := range nj.Steps {
+		deps := st.DependsOn
+		if deps == nil {
+			deps = []string{}
+		}
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO job_steps (job_id, name, depends_on, profile_id, max_attempts)
+			VALUES ($1, $2, $3, NULLIF($4, ''), $5)`,
+			id, st.Name, deps, st.ProfileID, st.MaxAttempts); err != nil {
+			return jobs.Job{}, false, mapErr(fmt.Errorf("postgres: insert step %q: %w", st.Name, err))
+		}
+	}
+	if _, err := appendEvent(ctx, tx, id, EventJobAccepted, map[string]any{"plan_version": nj.PlanVersion}); err != nil {
+		return jobs.Job{}, false, err
+	}
+	job, err = getJob(ctx, tx, id, false)
+	return job, err == nil, err
 }
 
 func findJobByKey(ctx context.Context, tx pgx.Tx, nj jobs.NewJob) (jobs.Job, bool, error) {

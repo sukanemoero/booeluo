@@ -11,19 +11,26 @@ package api_test
 import (
 	"context"
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sukanemoero/booeluo/internal/core/config"
 	"github.com/sukanemoero/booeluo/internal/core/jobs"
+	"github.com/sukanemoero/booeluo/internal/core/media"
 	"github.com/sukanemoero/booeluo/internal/infrastructure/fixturefs"
 	"github.com/sukanemoero/booeluo/internal/infrastructure/natsjs"
 	"github.com/sukanemoero/booeluo/internal/infrastructure/postgres"
+	"github.com/sukanemoero/booeluo/internal/infrastructure/staging"
+	"github.com/sukanemoero/booeluo/internal/modules/api"
 	"github.com/sukanemoero/booeluo/internal/modules/coordinator"
 	"github.com/sukanemoero/booeluo/internal/modules/embedding"
 	"github.com/sukanemoero/booeluo/internal/modules/embedding/mock"
@@ -61,75 +68,12 @@ func TestE2EFixtureJobOverHTTP(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Broker: clean, provisioned topology.
-	conn, err := natsjs.Connect(ctx, config.NATSConfig{URL: os.Getenv("BOOELUO_TEST_NATS_URL"), User: os.Getenv("BOOELUO_TEST_NATS_USER"),
-		Password: config.NewSecret(os.Getenv("BOOELUO_TEST_NATS_PASSWORD")), ConnectTimeout: 5 * time.Second,
-		ReconnectWait: time.Second, MaxReconnects: 5}, "e2e-test", quietLog())
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(conn.Close)
-	for _, s := range []string{natsjs.JobsStream, natsjs.EventsStream} {
-		if err := conn.JetStream().DeleteStream(ctx, s); err != nil && !errors.Is(err, jetstream.ErrStreamNotFound) {
-			t.Fatal(err)
-		}
-	}
-	if err := natsjs.NewProvisioner(conn.JetStream(), quietLog()).Provision(ctx, natsjs.DefaultTopology()); err != nil {
-		t.Fatal(err)
-	}
-
-	// Roles.
-	coord, err := coordinator.New(postgres.NewSchedulerStore(pool), coordinator.Options{PollInterval: 100 * time.Millisecond,
-		BatchSize: 10, ReclaimBatchSize: 10, Redispatch: jobs.RedispatchPolicy{StaleAfter: 15 * time.Minute, MaxRedispatches: 3},
-		Retry: jobs.RetryPolicy{Base: time.Second, Max: time.Second}, Logger: quietLog()})
-	if err != nil {
-		t.Fatal(err)
-	}
-	relay, err := outbox.New(postgres.NewOutboxStore(pool), natsjs.NewPublisher(conn.JetStream()), outbox.Options{Owner: "e2e-relay",
-		BatchSize: 10, PollInterval: 100 * time.Millisecond, ClaimTTL: 30 * time.Second, PublishTimeout: 5 * time.Second,
-		MaxAttempts: 5, Backoff: outbox.Backoff{Base: time.Second, Max: 5 * time.Second}, Logger: quietLog()})
-	if err != nil {
-		t.Fatal(err)
-	}
 	inputs, err := fixturefs.OpenInputs(dir, "", 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = inputs.Close() })
-	emb, err := mock.New(mock.Profile())
-	if err != nil {
-		t.Fatal(err)
-	}
-	h, err := embedding.New(postgres.NewAssetStore(pool), postgres.NewProfileStore(pool), postgres.NewStepStore(pool), inputs, emb, quietLog())
-	if err != nil {
-		t.Fatal(err)
-	}
-	src, err := natsjs.NewPullConsumer(ctx, conn.JetStream(), natsjs.JobsStream, natsjs.EmbeddingConsumer)
-	if err != nil {
-		t.Fatal(err)
-	}
-	wrk, err := worker.New(src, postgres.NewStepStore(pool), postgres.NewJobStore(pool), h, worker.Options{
-		Owner: "e2e-worker", Concurrency: 1, LeaseDuration: 10 * time.Second, RenewInterval: time.Second,
-		HandlerTimeout: 30 * time.Second, StoreTimeout: 2 * time.Second, FetchMaxWait: time.Second, NakDelay: time.Second,
-		DrainDeadline: 5 * time.Second, Retry: jobs.RetryPolicy{Base: time.Second, Max: time.Second}, Logger: quietLog()})
-	if err != nil {
-		t.Fatal(err)
-	}
-	runCtx, stop := context.WithCancel(context.Background())
-	done := make(chan error, 3)
-	for _, run := range []func(context.Context) error{coord.Run, relay.Run, wrk.Run} {
-		go func() { done <- run(runCtx) }()
-	}
-	t.Cleanup(func() {
-		stop()
-		for range 3 {
-			select {
-			case <-done:
-			case <-time.After(30 * time.Second):
-				t.Error("a role did not stop")
-			}
-		}
-	})
+	startPipeline(t, pool, inputs)
 
 	e := &env{t: t, pool: pool}
 	_, e.http = newServer(t, pool, nil)
@@ -197,4 +141,201 @@ func TestE2EFixtureJobOverHTTP(t *testing.T) {
 	if r := e.do("GET", "/metrics", itAdmin, "", nil); !strings.Contains(string(r.body), `booeluo_jobs{state="succeeded"} 2`) {
 		t.Fatalf("metrics:\n%s", r.body)
 	}
+}
+
+// startPipeline resets and provisions the broker topology and runs the
+// coordinator, outbox relay and embedding worker (reading inputs) until the
+// test ends.
+func startPipeline(t *testing.T, pool *pgxpool.Pool, inputs *fixturefs.Inputs) {
+	t.Helper()
+	ctx := testCtx(t)
+	// Broker: clean, provisioned topology.
+	conn, err := natsjs.Connect(ctx, config.NATSConfig{URL: os.Getenv("BOOELUO_TEST_NATS_URL"), User: os.Getenv("BOOELUO_TEST_NATS_USER"),
+		Password: config.NewSecret(os.Getenv("BOOELUO_TEST_NATS_PASSWORD")), ConnectTimeout: 5 * time.Second,
+		ReconnectWait: time.Second, MaxReconnects: 5}, "e2e-test", quietLog())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(conn.Close)
+	for _, s := range []string{natsjs.JobsStream, natsjs.EventsStream} {
+		if err := conn.JetStream().DeleteStream(ctx, s); err != nil && !errors.Is(err, jetstream.ErrStreamNotFound) {
+			t.Fatal(err)
+		}
+	}
+	if err := natsjs.NewProvisioner(conn.JetStream(), quietLog()).Provision(ctx, natsjs.DefaultTopology()); err != nil {
+		t.Fatal(err)
+	}
+
+	// Roles.
+	coord, err := coordinator.New(postgres.NewSchedulerStore(pool), coordinator.Options{PollInterval: 100 * time.Millisecond,
+		BatchSize: 10, ReclaimBatchSize: 10, Redispatch: jobs.RedispatchPolicy{StaleAfter: 15 * time.Minute, MaxRedispatches: 3},
+		Retry: jobs.RetryPolicy{Base: time.Second, Max: time.Second}, Logger: quietLog()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	relay, err := outbox.New(postgres.NewOutboxStore(pool), natsjs.NewPublisher(conn.JetStream()), outbox.Options{Owner: "e2e-relay",
+		BatchSize: 10, PollInterval: 100 * time.Millisecond, ClaimTTL: 30 * time.Second, PublishTimeout: 5 * time.Second,
+		MaxAttempts: 5, Backoff: outbox.Backoff{Base: time.Second, Max: 5 * time.Second}, Logger: quietLog()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	emb, err := mock.New(mock.Profile())
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := embedding.New(postgres.NewAssetStore(pool), postgres.NewProfileStore(pool), postgres.NewStepStore(pool), inputs, emb, quietLog())
+	if err != nil {
+		t.Fatal(err)
+	}
+	src, err := natsjs.NewPullConsumer(ctx, conn.JetStream(), natsjs.JobsStream, natsjs.EmbeddingConsumer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrk, err := worker.New(src, postgres.NewStepStore(pool), postgres.NewJobStore(pool), h, worker.Options{
+		Owner: "e2e-worker", Concurrency: 1, LeaseDuration: 10 * time.Second, RenewInterval: time.Second,
+		HandlerTimeout: 30 * time.Second, StoreTimeout: 2 * time.Second, FetchMaxWait: time.Second, NakDelay: time.Second,
+		DrainDeadline: e2eDrainDeadline, Retry: jobs.RetryPolicy{Base: time.Second, Max: time.Second}, Logger: quietLog()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runCtx, stop := context.WithCancel(context.Background())
+	done := make(chan error, 3)
+	for _, run := range []func(context.Context) error{coord.Run, relay.Run, wrk.Run} {
+		go func() { done <- run(runCtx) }()
+	}
+	t.Cleanup(func() {
+		stop()
+		for range 3 {
+			select {
+			case <-done:
+			case <-time.After(30 * time.Second):
+				t.Error("a role did not stop")
+			}
+		}
+	})
+
+}
+
+// Full P0 staged path: a generated PNG uploaded over HTTP is staged by the
+// API (read-write), then the worker reads it from the same directory (made
+// read-only before the pipeline runs), verifies size and hash and commits
+// the deterministic mock embedding of exactly those bytes. The roles idle
+// for longer than the worker's drain deadline before the upload, so a drain
+// timer started at startup (an earlier bug) would make the job fail.
+func TestE2EStagedUploadOverHTTP(t *testing.T) {
+	if os.Getenv("BOOELUO_TEST_E2E") != "1" || os.Getenv("BOOELUO_TEST_NATS_URL") == "" {
+		t.Skip("BOOELUO_TEST_E2E=1 and BOOELUO_TEST_NATS_* are required; skipping end-to-end test")
+	}
+	pool, _ := schemaPool(t)
+	ctx := testCtx(t)
+	migrate(t, pool)
+	if _, err := postgres.NewProfileStore(pool).Register(ctx, mock.Profile()); err != nil {
+		t.Fatal(err)
+	}
+	stagingDir := t.TempDir()
+	st, err := staging.Open(stagingDir, 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	e := &env{t: t, pool: pool}
+	_, e.http = newServerWith(t, pool, func(s *api.Stores) { s.Uploads, s.Staging = postgres.NewJobStore(pool), st }, func(o *api.Options) {
+		o.Uploads = api.UploadOptions{Enabled: true, MaxBytes: 1 << 20, MaxPixels: 1 << 20, AllowedFormats: []media.Format{media.PNG}}
+	})
+	inputs, err := fixturefs.OpenInputs(t.TempDir(), stagingDir, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = inputs.Close() })
+	startPipeline(t, pool, inputs)
+	time.Sleep(e2eDrainDeadline + time.Second) // idle beyond the drain deadline
+
+	img := genPNG(t, 8, 8, 42)
+	ue := &uploadEnv{env: e, dir: stagingDir, staging: st}
+	r := ue.upload(itClient, "e2e-up-1", "image/png", img, false)
+	if r.code != 202 {
+		t.Fatalf("upload = %d %s", r.code, r.body)
+	}
+	u := parseUpload(t, r)
+	// The worker never needs write access: make the staged tree read-only.
+	readOnly(t, stagingDir)
+
+	resp := e.stream(ctx, "/v1/jobs/"+u.ID+"/events", "")
+	evs := readEvents(t, resp.Body, func(ev sseEvent) bool { return ev.event == "end" })
+	resp.Body.Close()
+	if last := evs[len(evs)-1]; !strings.Contains(last.data, `"state":"succeeded"`) {
+		t.Fatalf("job ended %s", last.data)
+	}
+	snap := parse(t, e.do("GET", "/v1/jobs/"+u.ID, itClient, "", nil))
+	if snap.State != "succeeded" || !snap.Result.Available || snap.Steps[0].Attempt != 1 {
+		t.Fatalf("snapshot = %+v", snap)
+	}
+	// The stored vector is the mock embedding of the uploaded bytes.
+	var text string
+	if err := pool.QueryRow(ctx, `SELECT embedding::text FROM embeddings WHERE asset_id = $1 AND asset_revision = 1`, u.Asset.ID).Scan(&text); err != nil {
+		t.Fatal(err)
+	}
+	emb, err := mock.New(mock.Profile())
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := emb.Embed(ctx, img)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := parseVector(t, text)
+	if len(got) != len(want) {
+		t.Fatalf("dimension %d, want %d", len(got), len(want))
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("component %d = %v, want %v", i, got[i], want[i])
+		}
+	}
+	// Replay returns the succeeded job.
+	if r := ue.upload(itClient, "e2e-up-1", "image/png", img, false); r.code != 200 || parseUpload(t, r).State != "succeeded" {
+		t.Fatalf("replay = %d %s", r.code, r.body)
+	}
+}
+
+// e2eDrainDeadline is the worker drain deadline used by startPipeline.
+const e2eDrainDeadline = 5 * time.Second
+
+func parseVector(t *testing.T, s string) []float32 {
+	t.Helper()
+	s = strings.TrimSuffix(strings.TrimPrefix(s, "["), "]")
+	var out []float32
+	for _, p := range strings.Split(s, ",") {
+		f, err := strconv.ParseFloat(p, 32)
+		if err != nil {
+			t.Fatalf("vector component %q: %v", p, err)
+		}
+		out = append(out, float32(f))
+	}
+	return out
+}
+
+// readOnly removes write permission from the tree (restored at cleanup so
+// the temporary directory can be removed).
+func readOnly(t *testing.T, dir string) {
+	t.Helper()
+	var dirs []string
+	err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			dirs = append(dirs, p)
+			return os.Chmod(p, 0o555)
+		}
+		return os.Chmod(p, 0o444)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		for _, d := range dirs {
+			_ = os.Chmod(d, 0o755)
+		}
+	})
 }

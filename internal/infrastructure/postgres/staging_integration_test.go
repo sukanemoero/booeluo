@@ -1,0 +1,213 @@
+package postgres
+
+import (
+	"crypto/sha256"
+	"errors"
+	"fmt"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/sukanemoero/booeluo/internal/core/jobs"
+)
+
+func stagedContent(ref, data string) jobs.AssetContent {
+	return jobs.AssetContent{SourceType: jobs.SourceStagedMock, StorageRef: ref, Size: int64(len(data)), SHA256: sha256.Sum256([]byte(data))}
+}
+
+func stagedBuilder(key string, hash [32]byte) func(string, int) (jobs.NewJob, error) {
+	return func(assetID string, rev int) (jobs.NewJob, error) {
+		return jobs.P0EmbeddingPlan().NewStagedJob(jobs.Submission{Principal: "client", Scope: "POST/v1/uploads",
+			IdempotencyKey: key, AssetID: assetID, AssetRevision: rev}, hash)
+	}
+}
+
+func TestIntegrationCreateStaged(t *testing.T) {
+	f := newFixture(t)
+	ctx := testCtx(t)
+	h1 := [32]byte{1}
+	j, created, err := f.jobs.CreateStaged(ctx, stagedContent("aa/one.png", "one"), stagedBuilder("k1", h1))
+	if err != nil || !created || j.RequestHash != h1 || j.AssetGeneration != 1 {
+		t.Fatalf("create = %+v %v %v", j, created, err)
+	}
+	a, err := f.assets.GetBySourceKey(ctx, jobs.SourceStagedMock, "aa/one.png")
+	if err != nil || a.ID != j.AssetID || a.Content.Size != 3 {
+		t.Fatalf("asset = %+v %v", a, err)
+	}
+	// Replay and conflict roll the new asset back.
+	j2, created, err := f.jobs.CreateStaged(ctx, stagedContent("aa/two.png", "one"), stagedBuilder("k1", h1))
+	if err != nil || created || j2.ID != j.ID {
+		t.Fatalf("replay = %+v %v %v", j2, created, err)
+	}
+	if _, _, err := f.jobs.CreateStaged(ctx, stagedContent("aa/three.png", "x"), stagedBuilder("k1", [32]byte{2})); !errors.Is(err, jobs.ErrConflict) {
+		t.Fatalf("conflict = %v", err)
+	}
+	if n := f.count(t, "SELECT count(*) FROM assets WHERE source_type = 'staged_mock'"); n != 1 {
+		t.Fatalf("staged assets = %d", n)
+	}
+	// Invalid input never reaches the database.
+	if _, _, err := f.jobs.CreateStaged(ctx, content("aa/f.png", "x"), stagedBuilder("k9", h1)); !errors.Is(err, jobs.ErrInvalidArgument) {
+		t.Fatalf("fixture content = %v", err)
+	}
+	if _, _, err := f.jobs.CreateStaged(ctx, stagedContent("aa/b.png", "x"), func(string, int) (jobs.NewJob, error) {
+		return jobs.P0EmbeddingPlan().NewStagedJob(jobs.Submission{Principal: "client", Scope: "s", IdempotencyKey: "k8",
+			AssetID: f.asset.ID, AssetRevision: 1}, h1)
+	}); !errors.Is(err, jobs.ErrInvalidArgument) {
+		t.Fatalf("job bound to another asset = %v", err)
+	}
+
+	// Concurrent same key, bypassing any pre-check: one job, one asset.
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	createdN, replays := 0, 0
+	for i := range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, c, err := f.jobs.CreateStaged(ctx, stagedContent(fmt.Sprintf("bb/race-%d.png", i), "race"), stagedBuilder("race", [32]byte{9}))
+			mu.Lock()
+			defer mu.Unlock()
+			switch {
+			case err != nil:
+				t.Errorf("race %d: %v", i, err)
+			case c:
+				createdN++
+			default:
+				replays++
+			}
+		}()
+	}
+	wg.Wait()
+	if createdN != 1 || replays != 7 {
+		t.Fatalf("created %d replays %d", createdN, replays)
+	}
+	if n := f.count(t, "SELECT count(*) FROM assets WHERE source_key LIKE 'bb/race-%'"); n != 1 {
+		t.Fatalf("race assets = %d", n)
+	}
+}
+
+func TestIntegrationStagedLookupAndRelease(t *testing.T) {
+	f := newFixture(t)
+	ctx := testCtx(t)
+	st := NewStagingStore(f.pool)
+	j, _, err := f.jobs.CreateStaged(ctx, stagedContent("cc/a.png", "a"), stagedBuilder("a", [32]byte{1}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := st.LookupStaged(ctx, []string{"cc/a.png", "cc/none.png", "images/cat.png"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(m) != 1 || !m["cc/a.png"].Active || !m["cc/a.png"].Referenced || m["cc/a.png"].AssetID != j.AssetID {
+		t.Fatalf("lookup = %+v", m)
+	}
+	// Referenced: neither listed nor released, however old.
+	if _, err := f.pool.Exec(ctx, `UPDATE asset_revisions SET created_at = now() - interval '3 days' WHERE asset_id = $1`, j.AssetID); err != nil {
+		t.Fatal(err)
+	}
+	if l, err := st.ListReleasable(ctx, time.Hour, nil, 10); err != nil || len(l) != 0 {
+		t.Fatalf("releasable = %+v %v", l, err)
+	}
+	if ok, err := st.ReleaseStaged(ctx, j.AssetID, 1, time.Hour); err != nil || ok {
+		t.Fatalf("release referenced = %v %v", ok, err)
+	}
+	// Terminal but recently active: retained.
+	if _, err := f.jobs.RequestCancel(ctx, j.ID); err != nil {
+		t.Fatal(err)
+	}
+	if l, _ := st.ListReleasable(ctx, time.Hour, nil, 10); len(l) != 0 {
+		t.Fatalf("recent job released: %+v", l)
+	}
+	if ok, _ := st.ReleaseStaged(ctx, j.AssetID, 1, time.Hour); ok {
+		t.Fatal("released within retention")
+	}
+	// Idle beyond retention: listed and released once.
+	if _, err := f.pool.Exec(ctx, `UPDATE jobs SET updated_at = now() - interval '2 hours' WHERE id = $1`, j.ID); err != nil {
+		t.Fatal(err)
+	}
+	l, err := st.ListReleasable(ctx, time.Hour, nil, 10)
+	if err != nil || len(l) != 1 || l[0].StorageRef != "cc/a.png" {
+		t.Fatalf("releasable = %+v %v", l, err)
+	}
+	// The cursor continues after the listed candidate.
+	if l2, err := st.ListReleasable(ctx, time.Hour, &jobs.StagedCursor{CreatedAt: l[0].CreatedAt, AssetID: l[0].AssetID}, 10); err != nil || len(l2) != 0 {
+		t.Fatalf("after cursor = %+v %v", l2, err)
+	}
+	if l2, err := st.ListReleasable(ctx, time.Hour, &jobs.StagedCursor{CreatedAt: l[0].CreatedAt.Add(-time.Microsecond), AssetID: l[0].AssetID}, 10); err != nil || len(l2) != 1 {
+		t.Fatalf("before cursor = %+v %v", l2, err)
+	}
+	if ok, err := st.ReleaseStaged(ctx, j.AssetID, 1, time.Hour); err != nil || !ok {
+		t.Fatalf("release = %v %v", ok, err)
+	}
+	if ok, err := st.ReleaseStaged(ctx, j.AssetID, 1, time.Hour); err != nil || ok {
+		t.Fatalf("second release = %v %v", ok, err)
+	}
+	a, _ := f.assets.Get(ctx, j.AssetID)
+	if a.Lifecycle != jobs.AssetDeleted || a.RevisionLifecycle != jobs.RevisionInvalidated || a.Generation != 2 {
+		t.Fatalf("released asset = %+v", a)
+	}
+	m, _ = st.LookupStaged(ctx, []string{"cc/a.png"})
+	if r := m["cc/a.png"]; r.Active || r.Referenced {
+		t.Fatalf("lookup after release = %+v", r)
+	}
+	// A job can no longer be created for the released input.
+	nj, _ := jobs.P0EmbeddingPlan().NewJob(jobs.Submission{Principal: "client", Scope: "POST/v1/jobs", IdempotencyKey: "after",
+		AssetID: j.AssetID, AssetRevision: 1})
+	if _, _, err := f.jobs.Create(ctx, nj); !errors.Is(err, jobs.ErrInputInvalidated) {
+		t.Fatalf("create on released input = %v", err)
+	}
+	// Fixtures are never released.
+	if _, err := st.ReleaseStaged(ctx, f.asset.ID, 1, time.Hour); !errors.Is(err, jobs.ErrInvalidArgument) {
+		t.Fatalf("release fixture = %v", err)
+	}
+	if _, err := st.ListReleasable(ctx, 0, nil, 10); !errors.Is(err, jobs.ErrInvalidArgument) {
+		t.Fatalf("zero retention = %v", err)
+	}
+	if _, err := st.LookupStaged(ctx, make([]string, MaxStagedLookup+1)); !errors.Is(err, jobs.ErrInvalidArgument) {
+		t.Fatalf("oversized lookup = %v", err)
+	}
+}
+
+// Release and job creation on the same input serialize: whichever commits
+// first wins, and an input is never released while a job references it.
+func TestIntegrationReleaseRacesCreate(t *testing.T) {
+	f := newFixture(t)
+	ctx := testCtx(t)
+	st := NewStagingStore(f.pool)
+	for i := range 10 {
+		j, _, err := f.jobs.CreateStaged(ctx, stagedContent(fmt.Sprintf("dd/r%d.png", i), "r"), stagedBuilder(fmt.Sprintf("r%d", i), [32]byte{byte(i + 1)}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.jobs.RequestCancel(ctx, j.ID); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.pool.Exec(ctx, `UPDATE jobs SET updated_at = now() - interval '2 hours' WHERE id = $1;`, j.ID); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.pool.Exec(ctx, `UPDATE asset_revisions SET created_at = now() - interval '2 hours' WHERE asset_id = $1`, j.AssetID); err != nil {
+			t.Fatal(err)
+		}
+		nj, _ := jobs.P0EmbeddingPlan().NewJob(jobs.Submission{Principal: "client", Scope: "POST/v1/jobs",
+			IdempotencyKey: fmt.Sprintf("new-%d", i), AssetID: j.AssetID, AssetRevision: 1})
+		var wg sync.WaitGroup
+		var released bool
+		var relErr, createErr error
+		var newJob jobs.Job
+		wg.Add(2)
+		go func() { defer wg.Done(); released, relErr = st.ReleaseStaged(ctx, j.AssetID, 1, time.Hour) }()
+		go func() { defer wg.Done(); newJob, _, createErr = f.jobs.Create(ctx, nj) }()
+		wg.Wait()
+		if relErr != nil {
+			t.Fatal(relErr)
+		}
+		switch {
+		case released && createErr == nil:
+			t.Fatalf("round %d: released although job %s was created", i, newJob.ID)
+		case !released && createErr != nil:
+			t.Fatalf("round %d: neither released nor created: %v", i, createErr)
+		case released && !errors.Is(createErr, jobs.ErrInputInvalidated):
+			t.Fatalf("round %d: create error = %v", i, createErr)
+		}
+	}
+}

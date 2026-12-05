@@ -3,6 +3,7 @@ package jobs
 import (
 	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"fmt"
 	"slices"
 	"strconv"
@@ -110,4 +111,55 @@ func appendSorted(fields []string, label string, m map[string]string) []string {
 		fields = append(fields, k, m[k])
 	}
 	return fields
+}
+
+// UploadRequest is the request content an idempotency key of a staged
+// upload (POST /v1/uploads) is bound to. Unlike JobRequest it does not name
+// an asset: every accepted upload registers a new asset, so the content
+// identity stands in for it:
+//
+//   - SHA256 and Size: the verified uploaded bytes.
+//   - Format: the detected image format.
+//   - PlanVersion and ProfileBindings: the fixed execution plan.
+//   - Options: further outcome-changing request options (none in P0).
+type UploadRequest struct {
+	SHA256          [32]byte
+	Size            int64
+	Format          string
+	PlanVersion     string
+	ProfileBindings map[string]string
+	Options         map[string]string
+}
+
+// uploadHashVersion versions the canonical encoding of UploadRequest.Hash.
+const uploadHashVersion = "upload_request.v1"
+
+// Hash validates r and returns its canonical request hash.
+func (r UploadRequest) Hash() ([32]byte, error) {
+	if r.SHA256 == ([32]byte{}) {
+		return [32]byte{}, fmt.Errorf("%w: upload hash: content digest is missing", ErrInvalidArgument)
+	}
+	if r.Size < 1 {
+		return [32]byte{}, fmt.Errorf("%w: upload hash: size must be positive", ErrInvalidArgument)
+	}
+	if r.Format == "" {
+		return [32]byte{}, fmt.Errorf("%w: upload hash: format is required", ErrInvalidArgument)
+	}
+	if !planVersionRe.MatchString(r.PlanVersion) {
+		return [32]byte{}, fmt.Errorf("%w: upload hash: plan version %q is invalid", ErrInvalidArgument, r.PlanVersion)
+	}
+	for step, profile := range r.ProfileBindings {
+		if !stepNameRe.MatchString(step) || !profileIDRe.MatchString(profile) {
+			return [32]byte{}, fmt.Errorf("%w: upload hash: invalid profile binding %q -> %q", ErrInvalidArgument, step, profile)
+		}
+	}
+	for k := range r.Options {
+		if k == "" {
+			return [32]byte{}, fmt.Errorf("%w: upload hash: empty option name", ErrInvalidArgument)
+		}
+	}
+	fields := []string{uploadHashVersion, hex.EncodeToString(r.SHA256[:]), strconv.FormatInt(r.Size, 10), r.Format, r.PlanVersion}
+	fields = appendSorted(fields, "profile_bindings", r.ProfileBindings)
+	fields = appendSorted(fields, "options", r.Options)
+	return RequestHash(fields...), nil
 }

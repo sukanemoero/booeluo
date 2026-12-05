@@ -102,7 +102,7 @@ worker:
   retry_backoff_base: 2s # backoff before a transiently failed step is retried (full jitter)
   retry_backoff_max: 5m # retry_backoff_base .. 24h
   fixture_root: testdata/fixtures # read-only registered fixtures (default /var/lib/booeluo/fixtures)
-  # staging_root: /var/lib/booeluo/staging # optional read-only staged mock inputs
+  # staging_root: /var/lib/booeluo/staging # optional read-only staged mock inputs (api.uploads.staging_root)
   max_input_bytes: 67108864 # 1 .. 1 GiB per input read
 
 # API role only (ignored by other roles). Callers authenticate with a bearer
@@ -143,3 +143,23 @@ api:
     max_duration: 30m # 1m .. 24h, then the client reconnects with Last-Event-ID
     max_connections: 64 # 1 .. 10000 concurrent streams
     batch_size: 100 # 1 .. 1000 events per poll
+  # Staged mock uploads (POST /v1/uploads) and the staging cleanup loop run
+  # by this role. Off by default. Staging is bounded scratch storage for mock
+  # inputs, never permanent image storage. Workers read the same directory
+  # read-only (worker.staging_root); worker.max_input_bytes must be at least
+  # max_bytes. Env overrides: BOOELUO_API_UPLOADS_ENABLED, _STAGING_ROOT,
+  # _MAX_BYTES, _MAX_PIXELS, _ALLOWED_FORMATS (comma-separated), _QUOTA_BYTES,
+  # _CLEANUP_INTERVAL, _CLEANUP_ORPHAN_GRACE, _CLEANUP_RETENTION,
+  # _CLEANUP_BATCH_SIZE.
+  uploads:
+    enabled: false
+    # staging_root: /var/lib/booeluo/staging # absolute, existing, writable; required when enabled
+    max_bytes: 16777216 # 64 B .. 256 MiB per upload body
+    max_pixels: 16777216 # 1 .. 268435456 (width x height from the header)
+    allowed_formats: [png, jpeg, ppm]
+    quota_bytes: 1073741824 # max_bytes .. 1 TiB: finalized files + uploads in progress
+    cleanup:
+      interval: 1m # 1s .. 1h between cleanup ticks
+      orphan_grace: 1h # 10m .. 7d before unregistered or stale temporary files are removed
+      retention: 24h # 1m .. 90d after the last job activity before an unreferenced input is released
+      batch_size: 100 # 1 .. 1000 removals + releases per tick

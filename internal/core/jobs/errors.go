@@ -49,6 +49,17 @@ var (
 	ErrInputUnavailable = errors.New("input source not available")
 	// ErrInputTooLarge: the input exceeds the reader's size bound.
 	ErrInputTooLarge = errors.New("input exceeds the size bound")
+	// ErrStagingQuotaExceeded: storing a staged input would exceed the
+	// configured staging quota.
+	ErrStagingQuotaExceeded = errors.New("staging quota exceeded")
+	// ErrStagingFull: the staging file system has no space left (ENOSPC or
+	// a file system quota).
+	ErrStagingFull = errors.New("staging file system full")
+	// ErrCommitOutcomeUnknown: COMMIT failed without a definite answer;
+	// the transaction may have been committed. Callers must not assume
+	// either outcome (e.g. must not delete data the transaction would
+	// reference).
+	ErrCommitOutcomeUnknown = errors.New("commit outcome unknown")
 )
 
 // ErrorCategory classifies an attempt failure for retry decisions.

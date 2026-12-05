@@ -82,6 +82,9 @@ func Load(opts LoadOptions) (*Config, error) {
 	if err := resolveSecrets(&cfg, opts.LookupEnv, opts.ReadFile); err != nil {
 		return nil, fmt.Errorf("config: %w", err)
 	}
+	// Cross-role rules are checked while both sections are still present
+	// (a shared file such as the Compose configuration holds both).
+	cfg.crossRole = crossRoleErrors(&cfg)
 	// Drop sections the role does not require so that an unvalidated
 	// dependency can never be used by the role.
 	if !cfg.Requires(DependencyPostgres) {
@@ -151,6 +154,30 @@ func applyEnv(cfg *Config, lookup func(string) (string, bool)) error {
 				return errors.New("must be an integer")
 			}
 			*dst = n
+			return nil
+		}
+	}
+	boolean := func(dst *bool) func(string) error {
+		return func(v string) error {
+			b, err := strconv.ParseBool(v)
+			if err != nil {
+				return errors.New("must be true or false")
+			}
+			*dst = b
+			return nil
+		}
+	}
+	list := func(dst *[]string) func(string) error {
+		return func(v string) error {
+			var out []string
+			for _, item := range strings.Split(v, ",") {
+				item = strings.TrimSpace(item)
+				if item == "" {
+					return errors.New("must be a comma-separated list without empty items")
+				}
+				out = append(out, item)
+			}
+			*dst = out
 			return nil
 		}
 	}
@@ -232,6 +259,16 @@ func applyEnv(cfg *Config, lookup func(string) (string, bool)) error {
 		{"API_SSE_MAX_DURATION", duration(&cfg.API.SSE.MaxDuration)},
 		{"API_SSE_MAX_CONNECTIONS", integer(&cfg.API.SSE.MaxConnections)},
 		{"API_SSE_BATCH_SIZE", integer(&cfg.API.SSE.BatchSize)},
+		{"API_UPLOADS_ENABLED", boolean(&cfg.API.Uploads.Enabled)},
+		{"API_UPLOADS_STAGING_ROOT", str(&cfg.API.Uploads.StagingRoot)},
+		{"API_UPLOADS_MAX_BYTES", integer64(&cfg.API.Uploads.MaxBytes)},
+		{"API_UPLOADS_MAX_PIXELS", integer64(&cfg.API.Uploads.MaxPixels)},
+		{"API_UPLOADS_ALLOWED_FORMATS", list(&cfg.API.Uploads.AllowedFormats)},
+		{"API_UPLOADS_QUOTA_BYTES", integer64(&cfg.API.Uploads.QuotaBytes)},
+		{"API_UPLOADS_CLEANUP_INTERVAL", duration(&cfg.API.Uploads.Cleanup.Interval)},
+		{"API_UPLOADS_CLEANUP_ORPHAN_GRACE", duration(&cfg.API.Uploads.Cleanup.OrphanGrace)},
+		{"API_UPLOADS_CLEANUP_RETENTION", duration(&cfg.API.Uploads.Cleanup.Retention)},
+		{"API_UPLOADS_CLEANUP_BATCH_SIZE", integer(&cfg.API.Uploads.Cleanup.BatchSize)},
 	}
 	// Token file of each principal declared in the file (the principal
 	// list itself is configured in YAML only).

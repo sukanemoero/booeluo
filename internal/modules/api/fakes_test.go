@@ -39,6 +39,7 @@ type fakeStore struct {
 	results map[string]jobs.EmbeddingRecord
 
 	createErr  error
+	stagedErr  error
 	findErr    error
 	getHook    func(ctx context.Context, id string) error
 	eventsErr  error

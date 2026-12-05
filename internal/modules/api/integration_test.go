@@ -129,6 +129,12 @@ func register(t *testing.T, pool *pgxpool.Pool, ref, data string) jobs.Asset {
 
 func newServer(t *testing.T, pool *pgxpool.Pool, mut func(*api.Options)) (*api.Server, *httptest.Server) {
 	t.Helper()
+	return newServerWith(t, pool, nil, mut)
+}
+
+// newServerWith is newServer with a hook to add stores (e.g. uploads).
+func newServerWith(t *testing.T, pool *pgxpool.Pool, stores func(*api.Stores), mut func(*api.Options)) (*api.Server, *httptest.Server) {
+	t.Helper()
 	r, err := postgres.NewReadiness(pool)
 	if err != nil {
 		t.Fatal(err)
@@ -145,8 +151,12 @@ func newServer(t *testing.T, pool *pgxpool.Pool, mut func(*api.Options)) (*api.S
 	if mut != nil {
 		mut(&opts)
 	}
-	srv, err := api.New(api.Stores{Jobs: postgres.NewJobStore(pool), Assets: postgres.NewAssetStore(pool),
-		Results: postgres.NewResultStore(pool), Status: postgres.NewStatusStore(pool), Readiness: readiness{r}}, opts)
+	st := api.Stores{Jobs: postgres.NewJobStore(pool), Assets: postgres.NewAssetStore(pool),
+		Results: postgres.NewResultStore(pool), Status: postgres.NewStatusStore(pool), Readiness: readiness{r}}
+	if stores != nil {
+		stores(&st)
+	}
+	srv, err := api.New(st, opts)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -45,10 +45,23 @@ type metrics struct {
 	sseRejected          atomic.Uint64
 	sseEvents            atomic.Uint64
 	sseResets            atomic.Uint64
+
+	uploadsAccepted      atomic.Uint64
+	uploadBytes          atomic.Uint64
+	uploadFilesDiscarded atomic.Uint64
+	uploadFilesKept      atomic.Uint64
+	uploadRejections     map[string]uint64 // by error code (a fixed set); guarded by mu
 }
 
 func newMetrics() *metrics {
-	return &metrics{requests: map[requestKey]uint64{}, durations: map[string]*histogram{}}
+	return &metrics{requests: map[requestKey]uint64{}, durations: map[string]*histogram{}, uploadRejections: map[string]uint64{}}
+}
+
+// uploadRejected counts a rejected upload by its (fixed) error code.
+func (m *metrics) uploadRejected(code string) {
+	m.mu.Lock()
+	m.uploadRejections[code]++
+	m.mu.Unlock()
 }
 
 // knownMethods bounds the method label; anything else is "other".
@@ -160,6 +173,15 @@ func (m *metrics) write(w io.Writer, stats *jobs.Stats) error {
 		e.sample("booeluo_api_http_request_duration_seconds_sum", [][2]string{{"route", r}}, h.sum)
 		e.sample("booeluo_api_http_request_duration_seconds_count", [][2]string{{"route", r}}, float64(h.count))
 	}
+	reasons := make([]string, 0, len(m.uploadRejections))
+	for k := range m.uploadRejections {
+		reasons = append(reasons, k)
+	}
+	sort.Strings(reasons)
+	e.header("booeluo_api_uploads_rejected_total", "counter", "Staged uploads rejected, by error code.")
+	for _, k := range reasons {
+		e.sample("booeluo_api_uploads_rejected_total", [][2]string{{"reason", k}}, float64(m.uploadRejections[k]))
+	}
 	m.mu.Unlock()
 
 	counters := []struct {
@@ -172,6 +194,10 @@ func (m *metrics) write(w io.Writer, stats *jobs.Stats) error {
 		{"booeluo_api_sse_rejected_total", "Event streams refused because the connection limit was reached.", m.sseRejected.Load()},
 		{"booeluo_api_sse_events_sent_total", "Job events sent on event streams.", m.sseEvents.Load()},
 		{"booeluo_api_sse_resets_total", "Reset events sent on event streams.", m.sseResets.Load()},
+		{"booeluo_api_uploads_accepted_total", "Staged uploads accepted (HTTP 202).", m.uploadsAccepted.Load()},
+		{"booeluo_api_upload_bytes_total", "Bytes of accepted staged uploads.", m.uploadBytes.Load()},
+		{"booeluo_api_upload_files_discarded_total", "Staged files removed at once because their upload was not accepted.", m.uploadFilesDiscarded.Load()},
+		{"booeluo_api_upload_files_kept_total", "Staged files of failed uploads left for reconciliation (commit outcome unknown or removal failed).", m.uploadFilesKept.Load()},
 	}
 	for _, c := range counters {
 		e.header(c.name, "counter", c.help)

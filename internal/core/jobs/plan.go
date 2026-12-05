@@ -125,3 +125,28 @@ func (p Plan) NewJob(s Submission) (NewJob, error) {
 	}
 	return nj, nil
 }
+
+// UploadHash returns the request hash of a staged upload of content
+// (digest, size, format) under this plan (UploadRequest.Hash with the
+// plan version and profile bindings filled in).
+func (p Plan) UploadHash(sum [32]byte, size int64, format string) ([32]byte, error) {
+	return UploadRequest{SHA256: sum, Size: size, Format: format, PlanVersion: p.Version,
+		ProfileBindings: ProfileBindings(p.Steps)}.Hash()
+}
+
+// NewStagedJob binds a staged upload to the plan like NewJob, but with the
+// given upload request hash (Plan.UploadHash) instead of the asset-based
+// JobRequest hash: the asset of an upload is created in the same
+// transaction as the job, so the content identity is what the idempotency
+// key is bound to.
+func (p Plan) NewStagedJob(s Submission, uploadHash [32]byte) (NewJob, error) {
+	nj, err := p.NewJob(s)
+	if err != nil {
+		return NewJob{}, err
+	}
+	if uploadHash == ([32]byte{}) {
+		return NewJob{}, fmt.Errorf("%w: upload request hash is missing", ErrInvalidArgument)
+	}
+	nj.RequestHash = uploadHash
+	return nj, nil
+}

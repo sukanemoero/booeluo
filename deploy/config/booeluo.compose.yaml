@@ -55,6 +55,8 @@ worker:
   retry_backoff_base: 2s
   retry_backoff_max: 5m
   fixture_root: /var/lib/booeluo/fixtures
+  # The staging volume, mounted read-only (written by the api role).
+  staging_root: /var/lib/booeluo/staging
   max_input_bytes: 67108864
 
 # API role. The container listens on 0.0.0.0:8080 (BOOELUO_API_LISTEN_ADDRESS
@@ -83,3 +85,17 @@ api:
     max_duration: 30m
     max_connections: 64
     batch_size: 100
+  # Staged mock uploads into the shared staging volume (read-write here,
+  # read-only in worker-embedding). Mock scratch storage, not permanent.
+  uploads:
+    enabled: true
+    staging_root: /var/lib/booeluo/staging
+    max_bytes: 16777216
+    max_pixels: 16777216
+    allowed_formats: [png, jpeg, ppm]
+    quota_bytes: 1073741824
+    cleanup:
+      interval: 1m
+      orphan_grace: 1h
+      retention: 24h
+      batch_size: 100

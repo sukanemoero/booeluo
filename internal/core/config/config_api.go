@@ -3,10 +3,14 @@ package config
 import (
 	"fmt"
 	"net"
+	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/sukanemoero/booeluo/internal/core/media"
 )
 
 // DefaultAPIListenAddress binds the API to the loopback interface. A
@@ -45,6 +49,32 @@ const (
 	// alphanumeric token carry about 190 bits.
 	MinAPITokenLen = 32
 	MaxAPITokenLen = 1024
+
+	// Staged upload bounds (api.uploads). MaxAPIUploadMaxBytes stays well
+	// below the worker's input read bound limit (MaxWorkerMaxInputBytes);
+	// worker.max_input_bytes must be at least api.uploads.max_bytes.
+	MinAPIUploadMaxBytes  = 64
+	MaxAPIUploadMaxBytes  = 256 << 20
+	MinAPIUploadMaxPixels = 1
+	MaxAPIUploadMaxPixels = 1 << 28
+	MaxAPIUploadQuota     = 1 << 40
+	// Cleanup bounds (api.uploads.cleanup). MinAPICleanupOrphanGrace
+	// exceeds the longest possible upload (MaxAPIReadTimeout +
+	// MaxAPIRequestTimeout), so a file that is still being committed is
+	// never taken for an orphan. MaxAPICleanupBatchSize matches
+	// cleanup.MaxBatchSize and postgres.MaxStagedLookup (checked by a unit
+	// test in cmd/api).
+	MinAPICleanupInterval    = time.Second
+	MaxAPICleanupInterval    = time.Hour
+	MinAPICleanupOrphanGrace = 10 * time.Minute
+	MaxAPICleanupOrphanGrace = 7 * 24 * time.Hour
+	MinAPICleanupRetention   = time.Minute
+	MaxAPICleanupRetention   = 90 * 24 * time.Hour
+	MinAPICleanupBatchSize   = 1
+	MaxAPICleanupBatchSize   = 1000
+	// DefaultStagingRoot is where the Compose deployment mounts the staging
+	// volume (read-write in api, read-only in worker-embedding).
+	DefaultStagingRoot = "/var/lib/booeluo/staging"
 )
 
 // API principal roles.
@@ -85,6 +115,45 @@ type APIConfig struct {
 	DefaultPageSize int          `yaml:"default_page_size"`
 	MaxPageSize     int          `yaml:"max_page_size"`
 	SSE             APISSEConfig `yaml:"sse"`
+	// Uploads configures POST /v1/uploads (staged mock inputs) and the
+	// staging cleanup loop this role runs.
+	Uploads APIUploadsConfig `yaml:"uploads"`
+}
+
+// APIUploadsConfig configures staged mock uploads. Staging is bounded
+// scratch storage for mock inputs, never permanent image storage.
+type APIUploadsConfig struct {
+	// Enabled turns POST /v1/uploads and the cleanup loop on (default
+	// off).
+	Enabled bool `yaml:"enabled"`
+	// StagingRoot is the staging directory (absolute; must exist and be
+	// writable). Workers mount the same directory read-only as
+	// worker.staging_root.
+	StagingRoot string `yaml:"staging_root"`
+	// MaxBytes bounds one upload body.
+	MaxBytes int64 `yaml:"max_bytes"`
+	// MaxPixels bounds width x height read from the image header.
+	MaxPixels int64 `yaml:"max_pixels"`
+	// AllowedFormats lists accepted formats: png, jpeg, ppm.
+	AllowedFormats []string `yaml:"allowed_formats"`
+	// QuotaBytes bounds the staged bytes (finalized files plus uploads in
+	// progress); at least MaxBytes.
+	QuotaBytes int64                   `yaml:"quota_bytes"`
+	Cleanup    APIStagingCleanupConfig `yaml:"cleanup"`
+}
+
+// APIStagingCleanupConfig configures the staging reconciliation loop.
+type APIStagingCleanupConfig struct {
+	// Interval is the wait between cleanup ticks.
+	Interval time.Duration `yaml:"interval"`
+	// OrphanGrace is the minimum age of an unregistered file or a stale
+	// temporary file before removal.
+	OrphanGrace time.Duration `yaml:"orphan_grace"`
+	// Retention keeps an input after its last job activity (so a failed
+	// job can still be retried) before it is released and its file removed.
+	Retention time.Duration `yaml:"retention"`
+	// BatchSize bounds removals plus releases per tick.
+	BatchSize int `yaml:"batch_size"`
 }
 
 // APIPrincipal is one API caller.
@@ -214,7 +283,72 @@ func (a APIConfig) validate() []error {
 	}
 	intIn("sse.max_connections", s.MaxConnections, MinAPISSEMaxConnections, MaxAPISSEMaxConnections)
 	intIn("sse.batch_size", s.BatchSize, MinAPISSEBatchSize, MaxAPISSEBatchSize)
+	errs = append(errs, a.Uploads.validate()...)
 	return errs
+}
+
+func (u APIUploadsConfig) validate() []error {
+	var errs []error
+	add := func(format string, args ...any) { errs = append(errs, fmt.Errorf(format, args...)) }
+	durationIn := func(key string, v, lo, hi time.Duration) {
+		if v < lo || v > hi {
+			add("api.uploads.cleanup.%s %s must be between %s and %s", key, v, lo, hi)
+		}
+	}
+	if u.Enabled && (!filepath.IsAbs(u.StagingRoot) || filepath.Clean(u.StagingRoot) == "/") {
+		add("api.uploads.staging_root %q must be an absolute directory path (not /) when uploads are enabled", u.StagingRoot)
+	}
+	if strings.ContainsAny(u.StagingRoot, "\x00\n\r") {
+		add("api.uploads.staging_root must be a single directory path")
+	}
+	if u.MaxBytes < MinAPIUploadMaxBytes || u.MaxBytes > MaxAPIUploadMaxBytes {
+		add("api.uploads.max_bytes %d must be between %d and %d", u.MaxBytes, MinAPIUploadMaxBytes, MaxAPIUploadMaxBytes)
+	}
+	if u.MaxPixels < MinAPIUploadMaxPixels || u.MaxPixels > MaxAPIUploadMaxPixels {
+		add("api.uploads.max_pixels %d must be between %d and %d", u.MaxPixels, MinAPIUploadMaxPixels, MaxAPIUploadMaxPixels)
+	}
+	if u.QuotaBytes < max(u.MaxBytes, MinAPIUploadMaxBytes) || u.QuotaBytes > MaxAPIUploadQuota {
+		add("api.uploads.quota_bytes %d must be between api.uploads.max_bytes and %d", u.QuotaBytes, int64(MaxAPIUploadQuota))
+	}
+	if _, err := u.Formats(); err != nil {
+		add("api.uploads.allowed_formats: %v", err)
+	}
+	c := u.Cleanup
+	durationIn("interval", c.Interval, MinAPICleanupInterval, MaxAPICleanupInterval)
+	durationIn("orphan_grace", c.OrphanGrace, MinAPICleanupOrphanGrace, MaxAPICleanupOrphanGrace)
+	durationIn("retention", c.Retention, MinAPICleanupRetention, MaxAPICleanupRetention)
+	if c.BatchSize < MinAPICleanupBatchSize || c.BatchSize > MaxAPICleanupBatchSize {
+		add("api.uploads.cleanup.batch_size %d must be between %d and %d", c.BatchSize, MinAPICleanupBatchSize, MaxAPICleanupBatchSize)
+	}
+	return errs
+}
+
+// Formats returns the allowed formats: a non-empty list of distinct known
+// formats.
+func (u APIUploadsConfig) Formats() ([]media.Format, error) {
+	if len(u.AllowedFormats) == 0 {
+		return nil, fmt.Errorf("at least one format is required (%s)", formatNames())
+	}
+	out := make([]media.Format, 0, len(u.AllowedFormats))
+	for _, s := range u.AllowedFormats {
+		f := media.Format(s)
+		if !f.Valid() {
+			return nil, fmt.Errorf("%q is not one of %s", s, formatNames())
+		}
+		if slices.Contains(out, f) {
+			return nil, fmt.Errorf("%q is listed twice", s)
+		}
+		out = append(out, f)
+	}
+	return out, nil
+}
+
+func formatNames() string {
+	names := make([]string, len(media.Formats))
+	for i, f := range media.Formats {
+		names[i] = string(f)
+	}
+	return strings.Join(names, ", ")
 }
 
 func validateListenAddress(addr string) error {

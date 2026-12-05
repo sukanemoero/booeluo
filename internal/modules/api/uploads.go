@@ -1,0 +1,425 @@
+package api
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"mime"
+	"net/http"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/sukanemoero/booeluo/internal/core/jobs"
+	"github.com/sukanemoero/booeluo/internal/core/media"
+	"github.com/sukanemoero/booeluo/internal/core/staged"
+)
+
+// ScopeUpload is the idempotency scope of POST /v1/uploads.
+const ScopeUpload = "POST/v1/uploads"
+
+// UploadHeaderBytes is the largest image header accepted: format and
+// dimensions must be decodable from the first UploadHeaderBytes of the
+// body. It is read (and checked) before any file is created.
+const UploadHeaderBytes = 128 << 10
+
+// discardTimeout bounds the database check and file removal after a failed
+// upload commit.
+const discardTimeout = 5 * time.Second
+
+// UploadStore accepts a staged input and its job in one transaction
+// (postgres.JobStore.CreateStaged).
+type UploadStore interface {
+	CreateStaged(ctx context.Context, c jobs.AssetContent, build func(assetID string, revision int) (jobs.NewJob, error)) (jobs.Job, bool, error)
+}
+
+// Staging is the Processing-owned staging storage (staging.Store). Errors
+// wrap jobs.ErrStagingQuotaExceeded or jobs.ErrStagingFull when space is
+// the problem.
+type Staging interface {
+	// Begin reserves reserve bytes of the quota and starts an upload.
+	Begin(reserve int64) (staged.Upload, error)
+	// Remove deletes a committed file (missing is not an error).
+	Remove(key string) (bool, error)
+}
+
+// UploadOptions configures POST /v1/uploads.
+type UploadOptions struct {
+	// Enabled turns the endpoint on (it answers 404 uploads_disabled
+	// otherwise); Stores.Uploads and Stores.Staging are then required.
+	Enabled bool
+	// MaxBytes bounds one upload body.
+	MaxBytes int64
+	// MaxPixels bounds width x height.
+	MaxPixels int64
+	// AllowedFormats lists the accepted image formats.
+	AllowedFormats []media.Format
+}
+
+func (o UploadOptions) validate() []error {
+	if !o.Enabled {
+		return nil
+	}
+	var errs []error
+	if o.MaxBytes < 1 || o.MaxPixels < 1 {
+		errs = append(errs, errors.New("api: upload max bytes and max pixels must be positive"))
+	}
+	if len(o.AllowedFormats) == 0 {
+		errs = append(errs, errors.New("api: at least one upload format must be allowed"))
+	}
+	for i, f := range o.AllowedFormats {
+		if !f.Valid() || slices.Contains(o.AllowedFormats[:i], f) {
+			errs = append(errs, fmt.Errorf("api: upload format %q is unknown or repeated", f))
+		}
+	}
+	return errs
+}
+
+func (o UploadOptions) allows(f media.Format) bool { return slices.Contains(o.AllowedFormats, f) }
+
+func (o UploadOptions) mediaTypes() string {
+	ts := make([]string, len(o.AllowedFormats))
+	for i, f := range o.AllowedFormats {
+		ts[i] = f.MediaType()
+	}
+	return strings.Join(ts, ", ")
+}
+
+// --- representations -----------------------------------------------------
+
+// uploadInput describes the staged input. Staged inputs are mock inputs in
+// a bounded scratch area: never permanent or backed-up image storage.
+type uploadInput struct {
+	SourceType string `json:"source_type"`
+	SHA256     string `json:"sha256"`
+	SizeBytes  int64  `json:"size_bytes"`
+	Format     string `json:"format"`
+	Width      int    `json:"width"`
+	Height     int    `json:"height"`
+	Storage    string `json:"storage"`
+	Permanent  bool   `json:"permanent"`
+}
+
+type uploadResponse struct {
+	jobSummary
+	Input uploadInput `json:"input"`
+}
+
+// --- POST /v1/uploads -------------------------------------------------------
+
+var (
+	errUploadsDisabled = newError(http.StatusNotFound, "uploads_disabled", "staged uploads are not enabled on this server")
+	errUploadTooLarge  = newError(http.StatusRequestEntityTooLarge, "upload_too_large", "the upload exceeds the size limit")
+	errEmptyUpload     = badRequest("empty_body", "the upload body is empty")
+	errBodyIncomplete  = badRequest("body_incomplete", "the upload body is shorter than Content-Length")
+	errLengthRequired  = newError(http.StatusLengthRequired, "length_required", "uploads require a Content-Length header")
+	errBodyRead        = badRequest("body_read_failed", "the upload body could not be read completely")
+	errUnknownFormat   = newError(http.StatusUnsupportedMediaType, "unsupported_image_format", "the content is not an accepted image format")
+	errTypeMismatch    = newError(http.StatusUnsupportedMediaType, "content_type_mismatch", "Content-Type does not match the image content")
+	errInvalidImage    = newError(http.StatusUnprocessableEntity, "invalid_image", "the image header is malformed or truncated")
+	errTooManyPixels   = newError(http.StatusUnprocessableEntity, "too_many_pixels", "the image exceeds the pixel limit")
+	errStagingQuota    = &apiError{status: http.StatusInsufficientStorage, code: "staging_quota_exceeded",
+		message: "the staging quota is exhausted; retry later", retryAfter: 60}
+	errStagingFull = &apiError{status: http.StatusInsufficientStorage, code: "insufficient_storage",
+		message: "the staging storage is full; retry later", retryAfter: 60}
+	errStagingUnavailable = &apiError{status: http.StatusServiceUnavailable, code: "staging_unavailable",
+		message: "the staging storage is temporarily unavailable; retry later", retryAfter: 5}
+)
+
+func (s *Server) uploadError(w http.ResponseWriter, r *http.Request, e *apiError) {
+	s.metrics.uploadRejected(e.code)
+	s.writeError(w, r, e)
+}
+
+// stagingError maps a staging storage error and logs it.
+func (s *Server) stagingError(w http.ResponseWriter, r *http.Request, op string, err error) {
+	e := errStagingUnavailable
+	switch {
+	case errors.Is(err, jobs.ErrStagingQuotaExceeded):
+		e = errStagingQuota
+	case errors.Is(err, jobs.ErrStagingFull):
+		e = errStagingFull
+	}
+	s.log.Warn("staging operation failed", "request_id", requestID(r.Context()), "op", op, "error", err)
+	s.uploadError(w, r, e)
+}
+
+// upload stages a mock input and accepts a job for it. The body is the raw
+// image (Content-Type image/png, image/jpeg or image/x-portable-pixmap, as
+// allowed). Order of checks: idempotency key, Content-Type, declared
+// length, then the image header (format sniffed from magic bytes, must
+// match Content-Type; dimensions within the pixel limit) before any file
+// is created. Then the key is looked up: an existing job is answered by
+// hashing the body without storing it (200 replay or 409). Otherwise the
+// body is streamed to a temporary file under the quota while hashing and
+// counting, the file is made durable, and the asset and job are committed
+// in one transaction. HTTP 202 is sent only after that commit.
+func (s *Server) upload(w http.ResponseWriter, r *http.Request, p *principal) {
+	o := s.opts.Uploads
+	if !o.Enabled {
+		s.uploadError(w, r, errUploadsDisabled)
+		return
+	}
+	key, e := idempotencyKey(r)
+	if e == nil {
+		var q map[string][]string
+		if q, e = parseQuery(r); e == nil {
+			e = onlyParams(q)
+		}
+	}
+	if e != nil {
+		s.uploadError(w, r, e)
+		return
+	}
+	mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	declared, ok := media.FromMediaType(mt)
+	if err != nil || !ok || !o.allows(declared) {
+		s.uploadError(w, r, newError(http.StatusUnsupportedMediaType, "unsupported_media_type",
+			"Content-Type must be one of: "+o.mediaTypes()))
+		return
+	}
+	// Content-Length is required: every upload reserves exactly its
+	// declared size of the quota (a chunked body could only reserve
+	// max_bytes, and a few slow ones could pin the whole quota).
+	if r.ContentLength < 0 {
+		s.uploadError(w, r, errLengthRequired)
+		return
+	}
+	if r.ContentLength > o.MaxBytes {
+		s.uploadError(w, r, errUploadTooLarge)
+		return
+	}
+	if r.ContentLength == 0 || r.Body == nil || r.Body == http.NoBody {
+		s.uploadError(w, r, errEmptyUpload)
+		return
+	}
+	declaredSize := r.ContentLength
+	body := http.MaxBytesReader(w, r.Body, o.MaxBytes)
+
+	// Header first: a rejected header never creates a file. A body that
+	// ends early (fewer bytes than Content-Length: the client aborted) is
+	// rejected below by the size check, never accepted as complete.
+	head := make([]byte, min(int64(UploadHeaderBytes), declaredSize))
+	n, err := io.ReadFull(body, head)
+	ended := false
+	switch {
+	case err == nil:
+	case errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF):
+		ended = true
+	default:
+		s.uploadError(w, r, readError(err))
+		return
+	}
+	head = head[:n]
+	if ended && int64(n) != declaredSize {
+		s.uploadError(w, r, errBodyIncomplete)
+		return
+	}
+	info, err := media.DecodeHeader(head)
+	switch {
+	case errors.Is(err, media.ErrUnknownFormat):
+		s.uploadError(w, r, errUnknownFormat)
+		return
+	case err != nil:
+		s.uploadError(w, r, errInvalidImage)
+		return
+	case info.Format != declared:
+		s.uploadError(w, r, errTypeMismatch)
+		return
+	case info.Pixels() > o.MaxPixels:
+		s.uploadError(w, r, errTooManyPixels)
+		return
+	}
+
+	// Idempotency before anything is written: under an existing key the
+	// body is only hashed and compared (no file, no quota), so a replay or
+	// conflict never stores anything. A same-key request that commits
+	// while this one streams is resolved by the accepting transaction.
+	lookupCtx, cancelLookup := context.WithTimeout(r.Context(), s.opts.RequestTimeout)
+	existing, err := s.st.Jobs.FindByKey(lookupCtx, p.name, ScopeUpload, key)
+	cancelLookup()
+	found := err == nil
+	if err != nil && !errors.Is(err, jobs.ErrNotFound) {
+		s.storeError(w, r, "find job by key", err)
+		return
+	}
+
+	var up staged.Upload
+	h := sha256.New()
+	dst := io.Writer(h)
+	if !found {
+		if up, err = s.st.Staging.Begin(declaredSize); err != nil {
+			s.stagingError(w, r, "begin upload", err)
+			return
+		}
+		defer up.Abort() // no-op after a successful Commit
+		dst = io.MultiWriter(h, up)
+	}
+	if _, err := dst.Write(head); err != nil {
+		s.stagingError(w, r, "write", err)
+		return
+	}
+	size := int64(n)
+	if !ended {
+		copied, rerr, werr := copyBody(dst, body)
+		size += copied
+		switch {
+		case werr != nil:
+			s.stagingError(w, r, "write", werr)
+			return
+		case rerr != nil:
+			s.uploadError(w, r, readError(rerr))
+			return
+		}
+	}
+	if size != declaredSize {
+		s.uploadError(w, r, errBodyIncomplete)
+		return
+	}
+	// The body is complete. The database phase gets a fresh
+	// api.request_timeout (the body itself was bounded by the server read
+	// timeout); the context still ends when the client goes away or the
+	// server closes. The write deadline is extended likewise so the
+	// response can still be written after a long upload.
+	ctx, cancel := context.WithTimeout(r.Context(), s.opts.RequestTimeout)
+	defer cancel()
+	r = r.WithContext(ctx)
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(s.opts.WriteTimeout))
+	var sum [32]byte
+	h.Sum(sum[:0])
+	plan := jobs.P0EmbeddingPlan()
+	reqHash, err := plan.UploadHash(sum, size, string(info.Format))
+	if err != nil {
+		s.uploadError(w, r, errInvalidArgument)
+		return
+	}
+	in := uploadInput{SourceType: string(jobs.SourceStagedMock), SHA256: hex.EncodeToString(sum[:]), SizeBytes: size,
+		Format: string(info.Format), Width: info.Width, Height: info.Height, Storage: "mock_staging", Permanent: false}
+	if found {
+		if existing.RequestHash != reqHash {
+			s.metrics.uploadRejected("idempotency_conflict")
+			s.conflict(w, r)
+			return
+		}
+		s.replayUpload(w, r, existing, in)
+		return
+	}
+
+	storageKey, err := up.Commit(info.Format.Extension())
+	if err != nil {
+		s.stagingError(w, r, "commit file", err)
+		return
+	}
+	content := jobs.AssetContent{SourceType: jobs.SourceStagedMock, StorageRef: storageKey, Size: size, SHA256: sum}
+	traceID := requestID(r.Context())
+	job, created, err := s.st.Uploads.CreateStaged(r.Context(), content, func(assetID string, revision int) (jobs.NewJob, error) {
+		return plan.NewStagedJob(jobs.Submission{Principal: p.name, Scope: ScopeUpload, IdempotencyKey: key,
+			AssetID: assetID, AssetRevision: revision, TraceID: traceID}, reqHash)
+	})
+	switch {
+	case errors.Is(err, jobs.ErrConflict):
+		// A concurrent request with the same key and different content
+		// committed first; this transaction was rolled back.
+		s.discardFile(r, storageKey, "idempotency conflict")
+		s.metrics.uploadRejected("idempotency_conflict")
+		s.conflict(w, r)
+	case err != nil:
+		s.afterFailedCommit(r, storageKey, err)
+		s.storeError(w, r, "accept staged upload", err)
+	case !created:
+		// A concurrent request with the same key and content committed
+		// first; this transaction was rolled back.
+		s.discardFile(r, storageKey, "concurrent replay")
+		s.replayUpload(w, r, job, in)
+	default:
+		w.Header().Set("Location", jobPath(job.ID))
+		s.metrics.jobsAccepted.Add(1)
+		s.metrics.uploadsAccepted.Add(1)
+		s.metrics.uploadBytes.Add(uint64(size))
+		s.log.Info("staged upload accepted", "request_id", traceID, "job_id", job.ID, "asset_id", job.AssetID,
+			"trace_id", job.TraceID, "principal", p.name, "format", info.Format, "size_bytes", size)
+		s.writeJSON(w, r, http.StatusAccepted, uploadResponse{jobSummary: summarize(job), Input: in})
+	}
+}
+
+func (s *Server) replayUpload(w http.ResponseWriter, r *http.Request, job jobs.Job, in uploadInput) {
+	s.metrics.jobsReplayed.Add(1)
+	w.Header().Set("Location", jobPath(job.ID))
+	w.Header().Set("Idempotent-Replayed", "true")
+	s.writeJSON(w, r, http.StatusOK, uploadResponse{jobSummary: summarize(job), Input: in})
+}
+
+// afterFailedCommit handles the file of an upload whose transaction
+// failed. The file is removed only when the failure happened before COMMIT
+// and the database confirms no revision references it; when the commit
+// outcome is unknown (or the check fails) it is kept: either the job was
+// accepted after all (a replay returns it) or the cleanup loop removes the
+// orphan after the grace period.
+func (s *Server) afterFailedCommit(r *http.Request, key string, cause error) {
+	rid := requestID(r.Context())
+	if errors.Is(cause, jobs.ErrCommitOutcomeUnknown) {
+		s.metrics.uploadFilesKept.Add(1)
+		s.log.Warn("staged upload commit outcome unknown; file kept for replay or reconciliation", "request_id", rid)
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), discardTimeout)
+	defer cancel()
+	_, err := s.st.Assets.GetBySourceKey(ctx, jobs.SourceStagedMock, key)
+	if errors.Is(err, jobs.ErrNotFound) {
+		s.discardFile(r, key, "transaction failed")
+		return
+	}
+	s.metrics.uploadFilesKept.Add(1)
+	s.log.Warn("staged upload failed but its registration could not be ruled out; file kept for reconciliation",
+		"request_id", rid, "check_error", err)
+}
+
+// discardFile removes the committed file of an upload that was not
+// accepted. A failure leaves an orphan for the cleanup loop.
+func (s *Server) discardFile(r *http.Request, key, why string) {
+	if _, err := s.st.Staging.Remove(key); err != nil {
+		s.metrics.uploadFilesKept.Add(1)
+		s.log.Warn("could not remove staged file of a rejected upload; left for reconciliation", "request_id", requestID(r.Context()),
+			"reason", why, "error", err)
+		return
+	}
+	s.metrics.uploadFilesDiscarded.Add(1)
+}
+
+func readError(err error) *apiError {
+	var mbe *http.MaxBytesError
+	if errors.As(err, &mbe) {
+		return errUploadTooLarge
+	}
+	if errors.Is(err, io.ErrUnexpectedEOF) {
+		return errBodyIncomplete // the connection ended before Content-Length bytes
+	}
+	return errBodyRead
+}
+
+// copyBody copies src to dst and reports read and write errors separately.
+func copyBody(dst io.Writer, src io.Reader) (n int64, rerr, werr error) {
+	buf := make([]byte, 32<<10)
+	for {
+		nr, err := src.Read(buf)
+		if nr > 0 {
+			nw, err := dst.Write(buf[:nr])
+			n += int64(nw)
+			if err == nil && nw != nr {
+				err = io.ErrShortWrite
+			}
+			if err != nil {
+				return n, nil, err
+			}
+		}
+		if errors.Is(err, io.EOF) {
+			return n, nil, nil
+		}
+		if err != nil {
+			return n, err, nil
+		}
+	}
+}
