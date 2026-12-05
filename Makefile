@@ -1,9 +1,10 @@
 # Reproducible developer commands for booeluo. Requires Go (see go.mod).
-# compose-* targets require Docker Compose; compose-up/down require a running
-# Docker daemon.
+# compose-* targets use Podman by default (`podman compose`, which delegates to
+# the installed compose provider). Use Docker with CONTAINER_ENGINE=docker.
 
-GO      ?= go
-COMPOSE ?= docker compose -f deploy/compose.yaml
+GO               ?= go
+CONTAINER_ENGINE ?= podman
+COMPOSE          ?= $(CONTAINER_ENGINE) compose -f deploy/compose.yaml
 
 .PHONY: all check fmt fmt-check vet test test-race build compose-config compose-up compose-down secrets-init
 
@@ -49,6 +50,6 @@ compose-up: secrets-init
 	$(COMPOSE) up -d --wait
 
 # Stops containers but keeps volumes (durable data). Remove volumes manually
-# with `docker compose -f deploy/compose.yaml down -v` only when intended.
+# with `$(COMPOSE) down -v` only when intended.
 compose-down:
 	$(COMPOSE) down

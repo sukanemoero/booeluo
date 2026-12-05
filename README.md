@@ -26,7 +26,7 @@ flowchart TD
 ```
 
 - One Go monorepo and `go.mod`; independently buildable, role-specific binaries and container images: `api`, `coordinator`, `outbox`, `worker-embedding`, plus a one-shot `migrate` command.
-- Each role runs as its own OS process and container, one replica each in P0. Docker Compose manages container lifecycle; there is no custom process supervisor, scaling controller, load balancer or Kubernetes deployment in P0.
+- Each role runs as its own OS process and container, one replica each in P0. Compose (Podman Compose by default; Docker Compose also works) manages container lifecycle; there is no custom process supervisor, scaling controller, load balancer or Kubernetes deployment in P0.
 - PostgreSQL owns durable job state, immutable execution plans, results and replayable events. JetStream only delivers work. Jobs and outbox records are transactional; delivery is at least once, protected by database idempotency, leases, fencing and bounded retries.
 - The Coordinator decides what is eligible to run; Workers execute; the Outbox Publisher publishes committed records. No Worker-to-Worker RPC or implicit downstream scheduling.
 - Moebooru will own permanent image storage; the processing engine never writes to its database. P0 uses only Processing-owned fixture and staged test inputs, and private images are never sent to external services.
@@ -48,7 +48,7 @@ flowchart TD
 
 ## Development
 
-The repository is a single Go module (`github.com/sukanemoero/booeluo`). Requirements: Go 1.27.4 (see `go.mod`) and, for local infrastructure, Docker with Compose v2.
+The repository is a single Go module (`github.com/sukanemoero/booeluo`). Requirements: Go 1.27.4 (see `go.mod`) and, for local infrastructure, Podman with `podman compose` (the default; set `CONTAINER_ENGINE=docker` to use Docker Compose v2 instead).
 
 ### Layout and conventions
 
@@ -67,7 +67,7 @@ make compose-up     # start PostgreSQL/pgvector and NATS JetStream; waits for he
 make compose-down   # stop containers, keep durable volumes
 ```
 
-`deploy/compose.yaml` currently runs only infrastructure: PostgreSQL 18 with pgvector and NATS JetStream, with durable named volumes, health checks, and host ports bound to `127.0.0.1` only (override with `BOOELUO_POSTGRES_HOST_PORT` / `BOOELUO_NATS_HOST_PORT`). Use `docker compose -p <name> -f deploy/compose.yaml ...` for an isolated project; volume names are project-scoped. `docker compose ... down -v` deletes data and should only be used deliberately.
+`deploy/compose.yaml` currently runs only infrastructure: PostgreSQL 18 with pgvector and NATS JetStream, with durable named volumes, health checks, and host ports bound to `127.0.0.1` only (override with `BOOELUO_POSTGRES_HOST_PORT` / `BOOELUO_NATS_HOST_PORT`). Use `podman compose -p <name> -f deploy/compose.yaml ...` for an isolated project; volume names are project-scoped. `podman compose ... down -v` deletes data and should only be used deliberately. Image references are fully qualified (`docker.io/...`) so Podman never relies on short-name resolution.
 
 ## Branches
 

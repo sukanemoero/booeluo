@@ -5,7 +5,7 @@
 # migrate) are added by later branches once they are runnable.
 #
 # Credentials come from files under deploy/secrets/ (git-ignored). Create them
-# from the *.example templates before `docker compose up`; see README.md.
+# from the *.example templates before `podman compose up` (or `docker compose up`); see README.md.
 # Host ports are published on 127.0.0.1 only. NATS monitoring is not published.
 
 name: booeluo
@@ -13,7 +13,7 @@ name: booeluo
 services:
   postgres:
     # pgvector 0.8.7 on PostgreSQL 18 (Debian bookworm), pinned by digest.
-    image: pgvector/pgvector:0.8.7-pg18-bookworm@sha256:38681dc6eaf55308e2a4c6de392d131652dcfac70e1263e35cd9b5ea3fe39782
+    image: docker.io/pgvector/pgvector:0.8.7-pg18-bookworm@sha256:38681dc6eaf55308e2a4c6de392d131652dcfac70e1263e35cd9b5ea3fe39782
     restart: unless-stopped
     environment:
       POSTGRES_USER: booeluo_processing
@@ -49,7 +49,7 @@ services:
     # NATS server 2.15.3 (Alpine 3.22), pinned by digest. Alpine variant is used
     # because its shell and wget are needed for the secret entrypoint and
     # healthcheck.
-    image: nats:2.15.3-alpine3.22@sha256:558394a23dd3c36f2d3a64b51865fd09908010e80a542cea5e75c2af543ed62a
+    image: docker.io/library/nats:2.15.3-alpine3.22@sha256:558394a23dd3c36f2d3a64b51865fd09908010e80a542cea5e75c2af543ed62a
     restart: unless-stopped
     # Export the password from the secret file only into the server process
     # environment, then exec so nats-server is PID 1 and receives SIGTERM.

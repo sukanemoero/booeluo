@@ -1,6 +1,7 @@
 # Shared multi-stage build for booeluo processing role images.
 #
-#   docker build --build-arg SERVICE=<role> -t processing-<role> .
+#   podman build --build-arg SERVICE=<role> -t processing-<role> .
+#   (or: docker build ...; base images are fully qualified for both engines)
 #
 # SERVICE must be one of the known roles and ./cmd/<role> must exist. As of the
 # bootstrap branch no role is runnable yet, so every build fails fast with a
@@ -11,7 +12,7 @@
 # No credentials are baked in; they are mounted at runtime as secret files.
 
 # Go 1.27.4 on Debian trixie, pinned by digest.
-ARG GO_IMAGE=golang:1.27.4-trixie@sha256:0265811751813d84b20ece57dc7af6c2f9832595c5e8dc3d138f05aca9f9bf28
+ARG GO_IMAGE=docker.io/library/golang:1.27.4-trixie@sha256:0265811751813d84b20ece57dc7af6c2f9832595c5e8dc3d138f05aca9f9bf28
 
 FROM ${GO_IMAGE} AS build
 ARG SERVICE
