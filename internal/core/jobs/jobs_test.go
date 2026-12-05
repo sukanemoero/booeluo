@@ -12,6 +12,13 @@ func TestTransitionTable(t *testing.T) {
 	legal := map[[2]State]bool{
 		{StatePending, StateQueued}:           true,
 		{StatePending, StateCanceled}:         true,
+		{StatePending, StateSuperseded}:       true,
+		{StatePending, StateFailed}:           true,
+		{StateRetryWait, StateFailed}:         true,
+		{StateQueued, StateQueued}:            true,
+		{StateQueued, StateFailed}:            true,
+		{StateQueued, StateSuperseded}:        true,
+		{StateRetryWait, StateSuperseded}:     true,
 		{StateQueued, StateRunning}:           true,
 		{StateQueued, StateCanceled}:          true,
 		{StateRunning, StateSucceeded}:        true,
@@ -315,7 +322,7 @@ func TestValidateSteps(t *testing.T) {
 func TestNewJobValidate(t *testing.T) {
 	j := NewJob{Principal: "dev", Scope: "POST/v1/jobs", IdempotencyKey: "k1", RequestHash: RequestHash("x"),
 		AssetID: "00000000-0000-0000-0000-000000000001", AssetRevision: 1, PlanVersion: "p0-embedding-v1",
-		Plan: []byte(`{"steps":["embedding"]}`), Steps: []StepSpec{{Name: "embedding", MaxAttempts: 3}}}
+		Plan: []byte(`{"steps":["embedding"]}`), Steps: []StepSpec{{Name: "embedding", ProfileID: "mock-embedding-v1", MaxAttempts: 3}}}
 	if err := j.Validate(); err != nil {
 		t.Fatal(err)
 	}

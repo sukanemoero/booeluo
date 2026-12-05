@@ -71,6 +71,26 @@ const (
 const (
 	// CodeLeaseExpired is recorded when an expired lease is reclaimed.
 	CodeLeaseExpired = "lease_expired"
+	// CodeRedispatchExhausted: a queued step's dispatch was lost (dead
+	// outbox row, or published but never claimed) and the redispatch budget
+	// is used up. Terminal failure of category transient: an explicit job
+	// retry may succeed once the broker or workers recover.
+	CodeRedispatchExhausted = "redispatch_exhausted"
+	// CodeDependencyFailed: the step was canceled because a dependency
+	// failed (directly or transitively).
+	CodeDependencyFailed = "dependency_failed"
+	// CodeDependencyCanceled: the step was canceled because a dependency
+	// was canceled.
+	CodeDependencyCanceled = "dependency_canceled"
+	// CodeDispatchInvalid: the step's dispatch message could not be built or
+	// failed validation (a deterministic, permanent condition, e.g. a plan
+	// step the envelope schema cannot express). The step fails instead of
+	// being retried every tick.
+	CodeDispatchInvalid = "dispatch_invalid"
+	// CodeInputInvalidated: the step was superseded because its bound input
+	// revision or asset generation is no longer active (or a dependency was
+	// superseded for that reason).
+	CodeInputInvalidated = "input_invalidated"
 )
 
 // Failure describes a failed attempt reported by its owner.

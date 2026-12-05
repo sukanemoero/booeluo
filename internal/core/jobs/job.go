@@ -21,7 +21,12 @@ var (
 	stepNameRe    = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
 	planVersionRe = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
 	identityRe    = regexp.MustCompile(`^[\x21-\x7e]{1,128}$`)
+	traceIDRe     = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 )
+
+// ValidTraceID reports whether s is a canonical lowercase UUID, the format
+// of job trace IDs.
+func ValidTraceID(s string) bool { return traceIDRe.MatchString(s) }
 
 // StepSpec declares one logical step of a job's immutable plan.
 type StepSpec struct {
@@ -55,6 +60,11 @@ type NewJob struct {
 	PlanVersion string
 	Plan        json.RawMessage
 	Steps       []StepSpec
+
+	// TraceID optionally correlates the job with the accepting request
+	// (lowercase UUID). Empty: the database assigns a random one. It is
+	// immutable and carried by every dispatch envelope of the job.
+	TraceID string
 }
 
 // Validate checks the request and its plan.
@@ -79,6 +89,9 @@ func (j NewJob) Validate() error {
 	if len(j.Plan) == 0 || len(j.Plan) > MaxPlanBytes || !json.Valid(j.Plan) {
 		return fmt.Errorf("%w: plan must be a valid JSON document of at most %d bytes", ErrInvalidArgument, MaxPlanBytes)
 	}
+	if j.TraceID != "" && !ValidTraceID(j.TraceID) {
+		return fmt.Errorf("%w: trace id must be a lowercase UUID", ErrInvalidArgument)
+	}
 	return ValidateSteps(j.Steps)
 }
 
@@ -101,6 +114,9 @@ func ValidateSteps(steps []StepSpec) error {
 		}
 		if s.ProfileID != "" && !profileIDRe.MatchString(s.ProfileID) {
 			return fmt.Errorf("%w: step %q profile id %q is invalid", ErrInvalidArgument, s.Name, s.ProfileID)
+		}
+		if s.ProfileID == "" && StepRequiresProfile(s.Name) {
+			return fmt.Errorf("%w: step %q requires a provider profile", ErrInvalidArgument, s.Name)
 		}
 		deps := make(map[string]bool, len(s.DependsOn))
 		for _, d := range s.DependsOn {
@@ -132,17 +148,20 @@ func ValidateLeaseDuration(d time.Duration) error {
 
 // Job is the durable state of an accepted job.
 type Job struct {
-	ID                string
-	Principal         string
-	Scope             string
-	IdempotencyKey    string
-	RequestHash       [32]byte
-	AssetID           string
-	AssetRevision     int
-	AssetGeneration   int64
-	PlanVersion       string
-	Plan              json.RawMessage
-	State             State
+	ID              string
+	Principal       string
+	Scope           string
+	IdempotencyKey  string
+	RequestHash     [32]byte
+	AssetID         string
+	AssetRevision   int
+	AssetGeneration int64
+	PlanVersion     string
+	Plan            json.RawMessage
+	State           State
+	TraceID         string
+	// RetryCount counts explicit job retries (JobStore.Retry).
+	RetryCount        int
 	LastEventSeq      int64
 	CreatedAt         time.Time
 	UpdatedAt         time.Time
@@ -164,14 +183,21 @@ type Step struct {
 	LeaseExpiresAt     *time.Time
 	FencingToken       int64
 	DispatchGeneration int64
-	DueAt              *time.Time
-	ErrorCategory      ErrorCategory
-	ErrorCode          string
-	ErrorMessage       string
-	CreatedAt          time.Time
-	UpdatedAt          time.Time
-	StartedAt          *time.Time
-	FinishedAt         *time.Time
+	// DispatchedAt is when the current dispatch generation was created
+	// (set while queued); DispatchMessageID is its outbox message ID.
+	DispatchedAt      *time.Time
+	DispatchMessageID string
+	// RedispatchCount counts deliberate redispatches of lost dispatches
+	// (queued -> queued); reset only by an explicit job retry.
+	RedispatchCount int
+	DueAt           *time.Time
+	ErrorCategory   ErrorCategory
+	ErrorCode       string
+	ErrorMessage    string
+	CreatedAt       time.Time
+	UpdatedAt       time.Time
+	StartedAt       *time.Time
+	FinishedAt      *time.Time
 }
 
 // Lease is the proof of ownership a worker attempt presents for renewal,
@@ -207,7 +233,15 @@ type Dispatch struct {
 	AssetRevision      int
 	ProfileID          string
 	DispatchGeneration int64
+	// TraceID is the job's trace ID.
+	TraceID string
 }
+
+// StepRequiresProfile reports whether a step with this name must bind a
+// provider profile. It is the single rule shared by plan/step validation
+// (ValidateSteps) and the dispatch envelope (messaging.Dispatch.Validate),
+// so an accepted plan can always be dispatched.
+func StepRequiresProfile(name string) bool { return name == P0EmbeddingStep }
 
 // ValidStepName reports whether s is a valid step name.
 func ValidStepName(s string) bool { return stepNameRe.MatchString(s) }

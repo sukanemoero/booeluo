@@ -33,3 +33,12 @@ outbox:
   max_attempts: 20
   backoff_base: 1s
   backoff_max: 5m
+
+coordinator:
+  poll_interval: 1s
+  batch_size: 64
+  reclaim_batch_size: 64
+  stale_dispatch_after: 15m
+  max_redispatches: 3
+  retry_backoff_base: 2s
+  retry_backoff_max: 5m

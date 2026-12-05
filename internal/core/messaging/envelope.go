@@ -130,8 +130,8 @@ func (d Dispatch) Validate() error {
 		errs = append(errs, "step must be a valid step name")
 	}
 	switch {
-	case d.ProfileID == "" && d.Step == "embedding":
-		errs = append(errs, "profile_id is required for the embedding step")
+	case d.ProfileID == "" && jobs.StepRequiresProfile(d.Step):
+		errs = append(errs, "profile_id is required for the "+d.Step+" step")
 	case d.ProfileID != "" && !jobs.ValidProfileID(d.ProfileID):
 		errs = append(errs, "profile_id is not a valid profile id")
 	}

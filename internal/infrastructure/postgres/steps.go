@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sukanemoero/booeluo/internal/core/jobs"
+	"github.com/sukanemoero/booeluo/internal/core/messaging"
 )
 
 // Outbox message bounds.
@@ -58,7 +59,13 @@ func (m OutboxMessage) validate() error {
 //   - Fail moves a transient failure to retry_wait while attempts remain and
 //     to failed otherwise; permanent failures fail immediately.
 //   - The retry_wait -> queued transition (Queue) bumps the dispatch
-//     generation and inserts a new outbox row with a new message ID.
+//     generation and inserts a new outbox row with a new message ID; the
+//     step records the dispatch time and message ID (dispatched_at,
+//     dispatch_message_id) so a lost dispatch can be detected and
+//     redispatched (SchedulerStore.RecoverDispatches, queued -> queued).
+//   - Queue and Claim supersede a step whose bound input is no longer
+//     active instead of dispatching or starting it; a running attempt
+//     reports invalidated input with Supersede.
 type StepStore struct {
 	pool *pgxpool.Pool
 }
@@ -75,12 +82,18 @@ func (s *StepStore) Get(ctx context.Context, stepID string) (jobs.Step, error) {
 // Queue transitions a pending step (dependencies succeeded) or a due
 // retry_wait step to queued, bumps its dispatch generation and inserts the
 // dispatch outbox row in the same transaction. build receives the new
-// dispatch identity (including a fresh message ID) and returns the message.
+// dispatch identity (including a fresh message ID and the job's trace ID)
+// and returns the message.
+//
+// If the job's bound input revision is no longer active (or the asset
+// generation moved), the step is superseded instead (CodeInputInvalidated),
+// that outcome is committed and jobs.ErrInputInvalidated is returned.
 func (s *StepStore) Queue(ctx context.Context, stepID string, build func(jobs.Dispatch) (OutboxMessage, error)) (jobs.Dispatch, error) {
 	if build == nil {
 		return jobs.Dispatch{}, fmt.Errorf("%w: message builder is required", jobs.ErrInvalidArgument)
 	}
 	var d jobs.Dispatch
+	var outcome error
 	err := WithTx(ctx, s.pool, func(tx pgx.Tx) error {
 		job, err := lockJobOfStep(ctx, tx, stepID)
 		if err != nil {
@@ -89,64 +102,230 @@ func (s *StepStore) Queue(ctx context.Context, stepID string, build func(jobs.Di
 		if job.CancelRequestedAt != nil {
 			return fmt.Errorf("%w: job cancellation was requested", jobs.ErrCanceled)
 		}
-		var profile *string
-		err = tx.QueryRow(ctx, `
-			UPDATE job_steps s
-			SET state = 'queued', dispatch_generation = s.dispatch_generation + 1, due_at = NULL, updated_at = now()
-			WHERE s.id = $1
-			  AND (s.state = 'pending' OR (s.state = 'retry_wait' AND s.due_at <= clock_timestamp()))
-			  AND NOT EXISTS (
-			      SELECT 1 FROM job_steps d
-			      WHERE d.job_id = s.job_id AND d.name = ANY (s.depends_on) AND d.state <> 'succeeded')
-			RETURNING s.name, s.profile_id, s.dispatch_generation`, stepID).Scan(&d.StepName, &profile, &d.DispatchGeneration)
-		if errors.Is(err, pgx.ErrNoRows) {
-			st, gerr := scanStep(tx.QueryRow(ctx, stepSelect+" WHERE id = $1", stepID))
-			if gerr != nil {
-				return gerr
-			}
-			switch st.State {
-			case jobs.StatePending:
-				return fmt.Errorf("%w: step %s dependencies have not succeeded", jobs.ErrInvalidTransition, st.Name)
-			case jobs.StateRetryWait:
-				return fmt.Errorf("%w: step %s retry is not due yet", jobs.ErrInvalidTransition, st.Name)
-			}
-			return fmt.Errorf("%w: step %s is %s", jobs.ErrInvalidTransition, st.Name, st.State)
-		}
+		st, err := lockStep(ctx, tx, stepID)
 		if err != nil {
 			return err
 		}
-		if profile != nil {
-			d.ProfileID = *profile
-		}
-		d.JobID, d.StepID, d.AssetID, d.AssetRevision = job.ID, stepID, job.AssetID, job.AssetRevision
-		if err := tx.QueryRow(ctx, "SELECT gen_random_uuid()::text").Scan(&d.MessageID); err != nil {
-			return err
-		}
-		msg, err := build(d)
+		res, err := queueLocked(ctx, tx, job, st, build)
 		if err != nil {
-			return fmt.Errorf("postgres: build outbox message: %w", err)
-		}
-		if err := msg.validate(); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `
-			INSERT INTO outbox (message_id, subject, schema_version, payload, job_id, step_id)
-			VALUES ($1, $2, $3, $4, $5, $6)`,
-			d.MessageID, msg.Subject, msg.SchemaVersion, []byte(msg.Payload), d.JobID, d.StepID); err != nil {
-			return mapErr(fmt.Errorf("postgres: insert outbox: %w", err))
+		switch {
+		case res.superseded:
+			outcome = fmt.Errorf("%w: step %s superseded", jobs.ErrInputInvalidated, st.Name)
+		case res.invalid != nil:
+			outcome = fmt.Errorf("step %s failed (%s): %w", st.Name, jobs.CodeDispatchInvalid, res.invalid)
 		}
-		if _, err := appendEvent(ctx, tx, job.ID, EventStepQueued, map[string]any{
-			"step_id": stepID, "step": d.StepName, "dispatch_generation": d.DispatchGeneration,
-		}); err != nil {
-			return err
-		}
-		_, err = refreshJobState(ctx, tx, job.ID, job.State)
-		return err
+		d = res.dispatch
+		return nil
 	})
 	if err != nil {
 		return jobs.Dispatch{}, mapErr(err)
 	}
+	if outcome != nil {
+		return jobs.Dispatch{}, outcome
+	}
 	return d, nil
+}
+
+type queueResult struct {
+	dispatch   jobs.Dispatch
+	superseded bool
+	// invalid is the build/validation error when the step was failed with
+	// CodeDispatchInvalid instead of being queued.
+	invalid error
+}
+
+// queueLocked queues st (locked, of the locked job) if it is eligible:
+// pending with every dependency succeeded, or retry_wait and due (database
+// time). An ineligible step returns jobs.ErrInvalidTransition. An eligible
+// step whose input is no longer active is superseded instead.
+func queueLocked(ctx context.Context, tx pgx.Tx, job jobs.Job, st jobs.Step, build func(jobs.Dispatch) (OutboxMessage, error)) (queueResult, error) {
+	var eligible bool
+	err := tx.QueryRow(ctx, `
+		SELECT (s.state = 'pending' AND NOT EXISTS (
+		            SELECT 1 FROM job_steps d
+		            WHERE d.job_id = s.job_id AND d.name = ANY (s.depends_on) AND d.state <> 'succeeded'))
+		    OR (s.state = 'retry_wait' AND s.due_at <= clock_timestamp())
+		FROM job_steps s WHERE s.id = $1`, st.ID).Scan(&eligible)
+	if err != nil {
+		return queueResult{}, err
+	}
+	if !eligible {
+		switch st.State {
+		case jobs.StatePending:
+			return queueResult{}, fmt.Errorf("%w: step %s dependencies have not succeeded", jobs.ErrInvalidTransition, st.Name)
+		case jobs.StateRetryWait:
+			return queueResult{}, fmt.Errorf("%w: step %s retry is not due yet", jobs.ErrInvalidTransition, st.Name)
+		}
+		return queueResult{}, fmt.Errorf("%w: step %s is %s", jobs.ErrInvalidTransition, st.Name, st.State)
+	}
+	active, err := inputActive(ctx, tx, job)
+	if err != nil {
+		return queueResult{}, err
+	}
+	if !active {
+		return queueResult{superseded: true}, supersedeLocked(ctx, tx, job, st, "bound input revision is no longer active")
+	}
+	d, err := dispatchStep(ctx, tx, job, st, build, "")
+	if errors.Is(err, errDispatchInvalid) {
+		return queueResult{invalid: err}, failDispatchInvalid(ctx, tx, job, st, err)
+	}
+	return queueResult{dispatch: d}, err
+}
+
+// errDispatchInvalid marks a deterministic dispatch build or validation
+// failure: the message for this step can never be built, so retrying it
+// every tick would only block other candidates.
+var errDispatchInvalid = errors.New("dispatch message invalid")
+
+// classifyBuildErr wraps deterministic build errors (invalid or
+// unsupported envelope, invalid outbox message) with errDispatchInvalid;
+// anything else is returned as a plain error (rolled back, retried later).
+func classifyBuildErr(err error) error {
+	if errors.Is(err, messaging.ErrInvalidMessage) || errors.Is(err, messaging.ErrUnsupportedVersion) ||
+		errors.Is(err, jobs.ErrInvalidArgument) {
+		return fmt.Errorf("%w: %w", errDispatchInvalid, err)
+	}
+	return fmt.Errorf("postgres: build outbox message: %w", err)
+}
+
+// failDispatchInvalid records the truthful terminal outcome of a step whose
+// dispatch can never be built: failed, category permanent,
+// CodeDispatchInvalid. Nothing else was written in the transaction.
+func failDispatchInvalid(ctx context.Context, tx pgx.Tx, job jobs.Job, st jobs.Step, cause error) error {
+	return terminateLocked(ctx, tx, job, st, jobs.StateFailed, jobs.CategoryPermanent, jobs.CodeDispatchInvalid,
+		truncateError("dispatch message cannot be built: "+cause.Error()), EventStepFailed, nil)
+}
+
+// dispatchStep moves st (locked; pending, retry_wait or queued) to queued
+// with a new dispatch generation, records the dispatch time and message ID,
+// inserts the outbox row built by build and appends the event:
+// step.queued, or step.redispatched when reason is non-empty (queued ->
+// queued, counted in redispatch_count).
+func dispatchStep(ctx context.Context, tx pgx.Tx, job jobs.Job, st jobs.Step, build func(jobs.Dispatch) (OutboxMessage, error), reason string) (jobs.Dispatch, error) {
+	if err := jobs.CheckTransition(st.State, jobs.StateQueued); err != nil {
+		return jobs.Dispatch{}, err
+	}
+	redispatch := 0
+	if reason != "" {
+		redispatch = 1
+	}
+	d := jobs.Dispatch{JobID: job.ID, StepID: st.ID, StepName: st.Name, AssetID: job.AssetID,
+		AssetRevision: job.AssetRevision, ProfileID: st.ProfileID, TraceID: job.TraceID,
+		DispatchGeneration: st.DispatchGeneration + 1}
+	if err := tx.QueryRow(ctx, "SELECT gen_random_uuid()::text").Scan(&d.MessageID); err != nil {
+		return jobs.Dispatch{}, err
+	}
+	// Build and validate the message before writing anything, so a
+	// deterministic failure (errDispatchInvalid) leaves the transaction
+	// clean for the caller to record the terminal outcome.
+	msg, err := build(d)
+	if err != nil {
+		return jobs.Dispatch{}, classifyBuildErr(err)
+	}
+	if err := msg.validate(); err != nil {
+		return jobs.Dispatch{}, fmt.Errorf("%w: %w", errDispatchInvalid, err)
+	}
+	var gen int64
+	if err := tx.QueryRow(ctx, `
+		UPDATE job_steps
+		SET state = 'queued', dispatch_generation = dispatch_generation + 1, due_at = NULL,
+		    dispatched_at = clock_timestamp(), dispatch_message_id = $2,
+		    redispatch_count = redispatch_count + $3, updated_at = now()
+		WHERE id = $1
+		RETURNING dispatch_generation`, st.ID, d.MessageID, redispatch).Scan(&gen); err != nil {
+		return jobs.Dispatch{}, mapErr(err)
+	}
+	if gen != d.DispatchGeneration { // impossible under the step lock
+		return jobs.Dispatch{}, fmt.Errorf("postgres: dispatch generation moved concurrently (%d, expected %d)", gen, d.DispatchGeneration)
+	}
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO outbox (message_id, subject, schema_version, payload, job_id, step_id)
+		VALUES ($1, $2, $3, $4, $5, $6)`,
+		d.MessageID, msg.Subject, msg.SchemaVersion, []byte(msg.Payload), d.JobID, d.StepID); err != nil {
+		return jobs.Dispatch{}, mapErr(fmt.Errorf("postgres: insert outbox: %w", err))
+	}
+	event := EventStepQueued
+	payload := map[string]any{"step_id": st.ID, "step": st.Name, "dispatch_generation": d.DispatchGeneration}
+	if reason != "" {
+		event = EventStepRedispatched
+		payload["reason"] = reason
+		payload["previous_generation"] = st.DispatchGeneration
+		payload["redispatch_count"] = st.RedispatchCount + 1
+	}
+	if _, err := appendEvent(ctx, tx, job.ID, event, payload); err != nil {
+		return jobs.Dispatch{}, err
+	}
+	_, err = refreshJobState(ctx, tx, job.ID, job.State)
+	return d, err
+}
+
+// inputActive reports whether the job's bound input is still usable: the
+// asset and revision are active and the asset generation is the one the job
+// was accepted with. It takes share locks on the asset and revision rows
+// (lock order: job, step, asset).
+func inputActive(ctx context.Context, tx pgx.Tx, job jobs.Job) (bool, error) {
+	var gen int64
+	var assetLC, revLC string
+	err := tx.QueryRow(ctx, `
+		SELECT a.generation, a.lifecycle, r.lifecycle
+		FROM assets a JOIN asset_revisions r ON r.asset_id = a.id
+		WHERE a.id = $1 AND r.revision = $2
+		FOR SHARE OF a, r`, job.AssetID, job.AssetRevision).Scan(&gen, &assetLC, &revLC)
+	if err != nil {
+		return false, wrapNotFound(err, "asset revision")
+	}
+	return gen == job.AssetGeneration && assetLC == string(jobs.AssetActive) && revLC == string(jobs.RevisionActive), nil
+}
+
+// supersedeLocked records the truthful terminal outcome of a step whose
+// input was invalidated: superseded with CodeInputInvalidated. The lease (if
+// any) is cleared; the fencing token is unchanged, so a stale holder stays
+// fenced by state.
+func supersedeLocked(ctx context.Context, tx pgx.Tx, job jobs.Job, st jobs.Step, message string) error {
+	return terminateLocked(ctx, tx, job, st, jobs.StateSuperseded, jobs.CategoryPermanent, jobs.CodeInputInvalidated, message, EventStepSuperseded, nil)
+}
+
+// terminateLocked moves st (locked) to a terminal state with an error
+// record, appends event (with extra payload fields) and refreshes the job
+// state.
+func terminateLocked(ctx context.Context, tx pgx.Tx, job jobs.Job, st jobs.Step, to jobs.State, cat jobs.ErrorCategory, code, message, event string, extra map[string]any) error {
+	if err := markTerminal(ctx, tx, job, st, to, cat, code, message, event, extra); err != nil {
+		return err
+	}
+	_, err := refreshJobState(ctx, tx, job.ID, job.State)
+	return err
+}
+
+// markTerminal is terminateLocked without the job state refresh, for
+// callers that change several steps of a job and refresh once.
+func markTerminal(ctx context.Context, tx pgx.Tx, job jobs.Job, st jobs.Step, to jobs.State, cat jobs.ErrorCategory, code, message, event string, extra map[string]any) error {
+	if err := jobs.CheckTransition(st.State, to); err != nil {
+		return err
+	}
+	if !to.Terminal() {
+		return fmt.Errorf("%w: %s is not terminal", jobs.ErrInvalidArgument, to)
+	}
+	if _, err := tx.Exec(ctx, `
+		UPDATE job_steps SET state = $2, lease_owner = NULL, lease_expires_at = NULL, due_at = NULL,
+		       error_category = $3, error_code = $4, error_message = $5, finished_at = now(), updated_at = now()
+		WHERE id = $1`, st.ID, to, cat, code, message); err != nil {
+		return mapErr(err)
+	}
+	payload := map[string]any{"step_id": st.ID, "step": st.Name, "from": st.State, "state": to,
+		"attempt": st.Attempt, "error_category": cat, "error_code": code}
+	for k, v := range extra {
+		payload[k] = v
+	}
+	_, err := appendEvent(ctx, tx, job.ID, event, payload)
+	return err
+}
+
+// lockStep reads and locks a step row (after its job, see package doc).
+func lockStep(ctx context.Context, tx pgx.Tx, stepID string) (jobs.Step, error) {
+	st, err := scanStep(tx.QueryRow(ctx, stepSelect+" WHERE id = $1 FOR UPDATE", stepID))
+	return st, mapErr(err)
 }
 
 // ClaimRequest asks to start an attempt for a dispatched step.
@@ -162,6 +341,12 @@ type ClaimRequest struct {
 // one wins. Errors: jobs.ErrStaleDispatch (generation mismatch),
 // jobs.ErrConflict (already owned by an attempt), jobs.ErrCanceled,
 // jobs.ErrInvalidTransition (any other state, e.g. terminal).
+//
+// Claim pre-checks the bound input: if the asset revision is no longer
+// active (or the asset generation moved), no attempt starts; the step is
+// superseded (CodeInputInvalidated), that outcome is committed and
+// jobs.ErrInputInvalidated is returned, so the message can be acknowledged
+// on durable evidence.
 func (s *StepStore) Claim(ctx context.Context, r ClaimRequest) (jobs.Lease, error) {
 	if err := jobs.ValidateOwner(r.Owner); err != nil {
 		return jobs.Lease{}, err
@@ -173,12 +358,29 @@ func (s *StepStore) Claim(ctx context.Context, r ClaimRequest) (jobs.Lease, erro
 		return jobs.Lease{}, fmt.Errorf("%w: dispatch generation must be positive", jobs.ErrInvalidArgument)
 	}
 	l := jobs.Lease{StepID: r.StepID, Owner: r.Owner, DispatchGeneration: r.DispatchGeneration}
+	var outcome error
 	err := WithTx(ctx, s.pool, func(tx pgx.Tx) error {
 		job, err := lockJobOfStep(ctx, tx, r.StepID)
 		if err != nil {
 			return err
 		}
 		l.JobID = job.ID
+		st, err := lockStep(ctx, tx, r.StepID)
+		if err != nil {
+			return err
+		}
+		if st.State == jobs.StateQueued && st.DispatchGeneration == r.DispatchGeneration && job.CancelRequestedAt == nil {
+			// Do not start an attempt on input that is no longer active:
+			// record the truthful outcome instead.
+			active, err := inputActive(ctx, tx, job)
+			if err != nil {
+				return err
+			}
+			if !active {
+				outcome = fmt.Errorf("%w: step %s superseded", jobs.ErrInputInvalidated, st.Name)
+				return supersedeLocked(ctx, tx, job, st, "bound input revision is no longer active")
+			}
+		}
 		var name string
 		err = tx.QueryRow(ctx, `
 			UPDATE job_steps
@@ -216,6 +418,9 @@ func (s *StepStore) Claim(ctx context.Context, r ClaimRequest) (jobs.Lease, erro
 	})
 	if err != nil {
 		return jobs.Lease{}, mapErr(err)
+	}
+	if outcome != nil {
+		return jobs.Lease{}, outcome
 	}
 	return l, nil
 }
@@ -394,19 +599,74 @@ func (s *StepStore) Fail(ctx context.Context, l jobs.Lease, f jobs.Failure, retr
 	return result, nil
 }
 
+// Supersede records that the owning attempt found its bound input
+// invalidated (for example CompleteEmbedding returned
+// jobs.ErrInputInvalidated): the step becomes superseded with
+// CodeInputInvalidated, under the same lease conditions as completion
+// (owner, fencing token, dispatch generation, unexpired lease). The outcome
+// must be truthful: if the input is in fact still active,
+// jobs.ErrInvalidTransition is returned and nothing changes. If cancellation
+// was requested, cancel wins and the step becomes canceled. message is a
+// safe reason (validated like Failure.Message; empty gets a default). It
+// returns the resulting step state. Dependents are settled by the
+// Coordinator.
+func (s *StepStore) Supersede(ctx context.Context, l jobs.Lease, message string) (jobs.State, error) {
+	if message == "" {
+		message = "bound input revision is no longer active"
+	}
+	if err := (jobs.Failure{Category: jobs.CategoryPermanent, Code: jobs.CodeInputInvalidated, Message: message}).Validate(); err != nil {
+		return "", err
+	}
+	var result jobs.State
+	err := WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		job, err := getJob(ctx, tx, l.JobID, true)
+		if err != nil {
+			return err
+		}
+		st, err := checkLease(ctx, tx, l)
+		if err != nil {
+			return err
+		}
+		if st.State == jobs.StateCancelRequested {
+			result = jobs.StateCanceled
+			return finishCanceled(ctx, tx, job, st)
+		}
+		active, err := inputActive(ctx, tx, job)
+		if err != nil {
+			return err
+		}
+		if active {
+			return fmt.Errorf("%w: the bound input is still active; report a failure instead", jobs.ErrInvalidTransition)
+		}
+		result = jobs.StateSuperseded
+		return supersedeLocked(ctx, tx, job, st, message)
+	})
+	if err != nil {
+		return "", mapErr(err)
+	}
+	return result, nil
+}
+
 // Reclaimed reports one expired lease recovered by ReclaimExpired.
 type Reclaimed struct {
 	JobID   string
 	StepID  string
+	Step    string
+	TraceID string
 	Attempt int
-	State   jobs.State
+	// From is the leased state before reclaim (running or
+	// cancel_requested); State is the resulting state.
+	From  jobs.State
+	State jobs.State
 }
 
 // ReclaimExpired recovers up to limit steps whose lease expired (see the
 // StepStore policy). retryDelay maps the expired attempt number to the
 // backoff before the step is due again; nil means due immediately. Each step
 // is reclaimed in its own transaction under the job lock, so concurrent
-// reclaimers and late completions cannot both win.
+// reclaimers and late completions cannot both win. A step whose reclaim
+// fails does not stop the batch: the remaining steps are reclaimed and the
+// errors are returned joined with the committed results.
 func (s *StepStore) ReclaimExpired(ctx context.Context, limit int, retryDelay func(attempt int) time.Duration) ([]Reclaimed, error) {
 	if limit < 1 || limit > MaxReclaimBatch {
 		return nil, fmt.Errorf("%w: reclaim limit must be 1..%d", jobs.ErrInvalidArgument, MaxReclaimBatch)
@@ -423,6 +683,7 @@ func (s *StepStore) ReclaimExpired(ctx context.Context, limit int, retryDelay fu
 		return nil, err
 	}
 	var out []Reclaimed
+	var errs []error
 	for _, id := range ids {
 		var rec *Reclaimed
 		err := WithTx(ctx, s.pool, func(tx pgx.Tx) error {
@@ -447,7 +708,7 @@ func (s *StepStore) ReclaimExpired(ctx context.Context, limit int, retryDelay fu
 			if _, err := tx.Exec(ctx, `UPDATE job_steps SET fencing_token = fencing_token + 1 WHERE id = $1`, id); err != nil {
 				return err
 			}
-			rec = &Reclaimed{JobID: job.ID, StepID: id, Attempt: st.Attempt}
+			rec = &Reclaimed{JobID: job.ID, StepID: id, Step: st.Name, TraceID: job.TraceID, Attempt: st.Attempt, From: st.State}
 			if st.State == jobs.StateCancelRequested {
 				rec.State = jobs.StateCanceled
 				return finishCanceled(ctx, tx, job, st)
@@ -463,13 +724,19 @@ func (s *StepStore) ReclaimExpired(ctx context.Context, limit int, retryDelay fu
 			return err
 		})
 		if err != nil {
-			return out, mapErr(err)
+			// One failing step must not block the others: record the
+			// error and continue; the step is retried next time.
+			errs = append(errs, fmt.Errorf("step %s: %w", id, mapErr(err)))
+			if ctx.Err() != nil {
+				break
+			}
+			continue
 		}
 		if rec != nil {
 			out = append(out, *rec)
 		}
 	}
-	return out, nil
+	return out, errors.Join(errs...)
 }
 
 // failStep moves a leased running step to retry_wait or failed. It records
@@ -563,15 +830,17 @@ func checkLease(ctx context.Context, tx pgx.Tx, l jobs.Lease) (jobs.Step, error)
 
 const stepSelect = `
 	SELECT id, job_id, name, depends_on, profile_id, state, attempt, max_attempts, lease_owner, lease_expires_at,
-	       fencing_token, dispatch_generation, due_at, error_category, error_code, error_message,
+	       fencing_token, dispatch_generation, dispatched_at, dispatch_message_id::text, redispatch_count,
+	       due_at, error_category, error_code, error_message,
 	       created_at, updated_at, started_at, finished_at
 	FROM job_steps`
 
 func scanStep(row pgx.Row) (jobs.Step, error) {
 	var s jobs.Step
-	var profile, owner, cat, code, msg *string
+	var profile, owner, msgID, cat, code, msg *string
 	err := row.Scan(&s.ID, &s.JobID, &s.Name, &s.DependsOn, &profile, &s.State, &s.Attempt, &s.MaxAttempts,
-		&owner, &s.LeaseExpiresAt, &s.FencingToken, &s.DispatchGeneration, &s.DueAt, &cat, &code, &msg,
+		&owner, &s.LeaseExpiresAt, &s.FencingToken, &s.DispatchGeneration, &s.DispatchedAt, &msgID, &s.RedispatchCount,
+		&s.DueAt, &cat, &code, &msg,
 		&s.CreatedAt, &s.UpdatedAt, &s.StartedAt, &s.FinishedAt)
 	if err != nil {
 		return jobs.Step{}, wrapNotFound(err, "step")
@@ -583,6 +852,7 @@ func scanStep(row pgx.Row) (jobs.Step, error) {
 		return *p
 	}
 	s.ProfileID, s.LeaseOwner, s.ErrorCode, s.ErrorMessage = deref(profile), deref(owner), deref(code), deref(msg)
+	s.DispatchMessageID = deref(msgID)
 	s.ErrorCategory = jobs.ErrorCategory(deref(cat))
 	return s, nil
 }

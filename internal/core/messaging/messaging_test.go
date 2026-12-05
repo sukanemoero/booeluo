@@ -177,3 +177,21 @@ func TestValidateOutboxRecord(t *testing.T) {
 		}
 	}
 }
+
+// Plan/step validation and the envelope apply the same profile rule
+// (jobs.StepRequiresProfile), so an accepted plan can always be dispatched
+// and a step the envelope rejects is rejected at plan validation.
+func TestProfileRuleAgreesWithPlanValidation(t *testing.T) {
+	for _, name := range []string{"embedding", "decode", "post", "thumbnail"} {
+		planErr := jobs.ValidateSteps([]jobs.StepSpec{{Name: name, MaxAttempts: 1}})
+		d := dispatch()
+		d.StepName, d.ProfileID = name, ""
+		_, envErr := NewDispatch(d, traceID)
+		if (planErr == nil) != (envErr == nil) {
+			t.Errorf("step %q without profile: plan validation %v, envelope %v", name, planErr, envErr)
+		}
+		if (planErr != nil) != jobs.StepRequiresProfile(name) {
+			t.Errorf("step %q: StepRequiresProfile disagrees with validation", name)
+		}
+	}
+}

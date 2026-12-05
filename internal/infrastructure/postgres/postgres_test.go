@@ -29,8 +29,8 @@ func TestLoadMigrations(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(ms) != 2 || ms[0].Version != 1 || len(ms[0].Checksum) != 64 ||
-		ms[0].Name != "init" || ms[1].Name != "job_steps_immutable" {
+	if len(ms) != 3 || ms[0].Version != 1 || len(ms[0].Checksum) != 64 ||
+		ms[0].Name != "init" || ms[1].Name != "job_steps_immutable" || ms[2].Name != "coordinator" {
 		t.Fatalf("embedded migrations = %+v", ms)
 	}
 	ok := fstest.MapFS{
@@ -139,5 +139,13 @@ func TestMapVectorErr(t *testing.T) {
 	}
 	if err := mapVectorErr(&pgconn.PgError{Code: "23503", ConstraintName: "embeddings_profile_id_dimension_fkey"}); !errors.Is(err, jobs.ErrInvalidVector) {
 		t.Errorf("dimension fk: %v", err)
+	}
+}
+
+// The coordinator configuration bounds cannot exceed what the scheduler
+// primitives accept.
+func TestCoordinatorBatchBounds(t *testing.T) {
+	if config.MaxCoordinatorBatchSize > MaxScheduleBatch || config.MaxCoordinatorBatchSize > MaxReclaimBatch {
+		t.Fatalf("config batch bound %d exceeds scheduler limits %d/%d", config.MaxCoordinatorBatchSize, MaxScheduleBatch, MaxReclaimBatch)
 	}
 }

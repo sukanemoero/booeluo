@@ -93,6 +93,9 @@ func Load(opts LoadOptions) (*Config, error) {
 	if cfg.Role != RoleOutbox {
 		cfg.Outbox = OutboxConfig{}
 	}
+	if cfg.Role != RoleCoordinator {
+		cfg.Coordinator = CoordinatorConfig{}
+	}
 	if err := cfg.Validate(); err != nil {
 		return nil, fmt.Errorf("config: invalid configuration:\n%w", err)
 	}
@@ -177,6 +180,13 @@ func applyEnv(cfg *Config, lookup func(string) (string, bool)) error {
 		{"OUTBOX_MAX_ATTEMPTS", integer(&cfg.Outbox.MaxAttempts)},
 		{"OUTBOX_BACKOFF_BASE", duration(&cfg.Outbox.BackoffBase)},
 		{"OUTBOX_BACKOFF_MAX", duration(&cfg.Outbox.BackoffMax)},
+		{"COORDINATOR_POLL_INTERVAL", duration(&cfg.Coordinator.PollInterval)},
+		{"COORDINATOR_BATCH_SIZE", integer(&cfg.Coordinator.BatchSize)},
+		{"COORDINATOR_RECLAIM_BATCH_SIZE", integer(&cfg.Coordinator.ReclaimBatchSize)},
+		{"COORDINATOR_STALE_DISPATCH_AFTER", duration(&cfg.Coordinator.StaleDispatchAfter)},
+		{"COORDINATOR_MAX_REDISPATCHES", integer(&cfg.Coordinator.MaxRedispatches)},
+		{"COORDINATOR_RETRY_BACKOFF_BASE", duration(&cfg.Coordinator.RetryBackoffBase)},
+		{"COORDINATOR_RETRY_BACKOFF_MAX", duration(&cfg.Coordinator.RetryBackoffMax)},
 	}
 
 	var errs []error

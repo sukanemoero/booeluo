@@ -191,6 +191,7 @@ func TestComposeConfig(t *testing.T) {
 	env := fakeEnv{"BOOELUO_POSTGRES_PASSWORD_FILE": pg, "BOOELUO_NATS_PASSWORD_FILE": nats}
 	for _, opts := range []LoadOptions{
 		{Role: RoleOutbox},
+		{Role: RoleCoordinator},
 		{Role: RoleMigrate, AlsoRequire: []Dependency{DependencyNATS}},
 	} {
 		opts.Path, opts.LookupEnv = "../../../deploy/config/booeluo.compose.yaml", env.lookup
@@ -206,5 +207,9 @@ func TestComposeConfig(t *testing.T) {
 	cfg, err := Load(LoadOptions{Role: RoleOutbox, Path: "../../../deploy/config/booeluo.compose.yaml", LookupEnv: tlsEnv.lookup})
 	if err != nil || !cfg.NATS.TLSEnabled() || cfg.Postgres.SSLMode != "verify-full" {
 		t.Fatalf("compose config with TLS env: %v", err)
+	}
+	cfg, err = Load(LoadOptions{Role: RoleCoordinator, Path: "../../../deploy/config/booeluo.compose.yaml", LookupEnv: tlsEnv.lookup})
+	if err != nil || cfg.Postgres.SSLMode != "verify-full" || cfg.Postgres.SSLRootCert != "/run/tls/pg-ca.pem" {
+		t.Fatalf("coordinator compose config with TLS env: %v", err)
 	}
 }
