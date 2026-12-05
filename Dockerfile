@@ -4,8 +4,9 @@
 #   (or: docker build ...; base images are fully qualified for both engines)
 #
 # SERVICE must be one of the known roles and ./cmd/<role> must exist. Currently
-# `migrate`, `coordinator` and `outbox` are implemented; other roles fail fast with a clear
-# message until their branches add cmd/<role>. deploy/compose.yaml tags each
+# `migrate`, `coordinator`, `outbox` and `worker-embedding` are implemented;
+# other roles fail fast with a clear message until their branches add
+# cmd/<role>. deploy/compose.yaml tags each
 # image explicitly (localhost/booeluo/processing-<role>:<version>).
 #
 # The runtime image is `scratch`: a single static binary, CA certificates, no

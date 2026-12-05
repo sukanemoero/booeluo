@@ -172,3 +172,26 @@ func TestInvalidOptions(t *testing.T) {
 		}
 	}
 }
+
+func TestCanceledDuringStartup(t *testing.T) {
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+	live := context.Background()
+	startErr := errors.New("dial: context canceled")
+	for name, tc := range map[string]struct {
+		ctx     context.Context
+		running bool
+		err     error
+		want    bool
+	}{
+		"startup error after stop signal": {canceled, false, startErr, true},
+		"startup error without signal":    {live, false, startErr, false},
+		"no error":                        {canceled, false, nil, false},
+		"run error after stop signal":     {canceled, true, ErrShutdownTimeout, false},
+		"run error":                       {live, true, ErrTaskExited, false},
+	} {
+		if got := CanceledDuringStartup(tc.ctx, tc.running, tc.err); got != tc.want {
+			t.Errorf("%s: got %v, want %v", name, got, tc.want)
+		}
+	}
+}

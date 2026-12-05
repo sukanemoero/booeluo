@@ -329,12 +329,7 @@ func lockStep(ctx context.Context, tx pgx.Tx, stepID string) (jobs.Step, error) 
 }
 
 // ClaimRequest asks to start an attempt for a dispatched step.
-type ClaimRequest struct {
-	StepID             string
-	DispatchGeneration int64
-	Owner              string
-	Lease              time.Duration
-}
+type ClaimRequest = jobs.ClaimRequest
 
 // Claim atomically starts an attempt: only a queued step whose dispatch
 // generation matches can be claimed, so of several competing claims exactly
@@ -459,14 +454,7 @@ func (s *StepStore) Renew(ctx context.Context, l jobs.Lease, d time.Duration) (j
 }
 
 // EmbeddingResult describes a committed embedding completion.
-type EmbeddingResult struct {
-	EmbeddingID string
-	// Reused is true when an effective embedding for the same asset
-	// revision and profile already existed; it is kept unchanged (policy:
-	// the first committed result is the effective one) and the step still
-	// succeeds.
-	Reused bool
-}
+type EmbeddingResult = jobs.EmbeddingResult
 
 // CompleteEmbedding commits an embedding result in one transaction,
 // conditioned on: matching owner, fencing token and dispatch generation;

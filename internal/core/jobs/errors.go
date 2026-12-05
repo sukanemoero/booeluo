@@ -41,6 +41,14 @@ var (
 	// ErrRetryable: transient DB conflict (deadlock or serialization
 	// failure); nothing was committed. Retry the whole operation.
 	ErrRetryable = errors.New("transient database conflict; retry the operation")
+	// ErrInputMismatch: stored input bytes do not match the size or SHA-256
+	// registered for the asset revision; they must not be used.
+	ErrInputMismatch = errors.New("input content does not match the registered revision")
+	// ErrInputUnavailable: no input storage is configured for the content's
+	// source type.
+	ErrInputUnavailable = errors.New("input source not available")
+	// ErrInputTooLarge: the input exceeds the reader's size bound.
+	ErrInputTooLarge = errors.New("input exceeds the size bound")
 )
 
 // ErrorCategory classifies an attempt failure for retry decisions.

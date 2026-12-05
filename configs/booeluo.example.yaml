@@ -83,3 +83,24 @@ coordinator:
   max_redispatches: 3 # 0 .. 100 lost dispatches per step, then failed (redispatch_exhausted)
   retry_backoff_base: 2s # backoff before a step whose lease expired is due again
   retry_backoff_max: 5m # retry_backoff_base .. 24h
+
+# Embedding worker role only (ignored by other roles). Env overrides:
+# BOOELUO_WORKER_CONCURRENCY, _LEASE_DURATION, _RENEW_INTERVAL,
+# _HANDLER_TIMEOUT, _STORE_TIMEOUT, _FETCH_MAX_WAIT, _NAK_DELAY,
+# _DRAIN_DEADLINE, _RETRY_BACKOFF_BASE, _RETRY_BACKOFF_MAX, _FIXTURE_ROOT,
+# _STAGING_ROOT, _MAX_INPUT_BYTES. Bounds follow the provisioned JetStream
+# consumer (AckWait 60s, MaxDeliver 10, MaxAckPending 64, MaxRequestExpires 30s).
+worker:
+  concurrency: 1 # 1 .. 64 attempts in flight (= messages fetched); postgres.max_conns >= 2 x concurrency + 1
+  lease_duration: 30s # 5s .. 10m database lease per attempt (database time)
+  renew_interval: 10s # 500ms .. 30s and <= lease_duration / 2; lease renewal + broker InProgress
+  handler_timeout: 2m # 1s .. 10m (AckWait x MaxDeliver)
+  store_timeout: 5s # 500ms .. 1m per database call / ack; <= lease_duration - renew_interval
+  fetch_max_wait: 10s # 500ms .. 30s per pull request; fetch_max_wait + renew_interval + store_timeout < 60s (AckWait)
+  nak_delay: 5s # 100ms .. 5m redelivery delay after a database/commit error
+  drain_deadline: 15s # 1s .. 5m; shutdown.timeout must exceed drain_deadline + 2 x store_timeout
+  retry_backoff_base: 2s # backoff before a transiently failed step is retried (full jitter)
+  retry_backoff_max: 5m # retry_backoff_base .. 24h
+  fixture_root: testdata/fixtures # read-only registered fixtures (default /var/lib/booeluo/fixtures)
+  # staging_root: /var/lib/booeluo/staging # optional read-only staged mock inputs
+  max_input_bytes: 67108864 # 1 .. 1 GiB per input read

@@ -79,6 +79,13 @@ func (s *AssetStore) Get(ctx context.Context, id string) (jobs.Asset, error) {
 	return scanAsset(s.pool.QueryRow(ctx, assetSelect+" WHERE a.id = $1", id))
 }
 
+// GetRevision returns an asset with the content and lifecycle of the given
+// revision (which need not be the current one): a worker reads exactly the
+// immutable revision its job is bound to.
+func (s *AssetStore) GetRevision(ctx context.Context, id string, revision int) (jobs.Asset, error) {
+	return scanAsset(s.pool.QueryRow(ctx, assetRevisionSelect+" WHERE a.id = $1 AND r.revision = $2", id, revision))
+}
+
 // InvalidateRevision marks an asset revision invalidated and bumps the
 // asset generation, so in-flight attempts bound to it can no longer commit
 // results. It is idempotent for an already invalidated revision.
@@ -117,6 +124,12 @@ const assetSelect = `
 	       r.storage_ref, r.size_bytes, r.sha256, a.created_at
 	FROM assets a
 	JOIN asset_revisions r ON r.asset_id = a.id AND r.revision = a.current_revision`
+
+const assetRevisionSelect = `
+	SELECT a.id, a.source_type, a.lifecycle, a.generation, r.revision, r.lifecycle,
+	       r.storage_ref, r.size_bytes, r.sha256, a.created_at
+	FROM assets a
+	JOIN asset_revisions r ON r.asset_id = a.id`
 
 func getAssetByKey(ctx context.Context, tx pgx.Tx, st jobs.SourceType, key string) (jobs.Asset, error) {
 	return scanAsset(tx.QueryRow(ctx, assetSelect+" WHERE a.source_type = $1 AND a.source_key = $2", st, key))

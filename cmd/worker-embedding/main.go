@@ -1,0 +1,255 @@
+// Command worker-embedding is the embedding worker role: it consumes
+// embedding dispatches from the durable JetStream pull consumer
+// worker-embedding, runs the shared worker runtime (internal/runtime/worker:
+// claim, lease renewal, fenced commit, ack after durable outcome) with the
+// embedding handler and the deterministic mock embedder, and commits the
+// results to PostgreSQL.
+//
+//	worker-embedding -config configs/booeluo.example.yaml
+//
+// The configuration file may also be given with BOOELUO_CONFIG. The role
+// uses the postgres, nats and worker sections. At startup it verifies (and
+// never creates) the database schema, the JetStream topology and the
+// registered provider profile mock-embedding-v1 (seed it explicitly with
+// `migrate -seed-profiles`). Inputs are read only from worker.fixture_root
+// (and worker.staging_root when set). SIGINT/SIGTERM stop fetching, let
+// in-flight attempts finish within worker.drain_deadline, then cancel them
+// (recorded as retryable worker_shutdown failures), close connections and
+// exit 0 within shutdown.timeout.
+package main
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"flag"
+	"fmt"
+	"log/slog"
+	"os"
+	"os/signal"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/sukanemoero/booeluo/internal/core/config"
+	"github.com/sukanemoero/booeluo/internal/core/jobs"
+	"github.com/sukanemoero/booeluo/internal/core/lifecycle"
+	"github.com/sukanemoero/booeluo/internal/core/logging"
+	"github.com/sukanemoero/booeluo/internal/infrastructure/fixturefs"
+	"github.com/sukanemoero/booeluo/internal/infrastructure/natsjs"
+	"github.com/sukanemoero/booeluo/internal/infrastructure/postgres"
+	"github.com/sukanemoero/booeluo/internal/modules/embedding"
+	"github.com/sukanemoero/booeluo/internal/modules/embedding/mock"
+	"github.com/sukanemoero/booeluo/internal/runtime/worker"
+)
+
+// startupTimeout bounds connecting and verifying dependencies.
+const startupTimeout = time.Minute
+
+func main() {
+	os.Exit(run(os.Args[1:]))
+}
+
+func run(args []string) int {
+	// Signals are owned from the very start (see cmd/outbox): a signal
+	// during startup ends the process cleanly, and after the first signal
+	// a second one terminates immediately.
+	sigCtx, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stopSignals()
+	go func() {
+		<-sigCtx.Done()
+		stopSignals()
+	}()
+
+	fs := flag.NewFlagSet("worker-embedding", flag.ContinueOnError)
+	configPath := fs.String("config", os.Getenv("BOOELUO_CONFIG"), "configuration file (default $BOOELUO_CONFIG)")
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
+	}
+	if fs.NArg() > 0 {
+		fmt.Fprintf(os.Stderr, "worker-embedding: unexpected arguments: %v\n", fs.Args())
+		return 2
+	}
+	if *configPath == "" {
+		fmt.Fprintln(os.Stderr, "worker-embedding: -config or BOOELUO_CONFIG is required")
+		return 2
+	}
+
+	cfg, err := config.Load(config.LoadOptions{Role: config.RoleWorkerEmbedding, Path: *configPath})
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	log, err := logging.New(os.Stderr, logging.Options{Level: cfg.Log.SlogLevel(), Format: cfg.Log.Format, Role: string(cfg.Role)})
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	if err := serve(sigCtx, cfg, log); err != nil {
+		log.Error("worker-embedding failed", "error", err)
+		return 1
+	}
+	return 0
+}
+
+// runtimeOptions maps the validated worker section to runtime options.
+func runtimeOptions(w config.WorkerConfig, owner string, log *slog.Logger) worker.Options {
+	return worker.Options{
+		Owner:          owner,
+		Concurrency:    w.Concurrency,
+		LeaseDuration:  w.LeaseDuration,
+		RenewInterval:  w.RenewInterval,
+		HandlerTimeout: w.HandlerTimeout,
+		StoreTimeout:   w.StoreTimeout,
+		FetchMaxWait:   w.FetchMaxWait,
+		NakDelay:       w.NakDelay,
+		DrainDeadline:  w.DrainDeadline,
+		Retry:          jobs.RetryPolicy{Base: w.RetryBackoffBase, Max: w.RetryBackoffMax},
+		Logger:         log,
+	}
+}
+
+// serve runs the role until ctx (the signal context) is canceled. A
+// cancellation during startup is a clean exit (nil), not a failure.
+func serve(ctx context.Context, cfg *config.Config, log *slog.Logger) (err error) {
+	if cfg.Role != config.RoleWorkerEmbedding {
+		return fmt.Errorf("configuration is for role %q, not %q", cfg.Role, config.RoleWorkerEmbedding)
+	}
+	if need := cfg.Worker.DrainDeadline + 2*cfg.Worker.StoreTimeout; cfg.Shutdown.Timeout <= need {
+		return fmt.Errorf("shutdown.timeout %s must exceed worker.drain_deadline + 2 x worker.store_timeout (%s)", cfg.Shutdown.Timeout, need)
+	}
+	owner, err := workerOwner()
+	if err != nil {
+		return err
+	}
+	// Validate the runtime options before touching any dependency.
+	opts := runtimeOptions(cfg.Worker, owner, log)
+	if err := opts.Validate(); err != nil {
+		return err
+	}
+	embedder, err := mock.New(mock.Profile())
+	if err != nil {
+		return err
+	}
+	log.Info("worker-embedding starting", "worker_owner", owner, "profile_id", embedder.Profile().ID)
+
+	startCtx, cancel := context.WithTimeout(ctx, startupTimeout)
+	defer cancel()
+	// A stop signal during startup is a clean exit; once lifecycle.Run
+	// owns the process, its errors (failed tasks, drain or shutdown
+	// timeout) always propagate, even though ctx is canceled by then.
+	running := false
+	defer func() {
+		if lifecycle.CanceledDuringStartup(ctx, running, err) {
+			log.Info("shutdown requested during startup", "reason", err)
+			err = nil
+		}
+	}()
+
+	inputs, err := fixturefs.OpenInputs(cfg.Worker.FixtureRoot, cfg.Worker.StagingRoot, cfg.Worker.MaxInputBytes)
+	if err != nil {
+		return fmt.Errorf("open input roots: %w", err)
+	}
+	defer inputs.Close()
+
+	pc, err := postgres.PoolConfig(cfg.Postgres, "booeluo-worker-embedding")
+	if err != nil {
+		return err
+	}
+	pool, err := postgres.Connect(startCtx, pc)
+	if err != nil {
+		return err
+	}
+	defer pool.Close()
+	m, err := postgres.NewMigrator(pool, log)
+	if err != nil {
+		return err
+	}
+	if err := m.Verify(startCtx); err != nil {
+		return fmt.Errorf("database schema not ready (run migrate): %w", err)
+	}
+	profiles := postgres.NewProfileStore(pool)
+	if err := verifyProfile(startCtx, profiles, embedder.Profile()); err != nil {
+		return err
+	}
+
+	conn, err := natsjs.Connect(startCtx, cfg.NATS, string(cfg.Role), log)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	if err := natsjs.NewProvisioner(conn.JetStream(), log).Verify(startCtx, natsjs.DefaultTopology()); err != nil {
+		return fmt.Errorf("jetstream topology not ready (run migrate -provision-nats): %w", err)
+	}
+	src, err := natsjs.NewPullConsumer(startCtx, conn.JetStream(), natsjs.JobsStream, natsjs.EmbeddingConsumer)
+	if err != nil {
+		return err
+	}
+
+	steps := postgres.NewStepStore(pool)
+	h, err := embedding.New(postgres.NewAssetStore(pool), profiles, steps, inputs, embedder, log)
+	if err != nil {
+		return err
+	}
+	rt, err := worker.New(src, steps, postgres.NewJobStore(pool), h, opts)
+	if err != nil {
+		return err
+	}
+	// lifecycle.Run registers its own signal handler too; ctx (canceled by a
+	// signal) covers the instant before it does. Connections are closed by
+	// the deferred calls after the runtime has drained.
+	running = true
+	return lifecycle.Run(ctx, lifecycle.Options{Logger: log, ShutdownTimeout: cfg.Shutdown.Timeout},
+		lifecycle.Task{Name: "worker-runtime", Run: rt.Run},
+		lifecycle.Task{Name: "nats-connection", Run: conn.Wait},
+	)
+}
+
+// profileGetter reads a provider profile.
+type profileGetter interface {
+	Get(ctx context.Context, id string) (jobs.Profile, error)
+}
+
+// verifyProfile checks that the embedder's pinned profile is registered with
+// exactly the same definition. The worker never registers it itself.
+func verifyProfile(ctx context.Context, profiles profileGetter, want jobs.Profile) error {
+	got, err := profiles.Get(ctx, want.ID)
+	if errors.Is(err, jobs.ErrNotFound) {
+		return fmt.Errorf("provider profile %q is not registered (run migrate -seed-profiles): %w", want.ID, err)
+	}
+	if err != nil {
+		return fmt.Errorf("load provider profile %q: %w", want.ID, err)
+	}
+	if got.Fingerprint() != want.Fingerprint() {
+		return fmt.Errorf("%w: registered provider profile %q differs from this worker's pinned profile", jobs.ErrConflict, want.ID)
+	}
+	return nil
+}
+
+// workerOwner returns a per-process lease owner: role, host name and a
+// random suffix, so a restarted process never resumes a predecessor's
+// leases.
+func workerOwner() (string, error) {
+	host, err := os.Hostname()
+	if err != nil || host == "" {
+		host = "unknown"
+	}
+	host = strings.Map(func(r rune) rune {
+		if r < 0x21 || r > 0x7e {
+			return '_'
+		}
+		return r
+	}, host)
+	if len(host) > 64 {
+		host = host[:64]
+	}
+	var b [6]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", err
+	}
+	return "worker-embedding-" + host + "-" + hex.EncodeToString(b[:]), nil
+}

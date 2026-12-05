@@ -96,6 +96,9 @@ func Load(opts LoadOptions) (*Config, error) {
 	if cfg.Role != RoleCoordinator {
 		cfg.Coordinator = CoordinatorConfig{}
 	}
+	if cfg.Role != RoleWorkerEmbedding {
+		cfg.Worker = WorkerConfig{}
+	}
 	if err := cfg.Validate(); err != nil {
 		return nil, fmt.Errorf("config: invalid configuration:\n%w", err)
 	}
@@ -131,6 +134,16 @@ func applyEnv(cfg *Config, lookup func(string) (string, bool)) error {
 	integer := func(dst *int) func(string) error {
 		return func(v string) error {
 			n, err := strconv.Atoi(v)
+			if err != nil {
+				return errors.New("must be an integer")
+			}
+			*dst = n
+			return nil
+		}
+	}
+	integer64 := func(dst *int64) func(string) error {
+		return func(v string) error {
+			n, err := strconv.ParseInt(v, 10, 64)
 			if err != nil {
 				return errors.New("must be an integer")
 			}
@@ -187,6 +200,19 @@ func applyEnv(cfg *Config, lookup func(string) (string, bool)) error {
 		{"COORDINATOR_MAX_REDISPATCHES", integer(&cfg.Coordinator.MaxRedispatches)},
 		{"COORDINATOR_RETRY_BACKOFF_BASE", duration(&cfg.Coordinator.RetryBackoffBase)},
 		{"COORDINATOR_RETRY_BACKOFF_MAX", duration(&cfg.Coordinator.RetryBackoffMax)},
+		{"WORKER_CONCURRENCY", integer(&cfg.Worker.Concurrency)},
+		{"WORKER_LEASE_DURATION", duration(&cfg.Worker.LeaseDuration)},
+		{"WORKER_RENEW_INTERVAL", duration(&cfg.Worker.RenewInterval)},
+		{"WORKER_HANDLER_TIMEOUT", duration(&cfg.Worker.HandlerTimeout)},
+		{"WORKER_STORE_TIMEOUT", duration(&cfg.Worker.StoreTimeout)},
+		{"WORKER_FETCH_MAX_WAIT", duration(&cfg.Worker.FetchMaxWait)},
+		{"WORKER_NAK_DELAY", duration(&cfg.Worker.NakDelay)},
+		{"WORKER_DRAIN_DEADLINE", duration(&cfg.Worker.DrainDeadline)},
+		{"WORKER_RETRY_BACKOFF_BASE", duration(&cfg.Worker.RetryBackoffBase)},
+		{"WORKER_RETRY_BACKOFF_MAX", duration(&cfg.Worker.RetryBackoffMax)},
+		{"WORKER_FIXTURE_ROOT", str(&cfg.Worker.FixtureRoot)},
+		{"WORKER_STAGING_ROOT", str(&cfg.Worker.StagingRoot)},
+		{"WORKER_MAX_INPUT_BYTES", integer64(&cfg.Worker.MaxInputBytes)},
 	}
 
 	var errs []error
