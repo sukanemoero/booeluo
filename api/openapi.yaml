@@ -1,0 +1,686 @@
+openapi: 3.1.0
+info:
+  title: booeluo processing API (P0)
+  version: 0.1.0-p0
+  description: |
+    Fixture-backed job submission, status, event streams and operations
+    endpoints of the booeluo processing engine (role `api`).
+
+    * Authentication: `Authorization: Bearer <token>`. Tokens are configured
+      per principal from secret files. A missing or unknown token is `401`;
+      a valid token without the required role is `403`.
+    * Roles: `client` principals submit jobs and see only their own jobs;
+      `admin` principals see every job and may call `/v1/workers` and
+      `/metrics`. Another principal's job is reported as `404`.
+    * Every response carries `X-Request-Id` (a UUID; a client-supplied
+      canonical lowercase UUID is honored and becomes the trace ID of a job
+      created by that request). Errors are JSON objects with a stable `code`,
+      a safe `message` and the `request_id`; internal error text is never
+      returned.
+    * Timestamps are UTC RFC 3339 strings. No progress percentage or ETA is
+      reported: states are the durable step and job states.
+    * Request bodies are limited (`api.max_body_bytes`, default 16 KiB) and
+      decoded strictly (unknown fields are rejected). Non-stream requests are
+      bounded by `api.request_timeout`.
+    * P0 accepts only registered fixture assets; staged uploads are a later
+      increment. Nothing here stores images permanently.
+servers:
+  - url: http://127.0.0.1:8080
+    description: Default loopback listener (TLS optional, off by default)
+security:
+  - bearerAuth: []
+tags:
+  - name: jobs
+  - name: events
+  - name: operations
+paths:
+  /v1/jobs:
+    post:
+      tags: [jobs]
+      operationId: createJob
+      summary: Submit a fixture-backed job
+      description: |
+        Builds a job from the fixed plan `p0-embedding-v1` for a registered
+        asset revision, named either by `asset_id` + `asset_revision` or by
+        the fixture's `source_key` (resolved to its current revision).
+
+        Idempotency: the `Idempotency-Key` header is required. Keys are
+        scoped to the principal and this endpoint and bound to a hash of the
+        resolved request (asset ID, revision, plan version and profile
+        bindings).
+        * New key: the job, its steps and the `job.accepted` event are
+          committed, then `202 Accepted` with `Location` is returned. No
+          `202` is ever returned for a job that was not committed.
+        * Same key, same content: `200 OK` with the existing job,
+          `Location` and `Idempotent-Replayed: true` (also when the first
+          response was lost). The key is checked before the asset is
+          resolved again, so replaying the original body still returns the
+          job after the fixture got a new revision or was deactivated.
+        * Same key, different content (including an unknown asset or
+          source_key): `409 idempotency_conflict`.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/RequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateJobRequest'
+            examples:
+              byAsset:
+                summary: Asset ID and revision
+                value: {asset_id: 3f1c2a9e-5b7d-4c11-9a3e-2f0d6b8c4e21, asset_revision: 1}
+              bySourceKey:
+                summary: Registered fixture key
+                value: {source_key: images/gradient-4x4.ppm}
+      responses:
+        '202':
+          description: Job accepted (durably committed).
+          headers:
+            Location: {$ref: '#/components/headers/Location'}
+            X-Request-Id: {$ref: '#/components/headers/XRequestId'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/JobSummary'}
+              examples:
+                accepted: {$ref: '#/components/examples/JobSummaryPending'}
+        '200':
+          description: Idempotent replay; the existing job.
+          headers:
+            Location: {$ref: '#/components/headers/Location'}
+            Idempotent-Replayed:
+              description: Always `true` on a replay.
+              schema: {type: string, enum: ['true']}
+            X-Request-Id: {$ref: '#/components/headers/XRequestId'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/JobSummary'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '409':
+          description: The Idempotency-Key was used for a different request.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+              example: {error: {code: idempotency_conflict, message: this Idempotency-Key was already used for a different request, request_id: 6e0c8a56-2b8b-4f35-9a63-1d2b0c7f9e10}}
+        '413': {$ref: '#/components/responses/TooLarge'}
+        '415': {$ref: '#/components/responses/UnsupportedMediaType'}
+        '422':
+          description: The asset is unknown (`asset_not_found`) or no longer active (`asset_inactive`).
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+              example: {error: {code: asset_not_found, message: no fixture asset is registered under this source_key, request_id: 6e0c8a56-2b8b-4f35-9a63-1d2b0c7f9e10}}
+        '500': {$ref: '#/components/responses/Internal'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+    get:
+      tags: [jobs]
+      operationId: listJobs
+      summary: List jobs (newest first, cursor-paginated)
+      description: |
+        Clients see their own jobs, admins see all. Pages are ordered by
+        creation time then ID, descending. `next_cursor` is set whenever the
+        page is full (the following page may be empty) and null otherwise.
+      parameters:
+        - name: limit
+          in: query
+          description: Page size, 1..`api.max_page_size` (default `api.default_page_size`).
+          schema: {type: integer, minimum: 1, maximum: 500}
+        - name: cursor
+          in: query
+          description: Opaque `next_cursor` of the previous page.
+          schema: {type: string, maxLength: 256}
+        - name: state
+          in: query
+          schema: {$ref: '#/components/schemas/State'}
+      responses:
+        '200':
+          description: One page of jobs.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/JobList'}
+              example:
+                items: []
+                next_cursor: null
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '500': {$ref: '#/components/responses/Internal'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /v1/jobs/{id}:
+    get:
+      tags: [jobs]
+      operationId: getJob
+      summary: Job snapshot
+      description: |
+        Durable job state with every step (state, attempt, timestamps, safe
+        error category/code) and result availability. `result.available`
+        is true only when every result-producing step succeeded and its
+        effective result is stored; job success and result availability are
+        reported separately.
+      parameters:
+        - $ref: '#/components/parameters/JobId'
+      responses:
+        '200':
+          description: Snapshot.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/JobSnapshot'}
+              examples:
+                succeeded: {$ref: '#/components/examples/JobSnapshotSucceeded'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '500': {$ref: '#/components/responses/Internal'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /v1/jobs/{id}/events:
+    get:
+      tags: [events]
+      operationId: jobEvents
+      summary: Server-sent event stream of a job
+      description: |
+        Replays committed `job_events` from PostgreSQL (never an in-memory
+        bus) and follows new ones by bounded polling. Each event has
+        `id: <seq>` (per-job, gapless, assigned in commit order) and
+        `event: <type>` (e.g. `job.accepted`, `step.queued`,
+        `step.running`, `step.succeeded`, `job.state_changed`); `data` is a
+        JSON `JobEvent`.
+
+        Resume with `Last-Event-ID` (sent by EventSource on reconnect) or
+        `?after=<seq>`; the header wins. Events with `seq > cursor` are sent
+        in order, so a reconnect never skips or repeats a committed event.
+
+        Special events:
+        * `reset` (`data`: `StreamReset`, `id`: the cursor the stream
+          continues from): the cursor could not be honored —
+          `invalid_cursor` (malformed Last-Event-ID; replay from 0),
+          `cursor_ahead` (beyond the latest event; replay from 0) or
+          `events_expired` (older events were removed; continue from the
+          first retained event). Refetch the snapshot, then apply the
+          following events. P0 has no event retention job, so
+          `events_expired` occurs only after manual cleanup.
+        * `end` (`data`: `StreamEnd`): the job is terminal and every event
+          was sent; the server closes the stream. A later explicit retry
+          appends events; reconnect with the last ID to receive them.
+
+        Comment lines (`: keepalive`) are sent after
+        `api.sse.keepalive_interval` of silence. `HEAD` is not supported
+        (405, `Allow: GET`). A stream lasts at most
+        `api.sse.max_duration` (then reconnect with Last-Event-ID); the
+        process serves at most `api.sse.max_connections` streams (`503
+        too_many_streams` beyond). Shutdown closes streams.
+      parameters:
+        - $ref: '#/components/parameters/JobId'
+        - name: Last-Event-ID
+          in: header
+          schema: {type: string}
+        - name: after
+          in: query
+          schema: {type: integer, minimum: 0}
+      responses:
+        '200':
+          description: Event stream.
+          content:
+            text/event-stream:
+              schema: {type: string}
+              example: |
+                retry: 3000
+
+                id: 1
+                event: job.accepted
+                data: {"job_id":"9b2e4c1a-7d3f-4e8a-b5c6-0f1e2d3c4b5a","seq":1,"type":"job.accepted","created_at":"2026-12-06T10:00:00.123456Z","data":{"plan_version":"p0-embedding-v1"}}
+
+                id: 2
+                event: step.queued
+                data: {"job_id":"9b2e4c1a-7d3f-4e8a-b5c6-0f1e2d3c4b5a","seq":2,"type":"step.queued","created_at":"2026-12-06T10:00:01.002Z","data":{"step":"embedding","step_id":"5d6e7f80-1a2b-4c3d-8e9f-0a1b2c3d4e5f","dispatch_generation":1}}
+
+                : keepalive
+
+                id: 7
+                event: end
+                data: {"state":"succeeded","last_seq":7}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /v1/jobs/{id}/retry:
+    post:
+      tags: [jobs]
+      operationId: retryJob
+      summary: Explicitly retry a failed job
+      description: |
+        Owner or admin. Resets the failed steps of a failed job on its
+        original, immutable plan; succeeded steps keep their results. Takes
+        no body.
+      parameters:
+        - $ref: '#/components/parameters/JobId'
+      responses:
+        '202':
+          description: Retry recorded; the coordinator schedules the reset steps.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/JobSummary'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409':
+          description: '`job_not_retryable` (not failed, still in progress, nothing retryable or retry limit reached) or `job_canceled`.'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+        '422':
+          description: '`input_invalidated`: the bound asset revision is no longer active.'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+        '500': {$ref: '#/components/responses/Internal'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /v1/jobs/{id}/cancel:
+    post:
+      tags: [jobs]
+      operationId: cancelJob
+      summary: Request cancellation of a job
+      description: |
+        Owner or admin. Pending, queued and retry-waiting steps are canceled
+        immediately; running steps become `cancel_requested` until their
+        attempt stops. Idempotent. It never deletes an image or asset. Takes
+        no body.
+      parameters:
+        - $ref: '#/components/parameters/JobId'
+      responses:
+        '202':
+          description: Cancellation requested (or already requested).
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/JobSummary'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409':
+          description: '`job_finished`: the job finished without cancellation.'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+        '500': {$ref: '#/components/responses/Internal'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /v1/workers:
+    get:
+      tags: [operations]
+      operationId: listWorkers
+      summary: Worker status (admin)
+      description: |
+        P0 has no worker heartbeat registry. Workers are derived from the
+        durable step leases they hold: idle workers are not listed, and an
+        owner whose lease expired stays listed until the coordinator
+        reclaims the step. Also reports this API process's readiness.
+      responses:
+        '200':
+          description: Workers holding leases.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Workers'}
+              example:
+                source: active_step_leases
+                note: derived from durable step leases; there is no heartbeat registry in P0, so idle workers are not listed and an expired lease is listed until the coordinator reclaims it
+                workers:
+                  - {owner: worker-embedding-host-1a2b3c4d5e6f, active_steps: 1, oldest_started_at: '2026-12-06T10:00:02Z', lease_expires_at: '2026-12-06T10:00:32Z'}
+                api: {role: api, ready: true}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '500': {$ref: '#/components/responses/Internal'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /health/live:
+    get:
+      tags: [operations]
+      operationId: live
+      summary: Liveness (no dependency checks)
+      security: []
+      responses:
+        '200':
+          description: The process is serving.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Health'}
+              example: {status: ok}
+  /health/ready:
+    get:
+      tags: [operations]
+      operationId: ready
+      summary: Readiness (PostgreSQL reachable and schema verified)
+      description: NATS is not a dependency of the API role.
+      security: []
+      responses:
+        '200':
+          description: Ready.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Health'}
+              example: {status: ready}
+        '503':
+          description: Not ready.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Health'}
+              example: {status: not_ready, reason: schema_not_ready}
+  /metrics:
+    get:
+      tags: [operations]
+      operationId: metrics
+      summary: Prometheus metrics (admin)
+      description: |
+        Prometheus text exposition 0.0.4. Process metrics (HTTP requests and
+        latency by route pattern, accepted/replayed jobs, idempotency
+        conflicts, SSE streams/events/resets/rejections) and durable state
+        gauges read at scrape time (jobs and steps by state, outbox pending,
+        dead and oldest pending age, oldest queued step age, active lease
+        owners). Labels never contain job, step, worker or request IDs.
+      responses:
+        '200':
+          description: Metrics.
+          content:
+            text/plain:
+              schema: {type: string}
+              example: |
+                # HELP booeluo_jobs Jobs by aggregate state.
+                # TYPE booeluo_jobs gauge
+                booeluo_jobs{state="succeeded"} 1
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '500': {$ref: '#/components/responses/Internal'}
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      description: Per-principal token read from a secret file (32..1024 printable ASCII characters).
+  parameters:
+    JobId:
+      name: id
+      in: path
+      required: true
+      description: Job UUID. A malformed, unknown or invisible ID is 404.
+      schema: {type: string, format: uuid}
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: 1..128 printable ASCII characters without spaces, scoped to principal and endpoint.
+      schema: {type: string, minLength: 1, maxLength: 128, pattern: '^[\x21-\x7e]+$'}
+      example: 2026-12-06-run-1
+    RequestId:
+      name: X-Request-Id
+      in: header
+      required: false
+      description: Optional canonical lowercase UUID; otherwise generated.
+      schema: {type: string, format: uuid}
+  headers:
+    Location:
+      description: Path of the job (`/v1/jobs/{id}`).
+      schema: {type: string}
+    XRequestId:
+      description: Request ID (UUID), also in error bodies and logs.
+      schema: {type: string, format: uuid}
+  responses:
+    BadRequest:
+      description: Invalid request (`invalid_argument`, `invalid_json`, `unknown_field`, `invalid_asset_reference`, `idempotency_key_required`, `invalid_idempotency_key`, `invalid_parameter`, `unknown_parameter`, `invalid_cursor`, `invalid_query`, `unexpected_body`).
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+          example: {error: {code: unknown_field, message: the body contains an unknown field, request_id: 6e0c8a56-2b8b-4f35-9a63-1d2b0c7f9e10}}
+    Unauthorized:
+      description: Missing or unknown bearer token.
+      headers:
+        WWW-Authenticate:
+          schema: {type: string}
+          example: Bearer realm="booeluo"
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+          example: {error: {code: unauthorized, message: a valid bearer token is required, request_id: 6e0c8a56-2b8b-4f35-9a63-1d2b0c7f9e10}}
+    Forbidden:
+      description: The principal lacks the admin role.
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+          example: {error: {code: forbidden, message: this principal may not use this endpoint, request_id: 6e0c8a56-2b8b-4f35-9a63-1d2b0c7f9e10}}
+    NotFound:
+      description: Unknown job, or a job of another principal (`job_not_found`).
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+          example: {error: {code: job_not_found, message: job not found, request_id: 6e0c8a56-2b8b-4f35-9a63-1d2b0c7f9e10}}
+    TooLarge:
+      description: Body exceeds `api.max_body_bytes` (`body_too_large`).
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+    UnsupportedMediaType:
+      description: Content-Type is not application/json.
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+    Internal:
+      description: Unexpected error (`internal_error`); details are logged under the request ID only.
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+    Unavailable:
+      description: Transient condition (`unavailable`, `timeout`, `too_many_streams`, `shutting_down`); retry after `Retry-After` seconds.
+      headers:
+        Retry-After:
+          schema: {type: integer}
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+  schemas:
+    State:
+      type: string
+      enum: [pending, queued, running, retry_wait, cancel_requested, succeeded, failed, canceled, superseded]
+    Timestamp:
+      type: string
+      format: date-time
+      description: UTC RFC 3339.
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message, request_id]
+          properties:
+            code: {type: string}
+            message: {type: string}
+            request_id: {type: string, format: uuid}
+    CreateJobRequest:
+      type: object
+      additionalProperties: false
+      description: Either asset_id with asset_revision, or source_key.
+      properties:
+        asset_id: {type: string, format: uuid}
+        asset_revision: {type: integer, minimum: 1, maximum: 2147483647}
+        source_key:
+          type: string
+          maxLength: 512
+          description: Registered fixture storage reference (clean relative path).
+      oneOf:
+        - required: [asset_id, asset_revision]
+        - required: [source_key]
+    JobSummary:
+      type: object
+      required: [id, state, plan_version, asset, trace_id, retry_count, last_event_seq, created_at, updated_at, cancel_requested_at, finished_at, links]
+      properties:
+        id: {type: string, format: uuid}
+        state: {$ref: '#/components/schemas/State'}
+        plan_version: {type: string, example: p0-embedding-v1}
+        asset:
+          type: object
+          required: [id, revision]
+          properties:
+            id: {type: string, format: uuid}
+            revision: {type: integer}
+        trace_id: {type: string, format: uuid}
+        retry_count: {type: integer}
+        last_event_seq: {type: integer, description: Latest event cursor of the job.}
+        created_at: {$ref: '#/components/schemas/Timestamp'}
+        updated_at: {$ref: '#/components/schemas/Timestamp'}
+        cancel_requested_at: {oneOf: [{$ref: '#/components/schemas/Timestamp'}, {type: 'null'}]}
+        finished_at: {oneOf: [{$ref: '#/components/schemas/Timestamp'}, {type: 'null'}]}
+        links:
+          type: object
+          required: [self, events]
+          properties:
+            self: {type: string}
+            events: {type: string}
+    Step:
+      type: object
+      required: [name, state, depends_on, profile_id, attempt, max_attempts, created_at, updated_at, started_at, finished_at, due_at, error]
+      properties:
+        name: {type: string}
+        state: {$ref: '#/components/schemas/State'}
+        depends_on: {type: array, items: {type: string}}
+        profile_id: {type: [string, 'null']}
+        attempt: {type: integer}
+        max_attempts: {type: integer}
+        created_at: {$ref: '#/components/schemas/Timestamp'}
+        updated_at: {$ref: '#/components/schemas/Timestamp'}
+        started_at: {oneOf: [{$ref: '#/components/schemas/Timestamp'}, {type: 'null'}]}
+        finished_at: {oneOf: [{$ref: '#/components/schemas/Timestamp'}, {type: 'null'}]}
+        due_at:
+          description: Next attempt time while retry_wait.
+          oneOf: [{$ref: '#/components/schemas/Timestamp'}, {type: 'null'}]
+        error:
+          oneOf:
+            - type: 'null'
+            - type: object
+              required: [category, code]
+              properties:
+                category: {type: string, enum: [transient, permanent]}
+                code: {type: string}
+    JobSnapshot:
+      allOf:
+        - $ref: '#/components/schemas/JobSummary'
+        - type: object
+          required: [steps, result]
+          properties:
+            steps: {type: array, items: {$ref: '#/components/schemas/Step'}}
+            result:
+              type: object
+              required: [available, embeddings]
+              properties:
+                available: {type: boolean}
+                embeddings:
+                  type: array
+                  items:
+                    type: object
+                    required: [step, id, profile_id, dimension, created_at, produced_by_this_job]
+                    properties:
+                      step: {type: string}
+                      id: {type: string, format: uuid}
+                      profile_id: {type: string}
+                      dimension: {type: integer}
+                      created_at: {$ref: '#/components/schemas/Timestamp'}
+                      produced_by_this_job:
+                        type: boolean
+                        description: False when an earlier job's effective result for the same revision and profile was reused.
+    JobList:
+      type: object
+      required: [items, next_cursor]
+      properties:
+        items: {type: array, items: {$ref: '#/components/schemas/JobSummary'}}
+        next_cursor: {type: [string, 'null']}
+    JobEvent:
+      type: object
+      required: [job_id, seq, type, created_at, data]
+      properties:
+        job_id: {type: string, format: uuid}
+        seq: {type: integer}
+        type: {type: string}
+        created_at: {$ref: '#/components/schemas/Timestamp'}
+        data: {type: object}
+    StreamReset:
+      type: object
+      required: [reason, latest_seq, resume_from, snapshot]
+      properties:
+        reason: {type: string, enum: [invalid_cursor, cursor_ahead, events_expired]}
+        latest_seq: {type: integer}
+        resume_from: {type: integer}
+        snapshot: {type: string}
+    StreamEnd:
+      type: object
+      required: [state, last_seq]
+      properties:
+        state: {$ref: '#/components/schemas/State'}
+        last_seq: {type: integer}
+    Workers:
+      type: object
+      required: [source, note, workers, api]
+      properties:
+        source: {type: string, enum: [active_step_leases]}
+        note: {type: string}
+        workers:
+          type: array
+          items:
+            type: object
+            required: [owner, active_steps, oldest_started_at, lease_expires_at]
+            properties:
+              owner: {type: string}
+              active_steps: {type: integer}
+              oldest_started_at: {$ref: '#/components/schemas/Timestamp'}
+              lease_expires_at: {$ref: '#/components/schemas/Timestamp'}
+        api:
+          type: object
+          required: [role, ready]
+          properties:
+            role: {type: string}
+            ready: {type: boolean}
+    Health:
+      type: object
+      required: [status]
+      properties:
+        status: {type: string, enum: [ok, ready, not_ready]}
+        reason: {type: string, enum: [database_unavailable, schema_not_ready]}
+  examples:
+    JobSummaryPending:
+      value:
+        id: 9b2e4c1a-7d3f-4e8a-b5c6-0f1e2d3c4b5a
+        state: pending
+        plan_version: p0-embedding-v1
+        asset: {id: 3f1c2a9e-5b7d-4c11-9a3e-2f0d6b8c4e21, revision: 1}
+        trace_id: 6e0c8a56-2b8b-4f35-9a63-1d2b0c7f9e10
+        retry_count: 0
+        last_event_seq: 1
+        created_at: '2026-12-06T10:00:00.123456Z'
+        updated_at: '2026-12-06T10:00:00.123456Z'
+        cancel_requested_at: null
+        finished_at: null
+        links: {self: /v1/jobs/9b2e4c1a-7d3f-4e8a-b5c6-0f1e2d3c4b5a, events: /v1/jobs/9b2e4c1a-7d3f-4e8a-b5c6-0f1e2d3c4b5a/events}
+    JobSnapshotSucceeded:
+      value:
+        id: 9b2e4c1a-7d3f-4e8a-b5c6-0f1e2d3c4b5a
+        state: succeeded
+        plan_version: p0-embedding-v1
+        asset: {id: 3f1c2a9e-5b7d-4c11-9a3e-2f0d6b8c4e21, revision: 1}
+        trace_id: 6e0c8a56-2b8b-4f35-9a63-1d2b0c7f9e10
+        retry_count: 0
+        last_event_seq: 7
+        created_at: '2026-12-06T10:00:00.123456Z'
+        updated_at: '2026-12-06T10:00:03.5Z'
+        cancel_requested_at: null
+        finished_at: '2026-12-06T10:00:03.5Z'
+        links: {self: /v1/jobs/9b2e4c1a-7d3f-4e8a-b5c6-0f1e2d3c4b5a, events: /v1/jobs/9b2e4c1a-7d3f-4e8a-b5c6-0f1e2d3c4b5a/events}
+        steps:
+          - name: embedding
+            state: succeeded
+            depends_on: []
+            profile_id: mock-embedding-v1
+            attempt: 1
+            max_attempts: 3
+            created_at: '2026-12-06T10:00:00.123456Z'
+            updated_at: '2026-12-06T10:00:03.5Z'
+            started_at: '2026-12-06T10:00:02.9Z'
+            finished_at: '2026-12-06T10:00:03.5Z'
+            due_at: null
+            error: null
+        result:
+          available: true
+          embeddings:
+            - {step: embedding, id: 0c1d2e3f-4a5b-4c6d-8e7f-9a0b1c2d3e4f, profile_id: mock-embedding-v1, dimension: 8, created_at: '2026-12-06T10:00:03.5Z', produced_by_this_job: true}

@@ -99,6 +99,9 @@ func Load(opts LoadOptions) (*Config, error) {
 	if cfg.Role != RoleWorkerEmbedding {
 		cfg.Worker = WorkerConfig{}
 	}
+	if cfg.Role != RoleAPI {
+		cfg.API = APIConfig{}
+	}
 	if err := cfg.Validate(); err != nil {
 		return nil, fmt.Errorf("config: invalid configuration:\n%w", err)
 	}
@@ -213,6 +216,30 @@ func applyEnv(cfg *Config, lookup func(string) (string, bool)) error {
 		{"WORKER_FIXTURE_ROOT", str(&cfg.Worker.FixtureRoot)},
 		{"WORKER_STAGING_ROOT", str(&cfg.Worker.StagingRoot)},
 		{"WORKER_MAX_INPUT_BYTES", integer64(&cfg.Worker.MaxInputBytes)},
+		{"API_LISTEN_ADDRESS", str(&cfg.API.ListenAddress)},
+		{"API_TLS_CERT_FILE", str(&cfg.API.TLS.CertFile)},
+		{"API_TLS_KEY_FILE", str(&cfg.API.TLS.KeyFile)},
+		{"API_MAX_BODY_BYTES", integer64(&cfg.API.MaxBodyBytes)},
+		{"API_READ_HEADER_TIMEOUT", duration(&cfg.API.ReadHeaderTimeout)},
+		{"API_READ_TIMEOUT", duration(&cfg.API.ReadTimeout)},
+		{"API_WRITE_TIMEOUT", duration(&cfg.API.WriteTimeout)},
+		{"API_IDLE_TIMEOUT", duration(&cfg.API.IdleTimeout)},
+		{"API_REQUEST_TIMEOUT", duration(&cfg.API.RequestTimeout)},
+		{"API_DEFAULT_PAGE_SIZE", integer(&cfg.API.DefaultPageSize)},
+		{"API_MAX_PAGE_SIZE", integer(&cfg.API.MaxPageSize)},
+		{"API_SSE_POLL_INTERVAL", duration(&cfg.API.SSE.PollInterval)},
+		{"API_SSE_KEEPALIVE_INTERVAL", duration(&cfg.API.SSE.KeepaliveInterval)},
+		{"API_SSE_MAX_DURATION", duration(&cfg.API.SSE.MaxDuration)},
+		{"API_SSE_MAX_CONNECTIONS", integer(&cfg.API.SSE.MaxConnections)},
+		{"API_SSE_BATCH_SIZE", integer(&cfg.API.SSE.BatchSize)},
+	}
+	// Token file of each principal declared in the file (the principal
+	// list itself is configured in YAML only).
+	for i := range cfg.API.Principals {
+		p := &cfg.API.Principals[i]
+		if principalNameRe.MatchString(p.Name) {
+			bindings = append(bindings, envBinding{principalEnvName(p.Name), str(&p.TokenFile)})
+		}
 	}
 
 	var errs []error
@@ -250,6 +277,11 @@ func resolveSecrets(cfg *Config, lookup func(string) (string, bool), readFile fu
 		}
 		cfg.NATS.Password = nats
 	}
+	if cfg.Role == RoleAPI {
+		if err := resolveAPITokens(cfg, readFile); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -270,25 +302,32 @@ func resolveSecret(name, file string, lookup func(string) (string, bool), readFi
 	if file == "" {
 		return Secret{}, nil
 	}
+	v, err := readSecretFile(strings.ToLower(name), file, readFile)
+	if err != nil {
+		return Secret{}, err
+	}
+	return NewSecret(v), nil
+}
 
+// readSecretFile reads a single-line secret file. Errors name the label and
+// at most the path (from the OS error), never the content.
+func readSecretFile(label, file string, readFile func(string) ([]byte, error)) (string, error) {
 	raw, err := readFile(file)
 	if err != nil {
-		// Do not wrap the raw error text beyond the OS error; it contains
-		// only the path, never the content.
-		return Secret{}, fmt.Errorf("read %s secret file: %w", strings.ToLower(name), err)
+		return "", fmt.Errorf("read %s secret file: %w", label, err)
 	}
 	if len(raw) > maxSecretFileBytes {
-		return Secret{}, fmt.Errorf("%s secret file exceeds %d bytes", strings.ToLower(name), maxSecretFileBytes)
+		return "", fmt.Errorf("%s secret file exceeds %d bytes", label, maxSecretFileBytes)
 	}
 	v := strings.TrimSuffix(string(raw), "\n")
 	v = strings.TrimSuffix(v, "\r")
 	if v == "" {
-		return Secret{}, fmt.Errorf("%s secret file is empty", strings.ToLower(name))
+		return "", fmt.Errorf("%s secret file is empty", label)
 	}
 	if strings.ContainsAny(v, "\r\n\x00") {
-		return Secret{}, fmt.Errorf("%s secret file must contain a single line", strings.ToLower(name))
+		return "", fmt.Errorf("%s secret file must contain a single line", label)
 	}
-	return NewSecret(v), nil
+	return v, nil
 }
 
 // readFileLimited reads at most one byte beyond the larger size limit so that

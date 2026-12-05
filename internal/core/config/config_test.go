@@ -19,6 +19,14 @@ log:
   format: text
 shutdown:
   timeout: 15s
+api:
+  principals:
+    - name: admin
+      role: admin
+      token_file: /run/secrets/api_admin_token
+    - name: client_a
+      role: client
+      token_file: /run/secrets/api_client_token
 postgres:
   host: postgres
   port: 5432
@@ -57,8 +65,15 @@ func baseFS(yaml string) fakeFS {
 		"/etc/booeluo/config.yaml":       yaml,
 		"/run/secrets/postgres_password": "pg-secret-value\n",
 		"/run/secrets/nats_password":     "nats-secret-value",
+		"/run/secrets/api_admin_token":   testAdminToken + "\n",
+		"/run/secrets/api_client_token":  testClientToken,
 	}
 }
+
+const (
+	testAdminToken  = "admin-token-0123456789abcdefghijklmnop"
+	testClientToken = "client-token-0123456789abcdefghijklmnop"
+)
 
 func load(t *testing.T, files fakeFS, env fakeEnv) (*Config, error) {
 	t.Helper()
@@ -328,9 +343,19 @@ func TestExampleConfig(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	adminTok := filepath.Join(dir, "admin")
+	clientTok := filepath.Join(dir, "client")
+	if err := os.WriteFile(adminTok, []byte(testAdminToken+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(clientTok, []byte(testClientToken+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	env := fakeEnv{
-		"BOOELUO_POSTGRES_PASSWORD_FILE": pg,
-		"BOOELUO_NATS_PASSWORD_FILE":     nats,
+		"BOOELUO_POSTGRES_PASSWORD_FILE":          pg,
+		"BOOELUO_NATS_PASSWORD_FILE":              nats,
+		"BOOELUO_API_PRINCIPAL_ADMIN_TOKEN_FILE":  adminTok,
+		"BOOELUO_API_PRINCIPAL_CLIENT_TOKEN_FILE": clientTok,
 	}
 	for _, role := range []Role{RoleAPI, RoleCoordinator, RoleOutbox, RoleWorkerEmbedding, RoleMigrate} {
 		if _, err := Load(LoadOptions{Role: role, Path: "../../../configs/booeluo.example.yaml", LookupEnv: env.lookup}); err != nil {

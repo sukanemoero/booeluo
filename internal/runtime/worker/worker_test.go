@@ -839,3 +839,40 @@ func TestRunDoesNotStartWorkAfterShutdown(t *testing.T) {
 		t.Fatalf("acks=%d naks=%d claims=%d", a, n, steps.claims)
 	}
 }
+
+// Regression: the drain deadline starts at shutdown, not at startup. A
+// message arriving after DrainDeadline has elapsed since Run started is
+// processed normally (its attempt is not canceled as worker_shutdown).
+func TestRunDrainDeadlineCountsFromShutdown(t *testing.T) {
+	src := &fakeSource{}
+	steps := newSteps()
+	var committed atomic.Int64
+	opts := testOptions()
+	opts.DrainDeadline = 50 * time.Millisecond
+	inner := succeed(nil, &committed)
+	h := funcHandler(func(ctx context.Context, tk Task) (Commit, error) {
+		if err := ctx.Err(); err != nil {
+			return nil, err // a database call would fail the same way
+		}
+		return inner(ctx, tk)
+	})
+	r := newRuntime(t, src, steps, h, opts)
+	cancel, done := runAsync(r)
+	defer func() {
+		cancel()
+		<-done
+	}()
+	waitFor(t, "fetching", func() bool { return src.waitingFetches() == 1 })
+	time.Sleep(200 * time.Millisecond) // well past the drain deadline
+	d := newDelivery(t)
+	src.push(d)
+	waitFor(t, "settled", func() bool { a, n, tm := d.settled(); return a+n+tm > 0 })
+	if a, _, _ := d.settled(); a != 1 || committed.Load() != 1 || len(steps.failCalls()) != 0 {
+		t.Fatalf("committed=%d fails=%+v", committed.Load(), steps.failCalls())
+	}
+	select {
+	case err := <-done:
+		t.Fatalf("Run returned before shutdown: %v", err)
+	default:
+	}
+}

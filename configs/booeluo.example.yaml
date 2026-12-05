@@ -104,3 +104,42 @@ worker:
   fixture_root: testdata/fixtures # read-only registered fixtures (default /var/lib/booeluo/fixtures)
   # staging_root: /var/lib/booeluo/staging # optional read-only staged mock inputs
   max_input_bytes: 67108864 # 1 .. 1 GiB per input read
+
+# API role only (ignored by other roles). Callers authenticate with a bearer
+# token; tokens are read only from token files (never from this file). Each
+# principal is a client (submits and sees its own jobs) or an admin (all jobs,
+# /v1/workers, /metrics). `make secrets-init` creates the token files.
+# Env overrides: BOOELUO_API_LISTEN_ADDRESS, _TLS_CERT_FILE, _TLS_KEY_FILE,
+# _MAX_BODY_BYTES, _READ_HEADER_TIMEOUT, _READ_TIMEOUT, _WRITE_TIMEOUT,
+# _IDLE_TIMEOUT, _REQUEST_TIMEOUT, _DEFAULT_PAGE_SIZE, _MAX_PAGE_SIZE,
+# _SSE_POLL_INTERVAL, _SSE_KEEPALIVE_INTERVAL, _SSE_MAX_DURATION,
+# _SSE_MAX_CONNECTIONS, _SSE_BATCH_SIZE, and per principal
+# BOOELUO_API_PRINCIPAL_<NAME>_TOKEN_FILE (name upper-cased).
+api:
+  listen_address: 127.0.0.1:8080 # loopback by default; containers use 0.0.0.0:8080 via env
+  principals: # 1 .. 32; name ^[a-z][a-z0-9_]{0,31}$, token 32 .. 1024 printable ASCII chars
+    - name: admin
+      role: admin
+      token_file: deploy/secrets/api_admin_token
+    - name: client
+      role: client
+      token_file: deploy/secrets/api_client_token
+  # TLS is off by default (put a TLS-terminating reverse proxy in front, or
+  # set both files to serve HTTPS directly; unencrypted PEM key).
+  # tls:
+  #   cert_file: /run/tls/api.pem
+  #   key_file: /run/tls/api.key
+  max_body_bytes: 16384 # 1 KiB .. 1 MiB per request body
+  read_header_timeout: 5s # 1s .. 1m
+  read_timeout: 15s # 1s .. 5m
+  write_timeout: 30s # 1s .. 5m; lifted for SSE streams (bounded by sse.max_duration)
+  idle_timeout: 1m # 1s .. 10m
+  request_timeout: 10s # 1s .. 2m, below write_timeout
+  default_page_size: 20 # 1 .. max_page_size
+  max_page_size: 100 # 1 .. 500
+  sse:
+    poll_interval: 1s # 100ms .. 30s database polling per stream
+    keepalive_interval: 15s # 1s .. 5m and >= poll_interval; comment line when idle
+    max_duration: 30m # 1m .. 24h, then the client reconnects with Last-Event-ID
+    max_connections: 64 # 1 .. 10000 concurrent streams
+    batch_size: 100 # 1 .. 1000 events per poll

@@ -1,0 +1,415 @@
+// Package api is the HTTP API module of the processing engine (role api).
+//
+// It accepts fixture-backed jobs bound to the fixed P0 plan, serves job
+// snapshots, bounded listings, authorized retry and cancel, server-sent
+// event streams replayed from the durable job_events cursor, a minimal
+// worker status, health and Prometheus metrics. It depends only on the small
+// store interfaces declared here and on internal/core; cmd/api wires the
+// PostgreSQL adapter. PostgreSQL is the only dependency: status reads keep
+// working while the broker is down.
+//
+// Safety rules applied to every route: bearer-token authentication with
+// constant-time comparison (401 vs 403), per-principal job visibility
+// (another principal's job is reported as not found), bounded and strictly
+// decoded JSON bodies, per-request timeouts, bounded pages and streams, UTC
+// RFC 3339 timestamps, and JSON errors carrying a code, a safe message and
+// the request ID — never internal error text or file paths.
+package api
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"regexp"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/sukanemoero/booeluo/internal/core/jobs"
+)
+
+// ScopeCreateJob is the idempotency scope of POST /v1/jobs. Idempotency keys
+// are unique per (principal, scope). It contains no space because the job
+// request identity is printable ASCII without spaces.
+const ScopeCreateJob = "POST/v1/jobs"
+
+// JobStore is the durable job state the API reads and changes.
+type JobStore interface {
+	Create(ctx context.Context, nj jobs.NewJob) (jobs.Job, bool, error)
+	// FindByKey returns the job created under (principal, scope,
+	// idempotency key), or jobs.ErrNotFound.
+	FindByKey(ctx context.Context, principal, scope, key string) (jobs.Job, error)
+	Get(ctx context.Context, id string) (jobs.Job, error)
+	Steps(ctx context.Context, jobID string) ([]jobs.Step, error)
+	List(ctx context.Context, q jobs.JobListQuery) ([]jobs.Job, error)
+	Retry(ctx context.Context, jobID string) (jobs.Job, error)
+	RequestCancel(ctx context.Context, jobID string) (jobs.Job, error)
+	ListEvents(ctx context.Context, jobID string, after int64, limit int) ([]jobs.Event, error)
+}
+
+// AssetStore resolves registered fixture assets.
+type AssetStore interface {
+	GetBySourceKey(ctx context.Context, st jobs.SourceType, key string) (jobs.Asset, error)
+}
+
+// ResultStore reads effective results.
+type ResultStore interface {
+	EffectiveEmbedding(ctx context.Context, assetID string, revision int, profileID string) (jobs.EmbeddingRecord, error)
+}
+
+// StatusStore reads operational status.
+type StatusStore interface {
+	ActiveWorkers(ctx context.Context, limit int) ([]jobs.WorkerLease, error)
+	Stats(ctx context.Context) (jobs.Stats, error)
+}
+
+// Readiness checks the role's dependencies. It returns an error wrapping
+// ErrSchemaNotReady when the database is reachable but its schema is not
+// migrated to this binary's version.
+type Readiness interface {
+	Ready(ctx context.Context) error
+}
+
+// ErrSchemaNotReady marks a readiness failure caused by the schema rather
+// than connectivity.
+var ErrSchemaNotReady = errors.New("database schema not ready")
+
+// Stores bundles the module's collaborators.
+type Stores struct {
+	Jobs      JobStore
+	Assets    AssetStore
+	Results   ResultStore
+	Status    StatusStore
+	Readiness Readiness
+}
+
+// PrincipalConfig declares one API caller.
+type PrincipalConfig struct {
+	Name string
+	// Admin principals see every job and may call management endpoints.
+	Admin bool
+	// Token is the bearer token. Only its SHA-256 is kept.
+	Token string
+}
+
+// Ticker abstracts time.Ticker so stream loops can be stepped in tests.
+type Ticker interface {
+	C() <-chan time.Time
+	Stop()
+}
+
+type realTicker struct{ t *time.Ticker }
+
+func (r realTicker) C() <-chan time.Time { return r.t.C }
+func (r realTicker) Stop()               { r.t.Stop() }
+
+// SSEOptions bounds event streams.
+type SSEOptions struct {
+	PollInterval      time.Duration
+	KeepaliveInterval time.Duration
+	MaxDuration       time.Duration
+	MaxConnections    int
+	BatchSize         int
+}
+
+// Options configures the module.
+type Options struct {
+	Principals     []PrincipalConfig
+	MaxBodyBytes   int64
+	RequestTimeout time.Duration
+	// WriteTimeout bounds each write of an event stream (the server-wide
+	// write timeout is lifted for streams).
+	WriteTimeout    time.Duration
+	DefaultPageSize int
+	MaxPageSize     int
+	SSE             SSEOptions
+	Logger          *slog.Logger
+	// Now and NewTicker default to the real clock; tests inject fakes.
+	Now       func() time.Time
+	NewTicker func(time.Duration) Ticker
+}
+
+// Validate checks the options.
+func (o Options) Validate() error {
+	var errs []error
+	add := func(format string, args ...any) { errs = append(errs, fmt.Errorf(format, args...)) }
+	if len(o.Principals) == 0 {
+		add("api: at least one principal is required")
+	}
+	names := map[string]bool{}
+	for _, p := range o.Principals {
+		if !principalNameRe.MatchString(p.Name) || names[p.Name] {
+			add("api: principal names must be unique and match %s", principalNameRe)
+		}
+		names[p.Name] = true
+		if len(p.Token) < 32 {
+			add("api: principal %q token is too short", p.Name)
+		}
+	}
+	if o.MaxBodyBytes < 1 {
+		add("api: max body bytes must be positive")
+	}
+	if o.RequestTimeout <= 0 || o.WriteTimeout <= 0 {
+		add("api: request and write timeouts must be positive")
+	}
+	if o.DefaultPageSize < 1 || o.MaxPageSize < o.DefaultPageSize || o.MaxPageSize > jobs.MaxJobListLimit {
+		add("api: page sizes must satisfy 1 <= default <= max <= %d", jobs.MaxJobListLimit)
+	}
+	s := o.SSE
+	if s.PollInterval <= 0 || s.KeepaliveInterval <= 0 || s.MaxDuration <= 0 || s.MaxConnections < 1 || s.BatchSize < 1 {
+		add("api: SSE poll interval, keepalive interval, max duration, max connections and batch size must be positive")
+	}
+	if s.KeepaliveInterval < s.PollInterval {
+		add("api: SSE keepalive interval must be at least the poll interval")
+	}
+	return errors.Join(errs...)
+}
+
+var principalNameRe = regexp.MustCompile(`^[a-z][a-z0-9_]{0,31}$`)
+
+// Server is the API module. It is safe for concurrent use.
+type Server struct {
+	st      Stores
+	opts    Options
+	log     *slog.Logger
+	auth    *authenticator
+	metrics *metrics
+	handler http.Handler
+
+	sseMu     sync.Mutex
+	sseActive int
+
+	streamsCtx   context.Context
+	closeStreams context.CancelFunc
+}
+
+// New validates the options and builds the server.
+func New(st Stores, opts Options) (*Server, error) {
+	if st.Jobs == nil || st.Assets == nil || st.Results == nil || st.Status == nil || st.Readiness == nil {
+		return nil, errors.New("api: every store is required")
+	}
+	if err := opts.Validate(); err != nil {
+		return nil, err
+	}
+	if opts.Logger == nil {
+		opts.Logger = slog.New(slog.DiscardHandler)
+	}
+	if opts.Now == nil {
+		opts.Now = time.Now
+	}
+	if opts.NewTicker == nil {
+		opts.NewTicker = func(d time.Duration) Ticker { return realTicker{time.NewTicker(d)} }
+	}
+	s := &Server{st: st, opts: opts, log: opts.Logger, auth: newAuthenticator(opts.Principals), metrics: newMetrics()}
+	s.streamsCtx, s.closeStreams = context.WithCancel(context.Background())
+	s.handler = s.routes()
+	return s, nil
+}
+
+// Handler returns the HTTP handler.
+func (s *Server) Handler() http.Handler { return s.handler }
+
+// CloseStreams ends every open event stream (and refuses new ones). The
+// composition root calls it when graceful shutdown begins, because
+// http.Server.Shutdown waits for streams that would otherwise never become
+// idle. Clients reconnect with Last-Event-ID.
+func (s *Server) CloseStreams() { s.closeStreams() }
+
+// authLevel is the access a route requires.
+type authLevel int
+
+const (
+	authNone authLevel = iota
+	authClient
+	authAdmin
+)
+
+// Route describes a registered endpoint (exported for documentation tests).
+type Route struct {
+	Method  string
+	Pattern string
+	// Auth is "none", "client" (any principal) or "admin".
+	Auth string
+	// Stream routes are exempt from the request timeout and server write
+	// timeout.
+	Stream bool
+}
+
+type handlerFunc func(s *Server, w http.ResponseWriter, r *http.Request, p *principal)
+
+type routeSpec struct {
+	method, pattern string
+	auth            authLevel
+	stream          bool
+	h               handlerFunc
+}
+
+var routeTable = []routeSpec{
+	{http.MethodGet, "/health/live", authNone, false, (*Server).live},
+	{http.MethodGet, "/health/ready", authNone, false, (*Server).ready},
+	{http.MethodGet, "/metrics", authAdmin, false, (*Server).metricsHandler},
+	{http.MethodPost, "/v1/jobs", authClient, false, (*Server).createJob},
+	{http.MethodGet, "/v1/jobs", authClient, false, (*Server).listJobs},
+	{http.MethodGet, "/v1/jobs/{id}", authClient, false, (*Server).getJob},
+	{http.MethodGet, "/v1/jobs/{id}/events", authClient, true, (*Server).jobEvents},
+	{http.MethodPost, "/v1/jobs/{id}/retry", authClient, false, (*Server).retryJob},
+	{http.MethodPost, "/v1/jobs/{id}/cancel", authClient, false, (*Server).cancelJob},
+	{http.MethodGet, "/v1/workers", authAdmin, false, (*Server).workers},
+}
+
+// Routes returns the registered endpoints.
+func Routes() []Route {
+	out := make([]Route, len(routeTable))
+	for i, r := range routeTable {
+		auth := map[authLevel]string{authNone: "none", authClient: "client", authAdmin: "admin"}[r.auth]
+		out[i] = Route{Method: r.method, Pattern: r.pattern, Auth: auth, Stream: r.stream}
+	}
+	return out
+}
+
+func (s *Server) routes() http.Handler {
+	mux := http.NewServeMux()
+	allowed := map[string][]string{}
+	var order []string
+	for _, rt := range routeTable {
+		mux.Handle(rt.method+" "+rt.pattern, s.wrap(rt))
+		if _, ok := allowed[rt.pattern]; !ok {
+			order = append(order, rt.pattern)
+		}
+		allowed[rt.pattern] = append(allowed[rt.pattern], rt.method)
+	}
+	// A known path with another method: 405 with Allow (JSON body).
+	for _, pattern := range order {
+		methods := allowed[pattern]
+		route := pattern
+		mux.Handle(pattern, s.wrap(routeSpec{pattern: route, h: func(s *Server, w http.ResponseWriter, r *http.Request, _ *principal) {
+			w.Header().Set("Allow", strings.Join(methods, ", "))
+			s.writeError(w, r, errMethodNotAllowed)
+		}}))
+	}
+	mux.Handle("/", s.wrap(routeSpec{pattern: "unmatched", h: func(s *Server, w http.ResponseWriter, r *http.Request, _ *principal) {
+		s.writeError(w, r, errRouteNotFound)
+	}}))
+	return mux
+}
+
+type ctxKey int
+
+const requestIDKey ctxKey = iota
+
+var uuidRe = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+
+// newRequestID returns a random (version 4) UUID.
+func newRequestID() string {
+	var b [16]byte
+	_, _ = rand.Read(b[:])
+	b[6] = b[6]&0x0f | 0x40
+	b[8] = b[8]&0x3f | 0x80
+	h := hex.EncodeToString(b[:])
+	return h[0:8] + "-" + h[8:12] + "-" + h[12:16] + "-" + h[16:20] + "-" + h[20:32]
+}
+
+func requestID(ctx context.Context) string {
+	id, _ := ctx.Value(requestIDKey).(string)
+	return id
+}
+
+// wrap applies, in order: request ID, panic recovery, metrics and access
+// log, authentication/authorization and the per-request timeout.
+func (s *Server) wrap(rt routeSpec) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		start := s.opts.Now()
+		// A client-supplied X-Request-Id is honored only in the canonical
+		// lowercase UUID form (it becomes the trace ID of a job created
+		// by this request); otherwise a new one is generated.
+		id := r.Header.Get("X-Request-Id")
+		if !uuidRe.MatchString(id) {
+			id = newRequestID()
+		}
+		r = r.WithContext(context.WithValue(r.Context(), requestIDKey, id))
+		w.Header().Set("X-Request-Id", id)
+		rec := &statusRecorder{ResponseWriter: w}
+		var p *principal
+		defer func() {
+			if v := recover(); v != nil {
+				if v == http.ErrAbortHandler {
+					panic(v)
+				}
+				s.log.Error("handler panic", "request_id", id, "route", rt.pattern, "panic", fmt.Sprint(v))
+				if !rec.wroteHeader {
+					s.writeError(rec, r, errInternal)
+				}
+			}
+			status := rec.status
+			if status == 0 {
+				status = http.StatusOK
+			}
+			d := s.opts.Now().Sub(start)
+			s.metrics.observeRequest(rt.pattern, r.Method, status, d)
+			level := slog.LevelInfo
+			if rt.auth == authNone && status < 500 {
+				level = slog.LevelDebug // health probes
+			}
+			attrs := []any{"request_id", id, "method", r.Method, "route", rt.pattern, "status", status,
+				"duration_ms", d.Milliseconds()}
+			if p != nil {
+				attrs = append(attrs, "principal", p.name)
+			}
+			s.log.Log(r.Context(), level, "http request", attrs...)
+		}()
+
+		if rt.auth != authNone {
+			var aerr *apiError
+			p, aerr = s.authorize(r, rt.auth)
+			if aerr != nil {
+				if aerr == errUnauthorized {
+					w.Header().Set("WWW-Authenticate", `Bearer realm="booeluo"`)
+				}
+				s.writeError(rec, r, aerr)
+				return
+			}
+		}
+		if !rt.stream {
+			ctx, cancel := context.WithTimeout(r.Context(), s.opts.RequestTimeout)
+			defer cancel()
+			r = r.WithContext(ctx)
+		}
+		rt.h(s, rec, r, p)
+	})
+}
+
+// statusRecorder records the response status. Unwrap lets
+// http.ResponseController reach the underlying writer (flush, deadlines).
+type statusRecorder struct {
+	http.ResponseWriter
+	status      int
+	wroteHeader bool
+}
+
+func (r *statusRecorder) WriteHeader(code int) {
+	if !r.wroteHeader {
+		r.status = code
+		r.wroteHeader = true
+	}
+	r.ResponseWriter.WriteHeader(code)
+}
+
+func (r *statusRecorder) Write(b []byte) (int, error) {
+	if !r.wroteHeader {
+		r.WriteHeader(http.StatusOK)
+	}
+	return r.ResponseWriter.Write(b)
+}
+
+func (r *statusRecorder) Unwrap() http.ResponseWriter { return r.ResponseWriter }
+
+// Flush supports streaming through the recorder.
+func (r *statusRecorder) Flush() {
+	if f, ok := r.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
+}

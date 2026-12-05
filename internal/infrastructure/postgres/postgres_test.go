@@ -29,8 +29,9 @@ func TestLoadMigrations(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(ms) != 3 || ms[0].Version != 1 || len(ms[0].Checksum) != 64 ||
-		ms[0].Name != "init" || ms[1].Name != "job_steps_immutable" || ms[2].Name != "coordinator" {
+	if len(ms) != 4 || ms[0].Version != 1 || len(ms[0].Checksum) != 64 ||
+		ms[0].Name != "init" || ms[1].Name != "job_steps_immutable" || ms[2].Name != "coordinator" ||
+		ms[3].Name != "api_listing" {
 		t.Fatalf("embedded migrations = %+v", ms)
 	}
 	ok := fstest.MapFS{
@@ -147,5 +148,16 @@ func TestMapVectorErr(t *testing.T) {
 func TestCoordinatorBatchBounds(t *testing.T) {
 	if config.MaxCoordinatorBatchSize > MaxScheduleBatch || config.MaxCoordinatorBatchSize > MaxReclaimBatch {
 		t.Fatalf("config batch bound %d exceeds scheduler limits %d/%d", config.MaxCoordinatorBatchSize, MaxScheduleBatch, MaxReclaimBatch)
+	}
+}
+
+// The API configuration bounds are this adapter's read limits (the config
+// package must not import the adapter).
+func TestAPIBoundsMatchAdapter(t *testing.T) {
+	if config.MaxAPIPageSize != MaxJobPage {
+		t.Errorf("config.MaxAPIPageSize %d != MaxJobPage %d", config.MaxAPIPageSize, MaxJobPage)
+	}
+	if config.MaxAPISSEBatchSize != MaxEventPage {
+		t.Errorf("config.MaxAPISSEBatchSize %d != MaxEventPage %d", config.MaxAPISSEBatchSize, MaxEventPage)
 	}
 }
