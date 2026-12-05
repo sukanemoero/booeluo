@@ -220,9 +220,10 @@ const (
 // resolved nor validated, and Load returns them zeroed so a role cannot use
 // an unvalidated dependency.
 //
-// Outbox, Coordinator and Worker are role-specific sections: each is
+// Outbox, Coordinator, Worker and API are role-specific sections: each is
 // validated and populated only for its role (RoleOutbox, RoleCoordinator,
-// RoleWorkerEmbedding) and zeroed for every other role.
+// RoleWorkerEmbedding, RoleAPI) and zeroed for every other role. API bearer
+// tokens are read from their token files only for RoleAPI.
 type Config struct {
 	Role     Role           `yaml:"-"`
 	Log      LogConfig      `yaml:"log"`
@@ -233,6 +234,7 @@ type Config struct {
 
 	Coordinator CoordinatorConfig `yaml:"coordinator"`
 	Worker      WorkerConfig      `yaml:"worker"`
+	API         APIConfig         `yaml:"api"`
 
 	// extra holds dependencies required in addition to the role's own
 	// (LoadOptions.AlsoRequire).
@@ -463,6 +465,13 @@ func defaults() Config {
 			RetryBackoffBase: 2 * time.Second, RetryBackoffMax: 5 * time.Minute, MaxInputBytes: 64 << 20,
 			FixtureRoot: DefaultWorkerFixtureRoot,
 		},
+		API: APIConfig{
+			ListenAddress: DefaultAPIListenAddress, MaxBodyBytes: 16 << 10,
+			ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 30 * time.Second,
+			IdleTimeout: time.Minute, RequestTimeout: 10 * time.Second, DefaultPageSize: 20, MaxPageSize: 100,
+			SSE: APISSEConfig{PollInterval: time.Second, KeepaliveInterval: 15 * time.Second,
+				MaxDuration: 30 * time.Minute, MaxConnections: 64, BatchSize: 100},
+		},
 	}
 }
 
@@ -508,6 +517,9 @@ func (c *Config) Validate() error {
 	}
 	if c.Role == RoleCoordinator {
 		errs = append(errs, c.Coordinator.validate()...)
+	}
+	if c.Role == RoleAPI {
+		errs = append(errs, c.API.validate()...)
 	}
 	if c.Role == RoleWorkerEmbedding {
 		errs = append(errs, c.Worker.validate()...)

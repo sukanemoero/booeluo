@@ -3,11 +3,9 @@
 #   podman build --build-arg SERVICE=<role> -t processing-<role> .
 #   (or: docker build ...; base images are fully qualified for both engines)
 #
-# SERVICE must be one of the known roles and ./cmd/<role> must exist. Currently
-# `migrate`, `coordinator`, `outbox` and `worker-embedding` are implemented;
-# other roles fail fast with a clear message until their branches add
-# cmd/<role>. deploy/compose.yaml tags each
-# image explicitly (localhost/booeluo/processing-<role>:<version>).
+# SERVICE must be one of the known roles and ./cmd/<role> must exist: `api`,
+# `migrate`, `coordinator`, `outbox` and `worker-embedding` are implemented.
+# deploy/compose.yaml tags each image explicitly (localhost/booeluo/processing-<role>:<version>).
 #
 # The runtime image is `scratch`: a single static binary, CA certificates, no
 # shell, non-root user, exec-form entrypoint (receives SIGTERM directly).

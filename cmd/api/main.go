@@ -1,0 +1,230 @@
+// Command api is the HTTP API role: fixture-backed job submission, job
+// status, server-sent event streams, explicit retry/cancel, worker status,
+// health and metrics (see internal/modules/api). It requires PostgreSQL
+// only; status reads keep working while the broker is down.
+//
+//	api -config configs/booeluo.example.yaml
+//
+// The configuration file may also be given with BOOELUO_CONFIG. The role
+// uses the postgres and api sections; bearer tokens come from the token
+// files of api.principals. The listener binds 127.0.0.1:8080 by default
+// (BOOELUO_API_LISTEN_ADDRESS); TLS is optional (api.tls). The process
+// starts even when the database is unreachable or not migrated: liveness
+// stays up and /health/ready reports not ready until the schema verifies.
+// SIGINT/SIGTERM close event streams, stop accepting connections and
+// drain in-flight requests within shutdown.timeout.
+package main
+
+import (
+	"context"
+	"crypto/tls"
+	"errors"
+	"flag"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sukanemoero/booeluo/internal/core/config"
+	"github.com/sukanemoero/booeluo/internal/core/lifecycle"
+	"github.com/sukanemoero/booeluo/internal/core/logging"
+	"github.com/sukanemoero/booeluo/internal/infrastructure/postgres"
+	"github.com/sukanemoero/booeluo/internal/modules/api"
+)
+
+// startupReadinessTimeout bounds the informational readiness check logged
+// at startup.
+const startupReadinessTimeout = 5 * time.Second
+
+func main() {
+	os.Exit(run(os.Args[1:]))
+}
+
+func run(args []string) int {
+	sigCtx, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stopSignals()
+	go func() {
+		<-sigCtx.Done()
+		stopSignals()
+	}()
+
+	fs := flag.NewFlagSet("api", flag.ContinueOnError)
+	configPath := fs.String("config", os.Getenv("BOOELUO_CONFIG"), "configuration file (default $BOOELUO_CONFIG)")
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
+	}
+	if fs.NArg() > 0 {
+		fmt.Fprintf(os.Stderr, "api: unexpected arguments: %v\n", fs.Args())
+		return 2
+	}
+	if *configPath == "" {
+		fmt.Fprintln(os.Stderr, "api: -config or BOOELUO_CONFIG is required")
+		return 2
+	}
+	cfg, err := config.Load(config.LoadOptions{Role: config.RoleAPI, Path: *configPath})
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	log, err := logging.New(os.Stderr, logging.Options{Level: cfg.Log.SlogLevel(), Format: cfg.Log.Format, Role: string(cfg.Role)})
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	if err := serve(sigCtx, cfg, log); err != nil {
+		log.Error("api failed", "error", err)
+		return 1
+	}
+	return 0
+}
+
+// options maps the validated api section to module options.
+func options(a config.APIConfig, log *slog.Logger) api.Options {
+	ps := make([]api.PrincipalConfig, len(a.Principals))
+	for i, p := range a.Principals {
+		ps[i] = api.PrincipalConfig{Name: p.Name, Admin: p.Role == config.APIRoleAdmin, Token: p.Token.Reveal()}
+	}
+	return api.Options{
+		Principals: ps, MaxBodyBytes: a.MaxBodyBytes, RequestTimeout: a.RequestTimeout, WriteTimeout: a.WriteTimeout,
+		DefaultPageSize: a.DefaultPageSize, MaxPageSize: a.MaxPageSize,
+		SSE: api.SSEOptions{PollInterval: a.SSE.PollInterval, KeepaliveInterval: a.SSE.KeepaliveInterval,
+			MaxDuration: a.SSE.MaxDuration, MaxConnections: a.SSE.MaxConnections, BatchSize: a.SSE.BatchSize},
+		Logger: log,
+	}
+}
+
+// httpServer builds the server with the configured timeouts. WriteTimeout
+// is lifted per request by event streams.
+func httpServer(a config.APIConfig, h http.Handler, log *slog.Logger) *http.Server {
+	return &http.Server{
+		Handler:           h,
+		ReadHeaderTimeout: a.ReadHeaderTimeout,
+		ReadTimeout:       a.ReadTimeout,
+		WriteTimeout:      a.WriteTimeout,
+		IdleTimeout:       a.IdleTimeout,
+		MaxHeaderBytes:    32 << 10,
+		ErrorLog:          slog.NewLogLogger(log.Handler(), slog.LevelWarn),
+	}
+}
+
+// readiness adapts the PostgreSQL readiness check: schema problems are
+// reported as api.ErrSchemaNotReady.
+type readiness struct{ r *postgres.Readiness }
+
+func (r readiness) Ready(ctx context.Context) error {
+	err := r.r.Ready(ctx)
+	if errors.Is(err, postgres.ErrSchemaNotMigrated) || errors.Is(err, postgres.ErrSchemaIncompatible) {
+		return fmt.Errorf("%w: %w", api.ErrSchemaNotReady, err)
+	}
+	return err
+}
+
+// serve runs the role until ctx (the signal context) is canceled.
+func serve(ctx context.Context, cfg *config.Config, log *slog.Logger) (err error) {
+	if cfg.Role != config.RoleAPI {
+		return fmt.Errorf("configuration is for role %q, not %q", cfg.Role, config.RoleAPI)
+	}
+	opts := options(cfg.API, log)
+	if err := opts.Validate(); err != nil {
+		return err
+	}
+	running := false
+	defer func() {
+		if lifecycle.CanceledDuringStartup(ctx, running, err) {
+			log.Info("shutdown requested during startup", "reason", err)
+			err = nil
+		}
+	}()
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+
+	var tlsConfig *tls.Config
+	if cfg.API.TLS.Enabled() {
+		cert, err := tls.LoadX509KeyPair(cfg.API.TLS.CertFile, cfg.API.TLS.KeyFile)
+		if err != nil {
+			return fmt.Errorf("load api TLS certificate: %w", err)
+		}
+		tlsConfig = &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{cert}}
+	}
+
+	pc, err := postgres.PoolConfig(cfg.Postgres, "booeluo-api")
+	if err != nil {
+		return err
+	}
+	// The pool connects lazily: an unreachable or unmigrated database
+	// makes the role not ready instead of failing startup.
+	pool, err := pgxpool.NewWithConfig(ctx, pc)
+	if err != nil {
+		return fmt.Errorf("postgres: create pool: %w", err)
+	}
+	defer pool.Close()
+	pr, err := postgres.NewReadiness(pool)
+	if err != nil {
+		return err
+	}
+	ready := readiness{pr}
+	srv, err := api.New(api.Stores{
+		Jobs: postgres.NewJobStore(pool), Assets: postgres.NewAssetStore(pool), Results: postgres.NewResultStore(pool),
+		Status: postgres.NewStatusStore(pool), Readiness: ready,
+	}, opts)
+	if err != nil {
+		return err
+	}
+
+	ln, err := net.Listen("tcp", cfg.API.ListenAddress)
+	if err != nil {
+		return fmt.Errorf("listen: %w", err)
+	}
+	if tlsConfig != nil {
+		ln = tls.NewListener(ln, tlsConfig)
+	}
+	hs := httpServer(cfg.API, srv.Handler(), log)
+	hs.RegisterOnShutdown(srv.CloseStreams)
+
+	rctx, cancel := context.WithTimeout(ctx, startupReadinessTimeout)
+	if err := ready.Ready(rctx); err != nil {
+		log.Warn("api starting while not ready", "error", err)
+	}
+	cancel()
+	log.Info("api listening", "address", ln.Addr().String(), "tls", tlsConfig != nil, "principals", len(opts.Principals))
+
+	running = true
+	return lifecycle.Run(ctx, lifecycle.Options{Logger: log, ShutdownTimeout: cfg.Shutdown.Timeout},
+		lifecycle.Task{Name: "http", Run: func(taskCtx context.Context) error {
+			return serveHTTP(taskCtx, hs, ln, cfg.Shutdown.Timeout, log)
+		}},
+	)
+}
+
+// serveHTTP serves until ctx is canceled, then shuts down gracefully:
+// event streams are closed (RegisterOnShutdown), the listener stops and
+// in-flight requests drain within most of the shutdown budget.
+func serveHTTP(ctx context.Context, hs *http.Server, ln net.Listener, shutdown time.Duration, log *slog.Logger) error {
+	errc := make(chan error, 1)
+	go func() { errc <- hs.Serve(ln) }()
+	select {
+	case err := <-errc:
+		return fmt.Errorf("http server: %w", err)
+	case <-ctx.Done():
+	}
+	sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), shutdown*9/10)
+	defer cancel()
+	if err := hs.Shutdown(sctx); err != nil {
+		log.Warn("http shutdown incomplete; closing connections", "error", err)
+		_ = hs.Close()
+	}
+	if err := <-errc; err != nil && !errors.Is(err, http.ErrServerClosed) {
+		return fmt.Errorf("http server: %w", err)
+	}
+	return nil
+}

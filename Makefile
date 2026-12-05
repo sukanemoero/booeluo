@@ -9,7 +9,7 @@ COMPOSE          ?= $(CONTAINER_ENGINE) compose -f deploy/compose.yaml
 # Set COMPOSE_PROFILES= (empty) to use external PostgreSQL/NATS only.
 COMPOSE_PROFILES ?= bundled
 
-.PHONY: all check fmt fmt-check vet test test-race test-integration build migrate compose-config compose-up compose-down secrets-init
+.PHONY: all check fmt fmt-check vet test test-race test-integration test-e2e build migrate compose-config compose-up compose-down secrets-init
 
 all: check
 
@@ -40,7 +40,17 @@ test-race:
 # recreate the IMAGEGRAPH_* streams: use a disposable NATS server only.
 test-integration:
 	@test -n "$$BOOELUO_TEST_POSTGRES_DSN" || { echo "BOOELUO_TEST_POSTGRES_DSN is required"; exit 1; }
-	$(GO) test -count=1 -race ./internal/infrastructure/postgres/... ./internal/infrastructure/natsjs/... ./internal/modules/coordinator/... ./internal/modules/embedding/...
+	# BOOELUO_TEST_E2E is cleared: the e2e test and the natsjs tests both reset
+	# the IMAGEGRAPH_* streams and must never share a broker concurrently.
+	BOOELUO_TEST_E2E= $(GO) test -count=1 -race ./internal/infrastructure/postgres/... ./internal/infrastructure/natsjs/... ./internal/modules/coordinator/... ./internal/modules/embedding/... ./internal/modules/api/...
+
+# In-process end-to-end core milestone (HTTP -> coordinator -> outbox ->
+# JetStream -> worker -> HTTP/SSE). Needs the PostgreSQL and NATS variables
+# of test-integration; it resets the IMAGEGRAPH_* streams, so it runs on its
+# own, never concurrently with the natsjs tests.
+test-e2e:
+	@test -n "$$BOOELUO_TEST_POSTGRES_DSN" -a -n "$$BOOELUO_TEST_NATS_URL" || { echo "BOOELUO_TEST_POSTGRES_DSN and BOOELUO_TEST_NATS_URL are required"; exit 1; }
+	BOOELUO_TEST_E2E=1 $(GO) test -count=1 -race -run '^TestE2E' ./internal/modules/api/
 
 build:
 	$(GO) build ./...
@@ -58,26 +68,28 @@ compose-config:
 	COMPOSE_PROFILES=bundled-nats BOOELUO_TLS_DIR=/nonexistent/booeluo-tls \
 	  BOOELUO_POSTGRES_SSLMODE=verify-full BOOELUO_POSTGRES_SSLROOTCERT=/run/tls/pg-ca.pem \
 	  BOOELUO_NATS_URL=tls://nats.internal:4222 BOOELUO_NATS_TLS_CA_FILE=/run/tls/nats-ca.pem \
+	  BOOELUO_API_TLS_CERT_FILE=/run/tls/api.pem BOOELUO_API_TLS_KEY_FILE=/run/tls/api.key \
 	  $(COMPOSE) -f deploy/compose.tls.yaml config --quiet
 
-# Creates local secret files with random values if they do not exist yet.
+# Creates local secret files (database and broker passwords, API bearer
+# tokens) with random values if they do not exist yet.
 # Never overwrites existing secrets. The directory is private to the current
 # user; the files are world-readable so the container users (which differ from
 # the host user) can read the bind-mounted secrets. Values are alphanumeric
 # and start with a letter, as NATS config variable resolution requires.
 secrets-init:
-	@chmod 700 deploy/secrets; for f in postgres_password nats_password; do \
+	@chmod 700 deploy/secrets; for f in postgres_password nats_password api_admin_token api_client_token; do \
 	  p="deploy/secrets/$$f"; \
 	  if [ -e "$$p" ]; then echo "$$p exists, keeping it"; \
-	  else v="p$$(LC_ALL=C tr -dc 'A-Za-z0-9' < /dev/urandom | head -c 32)"; \
+	  else v="p$$(LC_ALL=C tr -dc 'A-Za-z0-9' < /dev/urandom | head -c 47)"; \
 	    printf '%s\n' "$$v" > "$$p" && chmod 644 "$$p" && echo "created $$p"; fi; \
 	done
 
 # Builds the role images (explicit tags, never latest) and starts the stack:
 # bundled PostgreSQL and NATS (profile "bundled"), the one-shot migrate
 # (migrations, profile seeding, fixture registration, JetStream
-# provisioning), the coordinator, the outbox publisher and the embedding
-# worker. --wait accepts the exited migrate (exit 0) because the roles
+# provisioning), the API, the coordinator, the outbox publisher and the
+# embedding worker. --wait accepts the exited migrate (exit 0) because the roles
 # depend on it with service_completed_successfully (Docker
 # Compose v2.20.2+ provider).
 compose-up: secrets-init

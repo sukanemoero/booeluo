@@ -7,7 +7,8 @@
 #   coordinator      scheduling role (PostgreSQL only)
 #   outbox           outbox publisher role
 #   worker-embedding embedding worker (shared worker runtime + mock embedder)
-# The api role is added by a later branch once it is runnable.
+#   api              HTTP API (PostgreSQL only), published on
+#                    127.0.0.1:${BOOELUO_API_HOST_PORT:-8080}
 #
 # Fixtures: BOOELUO_FIXTURE_DIR (default ../testdata/fixtures, a small
 # generated, non-private test fixture) is mounted read-only at
@@ -33,8 +34,9 @@
 # tag (BOOELUO_IMAGE_TAG, default 0.1.0-p0), never latest. Third-party images
 # are pinned by version tag and digest.
 #
-# Credentials come from files under deploy/secrets/ (git-ignored). Create them
-# with `make secrets-init` (or from the *.example templates) before starting.
+# Credentials and API bearer tokens come from files under deploy/secrets/
+# (git-ignored). Create them with `make secrets-init` (or from the *.example
+# templates) before starting.
 # Host ports are published on 127.0.0.1 only. NATS monitoring is not published.
 
 name: booeluo
@@ -189,6 +191,60 @@ services:
         limits:
           memory: 128m
 
+  api:
+    <<: *role
+    image: localhost/booeluo/processing-api:${BOOELUO_IMAGE_TAG:-0.1.0-p0}
+    build:
+      context: ..
+      dockerfile: Dockerfile
+      args:
+        SERVICE: api
+    # PostgreSQL only: status reads keep working while NATS is down. The
+    # process listens on all container interfaces; the host publishes it on
+    # loopback only. Bearer tokens are Compose secrets referenced by the
+    # api.principals token files of the mounted config. API settings (api:
+    # section) can be overridden with BOOELUO_API_* variables passed through
+    # below; TLS for the listener is optional (compose.tls.yaml +
+    # BOOELUO_API_TLS_CERT_FILE / BOOELUO_API_TLS_KEY_FILE).
+    ports:
+      - "127.0.0.1:${BOOELUO_API_HOST_PORT:-8080}:8080"
+    secrets:
+      - postgres_password
+      - api_admin_token
+      - api_client_token
+    environment:
+      <<: *role-env
+      BOOELUO_POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
+      BOOELUO_API_LISTEN_ADDRESS: 0.0.0.0:8080
+      BOOELUO_API_TLS_CERT_FILE:
+      BOOELUO_API_TLS_KEY_FILE:
+      BOOELUO_API_MAX_BODY_BYTES:
+      BOOELUO_API_READ_HEADER_TIMEOUT:
+      BOOELUO_API_READ_TIMEOUT:
+      BOOELUO_API_WRITE_TIMEOUT:
+      BOOELUO_API_IDLE_TIMEOUT:
+      BOOELUO_API_REQUEST_TIMEOUT:
+      BOOELUO_API_DEFAULT_PAGE_SIZE:
+      BOOELUO_API_MAX_PAGE_SIZE:
+      BOOELUO_API_SSE_POLL_INTERVAL:
+      BOOELUO_API_SSE_KEEPALIVE_INTERVAL:
+      BOOELUO_API_SSE_MAX_DURATION:
+      BOOELUO_API_SSE_MAX_CONNECTIONS:
+      BOOELUO_API_SSE_BATCH_SIZE:
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+        required: false
+    # shutdown.timeout (30s) plus margin; streams are closed and requests
+    # drained first.
+    stop_grace_period: 40s
+    deploy:
+      resources:
+        limits:
+          memory: 128m
+
   coordinator:
     <<: *role
     image: localhost/booeluo/processing-coordinator:${BOOELUO_IMAGE_TAG:-0.1.0-p0}
@@ -320,3 +376,7 @@ secrets:
     file: ./secrets/postgres_password
   nats_password:
     file: ./secrets/nats_password
+  api_admin_token:
+    file: ./secrets/api_admin_token
+  api_client_token:
+    file: ./secrets/api_client_token

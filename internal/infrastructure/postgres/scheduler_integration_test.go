@@ -100,7 +100,7 @@ func TestIntegrationMigration0003Upgrade(t *testing.T) {
 	pool := emptySchemaPool(t)
 	ctx := testCtx(t)
 	ms, err := Migrations()
-	if err != nil || len(ms) != 3 {
+	if err != nil || len(ms) < 3 {
 		t.Fatalf("migrations = %d, %v", len(ms), err)
 	}
 	if applied, err := newMigrator(pool, ms[:2], nil).Apply(ctx); err != nil || len(applied) != 2 {
@@ -136,11 +136,11 @@ func TestIntegrationMigration0003Upgrade(t *testing.T) {
 		}
 	}
 
-	applied, err := newMigrator(pool, ms, nil).Apply(ctx)
+	applied, err := newMigrator(pool, ms[:3], nil).Apply(ctx)
 	if err != nil || len(applied) != 1 || applied[0] != 3 {
 		t.Fatalf("apply 0003 = %v, %v", applied, err)
 	}
-	if err := newMigrator(pool, ms, nil).Verify(ctx); err != nil {
+	if err := newMigrator(pool, ms[:3], nil).Verify(ctx); err != nil {
 		t.Fatal(err)
 	}
 	st, err := NewStepStore(pool).Get(ctx, stepID)
