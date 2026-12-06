@@ -614,24 +614,38 @@ After a restore, services that were stopped at the backup point are not started.
 
 How to move a running P0 installation (the stack built from the P0 sources, images `localhost/booeluo/processing-*:0.1.0-p0`, schema migrations 0001–0006, every role logging in as the PostgreSQL superuser `booeluo_processing`) to this version in place. Your data stays where it is. The procedure was exercised on a disposable copy of a P0 install with fixture and upload jobs and their embeddings. Afterwards the P0 data was unchanged (jobs, steps, events, assets, embeddings), P0 jobs and idempotency replays still worked, and a `p1-storage-v2` upload was stored in Moebooru with its metadata.
 
-**Point of no return.** Everything up to and including step 5 can be undone by starting the P0 checkout again: P0 images keep working after the adoption, because they log in as the superuser. Step 6 runs migrations 0007, 0008 and 0009. After that the P0 binaries refuse the database (`schema is incompatible: database has migration 0009_staging_principal_quota unknown to this binary`), and the only way back is the backup from step 2 (see [Rollback](#rollback)).
+**Point of no return.** Everything up to and including step 5 can be undone by checking out the P0 commit again and starting it: P0 images keep working after the adoption, because they log in as the superuser. Step 6 runs migrations 0007, 0008 and 0009. After that the P0 binaries refuse the database (`schema is incompatible: database has migration 0009_staging_principal_quota unknown to this binary`), and the only way back is the backup from step 2 (see [Rollback](#rollback)).
 
-1. **Update the checkout** (`git fetch` and check out the new version). This changes no container: the P0 stack keeps running. `deploy/secrets/` is git-ignored and stays as it is. Note the P0 commit for a rollback. For a non-default project or ports, export `COMPOSE_PROJECT_NAME` and the `BOOELUO_*_HOST_PORT` variables of the P0 stack in every following step.
-2. **Back up** with this version's tools (they work on a P0 installation; no Moebooru needed):
+`make booru-image` (step 7) builds the Moebooru image under its default tag unless `BOOELUO_MOEBOORU_IMAGE_TAG` is set; `make bootstrap` (step 5) may recreate a bundled server container with the new definition (same volume).
+
+1. **Prepare the new version in a separate directory; do not change the running checkout yet.** The P0 containers bind-mount `deploy/config/` of the checkout they were started from, and any restart of a P0 role (the backup in step 2 restarts them, and so does a host reboot) reads that file again. The new configuration has sections the P0 binaries refuse (`field ingestion not found in type config.Config` and similar), so updating the running checkout in place first leaves the P0 roles crash-looping until step 6. Instead:
 
    ```bash
-   make backup BACKUP_DIR=/srv/backup/booeluo                 # note the printed directory and backup digest
-   make backup-secrets BACKUP_ID=bk-… BACKUP_DIR=/srv/backup/booeluo BACKUP_SECRETS_OUT=/srv/backup-secrets/booeluo
+   P0=/path/to/p0-checkout                                      # where the P0 stack was started; note its commit for a rollback
+   git -C "$P0" fetch && git -C "$P0" worktree add "$P0-p1" <new version>   # or a separate clone
+   cd "$P0-p1"
+   ```
+
+   For a non-default project or ports, export `COMPOSE_PROJECT_NAME` and the `BOOELUO_*_HOST_PORT` variables of the P0 stack in every following step.
+2. **Back up** the running P0 stack with this version's tools, from the new directory, pointing at the P0 secrets (they work on a P0 installation; no Moebooru needed):
+
+   ```bash
+   make backup BACKUP_DIR=/srv/backup/booeluo BOOELUO_SECRETS_DIR="$P0/deploy/secrets"   # note the printed directory and backup digest
+   make backup-secrets BACKUP_ID=bk-… BACKUP_DIR=/srv/backup/booeluo BACKUP_SECRETS_OUT=/srv/backup-secrets/booeluo BOOELUO_SECRETS_DIR="$P0/deploy/secrets"
    make backup-verify BACKUP_PATH=/srv/backup/booeluo/bk-… BACKUP_EXPECT_SHA256=<digest>
    ```
 
-   The P0 roles are stopped for the drain and copy and started again afterwards.
+   The P0 roles are stopped for the drain and copy and started again afterwards (`podman start` of the existing containers, so they keep the P0 checkout's configuration).
 3. **Keep the P0 images.** The default image tag is still `0.1.0-p0` (`BOOELUO_IMAGE_TAG`), so `make compose-up` would build the new version **under the same tag** and overwrite the only P0 images. Choose a new tag for every following step, e.g. `export BOOELUO_IMAGE_TAG=0.2.0-p1` (or put it into `deploy/.env`), or retag the P0 images first (`podman tag localhost/booeluo/processing-<role>:0.1.0-p0 localhost/booeluo/processing-<role>:p0-rollback` for each of the five roles).
-4. **Stop the P0 roles; keep PostgreSQL and NATS running.**
+4. **Stop the P0 roles; keep PostgreSQL and NATS running; then update the checkout.** Stop the role containers directly (with the `unless-stopped` restart policy, `podman compose stop` did not reliably stop a role that was restarting):
 
    ```bash
-   podman compose -f deploy/compose.yaml stop api coordinator outbox worker-embedding
+   for r in api coordinator outbox worker-embedding; do podman stop "${COMPOSE_PROJECT_NAME:-booeluo}-$r-1"; done
+   git -C "$P0" checkout <new version>                          # deploy/secrets/ is git-ignored and stays as it is
+   cd "$P0" && git worktree remove "$P0-p1"               # the temporary directory is no longer needed
    ```
+
+   Run every following step in the P0 checkout, now at the new version.
 
 5. **Secrets, topology and roles.**
 
@@ -643,7 +657,7 @@ How to move a running P0 installation (the stack built from the P0 sources, imag
    make processing-db-check
    ```
 
-   `make bootstrap` brings the bundled servers up with the new service definitions: in the exercise it recreated the `nats` container (same volume) and kept `postgres` running. Without the adoption, `make compose-up` refuses at its preflight and changes nothing ([Adopting an existing installation](#adopting-an-existing-installation)).
+   `make bootstrap` brings the bundled servers up with the new service definitions; it may recreate the `nats` container (same volume; it did in one exercise and not in another) and keeps `postgres` running. Without the adoption, `make compose-up` refuses at its preflight and changes nothing ([Adopting an existing installation](#adopting-an-existing-installation)).
 6. **Start the new version** (point of no return):
 
    ```bash

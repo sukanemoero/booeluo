@@ -62,6 +62,11 @@ dst_env() {
 MK=(make --no-print-directory -f Makefile -f deploy/backup/backup.mk)
 COMPOSE_ALL() { BOOELUO_BOORU_POSTGRES_HOST="$BOORU_PG" $ENGINE compose -p "$COMPOSE_PROJECT_NAME" -f deploy/compose.yaml -f deploy/compose.booru.yaml "$@"; }
 
+# The drill refreshes the same revision within seconds of its first
+# metadata attempt; the client refresh cooldown (default 1m, P1 B5) is
+# disabled for the drill's stacks, source and restored alike.
+export BOOELUO_API_METADATA_REFRESH_MIN_INTERVAL=0s
+
 # Bearer header files (0600, never printed).
 auth() { # role(client|admin) -> header file
 	local f="$DIR/.hdr-$COMPOSE_PROJECT_NAME-$1"
