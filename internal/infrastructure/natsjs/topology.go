@@ -14,11 +14,14 @@ import (
 	"github.com/sukanemoero/booeluo/internal/core/messaging"
 )
 
-// Stream and consumer names of the P0 JetStream topology.
+// Stream and consumer names of the JetStream topology.
 const (
 	JobsStream        = "IMAGEGRAPH_JOBS"
 	EventsStream      = "IMAGEGRAPH_EVENTS"
 	EmbeddingConsumer = "worker-embedding"
+	// IngestionConsumer is the durable pull consumer of the P1 storage
+	// plan's ingestion step (worker-ingestion).
+	IngestionConsumer = "worker-ingestion"
 )
 
 // DuplicateWindow is the JetStream duplicate-detection window of the jobs
@@ -87,10 +90,23 @@ func EventsStreamConfig() jetstream.StreamConfig {
 // exhausted is recovered from database state by the Coordinator, never by
 // the broker.
 func EmbeddingConsumerConfig() jetstream.ConsumerConfig {
+	return workerConsumerConfig(EmbeddingConsumer, "embedding worker dispatches", "embedding")
+}
+
+// IngestionConsumerConfig is the durable pull consumer of ingestion
+// dispatches (plan p1-storage-v1). It has the same delivery contract as the
+// embedding consumer, so the shared worker bounds apply to both; its filter
+// does not overlap any other consumer's (the jobs stream is a work queue).
+func IngestionConsumerConfig() jetstream.ConsumerConfig {
+	return workerConsumerConfig(IngestionConsumer, "ingestion worker dispatches", "ingestion")
+}
+
+// workerConsumerConfig is the delivery contract of every worker consumer.
+func workerConsumerConfig(durable, description, step string) jetstream.ConsumerConfig {
 	return jetstream.ConsumerConfig{
-		Durable:         EmbeddingConsumer,
-		Description:     "embedding worker dispatches",
-		FilterSubject:   messaging.JobsSubject("embedding"),
+		Durable:         durable,
+		Description:     description,
+		FilterSubject:   messaging.JobsSubject(step),
 		DeliverPolicy:   jetstream.DeliverAllPolicy,
 		AckPolicy:       jetstream.AckExplicitPolicy,
 		AckWait:         60 * time.Second,
@@ -123,11 +139,18 @@ type Topology struct {
 	Consumers []ConsumerSpec
 }
 
-// DefaultTopology returns the P0 topology.
+// DefaultTopology returns the topology every role verifies and
+// `migrate -provision-nats` creates: the jobs and events streams and one
+// worker consumer per step (embedding, ingestion). A deployment provisioned
+// before the ingestion consumer existed must run `migrate -provision-nats`
+// again (it only adds the missing consumer).
 func DefaultTopology() Topology {
 	return Topology{
-		Streams:   []jetstream.StreamConfig{JobsStreamConfig(), EventsStreamConfig()},
-		Consumers: []ConsumerSpec{{Stream: JobsStream, Config: EmbeddingConsumerConfig()}},
+		Streams: []jetstream.StreamConfig{JobsStreamConfig(), EventsStreamConfig()},
+		Consumers: []ConsumerSpec{
+			{Stream: JobsStream, Config: EmbeddingConsumerConfig()},
+			{Stream: JobsStream, Config: IngestionConsumerConfig()},
+		},
 	}
 }
 

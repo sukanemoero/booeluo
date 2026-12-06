@@ -1,17 +1,64 @@
 package natsjs
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"unicode/utf8"
 
+	"github.com/nats-io/nats.go/jetstream"
+
 	"github.com/sukanemoero/booeluo/internal/core/config"
+	"github.com/sukanemoero/booeluo/internal/core/jobs"
+	"github.com/sukanemoero/booeluo/internal/core/messaging"
 )
 
-// The worker configuration bounds must stay consistent with the provisioned
-// embedding consumer (see config's worker bounds).
+// The default topology provisions one pull consumer per worker step, with
+// disjoint filters on the work-queue jobs stream and the same delivery
+// contract.
+func TestDefaultTopologyWorkerConsumers(t *testing.T) {
+	topo := DefaultTopology()
+	want := map[string]string{
+		EmbeddingConsumer: messaging.JobsSubject(jobs.P0EmbeddingStep),
+		IngestionConsumer: messaging.JobsSubject(jobs.P1IngestionStep),
+	}
+	var filters []string
+	for _, c := range topo.Consumers {
+		if c.Stream != JobsStream {
+			t.Errorf("consumer %s on stream %s", c.Config.Durable, c.Stream)
+		}
+		if f, ok := want[c.Config.Durable]; !ok || c.Config.FilterSubject != f {
+			t.Errorf("consumer %s filter %q", c.Config.Durable, c.Config.FilterSubject)
+		}
+		if slices.Contains(filters, c.Config.FilterSubject) {
+			t.Errorf("overlapping filter %q", c.Config.FilterSubject)
+		}
+		filters = append(filters, c.Config.FilterSubject)
+		if stream, ok := StreamForSubject(c.Config.FilterSubject); !ok || stream != JobsStream {
+			t.Errorf("filter %q not captured by the jobs stream", c.Config.FilterSubject)
+		}
+	}
+	if len(topo.Consumers) != len(want) {
+		t.Fatalf("consumers %d, want %d", len(topo.Consumers), len(want))
+	}
+	// Same delivery contract apart from identity.
+	e, i := EmbeddingConsumerConfig(), IngestionConsumerConfig()
+	i.Durable, i.Description, i.FilterSubject = e.Durable, e.Description, e.FilterSubject
+	if d := ConsumerDrift(e, i); len(d) != 0 {
+		t.Fatalf("ingestion consumer contract differs: %v", d)
+	}
+}
+
+// The worker configuration bounds must stay consistent with every
+// provisioned worker consumer (see config's worker bounds; the ingestion
+// worker shares them).
 func TestWorkerBoundsMatchConsumerContract(t *testing.T) {
-	c := EmbeddingConsumerConfig()
+	for _, c := range []jetstream.ConsumerConfig{EmbeddingConsumerConfig(), IngestionConsumerConfig()} {
+		t.Run(c.Durable, func(t *testing.T) { checkWorkerBounds(t, c) })
+	}
+}
+
+func checkWorkerBounds(t *testing.T, c jetstream.ConsumerConfig) {
 	if config.MaxWorkerConcurrency > c.MaxAckPending || config.MaxWorkerConcurrency > c.MaxRequestBatch {
 		t.Fatalf("max worker concurrency %d exceeds MaxAckPending %d / MaxRequestBatch %d",
 			config.MaxWorkerConcurrency, c.MaxAckPending, c.MaxRequestBatch)
