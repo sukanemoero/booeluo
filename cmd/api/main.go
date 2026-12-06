@@ -338,7 +338,7 @@ func serve(ctx context.Context, cfg *config.Config, log *slog.Logger) (err error
 // cleanupOptions maps the validated api.uploads.cleanup section.
 func cleanupOptions(c config.APIStagingCleanupConfig, log *slog.Logger) cleanup.Options {
 	return cleanup.Options{Interval: c.Interval, OrphanGrace: c.OrphanGrace, Retention: c.Retention,
-		BatchSize: c.BatchSize, ReleaseTransformed: c.ReleaseTransformed, Logger: log}
+		FailedUnsentRetention: c.FailedUnsentRetention, BatchSize: c.BatchSize, ReleaseTransformed: c.ReleaseTransformed, Logger: log}
 }
 
 // serveHTTP serves until ctx is canceled, then shuts down gracefully:

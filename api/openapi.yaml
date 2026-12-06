@@ -200,9 +200,13 @@ paths:
           from the submitted ones, e.g. JPEG metadata stripped by the Booru —
           is kept unless `api.uploads.cleanup.release_transformed`); it is
           never released for an uncertain or unresolved upload or one that
-          sent anything to the Booru. A canceled or failed upload that
-          never sent anything is discarded after the staging retention
-          (`staging: discarded`; a retry is then `422 input_invalidated`).
+          sent anything to the Booru. A canceled upload that never sent
+          anything is discarded after the staging retention
+          (`api.uploads.cleanup.retention`), a failed one (any bound job
+          `failed`) only after `api.uploads.cleanup.failed_unsent_retention`
+          (default 168h), so it can still be retried once the cause is
+          fixed (`staging: discarded`; a retry is then
+          `422 input_invalidated`).
           No tags are sent to the Booru; `rating` and `source` are
           not supported yet (`400 unknown_parameter`). Requires the storage
           plan to be enabled on the server (`400 plan_unavailable`
@@ -266,7 +270,8 @@ paths:
           of an existing key is never refused by it. Space is freed when
           inputs are released after verified storage or, for a canceled
           or failed storage upload that never sent anything, discarded
-          after the staging retention.
+          after the staging retention (canceled) or the failed-unsent
+          retention (failed).
 
         Idempotency: keys are scoped to the principal and this endpoint
         (`POST/v1/uploads`) and bound to the content identity (SHA-256,
@@ -1310,7 +1315,7 @@ components:
         staging:
           type: string
           enum: [retained, released, discarded]
-          description: 'Whether the staged original is still held. `released`: after verified storage and the retention policy. `discarded`: the upload was canceled or failed without ever sending anything to the Booru and its original was released after the staging retention (nothing was stored; the job can no longer be retried, `422 input_invalidated`).'
+          description: 'Whether the staged original is still held. `released`: after verified storage and the retention policy. `discarded`: the upload was canceled or failed without ever sending anything to the Booru and its original was released after the staging retention (`api.uploads.cleanup.retention` when every bound job was canceled, `api.uploads.cleanup.failed_unsent_retention` when one failed; nothing was stored; the job can no longer be retried, `422 input_invalidated`).'
         unresolved_reason: {type: [string, 'null'], maxLength: 512, description: Safe reason of a failed or unresolved upload.}
     ReconcileStorageRequest:
       type: object

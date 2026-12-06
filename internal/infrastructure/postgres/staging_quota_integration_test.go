@@ -84,21 +84,21 @@ func TestIntegrationStorageDiscardNeverSent(t *testing.T) {
 			t.Fatal(err)
 		}
 		// Within retention: kept.
-		if l, _ := f.staging.ListReleasable(ctx, time.Hour, false, nil, 100); releasable(l, j.AssetID) {
+		if l, _ := f.staging.ListReleasable(ctx, time.Hour, time.Hour, false, nil, 100); releasable(l, j.AssetID) {
 			t.Fatalf("%s: listed within retention", c.name)
 		}
-		if ok, err := f.staging.ReleaseStaged(ctx, j.AssetID, 1, time.Hour, false); err != nil || ok {
+		if ok, err := f.staging.ReleaseStaged(ctx, j.AssetID, 1, time.Hour, time.Hour, false); err != nil || ok {
 			t.Fatalf("%s: released within retention: %v %v", c.name, ok, err)
 		}
 		f.ageAll(t, j.AssetID)
-		if l, _ := f.staging.ListReleasable(ctx, time.Hour, false, nil, 100); !releasable(l, j.AssetID) {
+		if l, _ := f.staging.ListReleasable(ctx, time.Hour, time.Hour, false, nil, 100); !releasable(l, j.AssetID) {
 			t.Fatalf("%s: not listed after retention", c.name)
 		}
 		before, _ := f.assets.Get(ctx, j.AssetID)
-		if ok, err := f.staging.ReleaseStaged(ctx, j.AssetID, 1, time.Hour, false); err != nil || !ok {
+		if ok, err := f.staging.ReleaseStaged(ctx, j.AssetID, 1, time.Hour, time.Hour, false); err != nil || !ok {
 			t.Fatalf("%s: discard = %v %v", c.name, ok, err)
 		}
-		if ok, err := f.staging.ReleaseStaged(ctx, j.AssetID, 1, time.Hour, false); err != nil || ok {
+		if ok, err := f.staging.ReleaseStaged(ctx, j.AssetID, 1, time.Hour, time.Hour, false); err != nil || ok {
 			t.Fatalf("%s: second discard = %v %v", c.name, ok, err)
 		}
 		after, _ := f.assets.Get(ctx, j.AssetID)
@@ -196,10 +196,10 @@ func TestIntegrationStorageDiscardKeepsSent(t *testing.T) {
 		key := fmt.Sprintf("keep-%d", i)
 		j := mk(key)
 		f.ageAll(t, j.AssetID)
-		if l, _ := f.staging.ListReleasable(ctx, time.Hour, true, nil, 100); releasable(l, j.AssetID) {
+		if l, _ := f.staging.ListReleasable(ctx, time.Hour, time.Hour, true, nil, 100); releasable(l, j.AssetID) {
 			t.Errorf("%s: listed", name)
 		}
-		if ok, err := f.staging.ReleaseStaged(ctx, j.AssetID, 1, time.Hour, true); err != nil || ok {
+		if ok, err := f.staging.ReleaseStaged(ctx, j.AssetID, 1, time.Hour, time.Hour, true); err != nil || ok {
 			t.Errorf("%s: released = %v %v", name, ok, err)
 		}
 		a, _ := f.assets.Get(ctx, j.AssetID)
@@ -229,7 +229,7 @@ func TestIntegrationStorageDiscardRacesRetry(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.ageAll(t, j.AssetID)
-	if ok, err := f.staging.ReleaseStaged(ctx, j.AssetID, 1, time.Hour, false); err != nil || ok {
+	if ok, err := f.staging.ReleaseStaged(ctx, j.AssetID, 1, time.Hour, time.Hour, false); err != nil || ok {
 		t.Fatalf("discarded a retried job's input: %v %v", ok, err)
 	}
 	retried, discarded := 0, 0
@@ -243,7 +243,7 @@ func TestIntegrationStorageDiscardRacesRetry(t *testing.T) {
 		go func() { defer wg.Done(); _, retryErr = f.jobs.Retry(ctx, j.ID) }()
 		go func() {
 			defer wg.Done()
-			released, relErr = f.staging.ReleaseStaged(ctx, j.AssetID, 1, time.Hour, false)
+			released, relErr = f.staging.ReleaseStaged(ctx, j.AssetID, 1, time.Hour, time.Hour, false)
 		}()
 		wg.Wait()
 		if relErr != nil {
@@ -260,6 +260,120 @@ func TestIntegrationStorageDiscardRacesRetry(t *testing.T) {
 		}
 	}
 	t.Logf("retry won %d, discard won %d", retried, discarded)
+}
+
+// ageBy moves every timestamp the idle time of assetID depends on back by
+// the interval (a PostgreSQL interval literal).
+func (f *storageFixture) ageBy(t *testing.T, assetID, interval string) {
+	t.Helper()
+	ctx := testCtx(t)
+	for _, q := range []string{
+		`UPDATE jobs SET updated_at = now() - $2::interval WHERE asset_id = $1`,
+		`UPDATE asset_revisions SET created_at = now() - $2::interval WHERE asset_id = $1`,
+		`UPDATE asset_storage SET updated_at = now() - $2::interval WHERE asset_id = $1`,
+	} {
+		if _, err := f.pool.Exec(ctx, q, assetID, interval); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// A never-sent upload whose jobs were all canceled is discarded after the
+// retention; one with a failed job (the Booru may have been misconfigured
+// and fixed since) only after the longer failed-unsent retention, also
+// when another bound job was canceled. The candidate listing and the
+// locked re-check apply the same window, and the input counts against its
+// owner's share until it is discarded.
+func TestIntegrationStorageDiscardFailedWindow(t *testing.T) {
+	f := newStorageFixture(t)
+	ctx := testCtx(t)
+	const retention, failedWindow = time.Hour, 3 * time.Hour
+
+	canceled, _, _ := f.upload(t, "window-canceled", "discard-bytes-window-canceled")
+	if _, err := f.jobs.RequestCancel(ctx, canceled.ID); err != nil {
+		t.Fatal(err)
+	}
+	failed := f.failUpload(t, "window-failed", nil)
+	pending := f.failUpload(t, "window-failed-record", func(jobs.Lease, storage.Operation) {})
+	// Mixed: a second job on the same input is canceled, the first fails.
+	mixed, st, in := f.upload(t, "window-mixed", "discard-bytes-window-mixed")
+	second, _ := f.secondJob(t, "window-mixed-2", in)
+	if _, err := f.jobs.RequestCancel(ctx, second.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.steps.Fail(ctx, f.lease(t, st), jobs.Failure{Category: jobs.CategoryPermanent, Code: "x"}, 0); err != nil {
+		t.Fatal(err)
+	}
+	for _, j := range []jobs.Job{canceled, failed, pending, mixed, second} {
+		got, _ := f.jobs.Get(ctx, j.ID)
+		if want := map[string]jobs.State{canceled.ID: jobs.StateCanceled, second.ID: jobs.StateCanceled}[j.ID]; want != "" && got.State != want ||
+			want == "" && got.State != jobs.StateFailed {
+			t.Fatalf("job %s state %s", j.ID, got.State)
+		}
+	}
+	failedOnes := []jobs.Job{failed, pending, mixed}
+
+	// Idle 2h: past the retention, within the failed-unsent retention.
+	for _, j := range []jobs.Job{canceled, failed, pending, mixed} {
+		f.ageBy(t, j.AssetID, "2 hours")
+	}
+	l, err := f.staging.ListReleasable(ctx, retention, failedWindow, false, nil, 100)
+	if err != nil || !releasable(l, canceled.AssetID) {
+		t.Fatalf("canceled input not listed after the retention: %v", err)
+	}
+	for _, j := range failedOnes {
+		if releasable(l, j.AssetID) {
+			t.Errorf("failed input %s listed within the failed-unsent retention", j.AssetID)
+		}
+		// The locked re-check applies the same window.
+		if ok, err := f.staging.ReleaseStaged(ctx, j.AssetID, 1, retention, failedWindow, false); err != nil || ok {
+			t.Errorf("failed input %s discarded within the failed-unsent retention: %v %v", j.AssetID, ok, err)
+		}
+	}
+	usage, err := f.jobs.StagedUsage(ctx, "client")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := f.staging.ReleaseStaged(ctx, canceled.AssetID, 1, retention, failedWindow, false); err != nil || !ok {
+		t.Fatalf("canceled input discard = %v %v", ok, err)
+	}
+	// Quota accounting is unchanged: the failed inputs still count, the
+	// discarded one no longer does.
+	if after, err := f.jobs.StagedUsage(ctx, "client"); err != nil || after.Files != usage.Files-1 ||
+		after.Bytes != usage.Bytes-int64(len("discard-bytes-window-canceled")) {
+		t.Fatalf("usage %+v -> %+v (%v)", usage, after, err)
+	}
+
+	// Idle 4h: past the failed-unsent retention.
+	for _, j := range failedOnes {
+		f.ageBy(t, j.AssetID, "4 hours")
+	}
+	l, err = f.staging.ListReleasable(ctx, retention, failedWindow, false, nil, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, j := range failedOnes {
+		if !releasable(l, j.AssetID) {
+			t.Errorf("failed input %s not listed after the failed-unsent retention", j.AssetID)
+		}
+		if ok, err := f.staging.ReleaseStaged(ctx, j.AssetID, 1, retention, failedWindow, false); err != nil || !ok {
+			t.Errorf("failed input %s discard = %v %v", j.AssetID, ok, err)
+		}
+		if a, _ := f.assets.Get(ctx, j.AssetID); a.Lifecycle != jobs.AssetDeleted || a.RevisionLifecycle != jobs.RevisionInvalidated {
+			t.Errorf("failed input %s after discard: %+v", j.AssetID, a)
+		}
+	}
+	if n := f.eventCount(t, mixed.ID, storage.EventDiscarded) + f.eventCount(t, second.ID, storage.EventDiscarded); n != 2 {
+		t.Errorf("mixed input: discarded events = %d, want one per bound job", n)
+	}
+
+	// A failed-unsent retention below the retention is refused.
+	if _, err := f.staging.ListReleasable(ctx, retention, retention-time.Microsecond, false, nil, 100); !errors.Is(err, jobs.ErrInvalidArgument) {
+		t.Errorf("list with a short failed-unsent retention: %v", err)
+	}
+	if _, err := f.staging.ReleaseStaged(ctx, failed.AssetID, 1, retention, 0, false); !errors.Is(err, jobs.ErrInvalidArgument) {
+		t.Errorf("release with a zero failed-unsent retention: %v", err)
+	}
 }
 
 // The per-principal staging quota is enforced in the accepting transaction

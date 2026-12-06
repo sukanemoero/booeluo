@@ -201,4 +201,5 @@ api:
       interval: 1m
       orphan_grace: 1h
       retention: 24h
+      failed_unsent_retention: 168h
       batch_size: 100

@@ -218,14 +218,35 @@ const uploadNeverSent = `NOT EXISTS (SELECT 1 FROM booru_upload_operations o
 // ended canceled or failed (at least one job), whose storage record is
 // absent or pending/failed (never stored or released) and that never sent
 // anything (uploadNeverSent). Such an input can never reach the Booru
-// without an explicit retry, so it is released (discarded) after the
-// staging retention like a staged_mock input.
+// without an explicit retry, so it is released (discarded) once idle for
+// discardWindow like a staged_mock input.
 const uploadDiscardable = `(a.lifecycle = 'active' AND r.lifecycle = 'active'
 	AND (s.asset_id IS NULL OR (s.state IN ('pending', 'failed') AND NOT s.staging_released))
 	AND EXISTS (SELECT 1 FROM jobs j WHERE j.asset_id = a.id AND j.asset_revision = r.revision)
 	AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.asset_id = a.id AND j.asset_revision = r.revision
 	                AND j.state NOT IN ('failed', 'canceled'))
 	AND ` + uploadNeverSent + `)`
+
+// failedJobBound is true when a job bound to revision r of asset a ended
+// failed.
+const failedJobBound = `EXISTS (SELECT 1 FROM jobs j WHERE j.asset_id = a.id AND j.asset_revision = r.revision
+	AND j.state = 'failed')`
+
+// discardWindow is the idle time (in microseconds, a SQL expression) a
+// never-sent staged_upload input (uploadDiscardable) must reach before it
+// is discarded: the failed-unsent retention (bound as %[2]s) when any job
+// bound to it failed, so an operator can still fix the Booru (credentials,
+// endpoint, a missing ingestion worker) and retry, and the staging
+// retention (bound as %[1]s) when every bound job was canceled. The same
+// expression is used by ListReleasable and by the locked re-check of
+// discardUnsent.
+const discardWindow = `(CASE WHEN ` + failedJobBound + ` THEN %[2]s::bigint ELSE %[1]s::bigint END)`
+
+// idleFor is true when the revision r of asset a (storage record s, LEFT
+// JOINed) was idle (idleSince and the storage record's last change,
+// database time) for at least the window (a SQL expression in
+// microseconds).
+const idleFor = `greatest(` + idleSince + `, coalesce(s.updated_at, r.created_at)) <= now() - (%s)::bigint * interval '1 microsecond'`
 
 // uploadDiscarded is true for a staged_upload revision r of asset a whose
 // staged input was discarded (ReleaseStaged of an uploadDiscardable
@@ -273,7 +294,8 @@ func (s *JobStore) StagedUsage(ctx context.Context, principal string) (jobs.Stag
 }
 
 // ListReleasable returns up to limit (<= MaxStagedLookup) releasable staged
-// revisions, idle for at least retention (database time), ordered by
+// revisions, idle for at least retention (database time; never-sent
+// uploads with a failed job: failedUnsentRetention), ordered by
 // (creation time, asset ID), starting after the cursor when one is given:
 //
 //   - staged_mock: active, no non-terminal job references it, no job bound
@@ -289,10 +311,19 @@ func (s *JobStore) StagedUsage(ctx context.Context, principal string) (jobs.Stag
 //     job ended canceled or failed, no upload operation ever sent
 //     anything (send_count 0, never sending, uncertain, uploaded, verified
 //     or unresolved), the storage record absent, pending or failed, and
-//     idle for retention like the others. ReleaseStaged discards it.
-func (s *StagingStore) ListReleasable(ctx context.Context, retention time.Duration, releaseTransformed bool, after *jobs.StagedCursor, limit int) ([]jobs.StagedRevision, error) {
-	if limit < 1 || limit > MaxStagedLookup || retention <= 0 {
-		return nil, fmt.Errorf("%w: limit must be 1..%d and retention positive", jobs.ErrInvalidArgument, MaxStagedLookup)
+//     idle for retention when every bound job was canceled, or for
+//     failedUnsentRetention (api.uploads.cleanup.failed_unsent_retention,
+//     >= retention) when any bound job failed: a failure without a send
+//     (Booru credentials or endpoint misconfigured, no ingestion worker
+//     until the attempts ran out) may be fixed by the operator and
+//     retried, and the input may be the user's only copy. ReleaseStaged
+//     discards it.
+func (s *StagingStore) ListReleasable(ctx context.Context, retention, failedUnsentRetention time.Duration, releaseTransformed bool, after *jobs.StagedCursor, limit int) ([]jobs.StagedRevision, error) {
+	if limit < 1 || limit > MaxStagedLookup {
+		return nil, fmt.Errorf("%w: limit must be 1..%d", jobs.ErrInvalidArgument, MaxStagedLookup)
+	}
+	if err := checkRetention(retention, failedUnsentRetention); err != nil {
+		return nil, err
 	}
 	var afterTime *time.Time
 	var afterID *string
@@ -303,19 +334,29 @@ func (s *StagingStore) ListReleasable(ctx context.Context, retention time.Durati
 		SELECT a.id::text, r.revision, r.storage_ref, true, false, r.created_at
 		FROM assets a JOIN asset_revisions r ON r.asset_id = a.id
 		LEFT JOIN asset_storage s ON s.asset_id = r.asset_id AND s.asset_revision = r.revision
-		WHERE ((a.source_type = 'staged_mock' AND a.lifecycle = 'active' AND r.lifecycle = 'active')
+		WHERE ((a.source_type = 'staged_mock' AND a.lifecycle = 'active' AND r.lifecycle = 'active'
+		        AND `+fmt.Sprintf(idleFor, "$1")+`)
 		       OR (a.source_type = 'staged_upload' AND r.storage_ref = a.source_key
-		           AND (`+fmt.Sprintf(uploadReleasable, "$5")+` OR `+uploadDiscardable+`)))
+		           AND ((`+fmt.Sprintf(uploadReleasable, "$5")+` AND `+fmt.Sprintf(idleFor, "$1")+`)
+		                OR (`+uploadDiscardable+` AND `+fmt.Sprintf(idleFor, fmt.Sprintf(discardWindow, "$1", "$6"))+`))))
 		  AND NOT `+nonTerminalJob+`
-		  AND greatest(`+idleSince+`, coalesce(s.updated_at, r.created_at)) <= now() - $1 * interval '1 microsecond'
 		  AND ($3::timestamptz IS NULL OR (r.created_at, a.id) > ($3::timestamptz, $4::uuid))
 		ORDER BY r.created_at, a.id
-		LIMIT $2`, retention.Microseconds(), limit, afterTime, afterID, releaseTransformed)
+		LIMIT $2`, retention.Microseconds(), limit, afterTime, afterID, releaseTransformed, failedUnsentRetention.Microseconds())
 	if err != nil {
 		return nil, mapErr(err)
 	}
 	list, err := pgx.CollectRows(rows, scanStaged)
 	return list, mapErr(err)
+}
+
+// checkRetention validates the staging retentions: retention positive and
+// failedUnsentRetention at least retention.
+func checkRetention(retention, failedUnsentRetention time.Duration) error {
+	if retention <= 0 || failedUnsentRetention < retention {
+		return fmt.Errorf("%w: retention must be positive and the failed-unsent retention at least the retention", jobs.ErrInvalidArgument)
+	}
+	return nil
 }
 
 func scanStaged(r pgx.CollectableRow) (jobs.StagedRevision, error) {
@@ -348,8 +389,9 @@ func scanStaged(r pgx.CollectableRow) (jobs.StagedRevision, error) {
 // anything, are never released.
 //
 // staged_upload never sent (discardUnsent): a canceled or failed upload
-// whose operations never sent anything is discarded after retention like
-// a staged_mock input (revision invalidated, asset deleted,
+// whose operations never sent anything is discarded like a staged_mock
+// input once idle for retention (every bound job canceled) or for
+// failedUnsentRetention (any bound job failed) (revision invalidated, asset deleted,
 // staging.discarded appended to its jobs); a later retry or reconcile is
 // refused with jobs.ErrInputInvalidated.
 //
@@ -359,16 +401,16 @@ func scanStaged(r pgx.CollectableRow) (jobs.StagedRevision, error) {
 // CompleteStored or ReconcileStorage: a job that commits first is seen as
 // referencing the revision; one that commits later sees the released or
 // inactive revision.
-func (s *StagingStore) ReleaseStaged(ctx context.Context, assetID string, revision int, retention time.Duration, releaseTransformed bool) (released bool, err error) {
-	if retention <= 0 {
-		return false, fmt.Errorf("%w: retention must be positive", jobs.ErrInvalidArgument)
+func (s *StagingStore) ReleaseStaged(ctx context.Context, assetID string, revision int, retention, failedUnsentRetention time.Duration, releaseTransformed bool) (released bool, err error) {
+	if err := checkRetention(retention, failedUnsentRetention); err != nil {
+		return false, err
 	}
 	var st string
 	if err := s.pool.QueryRow(ctx, `SELECT source_type FROM assets WHERE id = $1`, assetID).Scan(&st); err != nil {
 		return false, mapErr(wrapNotFound(err, "asset"))
 	}
 	if st == string(jobs.SourceStagedUpload) {
-		return s.releaseUpload(ctx, assetID, revision, retention, releaseTransformed)
+		return s.releaseUpload(ctx, assetID, revision, retention, failedUnsentRetention, releaseTransformed)
 	}
 	err = WithTx(ctx, s.pool, func(tx pgx.Tx) error {
 		var st string
@@ -418,7 +460,7 @@ func (s *StagingStore) ReleaseStaged(ctx context.Context, assetID string, revisi
 // releaseUpload is ReleaseStaged for a staged_upload revision: a stored
 // one is released (releaseStored), any other one may be discarded
 // (discardUnsent); both re-check everything under their locks.
-func (s *StagingStore) releaseUpload(ctx context.Context, assetID string, revision int, retention time.Duration, releaseTransformed bool) (bool, error) {
+func (s *StagingStore) releaseUpload(ctx context.Context, assetID string, revision int, retention, failedUnsentRetention time.Duration, releaseTransformed bool) (bool, error) {
 	var state *string
 	err := s.pool.QueryRow(ctx, `SELECT state FROM asset_storage WHERE asset_id = $1 AND asset_revision = $2`,
 		assetID, revision).Scan(&state)
@@ -428,7 +470,7 @@ func (s *StagingStore) releaseUpload(ctx context.Context, assetID string, revisi
 	if state != nil && *state == string(storage.StateStored) {
 		return s.releaseStored(ctx, assetID, revision, retention, releaseTransformed)
 	}
-	return s.discardUnsent(ctx, assetID, revision, retention)
+	return s.discardUnsent(ctx, assetID, revision, retention, failedUnsentRetention)
 }
 
 // discardUnsent releases the staged input of a staged_upload revision
@@ -439,7 +481,9 @@ func (s *StagingStore) releaseUpload(ctx context.Context, assetID string, revisi
 // ingestion checkpoints (MarkSending): the jobs bound to the revision (in
 // ID order), the assets row, the asset_revisions row, the upload
 // operations (in ID order), then the storage record. After every lock is
-// held a new statement re-checks uploadDiscardable and the retention; then
+// held a new statement re-checks uploadDiscardable and the idle time against
+// discardWindow (retention, or failedUnsentRetention when a bound job
+// failed; the same expression as ListReleasable); then
 // the revision is invalidated, the asset deleted (generation bumped) and
 // staging.discarded appended to each bound job. So:
 //   - a Retry or ReconcileStorage that commits first makes its job
@@ -453,7 +497,7 @@ func (s *StagingStore) releaseUpload(ctx context.Context, assetID string, revisi
 //
 // Nothing that may have reached the Booru (any send, uncertain, uploaded,
 // verified or unresolved operation, or a stored record) is discarded.
-func (s *StagingStore) discardUnsent(ctx context.Context, assetID string, revision int, retention time.Duration) (released bool, err error) {
+func (s *StagingStore) discardUnsent(ctx context.Context, assetID string, revision int, retention, failedUnsentRetention time.Duration) (released bool, err error) {
 	err = WithTx(ctx, s.pool, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `SELECT id::text FROM jobs WHERE asset_id = $1 AND asset_revision = $2 ORDER BY id FOR UPDATE`,
 			assetID, revision)
@@ -487,10 +531,10 @@ func (s *StagingStore) discardUnsent(ctx context.Context, assetID string, revisi
 		var ok bool
 		err = tx.QueryRow(ctx, `
 			SELECT a.source_type = 'staged_upload' AND r.storage_ref = a.source_key AND `+uploadDiscardable+`
-			       AND greatest(`+idleSince+`, coalesce(s.updated_at, r.created_at)) <= now() - $3 * interval '1 microsecond'
+			       AND `+fmt.Sprintf(idleFor, fmt.Sprintf(discardWindow, "$3", "$4"))+`
 			FROM assets a JOIN asset_revisions r ON r.asset_id = a.id
 			LEFT JOIN asset_storage s ON s.asset_id = r.asset_id AND s.asset_revision = r.revision
-			WHERE a.id = $1 AND r.revision = $2`, assetID, revision, retention.Microseconds()).Scan(&ok)
+			WHERE a.id = $1 AND r.revision = $2`, assetID, revision, retention.Microseconds(), failedUnsentRetention.Microseconds()).Scan(&ok)
 		if err != nil {
 			return wrapNotFound(err, "asset revision")
 		}

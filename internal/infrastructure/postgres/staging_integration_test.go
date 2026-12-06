@@ -105,41 +105,41 @@ func TestIntegrationStagedLookupAndRelease(t *testing.T) {
 	if _, err := f.pool.Exec(ctx, `UPDATE asset_revisions SET created_at = now() - interval '3 days' WHERE asset_id = $1`, j.AssetID); err != nil {
 		t.Fatal(err)
 	}
-	if l, err := st.ListReleasable(ctx, time.Hour, false, nil, 10); err != nil || len(l) != 0 {
+	if l, err := st.ListReleasable(ctx, time.Hour, time.Hour, false, nil, 10); err != nil || len(l) != 0 {
 		t.Fatalf("releasable = %+v %v", l, err)
 	}
-	if ok, err := st.ReleaseStaged(ctx, j.AssetID, 1, time.Hour, false); err != nil || ok {
+	if ok, err := st.ReleaseStaged(ctx, j.AssetID, 1, time.Hour, time.Hour, false); err != nil || ok {
 		t.Fatalf("release referenced = %v %v", ok, err)
 	}
 	// Terminal but recently active: retained.
 	if _, err := f.jobs.RequestCancel(ctx, j.ID); err != nil {
 		t.Fatal(err)
 	}
-	if l, _ := st.ListReleasable(ctx, time.Hour, false, nil, 10); len(l) != 0 {
+	if l, _ := st.ListReleasable(ctx, time.Hour, time.Hour, false, nil, 10); len(l) != 0 {
 		t.Fatalf("recent job released: %+v", l)
 	}
-	if ok, _ := st.ReleaseStaged(ctx, j.AssetID, 1, time.Hour, false); ok {
+	if ok, _ := st.ReleaseStaged(ctx, j.AssetID, 1, time.Hour, time.Hour, false); ok {
 		t.Fatal("released within retention")
 	}
 	// Idle beyond retention: listed and released once.
 	if _, err := f.pool.Exec(ctx, `UPDATE jobs SET updated_at = now() - interval '2 hours' WHERE id = $1`, j.ID); err != nil {
 		t.Fatal(err)
 	}
-	l, err := st.ListReleasable(ctx, time.Hour, false, nil, 10)
+	l, err := st.ListReleasable(ctx, time.Hour, time.Hour, false, nil, 10)
 	if err != nil || len(l) != 1 || l[0].StorageRef != "cc/a.png" {
 		t.Fatalf("releasable = %+v %v", l, err)
 	}
 	// The cursor continues after the listed candidate.
-	if l2, err := st.ListReleasable(ctx, time.Hour, false, &jobs.StagedCursor{CreatedAt: l[0].CreatedAt, AssetID: l[0].AssetID}, 10); err != nil || len(l2) != 0 {
+	if l2, err := st.ListReleasable(ctx, time.Hour, time.Hour, false, &jobs.StagedCursor{CreatedAt: l[0].CreatedAt, AssetID: l[0].AssetID}, 10); err != nil || len(l2) != 0 {
 		t.Fatalf("after cursor = %+v %v", l2, err)
 	}
-	if l2, err := st.ListReleasable(ctx, time.Hour, false, &jobs.StagedCursor{CreatedAt: l[0].CreatedAt.Add(-time.Microsecond), AssetID: l[0].AssetID}, 10); err != nil || len(l2) != 1 {
+	if l2, err := st.ListReleasable(ctx, time.Hour, time.Hour, false, &jobs.StagedCursor{CreatedAt: l[0].CreatedAt.Add(-time.Microsecond), AssetID: l[0].AssetID}, 10); err != nil || len(l2) != 1 {
 		t.Fatalf("before cursor = %+v %v", l2, err)
 	}
-	if ok, err := st.ReleaseStaged(ctx, j.AssetID, 1, time.Hour, false); err != nil || !ok {
+	if ok, err := st.ReleaseStaged(ctx, j.AssetID, 1, time.Hour, time.Hour, false); err != nil || !ok {
 		t.Fatalf("release = %v %v", ok, err)
 	}
-	if ok, err := st.ReleaseStaged(ctx, j.AssetID, 1, time.Hour, false); err != nil || ok {
+	if ok, err := st.ReleaseStaged(ctx, j.AssetID, 1, time.Hour, time.Hour, false); err != nil || ok {
 		t.Fatalf("second release = %v %v", ok, err)
 	}
 	a, _ := f.assets.Get(ctx, j.AssetID)
@@ -157,10 +157,10 @@ func TestIntegrationStagedLookupAndRelease(t *testing.T) {
 		t.Fatalf("create on released input = %v", err)
 	}
 	// Fixtures are never released.
-	if _, err := st.ReleaseStaged(ctx, f.asset.ID, 1, time.Hour, false); !errors.Is(err, jobs.ErrInvalidArgument) {
+	if _, err := st.ReleaseStaged(ctx, f.asset.ID, 1, time.Hour, time.Hour, false); !errors.Is(err, jobs.ErrInvalidArgument) {
 		t.Fatalf("release fixture = %v", err)
 	}
-	if _, err := st.ListReleasable(ctx, 0, false, nil, 10); !errors.Is(err, jobs.ErrInvalidArgument) {
+	if _, err := st.ListReleasable(ctx, 0, 0, false, nil, 10); !errors.Is(err, jobs.ErrInvalidArgument) {
 		t.Fatalf("zero retention = %v", err)
 	}
 	if _, err := st.LookupStaged(ctx, make([]string, MaxStagedLookup+1)); !errors.Is(err, jobs.ErrInvalidArgument) {
@@ -195,7 +195,10 @@ func TestIntegrationReleaseRacesCreate(t *testing.T) {
 		var relErr, createErr error
 		var newJob jobs.Job
 		wg.Add(2)
-		go func() { defer wg.Done(); released, relErr = st.ReleaseStaged(ctx, j.AssetID, 1, time.Hour, false) }()
+		go func() {
+			defer wg.Done()
+			released, relErr = st.ReleaseStaged(ctx, j.AssetID, 1, time.Hour, time.Hour, false)
+		}()
 		go func() { defer wg.Done(); newJob, _, createErr = f.jobs.Create(ctx, nj) }()
 		wg.Wait()
 		if relErr != nil {

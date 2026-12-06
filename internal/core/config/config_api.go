@@ -73,8 +73,14 @@ const (
 	MaxAPICleanupOrphanGrace = 7 * 24 * time.Hour
 	MinAPICleanupRetention   = time.Minute
 	MaxAPICleanupRetention   = 90 * 24 * time.Hour
-	MinAPICleanupBatchSize   = 1
-	MaxAPICleanupBatchSize   = 1000
+	// api.uploads.cleanup.failed_unsent_retention: at least
+	// cleanup.retention (checked against it, not a constant), at most a
+	// year; 0 is not allowed (no "never": an input kept forever pins its
+	// owner's staging share).
+	DefaultAPICleanupFailedUnsentRetention = 7 * 24 * time.Hour
+	MaxAPICleanupFailedUnsentRetention     = 365 * 24 * time.Hour
+	MinAPICleanupBatchSize                 = 1
+	MaxAPICleanupBatchSize                 = 1000
 	// DefaultStagingRoot is where the Compose deployment mounts the staging
 	// volume (read-write in api, read-only in worker-embedding).
 	DefaultStagingRoot = "/var/lib/booeluo/staging"
@@ -234,6 +240,14 @@ type APIStagingCleanupConfig struct {
 	// Retention keeps an input after its last job activity (so a failed
 	// job can still be retried) before it is released and its file removed.
 	Retention time.Duration `yaml:"retention"`
+	// FailedUnsentRetention keeps a storage-plan input that never sent
+	// anything to the Booru but has a failed job (Booru misconfigured,
+	// ingestion worker absent until the attempts ran out) after its last
+	// job activity before it is discarded, so the operator can fix the
+	// cause and retry. Inputs whose jobs were all canceled use Retention.
+	// Retention .. MaxAPICleanupFailedUnsentRetention (default
+	// DefaultAPICleanupFailedUnsentRetention).
+	FailedUnsentRetention time.Duration `yaml:"failed_unsent_retention"`
 	// BatchSize bounds removals plus releases per tick.
 	BatchSize int `yaml:"batch_size"`
 }
@@ -437,6 +451,10 @@ func (u APIUploadsConfig) validate() []error {
 	durationIn("interval", c.Interval, MinAPICleanupInterval, MaxAPICleanupInterval)
 	durationIn("orphan_grace", c.OrphanGrace, MinAPICleanupOrphanGrace, MaxAPICleanupOrphanGrace)
 	durationIn("retention", c.Retention, MinAPICleanupRetention, MaxAPICleanupRetention)
+	if v := c.FailedUnsentRetention; v < max(c.Retention, MinAPICleanupRetention) || v > MaxAPICleanupFailedUnsentRetention {
+		add("api.uploads.cleanup.failed_unsent_retention %s must be between api.uploads.cleanup.retention (%s) and %s",
+			v, c.Retention, MaxAPICleanupFailedUnsentRetention)
+	}
 	if c.BatchSize < MinAPICleanupBatchSize || c.BatchSize > MaxAPICleanupBatchSize {
 		add("api.uploads.cleanup.batch_size %d must be between %d and %d", c.BatchSize, MinAPICleanupBatchSize, MaxAPICleanupBatchSize)
 	}

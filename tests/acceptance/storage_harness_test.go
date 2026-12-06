@@ -617,7 +617,11 @@ type storageOptions struct {
 	backoffBase, backoffMax  time.Duration
 	lease                    time.Duration
 	retention                time.Duration
-	releaseTransformed       bool
+	// failedUnsentRetention is the discard window of a failed upload that
+	// never sent anything; default: the retention (so scenarios observe
+	// the discard within their run).
+	failedUnsentRetention time.Duration
+	releaseTransformed    bool
 	// stagingTmpfs > 0 puts the staging root on a tmpfs of that many bytes
 	// inside a user+mount namespace; the api and worker-ingestion run in
 	// it (a real small filesystem without root).
@@ -772,6 +776,7 @@ api:
     cleanup:
       interval: 1s
       retention: {{RETENTION}}
+      failed_unsent_retention: {{FAILEDRETENTION}}
       orphan_grace: 10m
       batch_size: 100
       release_transformed: {{RELEASETRANSFORMED}}
@@ -823,6 +828,7 @@ func newStorageStack(t *testing.T, o storageOptions) *sstack {
 		"{{APIADDR}}", s.apiAddr, "{{ADMINTOKEN}}", filepath.Join(secrets, "admin"), "{{CLIENTTOKEN}}", filepath.Join(secrets, "client"),
 		"{{CLIENT2TOKEN}}", filepath.Join(secrets, "client2"), "{{UPMAX}}", strconv.FormatInt(o.uploadsMax, 10),
 		"{{UPQUOTA}}", strconv.FormatInt(o.uploadsQuota, 10), "{{RETENTION}}", dur(o.retention, time.Minute),
+		"{{FAILEDRETENTION}}", dur(o.failedUnsentRetention, max(o.retention, time.Minute)),
 		"{{RELEASETRANSFORMED}}", strconv.FormatBool(o.releaseTransformed),
 		"{{HANDLER}}", dur(o.handlerTimeout, 40*time.Second), "{{CONCURRENCY}}", strconv.Itoa(o.concurrency),
 		"{{MAXCONNS}}", strconv.Itoa(2*o.concurrency+6),

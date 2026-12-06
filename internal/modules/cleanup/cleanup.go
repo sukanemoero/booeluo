@@ -34,9 +34,12 @@
 //     unresolved), it is discarded like a staged_mock input (revision
 //     invalidated, asset deleted, staging.discarded event; a retry is
 //     then 422 input_invalidated), so abandoned uploads cannot pin the
-//     quota forever.
+//     quota forever. It is idle for Retention when every bound job was
+//     canceled, but for FailedUnsentRetention (longer) when any bound job
+//     failed: the operator may still fix the Booru and retry, and the
+//     input may be the user's only copy.
 //     Store.ListReleasable and Store.ReleaseStaged apply these rules (the
-//     loop passes ReleaseTransformed through).
+//     loop passes FailedUnsentRetention and ReleaseTransformed through).
 //  3. Orphans: finalized files older than OrphanGrace with no staged
 //     revision in the database (the upload failed between finalizing the
 //     file and committing, or the process crashed there), and files of
@@ -86,13 +89,14 @@ type Store interface {
 	// staged_upload) registered under each reference. A staged_upload
 	// revision is reported Active until its staging was released.
 	LookupStaged(ctx context.Context, refs []string) (map[string]jobs.StagedRevision, error)
-	// ListReleasable lists revisions releasable under the retention and
+	// ListReleasable lists revisions releasable under the retentions and
 	// the release rules (staged_upload: stored and verified, and not
-	// transformed unless releaseTransformed).
-	ListReleasable(ctx context.Context, retention time.Duration, releaseTransformed bool, after *jobs.StagedCursor, limit int) ([]jobs.StagedRevision, error)
+	// transformed unless releaseTransformed; never sent: idle for
+	// retention, or failedUnsentRetention when a bound job failed).
+	ListReleasable(ctx context.Context, retention, failedUnsentRetention time.Duration, releaseTransformed bool, after *jobs.StagedCursor, limit int) ([]jobs.StagedRevision, error)
 	// ReleaseStaged re-checks the rules under locks and releases one
 	// revision; false means it was kept.
-	ReleaseStaged(ctx context.Context, assetID string, revision int, retention time.Duration, releaseTransformed bool) (bool, error)
+	ReleaseStaged(ctx context.Context, assetID string, revision int, retention, failedUnsentRetention time.Duration, releaseTransformed bool) (bool, error)
 }
 
 // MaxBatchSize bounds BatchSize (one database lookup per chunk).
@@ -108,6 +112,10 @@ type Options struct {
 	// Retention is how long an unreferenced staged input is kept after its
 	// last job activity.
 	Retention time.Duration
+	// FailedUnsentRetention is how long a never-sent storage-plan input
+	// with a failed job is kept after its last job activity before it is
+	// discarded (at least Retention).
+	FailedUnsentRetention time.Duration
 	// BatchSize bounds removals plus releases per tick (and database
 	// lookups per query).
 	BatchSize int
@@ -124,6 +132,9 @@ type Options struct {
 func (o Options) Validate() error {
 	if o.Interval <= 0 || o.OrphanGrace <= 0 || o.Retention <= 0 {
 		return errors.New("cleanup: interval, orphan grace and retention must be positive")
+	}
+	if o.FailedUnsentRetention < o.Retention {
+		return errors.New("cleanup: failed-unsent retention must be at least the retention")
 	}
 	if o.BatchSize < 1 || o.BatchSize > MaxBatchSize {
 		return fmt.Errorf("cleanup: batch size must be 1..%d", MaxBatchSize)
@@ -275,7 +286,7 @@ func (c *Reconciler) tick(ctx context.Context) (Result, error) {
 	// 2. Release unreferenced, idle inputs.
 	if budget > 0 && ctx.Err() == nil {
 		limit := budget
-		cands, err := c.store.ListReleasable(ctx, c.opts.Retention, c.opts.ReleaseTransformed, c.releaseCursor, limit)
+		cands, err := c.store.ListReleasable(ctx, c.opts.Retention, c.opts.FailedUnsentRetention, c.opts.ReleaseTransformed, c.releaseCursor, limit)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("list releasable staged inputs: %w", err))
 		}
@@ -292,7 +303,7 @@ func (c *Reconciler) tick(ctx context.Context) (Result, error) {
 				res.Backlog = true
 				break
 			}
-			ok, err := c.store.ReleaseStaged(ctx, sr.AssetID, sr.Revision, c.opts.Retention, c.opts.ReleaseTransformed)
+			ok, err := c.store.ReleaseStaged(ctx, sr.AssetID, sr.Revision, c.opts.Retention, c.opts.FailedUnsentRetention, c.opts.ReleaseTransformed)
 			if err != nil {
 				errs = append(errs, fmt.Errorf("release staged input %s: %w", sr.AssetID, err))
 				continue
@@ -389,7 +400,7 @@ func sortOldest(fs []File) {
 // ticks are logged; the loop never spins faster than Interval.
 func (c *Reconciler) Run(ctx context.Context) error {
 	c.log.Info("staging cleanup started", "interval", c.opts.Interval, "orphan_grace", c.opts.OrphanGrace,
-		"retention", c.opts.Retention, "batch_size", c.opts.BatchSize, "release_transformed", c.opts.ReleaseTransformed)
+		"retention", c.opts.Retention, "failed_unsent_retention", c.opts.FailedUnsentRetention, "batch_size", c.opts.BatchSize, "release_transformed", c.opts.ReleaseTransformed)
 	timer := time.NewTimer(0)
 	defer timer.Stop()
 	for {

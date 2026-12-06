@@ -333,6 +333,7 @@ func applyEnv(cfg *Config, lookup func(string) (string, bool)) error {
 		{"API_UPLOADS_CLEANUP_INTERVAL", duration(&cfg.API.Uploads.Cleanup.Interval)},
 		{"API_UPLOADS_CLEANUP_ORPHAN_GRACE", duration(&cfg.API.Uploads.Cleanup.OrphanGrace)},
 		{"API_UPLOADS_CLEANUP_RETENTION", duration(&cfg.API.Uploads.Cleanup.Retention)},
+		{"API_UPLOADS_CLEANUP_FAILED_UNSENT_RETENTION", duration(&cfg.API.Uploads.Cleanup.FailedUnsentRetention)},
 		{"API_UPLOADS_CLEANUP_BATCH_SIZE", integer(&cfg.API.Uploads.Cleanup.BatchSize)},
 	}
 	// BOOELUO_INGESTION_* (worker-ingestion; config_ingestion.go).

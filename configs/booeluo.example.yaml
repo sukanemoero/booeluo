@@ -237,6 +237,11 @@ api:
       interval: 1m # 1s .. 1h between cleanup ticks
       orphan_grace: 1h # 10m .. 7d before unregistered or stale temporary files are removed
       retention: 24h # 1m .. 90d after the last job activity before an unreferenced input is released
+      # A storage-plan upload that never sent anything to the Booru is
+      # discarded after `retention` when all its jobs were canceled, but
+      # only after failed_unsent_retention when one of them failed (the
+      # Booru may be fixed and the job retried). 0 is not allowed.
+      failed_unsent_retention: 168h # retention .. 8760h
       batch_size: 100 # 1 .. 1000 removals + releases per tick
 
 # Health: the readiness listener of the coordinator, outbox and

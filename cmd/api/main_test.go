@@ -241,14 +241,14 @@ func TestUploadWiring(t *testing.T) {
 	a := validConfig("127.0.0.1:0").API
 	a.Uploads = config.APIUploadsConfig{Enabled: true, StagingRoot: "/x", MaxBytes: 1000, MaxPixels: 99,
 		AllowedFormats: []string{"ppm", "png"}, QuotaBytes: 5000,
-		Cleanup: config.APIStagingCleanupConfig{Interval: time.Minute, OrphanGrace: time.Hour, Retention: 2 * time.Hour, BatchSize: 7}}
+		Cleanup: config.APIStagingCleanupConfig{Interval: time.Minute, OrphanGrace: time.Hour, Retention: 2 * time.Hour, FailedUnsentRetention: 72 * time.Hour, BatchSize: 7}}
 	o := options(a, nil)
 	if !o.Uploads.Enabled || o.Uploads.MaxBytes != 1000 || o.Uploads.MaxPixels != 99 || len(o.Uploads.AllowedFormats) != 2 ||
 		o.Uploads.AllowedFormats[0] != media.PPM {
 		t.Fatalf("upload options = %+v", o.Uploads)
 	}
 	c := cleanupOptions(a.Uploads.Cleanup, nil)
-	if c.Validate() != nil || c.BatchSize != 7 || c.Retention != 2*time.Hour || c.OrphanGrace != time.Hour {
+	if c.Validate() != nil || c.BatchSize != 7 || c.Retention != 2*time.Hour || c.FailedUnsentRetention != 72*time.Hour || c.OrphanGrace != time.Hour {
 		t.Fatalf("cleanup options = %+v", c)
 	}
 	// A missing staging root fails startup.

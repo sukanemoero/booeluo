@@ -434,12 +434,20 @@ never sent anything — every job bound to it ended `canceled` or `failed`,
 no upload operation recorded a send (`send_count` 0, a withdrawn pre-send
 attempt included) or is `sending`, `uncertain`, `uploaded`, `verified` or
 `unresolved`, and its storage record is absent, `pending` or `failed` — is
-discarded after `api.uploads.cleanup.retention` (idle like any release):
-the revision is invalidated, the asset deleted, `staging.discarded` is
-appended to its jobs, the job's `storage.staging` reads `discarded` and the
-file is removed. Within the retention it can still be retried; afterwards a
-retry or reconcile is `422 input_invalidated`. The discard re-checks all of
-this under the locks of the jobs, asset, revision, upload operations and
+discarded once idle (no job change, database time) for a window that
+depends on how its jobs ended: `api.uploads.cleanup.retention` (default
+24h) when every bound job was `canceled`, and the longer
+`api.uploads.cleanup.failed_unsent_retention` (default 168h, never shorter
+than the retention) when any bound job `failed`, also next to canceled
+ones. A failure without a send usually has an operator-side cause
+(Booru credentials or endpoint misconfigured, no ingestion worker until
+the attempts ran out) and the staged file may be the user's only copy, so
+it stays retryable for that week. On discard the revision is invalidated,
+the asset deleted, `staging.discarded` is appended to its jobs, the job's
+`storage.staging` reads `discarded` and the file is removed. Within the
+window it can still be retried; afterwards a retry or reconcile is
+`422 input_invalidated`. The discard re-checks all of this, the window
+included, under the locks of the jobs, asset, revision, upload operations and
 storage record (the order of retry, reconcile and the fenced send
 checkpoint), so a retry that commits first keeps the input and nothing that
 may have reached Moebooru is ever discarded. This bounds what a client can

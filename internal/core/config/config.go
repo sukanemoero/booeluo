@@ -702,7 +702,7 @@ func defaults() Config {
 				MaxBytes: 16 << 20, MaxPixels: 4096 * 4096, AllowedFormats: []string{"png", "jpeg", "ppm"},
 				QuotaBytes: 1 << 30,
 				Cleanup: APIStagingCleanupConfig{Interval: time.Minute, OrphanGrace: time.Hour,
-					Retention: 24 * time.Hour, BatchSize: 100},
+					Retention: 24 * time.Hour, FailedUnsentRetention: DefaultAPICleanupFailedUnsentRetention, BatchSize: 100},
 			},
 		},
 	}

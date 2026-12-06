@@ -414,7 +414,7 @@ func TestIntegrationUploadFailedCommit(t *testing.T) {
 func newReconciler(t *testing.T, e *uploadEnv, now time.Time) *cleanup.Reconciler {
 	t.Helper()
 	rec, err := cleanup.New(e.staging, postgres.NewStagingStore(e.pool), cleanup.Options{Interval: time.Minute,
-		OrphanGrace: time.Hour, Retention: 24 * time.Hour, BatchSize: 50, Now: func() time.Time { return now }, Logger: quietLog()})
+		OrphanGrace: time.Hour, Retention: 24 * time.Hour, FailedUnsentRetention: 24 * time.Hour, BatchSize: 50, Now: func() time.Time { return now }, Logger: quietLog()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -615,7 +615,7 @@ func TestIntegrationStagingCleanup(t *testing.T) {
 		t.Fatal("stale temporary file kept")
 	}
 	// The referenced input is never released, however old.
-	if released, err := postgres.NewStagingStore(e.pool).ReleaseStaged(ctx, pending.Asset.ID, 1, time.Minute, false); err != nil || released {
+	if released, err := postgres.NewStagingStore(e.pool).ReleaseStaged(ctx, pending.Asset.ID, 1, time.Minute, time.Minute, false); err != nil || released {
 		t.Fatalf("release of a referenced input = %v %v", released, err)
 	}
 	// Usage follows the removals (resynchronized by the scan).
