@@ -538,7 +538,12 @@ not as missing), the tag types Moebooru reports for those tags, source
 extension, MD5, upstream `created_at`/`updated_at` and change sequence,
 plus the observation time and the provenance of the attempt (job, step,
 attempt, fencing token). Strings are untrusted data: stored and returned
-as data, never interpreted; a source URL is never fetched.
+as data, never interpreted; a source URL is never fetched. Moebooru's tag
+string is split on ASCII whitespace only, as Moebooru itself does, so a
+Unicode space inside a tag (U+00A0, U+3000) stays part of that tag; a tag,
+tag type or extension containing a control character (including U+0085)
+is refused as `metadata_value_invalid` and recorded as a failed refresh
+(verified live at fc5b4e28: Moebooru accepts such tags).
 
 **Tag types.** Moebooru returns tag types only with `api_version=2` and
 `include_tags=1`, from its Rails cache (expiry one day). They are passed

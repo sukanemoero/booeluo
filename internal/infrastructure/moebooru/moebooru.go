@@ -451,6 +451,21 @@ type apiPost struct {
 	Height    int     `json:"height"`
 }
 
+// splitTags splits Moebooru's space-separated tag string the way Moebooru
+// does (Ruby scan(/\S+/), cached_tags joined with ' '): on ASCII whitespace
+// only. strings.Fields would also split on Unicode spaces such as U+0085 or
+// U+00A0, which Moebooru allows inside a tag, and record tags that do not
+// exist upstream; such a tag is kept whole and validated by the caller.
+func splitTags(s string) []string {
+	return strings.FieldsFunc(s, func(r rune) bool {
+		switch r {
+		case ' ', '\t', '\n', '\v', '\f', '\r':
+			return true
+		}
+		return false
+	})
+}
+
 func (p apiPost) post() (booru.Post, error) {
 	if p.ID <= 0 {
 		return booru.Post{}, errors.New("post without a positive id")
@@ -462,7 +477,7 @@ func (p apiPost) post() (booru.Post, error) {
 	out := booru.Post{
 		ID: p.ID, MD5: md5, FileSize: p.FileSize, FileExt: p.FileExt,
 		Width: p.Width, Height: p.Height, Rating: booru.Rating(p.Rating), Status: booru.PostStatus(p.Status),
-		Tags: strings.Fields(p.Tags), Change: p.Change,
+		Tags: splitTags(p.Tags), Change: p.Change,
 	}
 	if p.Source != nil {
 		out.Source = *p.Source
