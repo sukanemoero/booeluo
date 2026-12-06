@@ -271,6 +271,11 @@ func serve(ctx context.Context, cfg *config.Config, log *slog.Logger) (err error
 		Streams:  postgres.NewStreamEventStore(pool),
 		Security: postgres.NewSecurityStore(pool),
 	}
+	knowledge, err := knowledgeService(ctx, cfg, pool, log)
+	if err != nil {
+		return err
+	}
+	stores.Knowledge = knowledge
 	tasks := []lifecycle.Task{}
 	if up := cfg.API.Uploads; up.Enabled {
 		st, err := staging.Open(up.StagingRoot, up.QuotaBytes)

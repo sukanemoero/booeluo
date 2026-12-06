@@ -265,7 +265,9 @@ func (s *RetrievalStore) SaveRerankRun(ctx context.Context, principal string, qu
 }
 
 // RerankMaterial returns the candidates of a set (original order) with
-// their verified stored references and adopted captions. Candidates that
+// their verified stored references and their text document: the adopted
+// caption followed by the adopted tags ("<caption> Tags: a, b"; text only,
+// the reranker never receives images). Candidates that
 // are no longer visible/active are omitted.
 func (s *RetrievalStore) RerankMaterial(ctx context.Context, v knowledge.Viewer, setID string) ([]knowledge.RerankMaterial, error) {
 	var owner *string
@@ -275,7 +277,10 @@ func (s *RetrievalStore) RerankMaterial(ctx context.Context, v knowledge.Viewer,
 	rows, err := s.pool.Query(ctx, `
 		SELECT c.id::text, c.asset_id::text, c.asset_revision, a.generation, st.stored_sha256,
 		       coalesce(c.artifact_id::text, ''),
-		       coalesce((SELECT ss.content #>> '{caption,text}' FROM semantic_snapshots ss
+		       coalesce((SELECT concat_ws(' Tags: ', NULLIF(ss.content #>> '{caption,text}', ''),
+		                        (SELECT string_agg(t ->> 'tag', ', ' ORDER BY t ->> 'tag')
+		                         FROM jsonb_array_elements(coalesce(ss.content -> 'tags', '[]'::jsonb)) t))
+		                 FROM semantic_snapshots ss
 		                 WHERE ss.asset_id = c.asset_id AND ss.asset_revision = c.asset_revision
 		                 ORDER BY ss.snapshot_version DESC LIMIT 1), '')
 		FROM retrieval_candidates c
