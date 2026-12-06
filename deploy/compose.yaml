@@ -20,6 +20,15 @@
 #                    p1-metadata-refresh-v1) through the Booru HTTP API,
 #                    read-only towards the Booru; needs Moebooru like
 #                    worker-ingestion
+#   clamav           clamd malware scanner (profile `ingestion`): every
+#                    upload is scanned before worker-ingestion sends it
+#                    (pinned image, deploy/clamav/clamd.conf; freshclam
+#                    inside downloads signatures, outbound only)
+#   worker-attributes attributes worker (profile `semantic`, opt-in):
+#                    measures stored originals of the semantic plans,
+#                    writes the derivative artifacts and the snapshot step
+#   worker-vision    vision worker (profile `semantic`, opt-in): one
+#                    provider call per stored image (providers.config_file)
 #   api              HTTP API (PostgreSQL only), published on
 #                    127.0.0.1:${BOOELUO_API_HOST_PORT:-8080}
 #
@@ -52,6 +61,14 @@
 #                            the Moebooru service of deploy/compose.booru.yaml
 #                            or an external booru.endpoint). Without it the
 #                            stack keeps the P0 behavior.
+#   semantic                 worker-attributes and worker-vision (`make
+#                            semantic-up`; plans p2-semantic-v1/v2). The
+#                            provider steps need providers.config_file, the
+#                            provider key secret and the campaign ledger
+#                            (python3): the scratch role images carry no
+#                            python3, so provider-backed vision/embedding
+#                            run as host processes today (env c1 stack);
+#                            see docs/operations.md.
 #   metadata                 worker-metadata (`make metadata-up`; same Booru
 #                            endpoint as worker-ingestion). Without it jobs of
 #                            p1-storage-v2 store the image and then wait at
@@ -351,6 +368,15 @@ x-metadata-postgres-env: &metadata-postgres-env
   BOOELUO_METADATA_POSTGRES_CNPG_SECRET_DIR:
   BOOELUO_METADATA_POSTGRES_PASSWORD_FILE:
   BOOELUO_METADATA_POSTGRES_MAX_CONNS:
+x-attributes-postgres-env: &attributes-postgres-env
+  BOOELUO_ATTRIBUTES_POSTGRES_HOST:
+  BOOELUO_ATTRIBUTES_POSTGRES_PORT:
+  BOOELUO_ATTRIBUTES_POSTGRES_DATABASE:
+  BOOELUO_ATTRIBUTES_POSTGRES_USER:
+  BOOELUO_ATTRIBUTES_POSTGRES_SCHEMA:
+  BOOELUO_ATTRIBUTES_POSTGRES_SSLMODE:
+  BOOELUO_ATTRIBUTES_POSTGRES_PASSWORD_FILE:
+  BOOELUO_ATTRIBUTES_POSTGRES_MAX_CONNS:
 # Booru HTTP client settings of worker-ingestion and worker-metadata (booru.*
 # except the native database blocks; docs/configuration.md#booru-client). The
 # API key itself is the secret moebooru_service_api_key (booru.auth.api_key_file of the mounted
@@ -848,6 +874,7 @@ services:
       BOOELUO_INGESTION_WORKER_MAX_INPUT_BYTES:
       BOOELUO_INGESTION_VISIBILITY_WINDOW:
       BOOELUO_INGESTION_MAX_SENDS:
+      BOOELUO_SECURITY_CLAMAV_ADDRESS:
       BOOELUO_HEALTH_LISTEN_ADDRESS: ${BOOELUO_INGESTION_HEALTH_ADDRESS:-127.0.0.1:9104}
     healthcheck: *role-healthcheck
     depends_on:
@@ -934,6 +961,114 @@ services:
           memory: 256m
           pids: 256
 
+  clamav:
+    # Opt-in with worker-ingestion (profile ingestion): fail closed, an
+    # unreachable scanner blocks uploads (never sends them unscanned).
+    profiles: [ingestion]
+    # ClamAV 1.5.5, pinned by digest.
+    image: docker.io/clamav/clamav@sha256:ca5bf3e02432df21b3896d62117c6fe1458bc40a509bed8ef82c6e308a2144c4
+    restart: unless-stopped
+    networks:
+      - backend
+    volumes:
+      - ./clamav/clamd.conf:/etc/clamav/clamd.conf:ro
+      - clamav-db:/var/lib/clamav
+    deploy:
+      resources:
+        limits:
+          memory: 3g
+          pids: 512
+
+  worker-attributes:
+    <<: *role
+    # Opt-in (profile semantic): plans p2-semantic-v1/v2 wait at their
+    # attributes and snapshot steps without it.
+    profiles: [semantic]
+    image: localhost/booeluo/processing-worker-attributes:${BOOELUO_IMAGE_TAG:-0.1.0-p0}
+    build:
+      context: ..
+      dockerfile: Dockerfile
+      args:
+        SERVICE: worker-attributes
+    # Reads the stored original back through the Booru HTTP API, writes the
+    # derivative artifacts (artifacts volume, read-write here only) and
+    # commits measurements and semantic snapshots.
+    volumes:
+      - ${BOOELUO_CONFIG_FILE:-./config/booeluo.compose.yaml}:/etc/booeluo/config.yaml:ro
+      - artifacts:/var/lib/booeluo/artifacts
+    secrets:
+      - source: postgres_app_password
+        target: postgres_password
+      - nats_password
+      - moebooru_service_api_key
+    environment:
+      <<: [*role-env, *attributes-postgres-env, *booru-client-env]
+      BOOELUO_POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
+      BOOELUO_NATS_PASSWORD_FILE: /run/secrets/nats_password
+      BOOELUO_ATTRIBUTES_ARTIFACT_ROOT:
+      BOOELUO_HEALTH_LISTEN_ADDRESS: ${BOOELUO_ATTRIBUTES_HEALTH_ADDRESS:-127.0.0.1:9106}
+    healthcheck: *role-healthcheck
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+        required: false
+      nats:
+        condition: service_healthy
+        required: false
+    stop_grace_period: 40s
+    deploy:
+      resources:
+        limits:
+          memory: 512m
+          pids: 256
+
+  worker-vision:
+    <<: *role
+    # Opt-in (profile semantic). Needs providers.config_file (mount the
+    # provider file and the key secret with compose.override.yaml) and the
+    # campaign ledger; without them the role refuses to start. Reads only
+    # the derivative artifacts (read-only), never the Booru or staging.
+    profiles: [semantic]
+    image: localhost/booeluo/processing-worker-vision:${BOOELUO_IMAGE_TAG:-0.1.0-p0}
+    build:
+      context: ..
+      dockerfile: Dockerfile
+      args:
+        SERVICE: worker-vision
+    volumes:
+      - ${BOOELUO_CONFIG_FILE:-./config/booeluo.compose.yaml}:/etc/booeluo/config.yaml:ro
+      - artifacts:/var/lib/booeluo/artifacts:ro
+    secrets:
+      - source: postgres_app_password
+        target: postgres_password
+      - nats_password
+    environment:
+      <<: *role-env
+      BOOELUO_POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
+      BOOELUO_NATS_PASSWORD_FILE: /run/secrets/nats_password
+      BOOELUO_PROVIDERS_CONFIG_FILE:
+      BOOELUO_PROVIDERS_ARTIFACT_ROOT:
+      BOOELUO_PROVIDERS_LEDGER_SCRIPT:
+      BOOELUO_HEALTH_LISTEN_ADDRESS: ${BOOELUO_VISION_HEALTH_ADDRESS:-127.0.0.1:9107}
+    healthcheck: *role-healthcheck
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+        required: false
+      nats:
+        condition: service_healthy
+        required: false
+    stop_grace_period: 40s
+    deploy:
+      resources:
+        limits:
+          memory: 256m
+          pids: 256
+
 # Network and volume names are project-scoped (e.g. booeluo_postgres-data), so
 # an isolated test project started with `-p <name>` never touches dev data.
 networks:
@@ -947,6 +1082,11 @@ volumes:
   # Staged uploads (api read-write, worker-embedding and worker-ingestion
   # read-only).
   staging: {}
+  # Derivative artifacts (worker-attributes read-write; worker-vision and
+  # worker-embedding read-only when the provider steps run).
+  artifacts: {}
+  # clamd signature database (freshclam).
+  clamav-db: {}
 
 secrets:
   # Administrator of the bundled Processing server (postgres, db-provision).
