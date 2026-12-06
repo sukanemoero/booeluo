@@ -126,7 +126,7 @@ compose-config:
 # the host user) can read the bind-mounted secrets. Values are alphanumeric
 # and start with a letter, as NATS config variable resolution requires.
 secrets-init:
-	@mkdir -p '$(SECRETS_DIR)'; chmod 700 '$(SECRETS_DIR)'; for f in postgres_password nats_password api_admin_token api_client_token; do \
+	@mkdir -p '$(SECRETS_DIR)'; chmod 700 '$(SECRETS_DIR)'; for f in postgres_password postgres_migrator_password postgres_app_password nats_password api_admin_token api_client_token; do \
 	  p="$(SECRETS_DIR)/$$f"; \
 	  if [ -e "$$p" ]; then echo "$$p exists, keeping it"; \
 	  else v="p$$(LC_ALL=C tr -dc 'A-Za-z0-9' < /dev/urandom | head -c 47)"; \
@@ -203,3 +203,7 @@ acceptance-isolated:
 test-acceptance:
 	@test -n "$$BOOELUO_ACC_PROJECT" || { echo "BOOELUO_ACC_PROJECT=booeluo-acc-<name> is required"; exit 1; }
 	BOOELUO_ACC_ENGINE="$${BOOELUO_ACC_ENGINE:-$(CONTAINER_ENGINE)}" tests/acceptance/faults.sh '$(or $(RUN),^TestAcc)'
+
+# Processing PostgreSQL privilege model (db-provision, legacy overlay); it
+# extends COMPOSE and compose-up, so it is included last.
+include deploy/postgres/processing.mk

@@ -50,6 +50,14 @@ services:
       - -ec
       - 'NATS_PROCESSING_PASSWORD="$$(cat /run/secrets/nats_password)"; export NATS_PROCESSING_PASSWORD; exec nats-server --config /etc/nats/booeluo/nats-server.conf -a 127.0.0.1 -p ${BOOELUO_ACC_NATS_PORT:?} -m ${BOOELUO_ACC_NATS_MON_PORT:?}'
 
+  db-provision:
+    network_mode: host
+    networks: !reset []
+    environment:
+      PROVISION_HOST: 127.0.0.1
+      PROVISION_PORT: ${BOOELUO_ACC_PG_PORT:?}
+    depends_on: !reset {}
+
   migrate:
     network_mode: host
     networks: !reset []

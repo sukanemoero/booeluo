@@ -64,7 +64,7 @@ PG_PORT=${BOOELUO_ACC_PG_PORT:-55450}
 NATS_PORT=${BOOELUO_ACC_NATS_PORT:-54240}
 NATS_MON_PORT=${BOOELUO_ACC_NATS_MON_PORT:-54241}
 ROLES=(api coordinator outbox worker-embedding)
-SECRETS=(postgres_password nats_password api_admin_token api_client_token)
+SECRETS=(postgres_password postgres_migrator_password postgres_app_password nats_password api_admin_token api_client_token)
 
 # Drop the caller's BOOELUO_* overrides (pass-through variables of the
 # Compose file), keep only the acceptance settings.
@@ -133,14 +133,22 @@ cmd_up() {
     log "building images (tag $BOOELUO_IMAGE_TAG)"
     dc build
   fi
+  # The infrastructure first, then the explicit privileged provisioning of
+  # the Processing database roles (db-provision, as `make bootstrap` does on
+  # a new volume), then migrate (migration role) and the roles (runtime role).
   if [[ "$MODE" == normal ]]; then
     log "starting project $PROJECT (normal mode, up --wait)"
+    dc up -d --wait --wait-timeout 300 postgres nats
+    log "provisioning the Processing database roles"
+    dc run --rm --no-deps -T db-provision apply
     dc up -d --wait --wait-timeout 300
   else
     log "starting project $PROJECT (isolated mode, phased start)"
     dc up -d postgres nats
     wait_for "PostgreSQL" 120 dc exec -T postgres pg_isready -h 127.0.0.1 -p "$PG_PORT" -U booeluo_processing -d booeluo_processing
     wait_for "NATS JetStream" 60 dc exec -T nats wget -q -O /dev/null "http://127.0.0.1:$NATS_MON_PORT/healthz?js-enabled-only=true"
+    log "provisioning the Processing database roles"
+    dc run --rm --no-deps -T db-provision apply
     # migrate runs first (the roles depend on its successful exit).
     dc up -d
   fi
@@ -156,6 +164,19 @@ cmd_e2e() {
     BOOELUO_ACC_POSTGRES_DSN="postgres://booeluo_processing:$pw@127.0.0.1:$PG_PORT/booeluo_processing?sslmode=disable" \
     BOOELUO_ACC_FIXTURE_DIR="$ROOT/testdata/fixtures" \
     go test -count=1 -v -run '^TestStackEndToEnd$' ./tests/acceptance/)
+  # Privilege model of the running stack (tests/dbprivileges): the roles are
+  # connected as the runtime role, which has DML only; the migration role
+  # owns the schema; neither is a superuser. Provisioning is idempotent.
+  log "checking the database privilege model"
+  dc run --rm --no-deps -T db-provision check
+  local mpw apw base="127.0.0.1:$PG_PORT/booeluo_processing?sslmode=disable"
+  mpw=$(<"$BOOELUO_ACC_SECRETS_DIR/postgres_migrator_password")
+  apw=$(<"$BOOELUO_ACC_SECRETS_DIR/postgres_app_password")
+  (cd "$ROOT" && BOOELUO_DBPRIV_EXPECT_SESSIONS=1 \
+    BOOELUO_DBPRIV_ADMIN_DSN="postgres://booeluo_processing:$pw@$base" \
+    BOOELUO_DBPRIV_MIGRATOR_DSN="postgres://booeluo_migrator:$mpw@$base" \
+    BOOELUO_DBPRIV_APP_DSN="postgres://booeluo_app:$apw@$base" \
+    go test -count=1 -v ./tests/dbprivileges/)
 }
 
 # restart: stop the roles, run migrate again (repeated setup), start them;

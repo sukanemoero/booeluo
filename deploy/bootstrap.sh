@@ -3,7 +3,10 @@
 #
 #   deploy/bootstrap.sh plan     print the redacted proposed topology; changes nothing
 #   deploy/bootstrap.sh apply    validate, create missing secrets (add-only), start the
-#                                selected local servers, wait until healthy, record state
+#                                selected local servers, wait until healthy, provision the
+#                                Processing database roles on a NEW postgres volume only
+#                                (an existing one needs the explicit `make
+#                                processing-db-provision`), record state
 #   deploy/bootstrap.sh check    validate the recorded topology against the current
 #                                environment (used by `make compose-up`); changes nothing
 #   deploy/bootstrap.sh render   validate a topology and render it with `compose config`
@@ -30,6 +33,9 @@
 #   BOOTSTRAP_TRANSITION=1      accept a count change against the recorded state or the
 #                               existing volumes (no data is migrated, moved or deleted)
 #   BOOTSTRAP_WAIT_TIMEOUT      seconds for `up --wait` (default 180)
+#   BOOELUO_POSTGRES_ADMIN_USER administrator of the Processing server (default
+#                               booeluo_processing); a role using it is reported as
+#                               legacy superuser mode
 #   POSTGRES_INSTANCES_ORIGIN / NATS_INSTANCES_ORIGIN
 #                               set by the Makefile ($(origin ...)) for the plan output
 #
@@ -231,6 +237,29 @@ for role in migrate api coordinator outbox worker-embedding; do
 	esac
 done
 
+# Processing PostgreSQL login roles (docs/operations.md#processing-database-roles):
+# migrate uses the migration role, the long-running roles the runtime role;
+# the administrator is only for provisioning. A role logging in as the
+# administrator is the legacy superuser mode (deploy/postgres/compose.legacy-superuser.yaml).
+PG_ADMIN_USER="${BOOELUO_POSTGRES_ADMIN_USER:-booeluo_processing}"
+USER_LINES=()
+LEGACY_ROLES=()
+for role in migrate api coordinator outbox worker-embedding; do
+	u="$(env_of "$role" BOOELUO_POSTGRES_USER)"; src="env"
+	[ -n "$u" ] || { u="$(cfg postgres.user)"; src="config postgres.user"; }
+	mod="${MODULE_OF[$role]:-}"
+	if [ -n "$mod" ]; then
+		mu="$(env_of "$role" "BOOELUO_${mod}_POSTGRES_USER")"
+		[ -n "$mu" ] || mu="$(cfg "${CFGKEY_OF[$role]}.postgres.user")"
+		[ -z "$mu" ] || { u="$mu"; src="module override"; }
+	fi
+	USER_LINES+=("$role: ${u:-(not configured)} [$src]")
+	[ "$u" != "$PG_ADMIN_USER" ] || LEGACY_ROLES+=("$role")
+done
+if [ "${#LEGACY_ROLES[@]}" -gt 0 ]; then
+	warn "LEGACY SUPERUSER MODE: ${LEGACY_ROLES[*]} log(s) in as the administrator '$PG_ADMIN_USER' (no ownership isolation); adopt the installation with make processing-db-provision ADOPT_OWNER=$PG_ADMIN_USER and remove the legacy overlay (docs/operations.md#adopting-an-existing-installation)"
+fi
+
 # NATS for the roles that use it.
 NATS_LINES=()
 for role in migrate outbox worker-embedding; do
@@ -360,6 +389,14 @@ SECRET_NAMES=()
 declare -A SECRET_MODE=()
 [ "$PG" -ge 1 ] && { SECRET_NAMES+=(postgres_password); SECRET_MODE[postgres_password]=generate; }
 [ "$PG" -eq 0 ] && { SECRET_NAMES+=(postgres_password); SECRET_MODE[postgres_password]=external; }
+# Migration and runtime role passwords. Generated add-only for a local server
+# even next to an initialized volume: a role that does not exist yet is
+# created with the file's password by provisioning, and an existing role whose
+# password differs is reported by provisioning's login test (never rotated).
+for n in postgres_migrator_password postgres_app_password; do
+	SECRET_NAMES+=("$n")
+	if [ "$PG" -ge 1 ]; then SECRET_MODE[$n]=generate-role; else SECRET_MODE[$n]=external; fi
+done
 [ "$PG" -eq 2 ] && { SECRET_NAMES+=(booru_postgres_password); SECRET_MODE[booru_postgres_password]=generate; }
 [ "$NATS" -eq 1 ] && { SECRET_NAMES+=(nats_password); SECRET_MODE[nats_password]=generate; }
 [ "$NATS" -eq 0 ] && { SECRET_NAMES+=(nats_password); SECRET_MODE[nats_password]=external; }
@@ -400,12 +437,21 @@ print_plan() {
 	for v in "${PG_LINES[@]}"; do echo "    $v"; done
 	echo "  Processing NATS endpoints:"
 	for v in "${NATS_LINES[@]}"; do echo "    $v"; done
+	echo "  Processing PostgreSQL login roles (administrator '$PG_ADMIN_USER' only for provisioning):"
+	for v in "${USER_LINES[@]}"; do echo "    $v"; done
+	if [ "$PG" -ge 1 ] && [ "${VOL[$V_PG]}" = absent ]; then
+		echo "    role provisioning: automatic after postgres is healthy (new volume $V_PG)"
+	elif [ "$PG" -ge 1 ]; then
+		echo "    role provisioning: NOT automatic (existing volume $V_PG): run make processing-db-provision explicitly"
+	else
+		echo "    role provisioning: external server: make processing-db-provision (administrator secret) or your DBA"
+	fi
 	echo "  Booru PostgreSQL (native, B2; never passed to Processing roles):"
 	echo "    $BOORU_LINE"
 	echo "  secret files (names only; never rotated or overwritten):"
 	for n in "${SECRET_NAMES[@]}"; do
 		if [ -e "$SECRETS_DIR/$n" ]; then s=exists
-		elif [ "${SECRET_MODE[$n]}" = generate ]; then s="will be created (random)"
+		elif [ "${SECRET_MODE[$n]}" != external ]; then s="will be created (random)"
 		else s="MISSING (external credential, provide it)"; fi
 		echo "    $SECRETS_DIR/$n: $s"
 	done
@@ -444,7 +490,7 @@ if [ ! -d "$SECRETS_DIR" ]; then (umask 077 && mkdir -p -- "$SECRETS_DIR") || di
 chmod 700 "$SECRETS_DIR"
 for n in "${SECRET_NAMES[@]}"; do
 	p="$SECRETS_DIR/$n"
-	[ "${SECRET_MODE[$n]}" = generate ] || continue
+	[ "${SECRET_MODE[$n]}" != external ] || continue
 	if [ -e "$p" ]; then echo "secret $p exists, keeping it"; continue; fi
 	v="p$(set +o pipefail; LC_ALL=C tr -dc 'A-Za-z0-9' </dev/urandom | head -c 47)"
 	if ! { (set -o noclobber; printf '%s\n' "$v" >"$p") && chmod 644 "$p"; }; then
@@ -465,6 +511,22 @@ if [ "${#SERVICES[@]}" -gt 0 ]; then
 		die "starting ${SERVICES[*]} failed; state not recorded (rerun after fixing; existing volumes and secrets are kept)"
 else
 	echo "no local servers selected; nothing to start (external PostgreSQL and NATS)"
+fi
+
+# Processing database roles (deploy/postgres/provision.sh). Automatic only on
+# a postgres volume this apply initialized: a new, empty server has nothing to
+# adopt, and its administrator secret was just created here. An existing
+# server (possibly a P0 installation owned by the superuser) is never changed
+# implicitly; the explicit step is printed instead.
+PROVISION_HINT=""
+if [ "$PG" -ge 1 ] && [ "${VOL[$V_PG]}" = absent ]; then
+	echo "provisioning the Processing database roles on the new server (db-provision)"
+	COMPOSE_PROFILES="$PROFILES" "${COMPOSE_CMD[@]}" run --rm --no-deps -T db-provision apply ||
+		die "provisioning the Processing database roles failed; state not recorded. Fix the cause and run make processing-db-provision (idempotent), then make bootstrap again"
+elif [ "$PG" -ge 1 ]; then
+	PROVISION_HINT="existing postgres volume $V_PG: database roles are not provisioned implicitly; run make processing-db-provision (an installation from before the least-privilege roles needs ADOPT_OWNER=$PG_ADMIN_USER; docs/operations.md#adopting-an-existing-installation)"
+else
+	PROVISION_HINT="external PostgreSQL: provision the migration and runtime roles with make processing-db-provision (administrator password in postgres_password) or have them created as documented (docs/operations.md#processing-database-roles)"
 fi
 
 # Record the applied topology (atomic replace; unchanged content is not rewritten).
@@ -491,4 +553,5 @@ else
 	cp "$TMP/state" "$STATE.tmp.$$" && chmod 600 "$STATE.tmp.$$" && mv -f "$STATE.tmp.$$" "$STATE"
 	echo "recorded state in $STATE"
 fi
+[ -z "$PROVISION_HINT" ] || echo "bootstrap: note: $PROVISION_HINT"
 echo "bootstrap complete. Next: make compose-up (uses the recorded profiles '$PROFILES')"

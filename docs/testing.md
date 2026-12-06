@@ -80,6 +80,10 @@ BOOELUO_BOOTSTRAP_LIVE_PORT_BASE=56400 BOOELUO_BOOTSTRAP_LIVE_DIR=/tmp/booeluo-b
 
 It bootstraps `<project>-pg1` (1/1) and `<project>-pg2` (2/1) to healthy, reruns them to show that secrets, volumes and containers are unchanged, shows that a count change is refused, and removes both projects with their volumes.
 
+## Database privilege tests
+
+`tests/dbprivileges` checks the Processing privilege model (docs/operations.md, Processing database roles) against a provisioned database: `booeluo_app` is denied DDL, TRUNCATE, trigger, schema, extension, role and administrative actions, and the live roles connect as `booeluo_app`. `tests/dbprivileges/adopt.sh` builds a P0-shaped installation owned by the old superuser, shows that the new wiring refuses it unchanged, adopts it with `make processing-db-provision ADOPT_OWNER=booeluo_processing` and runs the stack end to end. Both use their own disposable projects; see the script header for the required variables.
+
 ## Acceptance tests
 
 The acceptance tests live in [tests/acceptance/](../tests/acceptance) and are skipped by `go test ./...` unless their gate variable is set. How to run them, and how they keep away from real data, is described in [operations.md](operations.md#acceptance-test-stack); the checklist with the latest results is [acceptance.md](acceptance.md).

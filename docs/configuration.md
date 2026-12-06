@@ -105,6 +105,9 @@ Single files can also be Compose secrets (`secrets:` with `file:`), mounted at `
 
 ### Local secret files
 
+Processing PostgreSQL credentials are three separate files ([operations.md](operations.md#processing-database-roles)): `postgres_password` (the bundled server's administrator, used only by the server and the provisioning step), `postgres_migrator_password` (`migrate`, role `booeluo_migrator`) and `postgres_app_password` (`api`, `coordinator`, `outbox`, `worker-embedding`, role `booeluo_app`). `make bootstrap` and `make processing-db-secrets` (also run by `make processing-db-provision` and, with the Make fragment, by `make compose-up`) create the two role files add-only. Compose mounts each container's own file at `/run/secrets/postgres_password`, which is why the mounted configuration uses that path with `user: booeluo_app`; `migrate` overrides the user with `BOOELUO_MIGRATE_POSTGRES_USER` (default `booeluo_migrator`). `BOOELUO_POSTGRES_USER` (passed to the long-running roles) and `BOOELUO_MIGRATE_POSTGRES_USER` also name the roles that provisioning creates; `BOOELUO_POSTGRES_ADMIN_USER` (default `booeluo_processing`) names the administrator it logs in as.
+
+
 `make secrets-init` creates `deploy/secrets/postgres_password`, `nats_password`, `api_admin_token` and `api_client_token` with random alphanumeric values (starting with a letter, as NATS variable resolution requires). It never overwrites an existing file. The directory is made private to your user, while the files are world-readable so the container users can read the bind-mounted secrets. Only the `*.example` templates in that directory are committed.
 
 ## Sections
@@ -149,16 +152,18 @@ Sharing one database across environments: give each environment its own schema (
 - the migration advisory lock, which is database-wide, so `migrate` runs of different schemas run one after the other;
 - connection limits, resources and backups of the database. The JetStream streams are not separated by schema: environments sharing a database still need separate NATS servers (or accounts).
 
-A missing schema is never silently replaced by `public` (PostgreSQL itself skips missing schemas, and schemas the user has no `USAGE` on, on the search path): `migrate` fails with exit status 1, `migrate -verify` and role startup fail, and the `schema` health check reports `schema_missing`. Create the schema beforehand (`CREATE SCHEMA booeluo_staging AUTHORIZATION booeluo_processing;`) or run `migrate -create-schema` once (see [operations.md](operations.md#database-migrations)).
+A missing schema is never silently replaced by `public` (PostgreSQL itself skips missing schemas, and schemas the user has no `USAGE` on, on the search path): `migrate` fails with exit status 1, `migrate -verify` and role startup fail, and the `schema` health check reports `schema_missing`. Create the schema beforehand (`make processing-db-provision` with `BOOELUO_POSTGRES_SCHEMA=booeluo_staging` creates it owned by the migration role, or `CREATE SCHEMA booeluo_staging AUTHORIZATION booeluo_migrator;`) or run `migrate -create-schema` once (see [operations.md](operations.md#database-migrations)).
 
 Required privileges:
 
 | Who | Needs |
 |---|---|
 | `migrate` | `CREATE` on the database for `-create-schema` (only when the schema is missing); `USAGE` and `CREATE` on the schema (owning it is simplest); once per database, the right to create the `vector` extension in `public` (see below) |
-| roles (`api`, `coordinator`, `outbox`, `worker-embedding`) | `USAGE` on the schema and on `public`; `SELECT`, `INSERT`, `UPDATE`, `DELETE` on its tables and `USAGE` on its sequences. The Compose setup uses one database owner for everything. |
+| roles (`api`, `coordinator`, `outbox`, `worker-embedding`) | `USAGE` on the schema and on `public`; `SELECT`, `INSERT`, `UPDATE`, `DELETE` on its tables and `USAGE` on its sequences. No DDL, no `TRUNCATE`, no ownership. |
 
-pgvector: migration `0001_init` runs `CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public` in every schema it migrates. Once the extension exists this is a no-op, but the first run needs the right to create the extension and `CREATE` on `public`. Since PostgreSQL 15, ordinary roles no longer have `CREATE` on `public` by default, so unless `migrate` runs as the database owner (as in Compose), an administrator creates the extension beforehand: `CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public;`.
+Compose provisions exactly this: the migration role `booeluo_migrator` (no superuser) owns the schema objects, and the runtime role `booeluo_app` gets the role privileges through default privileges of the migration role, so later migrations need no manual grants (see [operations.md](operations.md#processing-database-roles)).
+
+pgvector: migration `0001_init` runs `CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public` in every schema it migrates. Once the extension exists this is a no-op, but the first run needs the right to create the extension and `CREATE` on `public`. Since PostgreSQL 15, ordinary roles no longer have `CREATE` on `public` by default, so an administrator creates the extension beforehand: `CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public;` (in Compose the provisioning step does).
 
 A failed `migrate -create-schema` run can leave the newly created schema empty (the schema is created before the migrations run, and a failing migration rolls back only its own transaction). That is harmless: a retry finds the schema, uses it as is and applies the migrations.
 
@@ -206,7 +211,7 @@ Rules:
 postgres:
   host: postgres
   database: booeluo_processing
-  user: booeluo_processing
+  user: booeluo_app
   password_file: /run/secrets/postgres_password
 api:
   postgres:

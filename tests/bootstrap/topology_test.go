@@ -55,7 +55,7 @@ compose)
   for a in "$@"; do
     case "$a" in
     config) echo "compose config" >>"$FAKE_LOG"; exec "$FAKE_REAL" compose "$@" ;;
-    up|down|stop|rm|start|restart|create|kill|pull)
+    up|down|stop|rm|start|restart|create|kill|pull|run)
       echo "compose $* profiles=$COMPOSE_PROFILES" >>"$FAKE_LOG"
       if [ "$a" = up ]; then
         for s in "$@"; do case "$s" in

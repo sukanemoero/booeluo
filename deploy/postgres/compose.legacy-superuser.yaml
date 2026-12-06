@@ -1,0 +1,41 @@
+# LEGACY SUPERUSER MODE (overlay for deploy/compose.yaml). NOT RECOMMENDED.
+#
+# Restores the P0 wiring for an existing installation that has not been
+# adopted yet (docs/operations.md#adopting-an-existing-installation):
+# migrate and every Processing role log in as the bootstrap superuser
+# booeluo_processing with the administrator secret postgres_password. Database
+# ownership is NOT isolated in this mode and the applications keep superuser
+# access (docs/security.md). Use it only as a temporary bridge until
+# `make processing-db-provision ADOPT_OWNER=booeluo_processing` has been run.
+#
+# Enable it explicitly, e.g. with the Make fragment (deploy/postgres/processing.mk),
+# which prints a warning on every make invocation while it is enabled:
+#   BOOELUO_LEGACY_SUPERUSER=1 make compose-up
+# or by adding `-f deploy/postgres/compose.legacy-superuser.yaml` to a direct
+# compose command. `make bootstrap-check` (run by compose-up) also warns.
+
+x-legacy-env: &legacy-env
+  BOOELUO_POSTGRES_USER: booeluo_processing
+  BOOELUO_POSTGRES_PASSWORD_FILE: /run/secrets/postgres_legacy_superuser_password
+
+x-legacy-role: &legacy-role
+  labels:
+    booeluo.legacy-superuser: "true"
+  secrets:
+    - postgres_legacy_superuser_password
+  environment:
+    <<: *legacy-env
+
+# Compose merges the secret lists: the roles keep their regular secrets
+# mounted, but log in with the administrator file below.
+services:
+  migrate: *legacy-role
+  api: *legacy-role
+  coordinator: *legacy-role
+  outbox: *legacy-role
+  worker-embedding: *legacy-role
+
+secrets:
+  # The administrator password file (the same file as postgres_password).
+  postgres_legacy_superuser_password:
+    file: ${BOOELUO_SECRETS_DIR:-./secrets}/postgres_password
