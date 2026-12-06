@@ -157,16 +157,19 @@ func (s storageStore) ReconcileStorage(ctx context.Context, jobID, actor string)
 	return s.jobs.ReconcileStorage(ctx, jobID, actor)
 }
 
-// metadataStore returns the source metadata store of the API (P1 B4).
-//
-// TODO(B4 integration): return the PostgreSQL metadata store (written by
-// the persistence work package), e.g. postgres.NewMetadataStore(pool),
-// which must implement api.MetadataStore (metadata.Reader.ForRevision and
-// CreateMetadataRefresh). Until then it returns nil: plan p1-storage-v2 is
-// not selectable (400 plan_unavailable), job snapshots carry no metadata
-// object and POST /v1/jobs/{id}/metadata/refresh answers 409
-// metadata_unavailable.
-func metadataStore(_ *pgxpool.Pool) api.MetadataStore { return nil }
+// metadataStore combines the PostgreSQL metadata reader with the job
+// store's bounded refresh creation for the API (P1 B4).
+type metadataStore struct {
+	*postgres.MetadataStore
+	jobs *postgres.JobStore
+}
+
+var _ api.MetadataStore = metadataStore{}
+
+func (m metadataStore) CreateMetadataRefresh(ctx context.Context, principal string, admin bool, assetID string,
+	revision int, key, traceID string) (jobs.Job, bool, error) {
+	return m.jobs.CreateMetadataRefresh(ctx, principal, admin, assetID, revision, key, traceID)
+}
 
 // options maps the validated api section to module options.
 func options(a config.APIConfig, log *slog.Logger) api.Options {
@@ -261,7 +264,7 @@ func serve(ctx context.Context, cfg *config.Config, log *slog.Logger) (err error
 		Jobs: jobStore, Assets: postgres.NewAssetStore(pool), Results: postgres.NewResultStore(pool),
 		Status:   postgres.NewStatusStore(pool),
 		Storage:  storageStore{StorageStore: postgres.NewStorageStore(pool), jobs: jobStore},
-		Metadata: metadataStore(pool),
+		Metadata: metadataStore{MetadataStore: postgres.NewMetadataStore(pool), jobs: jobStore},
 	}
 	tasks := []lifecycle.Task{}
 	if up := cfg.API.Uploads; up.Enabled {
