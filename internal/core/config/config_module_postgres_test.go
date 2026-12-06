@@ -472,6 +472,7 @@ func TestModulePostgresIdentityBoundTLS(t *testing.T) {
 	}{
 		{"host change inherits client cert", clientTLS, "    host: other-host\n", true},
 		{"port change inherits client cert", clientTLS, "    port: 6543\n", true},
+		{"user change inherits client cert", clientTLS, "    user: other_user\n", true},
 		{"same host keeps client cert", clientTLS, "    host: postgres\n    max_conns: 9\n", false},
 		{"host change with own TLS group", clientTLS, "    host: other-host\n    sslrootcert: /run/tls/ca.pem\n", false},
 		{"host change with own client cert", clientTLS, "    host: other-host\n    sslcert: /env/c.pem\n    sslkey: /env/c.key\n", false},
@@ -480,7 +481,7 @@ func TestModulePostgresIdentityBoundTLS(t *testing.T) {
 		for _, role := range processingRoles {
 			cfg, err := loadSpy(role, newSpy(withModule(tt.base, moduleOf[role], tt.body)), nil)
 			if tt.wantErr {
-				want := moduleOf[role] + ".postgres changes host, port or database but would inherit the postgres client certificate"
+				want := moduleOf[role] + ".postgres changes host, port, database or user but would inherit the postgres client certificate"
 				if err == nil || !strings.Contains(err.Error(), want) {
 					t.Errorf("%s/%s: err = %v", tt.name, role, err)
 				}
@@ -586,9 +587,13 @@ func TestResolveBooruPostgres(t *testing.T) {
 	o2.SSLRootCert = s("/run/tls/booru-ca.pem")
 	env := fakeEnv{"BOOELUO_BOORU_POSTGRES_HOST": "db-booru.internal", "BOOELUO_BOORU_POSTGRES_MAX_CONNS": "5"}
 	spy = &spyFS{files: files}
-	p, src, _, err = ResolveBooruPostgres(base, o2, BooruResolveOptions{ReadFile: spy.read, LookupEnv: env.lookup})
+	p, src, warn, err = ResolveBooruPostgres(base, o2, BooruResolveOptions{ReadFile: spy.read, LookupEnv: env.lookup})
 	if err != nil {
 		t.Fatal(err)
+	}
+	// A different host with an inherited sslmode is flagged (names only).
+	if len(warn) != 1 || !strings.Contains(warn[0], "booru.postgres.sslmode is inherited from postgres") {
+		t.Fatalf("warnings = %q", warn)
 	}
 	if p.Host != "db-booru.internal" || p.MaxConns != 5 || p.SSLRootCert != "/run/tls/booru-ca.pem" || spy.didRead("/run/tls/pg-ca.pem") ||
 		src["host"] != "env:BOOELUO_BOORU_POSTGRES_HOST" {

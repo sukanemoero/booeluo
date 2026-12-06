@@ -257,7 +257,8 @@ done
 if [ -n "${BOOELUO_BOORU_POSTGRES_HOST:-}" ]; then BOORU_HOST="$BOOELUO_BOORU_POSTGRES_HOST"; BOORU_SRC="env BOOELUO_BOORU_POSTGRES_HOST"
 else BOORU_HOST="$(cfg booru.postgres.host)"; BOORU_SRC="config booru.postgres.host"; fi
 case "$PG:$BOORU_HOST" in
-2:) BOORU_LINE="postgres-booru:5432 (local server 2; database 'moebooru' is provisioned by B2, not now)" ;;
+2:) BOORU_LINE="NOT SET: set booru.postgres.host (or BOOELUO_BOORU_POSTGRES_HOST) to postgres-booru; unset, Booru inherits the Processing host 'postgres' (local server 2 is unused until then; database 'moebooru' is provisioned by B2, not now)"
+	warn "POSTGRES_INSTANCES=2 starts postgres-booru, but booru.postgres.host is not set: Booru would inherit the Processing host 'postgres'; set it to postgres-booru" ;;
 2:postgres-booru) BOORU_LINE="postgres-booru:5432 [$BOORU_SRC] (database 'moebooru' is provisioned by B2, not now)" ;;
 2:*) BOORU_LINE="$BOORU_HOST [$BOORU_SRC]"
 	refuse "Booru PostgreSQL is configured as '$BOORU_HOST' ($BOORU_SRC) but POSTGRES_INSTANCES=2 starts a local Booru server nobody would use; use POSTGRES_INSTANCES=1 (or 0) with an external Booru database, or unset it" ;;
@@ -309,7 +310,14 @@ if [ "$ACTION" = render ]; then
 fi
 
 # ------------------------------------------------------- state and volume drift
-volume_exists() { "${ENGINE_CMD[@]}" volume inspect "$1" >/dev/null 2>&1; }
+# volume_exists: 0 when present, 1 when absent; any other engine failure
+# aborts (an unreachable engine must not look like "no volumes").
+volume_exists() {
+	local out
+	if out="$("${ENGINE_CMD[@]}" volume inspect "$1" 2>&1 >/dev/null)"; then return 0; fi
+	case "$out" in *"no such volume"* | *"No such volume"*) return 1 ;; esac
+	die "cannot inspect volume $1 with ${ENGINE_CMD[*]}: $out"
+}
 V_PG="${PROJECT}_postgres-data"; V_BOORU="${PROJECT}_postgres-booru-data"; V_NATS="${PROJECT}_nats-data"
 declare -A VOL=()
 for v in "$V_PG" "$V_BOORU" "$V_NATS"; do volume_exists "$v" && VOL[$v]=exists || VOL[$v]=absent; done
@@ -355,7 +363,14 @@ declare -A SECRET_MODE=()
 [ "$PG" -eq 2 ] && { SECRET_NAMES+=(booru_postgres_password); SECRET_MODE[booru_postgres_password]=generate; }
 [ "$NATS" -eq 1 ] && { SECRET_NAMES+=(nats_password); SECRET_MODE[nats_password]=generate; }
 [ "$NATS" -eq 0 ] && { SECRET_NAMES+=(nats_password); SECRET_MODE[nats_password]=external; }
+declare -A SECRET_VOLUME=([postgres_password]="$V_PG" [booru_postgres_password]="$V_BOORU" [nats_password]="$V_NATS")
 for n in "${SECRET_NAMES[@]}"; do
+	if [ -e "$SECRETS_DIR/$n" ] && [ ! -s "$SECRETS_DIR/$n" ]; then
+		refuse "$SECRETS_DIR/$n exists but is empty; restore the password of the existing server (bootstrap never overwrites a secret)"
+	fi
+	if [ "${SECRET_MODE[$n]}" = generate ] && [ ! -e "$SECRETS_DIR/$n" ] && [ "${VOL[${SECRET_VOLUME[$n]}]}" = exists ]; then
+		transition_or_refuse "$SECRETS_DIR/$n is missing but volume ${SECRET_VOLUME[$n]} is already initialized: a new random password would not match it; restore the original secret file"
+	fi
 	[ "${SECRET_MODE[$n]}" = external ] && [ ! -e "$SECRETS_DIR/$n" ] && warn "$SECRETS_DIR/$n is missing: put the external server's password there before make compose-up (bootstrap never generates it for an external target)"
 done
 
@@ -432,7 +447,11 @@ for n in "${SECRET_NAMES[@]}"; do
 	[ "${SECRET_MODE[$n]}" = generate ] || continue
 	if [ -e "$p" ]; then echo "secret $p exists, keeping it"; continue; fi
 	v="p$(set +o pipefail; LC_ALL=C tr -dc 'A-Za-z0-9' </dev/urandom | head -c 47)"
-	(set -o noclobber; printf '%s\n' "$v" >"$p") && chmod 644 "$p" && echo "created $p"
+	if ! { (set -o noclobber; printf '%s\n' "$v" >"$p") && chmod 644 "$p"; }; then
+		rm -f -- "$p"
+		die "cannot write secret $p"
+	fi
+	echo "created $p"
 done
 
 # Hook point for B2: authorized Moebooru database/role provisioning (a

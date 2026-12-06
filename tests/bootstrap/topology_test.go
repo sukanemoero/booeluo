@@ -71,7 +71,8 @@ compose)
 volume)
   echo "$*" >>"$FAKE_LOG"
   [ "$2" = inspect ] || { echo "fake engine: unexpected volume call: $*" >&2; exit 99; }
-  grep -qxF "$3" "$FAKE_VOLUMES" 2>/dev/null ;;
+  if [ -n "$FAKE_VOLUME_ERROR" ]; then echo "$FAKE_VOLUME_ERROR" >&2; exit 125; fi
+  grep -qxF "$3" "$FAKE_VOLUMES" 2>/dev/null || { echo "Error: no such volume $3" >&2; exit 125; } ;;
 *) echo "fake engine: unexpected call: $*" >&2; exit 99 ;;
 esac
 `
@@ -289,8 +290,8 @@ func TestPlanAllTopologies(t *testing.T) {
 		{"0", "1", "bundled-nats", []string{"nats"}, "external, not configured"},
 		{"1", "0", "bundled-postgres", []string{"postgres"}, "postgres:5432 (shared local server"},
 		{"1", "1", "bundled-postgres,bundled-nats", []string{"nats", "postgres"}, "postgres:5432 (shared local server"},
-		{"2", "0", "bundled-postgres,bundled-postgres-booru", []string{"postgres", "postgres-booru"}, "postgres-booru:5432 (local server 2"},
-		{"2", "1", "bundled-postgres,bundled-postgres-booru,bundled-nats", []string{"nats", "postgres", "postgres-booru"}, "postgres-booru:5432 (local server 2"},
+		{"2", "0", "bundled-postgres,bundled-postgres-booru", []string{"postgres", "postgres-booru"}, "NOT SET: set booru.postgres.host"},
+		{"2", "1", "bundled-postgres,bundled-postgres-booru,bundled-nats", []string{"nats", "postgres", "postgres-booru"}, "NOT SET: set booru.postgres.host"},
 	}
 	for _, c := range cases {
 		t.Run("pg"+c.pg+"_nats"+c.nats, func(t *testing.T) {
@@ -554,7 +555,14 @@ func TestStateDriftRefused(t *testing.T) {
 	if code == 0 || !strings.Contains(out, "existing volumes imply POSTGRES_INSTANCES=1") {
 		t.Fatalf("pg2 over pg1 volumes: exit %d\n%s", code, out)
 	}
-	out, code = e.make("bootstrap", nil) // 1/1 adopts them
+	// 1/1 adopts them, but only with the secrets the volumes were
+	// initialized with (a fresh random password would not match).
+	out, code = e.make("bootstrap", nil)
+	if code == 0 || !strings.Contains(out, "postgres_password is missing but volume "+e.project+"_postgres-data is already initialized") {
+		t.Fatalf("adopt without secrets: exit %d\n%s", code, out)
+	}
+	writeSecrets(t, e.secrets, "postgres_password", "nats_password")
+	out, code = e.make("bootstrap", nil)
 	if code != 0 || !strings.Contains(out, "adopting the existing volumes") {
 		t.Fatalf("adopt: exit %d\n%s", code, out)
 	}
@@ -721,5 +729,58 @@ func TestProcessingEnvPassThrough(t *testing.T) {
 		if svc != "postgres-booru" && strings.Contains(string(b), "booru_postgres_password") {
 			t.Errorf("%s mounts booru_postgres_password", svc)
 		}
+	}
+}
+
+// writeSecrets creates non-empty secret files, as an operator restoring them
+// would.
+func writeSecrets(t *testing.T, dir string, names ...string) {
+	t.Helper()
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range names {
+		if err := os.WriteFile(filepath.Join(dir, n), []byte("restored-"+n+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// An empty secret file is refused instead of being kept forever, and a
+// secret is never regenerated next to an initialized volume.
+func TestSecretSafety(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	writeSecrets(t, e.secrets, "nats_password")
+	if err := os.WriteFile(filepath.Join(e.secrets, "postgres_password"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out, code := e.make("bootstrap", nil)
+	if code == 0 || !strings.Contains(out, "postgres_password exists but is empty") || len(e.upCalls()) != 0 || exists(e.state) {
+		t.Fatalf("empty secret: exit %d\n%s", code, out)
+	}
+	// A recorded topology whose booru secret disappeared is refused.
+	e2 := newEnv(t)
+	if out, code := e2.make("bootstrap", nil, "POSTGRES_INSTANCES=2"); code != 0 {
+		t.Fatalf("apply 2/1: exit %d\n%s", code, out)
+	}
+	if err := os.Remove(filepath.Join(e2.secrets, "booru_postgres_password")); err != nil {
+		t.Fatal(err)
+	}
+	ups := len(e2.upCalls())
+	out, code = e2.make("bootstrap", nil)
+	if code == 0 || !strings.Contains(out, "booru_postgres_password is missing but volume "+e2.project+"_postgres-booru-data is already initialized") ||
+		exists(filepath.Join(e2.secrets, "booru_postgres_password")) || len(e2.upCalls()) != ups {
+		t.Fatalf("missing secret next to volume: exit %d\n%s", code, out)
+	}
+}
+
+// An engine that cannot answer is an error, never "no volumes".
+func TestVolumeInspectFailureAborts(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	out, code := e.make("bootstrap", map[string]string{"FAKE_VOLUME_ERROR": "Cannot connect to the engine"})
+	if code == 0 || !strings.Contains(out, "cannot inspect volume") || exists(e.state) || exists(e.secrets) || len(e.upCalls()) != 0 {
+		t.Fatalf("exit %d\n%s", code, out)
 	}
 }

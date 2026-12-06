@@ -68,6 +68,8 @@ make compose-up
 
 `make secrets-init` writes random values to `deploy/secrets/` and never overwrites existing files. `make compose-up` builds the images, starts PostgreSQL, NATS, the one-shot `migrate` service and the four roles, and waits until every service reports healthy. With Docker, use `make compose-up CONTAINER_ENGINE=docker`. With rootless Podman, health checks and service-name DNS need a normal systemd user session (see [docs/operations.md](docs/operations.md#rootless-podman)).
 
+To choose which local servers run, use `make bootstrap-plan` (prints the topology, changes nothing) and `make bootstrap POSTGRES_INSTANCES=0|1|2 NATS_INSTANCES=0|1` (default 1 and 1) before `make compose-up`. `0` means an external server; `2` adds a separate PostgreSQL server for Booru. The chosen topology is recorded, and later count changes are refused instead of silently pointing roles at an empty database (see [Bootstrap](docs/operations.md)).
+
 The API listens on `http://127.0.0.1:8080` (set `BOOELUO_API_HOST_PORT` to change the host port). The `migrate` service registers one small test image, `images/gradient-4x4.ppm`, so you can submit a job for it straight away:
 
 ```bash
@@ -114,7 +116,7 @@ This keeps the database, broker and staging volumes. See [docs/operations.md](do
 
 ## Configuration
 
-All roles read one YAML file (`-config` flag or `BOOELUO_CONFIG`). Almost every setting can be overridden with a `BOOELUO_*` environment variable, for example `BOOELUO_LOG_LEVEL=debug`. Every secret (passwords, API tokens, TLS keys and certificates) can be given as a file or directly; files are recommended and win when both are set. A CloudNativePG-style secret directory and Kubernetes-style TLS directories can be mounted as well. TLS is off by default and can be enabled separately for PostgreSQL, NATS and the API listener. The bundled PostgreSQL and NATS containers are optional and selected with Compose profiles, so you can point the roles at existing services instead.
+All roles read one YAML file (`-config` flag or `BOOELUO_CONFIG`). Almost every setting can be overridden with a `BOOELUO_*` environment variable, for example `BOOELUO_LOG_LEVEL=debug`. Every secret (passwords, API tokens, TLS keys and certificates) can be given as a file or directly; files are recommended and win when both are set. A CloudNativePG-style secret directory and Kubernetes-style TLS directories can be mounted as well. TLS is off by default and can be enabled separately for PostgreSQL, NATS and the API listener. Each role can refine the shared `postgres` block with its own optional `api.postgres`, `coordinator.postgres`, `outbox.postgres` or `embedding.postgres` block (own pool size, host alias or credentials, but always the same Processing database), and every binary's `-print-config` shows the redacted effective settings with the source of each value. The bundled PostgreSQL and NATS containers are optional and selected with Compose profiles, so you can point the roles at existing services instead.
 
 [configs/booeluo.example.yaml](configs/booeluo.example.yaml) is a commented example for local runs, and [docs/configuration.md](docs/configuration.md) lists every section, its limits and the environment overrides. For Compose, local changes go into three git-ignored files with committed templates: `deploy/.env` (Compose knobs), `deploy/config/booeluo.local.yaml` (application settings) and `deploy/compose.override.yaml` (extra mounts); see [Local Compose files](docs/configuration.md#local-compose-files).
 

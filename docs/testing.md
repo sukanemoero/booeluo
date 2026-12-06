@@ -66,6 +66,20 @@ BOOELUO_TEST_NATS_USER=it BOOELUO_TEST_NATS_PASSWORD=itpass \
 
 `make test-e2e` runs the `TestE2E*` tests in `internal/modules/api`. They start the coordinator, outbox relay and embedding worker in the test process behind the real HTTP API, against real PostgreSQL and NATS. Run it on its own: it deletes and recreates the `IMAGEGRAPH_*` streams, so it must never run at the same time as `make test-integration` against the same NATS server.
 
+## Bootstrap tests
+
+`go test ./tests/bootstrap/` (part of `make test`) runs `deploy/bootstrap.sh` and the bootstrap make targets against a fake container engine that logs every call and answers `volume inspect` from a file; `compose config` is rendered by the real `podman compose` (the tests skip when it is missing). They cover every topology (`POSTGRES_INSTANCES` 0/1/2 × `NATS_INSTANCES` 0/1), invalid counts, count precedence, idempotent reruns, refused count changes and state drift, missing or empty secrets next to initialized volumes, engine failures, volumes of other Compose projects and the per-role environment pass-through. Nothing is started.
+
+`TestBootstrapLive` starts real servers and is skipped unless `BOOELUO_BOOTSTRAP_LIVE=1`. Give it its own project, ports and directory, never those of a running stack:
+
+```bash
+BOOELUO_BOOTSTRAP_LIVE=1 BOOELUO_BOOTSTRAP_LIVE_PROJECT=booeluo-b1boot \
+BOOELUO_BOOTSTRAP_LIVE_PORT_BASE=56400 BOOELUO_BOOTSTRAP_LIVE_DIR=/tmp/booeluo-bootstrap-live \
+  go test -count=1 -v -run TestBootstrapLive ./tests/bootstrap/
+```
+
+It bootstraps `<project>-pg1` (1/1) and `<project>-pg2` (2/1) to healthy, reruns them to show that secrets, volumes and containers are unchanged, shows that a count change is refused, and removes both projects with their volumes.
+
 ## Acceptance tests
 
 The acceptance tests live in [tests/acceptance/](../tests/acceptance) and are skipped by `go test ./...` unless their gate variable is set. How to run them, and how they keep away from real data, is described in [operations.md](operations.md#acceptance-test-stack); the checklist with the latest results is [acceptance.md](acceptance.md).

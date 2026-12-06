@@ -469,10 +469,10 @@ func resolveRolePostgres(cfg *Config, r *secrets.Resolver, explicit postgresExpl
 	}
 	// A client certificate/key is bound to the baseline target.
 	if !tlsSet && (len(eff.TLS.Cert) > 0 || !eff.TLS.Key.Empty()) {
-		changed := eff.Host != base.Host || eff.Port != base.Port || eff.Database != base.Database ||
-			baselineUnknown["host"] || baselineUnknown["port"]
+		changed := eff.Host != base.Host || eff.Port != base.Port || eff.Database != base.Database || eff.User != base.User ||
+			baselineUnknown["host"] || baselineUnknown["port"] || baselineUnknown["user"]
 		if changed {
-			add("%s changes host, port or database but would inherit the postgres client certificate and key, which are bound to the baseline target; set the TLS settings of %s (sslcert/sslkey, their _pem forms or tls_dir)",
+			add("%s changes host, port, database or user but would inherit the postgres client certificate and key, which are bound to the baseline target; set the TLS settings of %s (sslcert/sslkey, their _pem forms or tls_dir)",
 				path, path)
 		}
 	}
@@ -617,8 +617,17 @@ func ResolveBooruPostgres(base PostgresConfig, o PostgresOverride, opts BooruRes
 	if eff.SSLMode == "disable" && !eff.TLS.Empty() {
 		errs = append(errs, fmt.Errorf("%s TLS material is configured but its sslmode is disable; set require, verify-ca or verify-full", path))
 	}
-	if err := errors.Join(errs...); err != nil {
-		return PostgresConfig{}, nil, r.Warnings(), err
+	warnings := r.Warnings()
+	if eff.Host != base.Host {
+		for _, key := range []string{"sslmode", "sslrootcert", "sslrootcert_pem"} {
+			if src[key] == Source("inherited:postgres."+key) {
+				warnings = append(warnings, fmt.Sprintf("%s.host differs from postgres.host but %s.%s is inherited from postgres; set it explicitly for the Booru server",
+					path, path, key))
+			}
+		}
 	}
-	return eff, src, r.Warnings(), nil
+	if err := errors.Join(errs...); err != nil {
+		return PostgresConfig{}, nil, warnings, err
+	}
+	return eff, src, warnings, nil
 }

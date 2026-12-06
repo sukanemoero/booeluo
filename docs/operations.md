@@ -118,7 +118,7 @@ When a state file exists, `make compose-up` first runs `make bootstrap-check` (t
 
 ### Per-module PostgreSQL variables
 
-`BOOELUO_<MODULE>_POSTGRES_<FIELD>` (`HOST`, `PORT`, `DATABASE`, `USER`, `SCHEMA`, `SSLMODE`, `SSLROOTCERT`, `SSLCERT`, `SSLKEY`, their `_PEM` forms, `TLS_DIR`, `CNPG_SECRET_DIR`, `PASSWORD_FILE`, `MAX_CONNS`) is passed through only to the matching role: `API` → `api`, `COORDINATOR` → `coordinator`, `OUTBOX` → `outbox`, `EMBEDDING` → `worker-embedding`; `migrate` uses the top-level block only. `BOOELUO_BOORU_*` is never passed to a Processing role. Nothing is set by default (the loader currently rejects non-empty module overrides until the module resolver lands); see [configuration.md](configuration.md).
+`BOOELUO_<MODULE>_POSTGRES_<FIELD>` (`HOST`, `PORT`, `DATABASE`, `USER`, `SCHEMA`, `SSLMODE`, `SSLROOTCERT`, `SSLCERT`, `SSLKEY`, their `_PEM` forms, `TLS_DIR`, `CNPG_SECRET_DIR`, `PASSWORD_FILE`, `MAX_CONNS`) is passed through only to the matching role: `API` → `api`, `COORDINATOR` → `coordinator`, `OUTBOX` → `outbox`, `EMBEDDING` → `worker-embedding`; `migrate` uses the top-level block only. `BOOELUO_BOORU_*` is never passed to a Processing role. Nothing is set by default; see [configuration.md](configuration.md).
 
 ### Disposable test projects
 
