@@ -6,6 +6,7 @@
 coverage.*
 # Binaries from `go build ./cmd/<role>` run at the repository root
 /api
+!/api/
 /booru-config
 /coordinator
 /migrate
