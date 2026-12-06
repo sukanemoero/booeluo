@@ -105,6 +105,13 @@ func TestOverviewStatus(t *testing.T) {
 		"role missing":   {all(RoleSummary{Role: "api", Ready: 1}, RoleSummary{Role: "outbox"}), health.StatusFailing},
 		"only stale":     {all(RoleSummary{Role: "api", Ready: 1}, RoleSummary{Role: "outbox", Stale: 1}), health.StatusFailing},
 		"only not ready": {all(RoleSummary{Role: "api", NotReady: 1}), health.StatusFailing},
+		"optional worker not deployed": {all(RoleSummary{Role: "api", Ready: 1}, RoleSummary{Role: "worker-ingestion"},
+			RoleSummary{Role: "worker-embedding"}), health.StatusOK},
+		"optional worker died (stale)": {all(RoleSummary{Role: "api", Ready: 1}, RoleSummary{Role: "worker-ingestion", Stale: 1}),
+			health.StatusFailing},
+		"optional worker stopped": {all(RoleSummary{Role: "api", Ready: 1}, RoleSummary{Role: "worker-embedding", Stopped: 1}),
+			health.StatusFailing},
+		"required role not deployed": {all(RoleSummary{Role: "coordinator"}), health.StatusFailing},
 	} {
 		if got := tc.ov.Status(); got != tc.want {
 			t.Errorf("%s: %s, want %s", name, got, tc.want)
