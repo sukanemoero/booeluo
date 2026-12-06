@@ -404,3 +404,23 @@ func TestClaimDuringShutdownReleased(t *testing.T) {
 		t.Fatalf("published=%v calls=%+v", p.published, s.calls)
 	}
 }
+
+// The loop records progress after every iteration, failed ones included.
+func TestLastProgressAdvancesWhileStoreFails(t *testing.T) {
+	r := newRelay(t, &fakeStore{claimErr: errors.New("db down")}, &fakePub{})
+	start := r.LastProgress()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- r.Run(ctx) }()
+	deadline := time.Now().Add(10 * time.Second)
+	for !r.LastProgress().After(start) {
+		if time.Now().After(deadline) {
+			t.Fatal("progress did not advance")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}

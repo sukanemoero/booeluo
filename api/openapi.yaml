@@ -510,7 +510,14 @@ paths:
       tags: [operations]
       operationId: ready
       summary: Readiness (PostgreSQL reachable and schema verified)
-      description: NATS is not a dependency of the API role.
+      description: |
+        Ready when no required check fails: `postgres` (the database
+        answers) and `schema` (all migrations applied, pgvector installed).
+        With uploads enabled the optional `staging` check (staging
+        directory writable) is reported in `failing` when it fails but does
+        not make the role not ready. NATS is not a dependency of the API
+        role. The body names failing checks only; details are logged by the
+        server. Results are cached for about a second.
       security: []
       responses:
         '200':
@@ -524,7 +531,7 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Health'}
-              example: {status: not_ready, reason: schema_not_ready}
+              example: {status: not_ready, failing: [schema]}
   /metrics:
     get:
       tags: [operations]
@@ -823,7 +830,10 @@ components:
       required: [status]
       properties:
         status: {type: string, enum: [ok, ready, not_ready]}
-        reason: {type: string, enum: [database_unavailable, schema_not_ready]}
+        failing:
+          description: Names of failing checks (fixed identifiers); omitted when none fail.
+          type: array
+          items: {type: string, enum: [postgres, schema, staging]}
   examples:
     JobSummaryPending:
       value:

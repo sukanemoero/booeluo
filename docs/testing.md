@@ -1,10 +1,11 @@
 # Testing
 
-booeluo has three levels of tests: unit tests that need nothing, integration tests against a real PostgreSQL and NATS, and an in-process end-to-end test of the whole pipeline.
+booeluo has four levels of tests: unit tests that need nothing, integration tests against a real PostgreSQL and NATS, an in-process end-to-end test of the whole pipeline, and acceptance tests that run the real binaries and containers, including fault injection.
 
 - [Unit tests](#unit-tests)
 - [Integration tests](#integration-tests)
 - [End-to-end test](#end-to-end-test)
+- [Acceptance tests](#acceptance-tests)
 - [Isolation rules](#isolation-rules)
 - [What is covered](#what-is-covered)
 
@@ -63,11 +64,49 @@ BOOELUO_TEST_NATS_USER=it BOOELUO_TEST_NATS_PASSWORD=itpass \
 
 `make test-e2e` runs the `TestE2E*` tests in `internal/modules/api`. They start the coordinator, outbox relay and embedding worker in the test process behind the real HTTP API, against real PostgreSQL and NATS. Run it on its own: it deletes and recreates the `IMAGEGRAPH_*` streams, so it must never run at the same time as `make test-integration` against the same NATS server.
 
+## Acceptance tests
+
+The acceptance tests live in [tests/acceptance/](../tests/acceptance) and are skipped by `go test ./...` unless their gate variable is set. How to run them, and how they keep away from real data, is described in [operations.md](operations.md#acceptance-test-stack); the checklist with the latest results is [acceptance.md](acceptance.md).
+
+| Command | Gate | What runs |
+|---|---|---|
+| `BOOELUO_ACC_PROJECT=booeluo-acc-<name> make test-acceptance` | `BOOELUO_TEST_ACCEPTANCE=1` (set by `faults.sh`) | `TestAcc*`: the five role binaries, built from the working tree, as real processes against a dedicated PostgreSQL and NATS container pair |
+| `BOOELUO_ACC_PROJECT=booeluo-acc-<name> make acceptance` | `BOOELUO_ACC_STACK=1` (set by `stack.sh`) | `TestStackEndToEnd` against the Compose stack in the normal environment, before and after a restart |
+| `BOOELUO_ACC_PROJECT=booeluo-acc-<name> make acceptance-isolated` | same | the same in isolated mode (host networking, script-run health checks) |
+
+The fault scenarios inject faults deterministically instead of relying on timing:
+
+- **Fault gates.** A trigger installed in the scenario's database makes one role's statement wait on an advisory lock held by the test, selected by the role's `application_name`. The test waits until `pg_stat_activity` shows the role blocked there, so the role's transaction is provably open at a known point (accepting a job, scheduling a step, committing a result, marking an outbox row published). After a crash the test also terminates the role's leftover database sessions, because PostgreSQL would otherwise let a statement held at the gate finish after the client died.
+- **A TCP proxy** in front of the api or of one role's NATS connection drops responses (lost HTTP response) or everything (lost acknowledgement).
+- **Container control** stops and starts the PostgreSQL or NATS container (`BOOELUO_ACC_ENGINE`, `BOOELUO_ACC_PG_CONTAINER`, `BOOELUO_ACC_NATS_CONTAINER`; those scenarios are skipped when unset).
+- **Signals**: SIGKILL for crashes, SIGTERM for graceful shutdown with the exit code and duration checked.
+
+The NATS container needs room for the two provisioned streams (256 MiB `max_bytes` each): JetStream refuses to create them with `insufficient storage resources available` when the file system holding the container storage has too little free space, and `migrate` then fails at the start of a scenario.
+
+Assertions read durable state: rows in PostgreSQL (jobs, steps, attempts, events, outbox, embeddings), the JetStream stream and consumer state, and the API. The roles run with short but valid timings (10s lease, 3s drain deadline, 10s outbox claim TTL), so recovery happens in seconds; the one exception is the lost-ACK scenario, which waits for the consumer's fixed 60s AckWait.
+
+| Scenario | Fault | Checked |
+|---|---|---|
+| `TestAccProcessesHappyPath` | none (after idling past the drain deadline) | fixture job and PPM upload succeed; SSE from `job.accepted` to `step.succeeded`; stored vectors equal the mock embedding of the bytes |
+| `TestAccAPICrashBeforeCommit` | api SIGKILLed while its accepting transaction is open | the client gets no response; no job row; the replay is accepted (202) once and completes |
+| `TestAccAPICrashAfterCommit` | response dropped by the proxy, api SIGKILLed after the commit | replay returns 200 with the committed job; one job |
+| `TestAccCoordinatorCrashDuringScheduling` | coordinator SIGKILLed at the dispatch outbox insert | step still `pending`, no outbox row; after restart one outbox row, dispatch generation 1, job succeeds |
+| `TestAccCoordinatorRestartRecoversDueWork` | coordinator and worker SIGKILLed during an attempt | nothing progresses while no coordinator runs (lease expired, step still `running`); the restarted coordinator reclaims, schedules the retry, and attempt 2 succeeds |
+| `TestAccWorkerCrashAfterClaim` | worker SIGKILLed after the claim, before the result commit | `step.lease_expired`, attempt 2 succeeds, one `step.succeeded`, vector correct |
+| `TestAccWorkerCrashAfterCommitBeforeAck` | result committed, ACK lost (proxy), worker SIGKILLed | the consumer had one unacknowledged delivery; it is redelivered and acknowledged without a new attempt; one result, one `step.running`, one `step.succeeded` |
+| `TestAccOutboxCrashAfterPubAck` | outbox SIGKILLed after PubAck, before marking the row | stream holds the message; the row is still pending and claimed; after the claim TTL the restarted publisher republishes it (its counters: one publish, one broker-reported duplicate), the stream sequence stays 1 and the row is marked; one result |
+| `TestAccNATSOutage` | NATS container stopped, job submitted, NATS started | 202 and status reads during the outage; outbox attempts and error recorded; `/health/ready` of outbox and worker is 503 with `failing: [nats, jetstream]`, api and coordinator 200; all still live; no role exits; the job completes after the restart and every role is ready again |
+| `TestAccPostgresOutageDuringCommit` | PostgreSQL container stopped while the worker commits | every role's `/health/ready` is 503 naming `postgres` and `schema` (plus `profile` for the worker); all still live; no role exits; the interrupted commit is not visible as success; the job completes once after the restart |
+| `TestAccSSEReconnectDuringCommits` | SSE client reconnects after every event while the job runs | the streamed sequence equals the durable event log, no gap or repeat |
+| `TestAccGracefulShutdownUnderLoad` | SIGTERM to the worker (two slots) while one attempt is held in its commit, six uploads published during its drain; then SIGTERM to the other roles | the free slot claims none of the jobs published during the drain; the worker exits 0 within its drain and store budget with only the in-flight attempt running; every role exits 0; all jobs survive a repeated `migrate` and restart and succeed with correct vectors |
+| `TestAccStagingAndInputFaults` | staging quota exhausted; fixture content changed; fixture file removed | 507 `staging_quota_exceeded` with no job, asset or file; mismatching input fails permanently at attempt 1 without an embedding; a missing input is retried and fails after 3 attempts |
+
 ## Isolation rules
 
 - Use disposable services only. Never point the tests at a database or broker that holds real data.
+- The acceptance runners refuse project names that do not start with `booeluo-acc-`, use their own containers, secrets and image tag, and remove only what they created.
 - Each PostgreSQL test creates and drops its own schema, so PostgreSQL tests run in parallel and can share one database.
-- The NATS tests and the end-to-end test delete and recreate the `IMAGEGRAPH_*` streams. The NATS tests run serially within their package, and `make test-integration` clears `BOOELUO_TEST_E2E` so the end-to-end test never shares the broker with them.
+- The NATS tests, the end-to-end test and the fault scenarios delete and recreate the `IMAGEGRAPH_*` streams. The NATS tests run serially within their package, `make test-integration` clears `BOOELUO_TEST_E2E` so the end-to-end test never shares the broker with them, and `make test-acceptance` starts its own NATS container.
 
 ## What is covered
 
@@ -87,4 +126,6 @@ BOOELUO_TEST_NATS_USER=it BOOELUO_TEST_NATS_PASSWORD=itpass \
 
 **Configuration**: bounds, cross-role rules and the relationship between worker settings and the provisioned JetStream consumer are unit-tested in `internal/core/config`; the outbox retry bounds are tested against the jobs stream's duplicate window.
 
-Not covered yet: systematic fault injection against a running Compose stack (killing containers, network partitions) and running against external PostgreSQL and NATS.
+**Acceptance** (`tests/acceptance`): see [Acceptance tests](#acceptance-tests) and [acceptance.md](acceptance.md).
+
+Not covered yet: network partitions between hosts, running against external PostgreSQL and NATS end to end, and multi-host or high-availability operation (out of scope).

@@ -10,6 +10,14 @@
 // is compatible (provision it with `migrate -provision-nats`); it never
 // creates or changes either. SIGINT/SIGTERM stop claiming, finish the row in
 // flight, release unattempted claims and exit 0 within shutdown.timeout.
+//
+// With -healthcheck the binary does not run the role: it loads the same
+// configuration, probes the role's readiness endpoint on loopback and exits
+// 0 when ready, 1 otherwise (the container health check; scratch images
+// have no shell or HTTP client). The outbox serves the readiness endpoint
+// on health.listen_address (BOOELUO_HEALTH_LISTEN_ADDRESS, loopback only;
+// disabled when empty): ready means PostgreSQL reachable with a verified
+// schema and the NATS connection established.
 package main
 
 import (
@@ -27,11 +35,13 @@ import (
 	"time"
 
 	"github.com/sukanemoero/booeluo/internal/core/config"
+	corehealth "github.com/sukanemoero/booeluo/internal/core/health"
 	"github.com/sukanemoero/booeluo/internal/core/lifecycle"
 	"github.com/sukanemoero/booeluo/internal/core/logging"
 	"github.com/sukanemoero/booeluo/internal/infrastructure/natsjs"
 	"github.com/sukanemoero/booeluo/internal/infrastructure/postgres"
 	"github.com/sukanemoero/booeluo/internal/modules/outbox"
+	"github.com/sukanemoero/booeluo/internal/runtime/health"
 )
 
 // storeTimeout bounds each database call for a claimed row, including the
@@ -40,6 +50,10 @@ const storeTimeout = outbox.DefaultStoreTimeout
 
 // startupTimeout bounds connecting and verifying dependencies.
 const startupTimeout = time.Minute
+
+// healthcheckTimeout bounds the -healthcheck probe (below the Compose
+// health check timeout).
+const healthcheckTimeout = 5 * time.Second
 
 func main() {
 	os.Exit(run(os.Args[1:]))
@@ -60,6 +74,7 @@ func run(args []string) int {
 
 	fs := flag.NewFlagSet("outbox", flag.ContinueOnError)
 	configPath := fs.String("config", os.Getenv("BOOELUO_CONFIG"), "configuration file (default $BOOELUO_CONFIG)")
+	healthcheck := fs.Bool("healthcheck", false, "probe this role's readiness endpoint on loopback and exit 0 when ready (container health check)")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
@@ -79,6 +94,9 @@ func run(args []string) int {
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
+	}
+	if *healthcheck {
+		return health.CheckCommand(os.Stderr, cfg.Health.ListenAddress, false, healthcheckTimeout)
 	}
 	log, err := logging.New(os.Stderr, logging.Options{Level: cfg.Log.SlogLevel(), Format: cfg.Log.Format, Role: string(cfg.Role)})
 	if err != nil {
@@ -159,13 +177,38 @@ func serve(ctx context.Context, cfg *config.Config, log *slog.Logger) (err error
 	if err != nil {
 		return err
 	}
+	tasks := []lifecycle.Task{
+		{Name: "outbox-relay", Run: relay.Run},
+		{Name: "nats-connection", Run: conn.Wait},
+	}
+	// Health: live while the relay loop completes iterations (failed ones
+	// count) within outboxLiveness; ready when also PostgreSQL answers with a
+	// verified schema, NATS is connected and the JetStream topology (also
+	// verified above, before the listener opened) is present and compatible.
+	if cfg.Health.ListenAddress != "" {
+		schema, err := postgres.NewSchemaCheck(pool)
+		if err != nil {
+			return err
+		}
+		hs, err := health.ListenRole(cfg.Health.ListenAddress, log,
+			[]corehealth.Checker{corehealth.Progress("outbox_loop", relay.LastProgress, outboxLiveness(cfg.Outbox), nil)},
+			[]corehealth.Registration{
+				{Checker: postgres.NewDatabaseCheck(pool), Required: true},
+				{Checker: schema, Required: true},
+				{Checker: natsjs.NewConnectionCheck(conn), Required: true},
+				{Checker: natsjs.NewTopologyCheck(conn, natsjs.DefaultTopology()), Required: true},
+			})
+		if err != nil {
+			return err
+		}
+		defer hs.Close()
+		log.Info("health listener started", "address", hs.Addr())
+		tasks = append(tasks, lifecycle.Task{Name: "health", Run: hs.Run})
+	}
 	// lifecycle.Run registers its own signal handler too; ctx (canceled by a
 	// signal) covers the instant before it does.
 	running = true
-	return lifecycle.Run(ctx, lifecycle.Options{Logger: log, ShutdownTimeout: cfg.Shutdown.Timeout},
-		lifecycle.Task{Name: "outbox-relay", Run: relay.Run},
-		lifecycle.Task{Name: "nats-connection", Run: conn.Wait},
-	)
+	return lifecycle.Run(ctx, lifecycle.Options{Logger: log, ShutdownTimeout: cfg.Shutdown.Timeout}, tasks...)
 }
 
 // claimOwner returns a per-process claim identity: host name plus a random
@@ -189,4 +232,12 @@ func claimOwner() (string, error) {
 		return "", err
 	}
 	return "outbox-" + host + "-" + hex.EncodeToString(b[:]), nil
+}
+
+// outboxLiveness is how long the relay loop may go without completing an
+// iteration: ten poll intervals, at least the longest possible iteration
+// (a claimed batch is published within claim_ttl, plus the bounded claim
+// and mark calls) plus a minute.
+func outboxLiveness(o config.OutboxConfig) time.Duration {
+	return max(10*o.PollInterval, o.ClaimTTL+2*storeTimeout+time.Minute)
 }

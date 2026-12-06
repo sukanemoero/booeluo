@@ -11,7 +11,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -27,6 +26,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sukanemoero/booeluo/internal/core/health"
 	"github.com/sukanemoero/booeluo/internal/core/jobs"
 	"github.com/sukanemoero/booeluo/internal/infrastructure/postgres"
 	"github.com/sukanemoero/booeluo/internal/modules/api"
@@ -98,15 +98,16 @@ func migrate(t *testing.T, pool *pgxpool.Pool) {
 	}
 }
 
-// readiness maps schema errors like cmd/api does.
-type readiness struct{ r *postgres.Readiness }
-
-func (r readiness) Ready(ctx context.Context) error {
-	err := r.r.Ready(ctx)
-	if errors.Is(err, postgres.ErrSchemaNotMigrated) || errors.Is(err, postgres.ErrSchemaIncompatible) {
-		return fmt.Errorf("%w: %w", api.ErrSchemaNotReady, err)
+// readiness builds the api's required checks like cmd/api does.
+func readiness(t *testing.T, pool *pgxpool.Pool) api.Readiness {
+	t.Helper()
+	schema, err := postgres.NewSchemaCheck(pool)
+	if err != nil {
+		t.Fatal(err)
 	}
-	return err
+	return health.MustAggregator(health.AggregatorOptions{CacheTTL: -1, Logger: quietLog()},
+		health.Registration{Checker: postgres.NewDatabaseCheck(pool), Required: true},
+		health.Registration{Checker: schema, Required: true})
 }
 
 type env struct {
@@ -135,10 +136,6 @@ func newServer(t *testing.T, pool *pgxpool.Pool, mut func(*api.Options)) (*api.S
 // newServerWith is newServer with a hook to add stores (e.g. uploads).
 func newServerWith(t *testing.T, pool *pgxpool.Pool, stores func(*api.Stores), mut func(*api.Options)) (*api.Server, *httptest.Server) {
 	t.Helper()
-	r, err := postgres.NewReadiness(pool)
-	if err != nil {
-		t.Fatal(err)
-	}
 	opts := api.Options{
 		Principals: []api.PrincipalConfig{{Name: "admin", Admin: true, Token: itAdmin}, {Name: "client", Token: itClient},
 			{Name: "other", Token: itOther}},
@@ -152,7 +149,7 @@ func newServerWith(t *testing.T, pool *pgxpool.Pool, stores func(*api.Stores), m
 		mut(&opts)
 	}
 	st := api.Stores{Jobs: postgres.NewJobStore(pool), Assets: postgres.NewAssetStore(pool),
-		Results: postgres.NewResultStore(pool), Status: postgres.NewStatusStore(pool), Readiness: readiness{r}}
+		Results: postgres.NewResultStore(pool), Status: postgres.NewStatusStore(pool), Readiness: readiness(t, pool)}
 	if stores != nil {
 		stores(&st)
 	}
@@ -666,7 +663,7 @@ func TestIntegrationReadiness(t *testing.T) {
 		b, _ := io.ReadAll(resp.Body)
 		return resp.StatusCode, string(b)
 	}
-	if code, body := get("/health/ready"); code != 503 || !strings.Contains(body, "schema_not_ready") {
+	if code, body := get("/health/ready"); code != 503 || !strings.Contains(body, `"failing":["schema"]`) {
 		t.Fatalf("before migration = %d %s", code, body)
 	}
 	if code, _ := get("/health/live"); code != 200 {

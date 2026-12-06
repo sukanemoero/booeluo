@@ -170,7 +170,7 @@ func TestServeWithoutDatabase(t *testing.T) {
 	resp = waitGet(t, http.DefaultClient, "http://"+addr+"/health/ready", "")
 	b, _ := io.ReadAll(resp.Body)
 	resp.Body.Close()
-	if resp.StatusCode != 503 || !strings.Contains(string(b), "database_unavailable") {
+	if resp.StatusCode != 503 || !strings.Contains(string(b), `"failing":["postgres","schema"]`) {
 		t.Fatalf("ready = %d %s", resp.StatusCode, b)
 	}
 	resp = waitGet(t, http.DefaultClient, "http://"+addr+"/v1/jobs", "")

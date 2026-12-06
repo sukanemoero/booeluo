@@ -15,6 +15,8 @@ What works today:
 
 Not there yet: real embedding or vision models, Moebooru integration, search, the knowledge graph and a web UI. Expect breaking changes to the API, the database schema and the configuration.
 
+[docs/acceptance.md](docs/acceptance.md) has a detailed breakdown of what is implemented and what has actually been tested, including the crash and outage scenarios and what still has to be checked.
+
 ## What it does
 
 You submit a job for an image. booeluo records the job and its execution plan in PostgreSQL, schedules each step, hands the work to a worker through a message queue, stores the result and reports progress along the way. Right now the only plan has a single step, computing an embedding, but the scheduler already handles multi-step plans with dependencies, retries, cancellation and explicit re-runs of failed jobs.
@@ -62,7 +64,7 @@ make secrets-init
 make compose-up
 ```
 
-`make secrets-init` writes random values to `deploy/secrets/` and never overwrites existing files. `make compose-up` builds the images and starts PostgreSQL, NATS, the one-shot `migrate` service and the four roles. With Docker, use `make compose-up CONTAINER_ENGINE=docker`.
+`make secrets-init` writes random values to `deploy/secrets/` and never overwrites existing files. `make compose-up` builds the images, starts PostgreSQL, NATS, the one-shot `migrate` service and the four roles, and waits until every service reports healthy. With Docker, use `make compose-up CONTAINER_ENGINE=docker`. With rootless Podman, health checks and service-name DNS need a normal systemd user session (see [docs/operations.md](docs/operations.md#rootless-podman)).
 
 The API listens on `http://127.0.0.1:8080` (set `BOOELUO_API_HOST_PORT` to change the host port). The `migrate` service registers one small test image, `images/gradient-4x4.ppm`, so you can submit a job for it straight away:
 
@@ -133,6 +135,8 @@ BOOELUO_TEST_NATS_USER=it BOOELUO_TEST_NATS_PASSWORD=itpass \
 
 `make test-e2e` runs the whole pipeline in one process, from an HTTP request to the stored result and the event stream. It uses the same variables, resets the JetStream streams, and must not run at the same time as `make test-integration` against the same NATS server. Never point these tests at a database or broker that holds real data. [docs/testing.md](docs/testing.md) explains how to start the test services and what the tests cover.
 
+`make test-acceptance` and `make acceptance` run the real binaries and the Compose stack, including crash and outage scenarios, as a separate test project; see [docs/testing.md](docs/testing.md#acceptance-tests).
+
 ## Project layout
 
 ```text
@@ -140,12 +144,13 @@ api/            OpenAPI specification of the HTTP API
 cmd/            one main package per binary: api, coordinator, outbox, worker-embedding, migrate
 configs/        example configuration
 deploy/         Compose files, the configuration used in Compose, NATS config, local secrets
-docs/           architecture, configuration, operations and testing notes
+docs/           architecture, configuration, operations, testing and acceptance notes
 internal/
   core/           configuration, lifecycle, logging, the job model and message contracts
   infrastructure/ PostgreSQL, NATS JetStream, fixture and staging file adapters
   modules/        api, coordinator, outbox, embedding (with the mock embedder) and staging cleanup
-  runtime/worker/ shared worker runtime: fetch, claim, lease renewal, commit, ack
+  runtime/        shared worker runtime (fetch, claim, lease renewal, commit, ack) and role health checks
+tests/acceptance/ acceptance runners and process-level fault-injection tests
 testdata/       small synthetic test fixtures
 Dockerfile      shared multi-stage build for all role images
 Makefile        build, test and Compose commands
@@ -155,7 +160,7 @@ Makefile        build, test and Compose commands
 
 Roughly in this order:
 
-1. Fault-injection tests for the current pipeline and running against external PostgreSQL and NATS.
+1. Running against external PostgreSQL and NATS, and Prometheus-based monitoring.
 2. Ingestion from a Booru (starting with a mock), plus metadata and recognition workers.
 3. Real embedding and vision models, and Moebooru integration.
 4. Consistency checks between the Booru and the derived data, vector search and the knowledge graph.

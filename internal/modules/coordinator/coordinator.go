@@ -98,7 +98,15 @@ type Coordinator struct {
 	log   *slog.Logger
 
 	ticks, failedTicks, queued, redispatched, reclaimed, settled, failed, superseded atomic.Int64
+	// progress is the time (Unix nanoseconds) the run loop last completed
+	// a tick, successful or not (liveness).
+	progress atomic.Int64
 }
+
+// LastProgress returns when the run loop last completed a tick, failed
+// ticks included (initially the construction time). A stale value means
+// the loop is wedged, not that the database is unavailable.
+func (c *Coordinator) LastProgress() time.Time { return time.Unix(0, c.progress.Load()) }
 
 // New returns a Coordinator.
 func New(store Store, opts Options) (*Coordinator, error) {
@@ -115,7 +123,9 @@ func New(store Store, opts Options) (*Coordinator, error) {
 	if log == nil {
 		log = slog.Default()
 	}
-	return &Coordinator{store: store, opts: opts, log: log}, nil
+	c := &Coordinator{store: store, opts: opts, log: log}
+	c.progress.Store(time.Now().UnixNano())
+	return c, nil
 }
 
 // Stats returns the current counters.
@@ -244,6 +254,7 @@ func (c *Coordinator) Run(ctx context.Context) error {
 		case <-timer.C:
 		}
 		res, err := c.Tick(ctx)
+		c.progress.Store(time.Now().UnixNano())
 		if err != nil && ctx.Err() == nil {
 			c.log.Error("coordinator tick failed", "error", err)
 		}

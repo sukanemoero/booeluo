@@ -6,6 +6,7 @@ Dockerfile
 Makefile
 README.md
 deploy/
+tests/
 configs/*.local.yaml
 .env
 .env.*

@@ -49,6 +49,8 @@ The repository is one Go module with one binary per role. Each role runs as its 
 | worker-embedding | `cmd/worker-embedding` | PostgreSQL, NATS | Executes embedding steps with the shared worker runtime and the mock embedder |
 | migrate | `cmd/migrate` | PostgreSQL (NATS with `-provision-nats`) | One-shot: migrations, profile seeding, fixture registration, JetStream provisioning |
 
+Every long-running role exposes liveness and role-aware readiness for its container health check (`<role> -healthcheck`): the api on its own listener, the other three on a loopback-only listener (`health.listen_address`). The checks share one small contract, `internal/core/health` (a `Checker` returns a status and a fixed code; an aggregator runs a role's checkers concurrently with timeouts, caches the result for a second and logs transitions); each checker lives next to the adapter it checks (PostgreSQL, JetStream, staging, input directories), and a new dependency is one more checker. See [operations.md](operations.md#health-and-metrics).
+
 The coordinator decides, workers execute, and the outbox publishes. Workers never call each other and never schedule downstream work themselves; a handler only returns a result for its own step.
 
 ## Data ownership
@@ -231,7 +233,7 @@ Every transaction that changes a job's steps locks the job row first, then the s
 
 ## HTTP API
 
-The contract is [api/openapi.yaml](../api/openapi.yaml); a unit test checks that it covers exactly the registered routes. The api role only needs PostgreSQL, so status reads, listings and event streams keep working while NATS is down. The process starts even when PostgreSQL is unreachable or not migrated: `/health/live` stays 200 and `/health/ready` is 503 until the database answers and the schema is verified.
+The contract is [api/openapi.yaml](../api/openapi.yaml); a unit test checks that it covers exactly the registered routes. The api role only needs PostgreSQL, so status reads, listings and event streams keep working while NATS is down. The process starts even when PostgreSQL is unreachable or not migrated: `/health/live` stays 200 and `/health/ready` is 503 (`{"status":"not_ready","failing":["postgres","schema"]}`) until the database answers and the schema is verified.
 
 | Method and path | Access | Success | Errors |
 |---|---|---|---|
@@ -244,7 +246,7 @@ The contract is [api/openapi.yaml](../api/openapi.yaml); a unit test checks that
 | `POST /v1/jobs/{id}/cancel` | owner/admin | 202 (idempotent) | 404, 409 `job_finished` |
 | `GET /v1/workers` | admin | 200 | 401, 403 |
 | `GET /metrics` | admin | 200 Prometheus text 0.0.4 | 401, 403 |
-| `GET /health/live`, `GET /health/ready` | none | 200 | 503 (`ready`: `database_unavailable` / `schema_not_ready`) |
+| `GET /health/live`, `GET /health/ready` | none | 200 | 503 (`ready`: `failing` names the failed checks, e.g. `postgres`, `schema`) |
 
 - **Authentication.** `Authorization: Bearer <token>`. Each principal in `api.principals` has a `name`, a `role` (`client` or `admin`) and a token file. Only SHA-256 digests of the tokens are kept, and a presented token is compared with every digest in constant time. A missing or unknown token is 401 with `WWW-Authenticate`; a client on an admin endpoint is 403; another principal's job is 404, so existence is not revealed.
 - **Submitting.** The `POST /v1/jobs` body is `{"asset_id": "<uuid>", "asset_revision": 1}` or `{"source_key": "images/gradient-4x4.ppm"}` (a registered fixture, resolved to its current revision). Unknown fields, trailing data, wrong types and bodies over `api.max_body_bytes` are rejected. The job's trace ID is the request ID. 202 is sent only after the job, its steps and the `job.accepted` event committed.

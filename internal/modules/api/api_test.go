@@ -481,14 +481,15 @@ func TestHealthAndWorkers(t *testing.T) {
 	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"ready"`) {
 		t.Fatalf("ready = %d %s", rec.Code, rec.Body)
 	}
-	h.store.readyErr = fmt.Errorf("%w: postgres: schema is not migrated: 4 pending", ErrSchemaNotReady)
+	h.store.readyErr, h.store.readyFailing = errors.New("postgres: schema is not migrated: 4 pending"), "schema"
 	rec = h.do("GET", "/health/ready", "", "", nil)
-	if rec.Code != 503 || !strings.Contains(rec.Body.String(), "schema_not_ready") || strings.Contains(rec.Body.String(), "pending") {
+	if rec.Code != 503 || !strings.Contains(rec.Body.String(), `{"status":"not_ready","failing":["schema"]}`) || strings.Contains(rec.Body.String(), "pending") {
 		t.Fatalf("not migrated = %d %s", rec.Code, rec.Body)
 	}
-	h.store.readyErr = errors.New("dial tcp 10.0.0.1:5432: connection refused")
+	h.store.readyErr, h.store.readyFailing = errors.New("dial tcp 10.0.0.1:5432: connection refused"), ""
 	rec = h.do("GET", "/health/ready", "", "", nil)
-	if rec.Code != 503 || !strings.Contains(rec.Body.String(), "database_unavailable") || strings.Contains(rec.Body.String(), "10.0.0.1") {
+	if rec.Code != 503 || !strings.Contains(rec.Body.String(), `"failing":["postgres"]`) || strings.Contains(rec.Body.String(), "10.0.0.1") ||
+		strings.Contains(rec.Body.String(), "database_unavailable") {
 		t.Fatalf("db down = %d %s", rec.Code, rec.Body)
 	}
 	// Liveness does not depend on the database.

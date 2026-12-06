@@ -12,6 +12,14 @@
 // candidate is either fully changed or untouched) and the process exits 0
 // within shutdown.timeout. P0 runs a single replica, but concurrent
 // coordinators are safe.
+//
+// With -healthcheck the binary does not run the role: it loads the same
+// configuration, probes the role's readiness endpoint on loopback and exits
+// 0 when ready, 1 otherwise (the container health check; scratch images
+// have no shell or HTTP client). The coordinator serves the readiness
+// endpoint on health.listen_address (BOOELUO_HEALTH_LISTEN_ADDRESS, loopback
+// only; disabled when empty): ready means PostgreSQL reachable with a
+// verified schema.
 package main
 
 import (
@@ -26,15 +34,21 @@ import (
 	"time"
 
 	"github.com/sukanemoero/booeluo/internal/core/config"
+	corehealth "github.com/sukanemoero/booeluo/internal/core/health"
 	"github.com/sukanemoero/booeluo/internal/core/jobs"
 	"github.com/sukanemoero/booeluo/internal/core/lifecycle"
 	"github.com/sukanemoero/booeluo/internal/core/logging"
 	"github.com/sukanemoero/booeluo/internal/infrastructure/postgres"
 	"github.com/sukanemoero/booeluo/internal/modules/coordinator"
+	"github.com/sukanemoero/booeluo/internal/runtime/health"
 )
 
 // startupTimeout bounds connecting and verifying the schema.
 const startupTimeout = time.Minute
+
+// healthcheckTimeout bounds the -healthcheck probe (below the Compose
+// health check timeout).
+const healthcheckTimeout = 5 * time.Second
 
 func main() {
 	os.Exit(run(os.Args[1:]))
@@ -53,6 +67,7 @@ func run(args []string) int {
 
 	fs := flag.NewFlagSet("coordinator", flag.ContinueOnError)
 	configPath := fs.String("config", os.Getenv("BOOELUO_CONFIG"), "configuration file (default $BOOELUO_CONFIG)")
+	healthcheck := fs.Bool("healthcheck", false, "probe this role's readiness endpoint on loopback and exit 0 when ready (container health check)")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
@@ -72,6 +87,9 @@ func run(args []string) int {
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
+	}
+	if *healthcheck {
+		return health.CheckCommand(os.Stderr, cfg.Health.ListenAddress, false, healthcheckTimeout)
 	}
 	log, err := logging.New(os.Stderr, logging.Options{Level: cfg.Log.SlogLevel(), Format: cfg.Log.Format, Role: string(cfg.Role)})
 	if err != nil {
@@ -143,8 +161,36 @@ func serve(ctx context.Context, cfg *config.Config, log *slog.Logger) (err error
 	if err != nil {
 		return err
 	}
+	tasks := []lifecycle.Task{{Name: "coordinator", Run: coord.Run}}
+	// Health: live while the tick loop completes ticks (failed ones count)
+	// within coordinatorLiveness; ready when also PostgreSQL answers and
+	// the schema is verified. NATS is not a dependency.
+	if cfg.Health.ListenAddress != "" {
+		schema, err := postgres.NewSchemaCheck(pool)
+		if err != nil {
+			return err
+		}
+		hs, err := health.ListenRole(cfg.Health.ListenAddress, log,
+			[]corehealth.Checker{corehealth.Progress("coordinator_loop", coord.LastProgress, coordinatorLiveness(cfg.Coordinator), nil)},
+			[]corehealth.Registration{
+				{Checker: postgres.NewDatabaseCheck(pool), Required: true},
+				{Checker: schema, Required: true},
+			})
+		if err != nil {
+			return err
+		}
+		defer hs.Close()
+		log.Info("health listener started", "address", hs.Addr())
+		tasks = append(tasks, lifecycle.Task{Name: "health", Run: hs.Run})
+	}
 	running = true
-	return lifecycle.Run(ctx, lifecycle.Options{Logger: log, ShutdownTimeout: cfg.Shutdown.Timeout},
-		lifecycle.Task{Name: "coordinator", Run: coord.Run},
-	)
+	return lifecycle.Run(ctx, lifecycle.Options{Logger: log, ShutdownTimeout: cfg.Shutdown.Timeout}, tasks...)
+}
+
+// coordinatorLiveness is how long the tick loop may go without completing a
+// tick before the role is reported not live: ten poll intervals, at least
+// two minutes (a tick's database calls fail rather than hang when
+// PostgreSQL is down).
+func coordinatorLiveness(c config.CoordinatorConfig) time.Duration {
+	return max(10*c.PollInterval, 2*time.Minute)
 }

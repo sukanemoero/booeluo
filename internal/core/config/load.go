@@ -105,6 +105,9 @@ func Load(opts LoadOptions) (*Config, error) {
 	if cfg.Role != RoleAPI {
 		cfg.API = APIConfig{}
 	}
+	if !cfg.Role.usesHealthListener() {
+		cfg.Health = HealthConfig{}
+	}
 	if err := cfg.Validate(); err != nil {
 		return nil, fmt.Errorf("config: invalid configuration:\n%w", err)
 	}
@@ -196,6 +199,7 @@ func applyEnv(cfg *Config, lookup func(string) (string, bool)) error {
 		{"LOG_LEVEL", str(&cfg.Log.Level)},
 		{"LOG_FORMAT", str(&cfg.Log.Format)},
 		{"SHUTDOWN_TIMEOUT", duration(&cfg.Shutdown.Timeout)},
+		{"HEALTH_LISTEN_ADDRESS", str(&cfg.Health.ListenAddress)},
 		{"POSTGRES_HOST", str(&cfg.Postgres.Host)},
 		{"POSTGRES_PORT", integer(&cfg.Postgres.Port)},
 		{"POSTGRES_DATABASE", str(&cfg.Postgres.Database)},
