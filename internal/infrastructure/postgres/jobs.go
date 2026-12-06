@@ -267,9 +267,18 @@ func (s *JobStore) RequestCancel(ctx context.Context, jobID string) (jobs.Job, e
 //     active, the asset generation moved, a step was superseded, or the
 //     staged_upload input was released; the job is never revived on
 //     invalidated input.
-//   - storage.ErrReconcileRequired: a p1-storage-v1 job whose storage is
-//     unresolved, or not stored/failed after a recorded send (a post may
-//     exist); only JobStore.ReconcileStorage re-arms it.
+//   - storage.ErrReconcileRequired: a storage job (p1-storage-v1 or
+//     p1-storage-v2) whose storage is unresolved, or not stored/failed
+//     after a recorded send (a post may exist); only
+//     JobStore.ReconcileStorage re-arms it.
+//   - jobs.ErrConflict: the retry would reset a metadata step while another
+//     job's metadata step on the same asset revision is still in progress
+//     (at most one per revision, see CreateMetadataRefresh).
+//
+// A released staged_upload input refuses only a retry that resets the
+// ingestion step (it needs the staged bytes); a retry that resets only a
+// metadata step (p1-storage-v2 whose storage is stored, or
+// p1-metadata-refresh-v1) reads the Booru and is allowed.
 //
 // Authorization is the caller's (API) responsibility.
 func (s *JobStore) Retry(ctx context.Context, jobID string) (jobs.Job, error) {
@@ -320,12 +329,32 @@ func (s *JobStore) Retry(ctx context.Context, jobID string) (jobs.Job, error) {
 		if !active {
 			return fmt.Errorf("%w: bound input revision is no longer active", jobs.ErrInputInvalidated)
 		}
-		released, err := stagingReleased(ctx, tx, j.AssetID, j.AssetRevision)
-		if err != nil {
-			return err
+		resetsIngestion, resetsMetadata := false, false
+		for _, st := range reset {
+			resetsIngestion = resetsIngestion || st.Name == jobs.P1IngestionStep
+			resetsMetadata = resetsMetadata || st.Name == jobs.P1MetadataStep
 		}
-		if released {
-			return fmt.Errorf("%w: the staged input was released after permanent storage", jobs.ErrInputInvalidated)
+		if resetsIngestion || !jobs.AcquiresMetadata(j.PlanVersion) {
+			released, err := stagingReleased(ctx, tx, j.AssetID, j.AssetRevision)
+			if err != nil {
+				return err
+			}
+			if released {
+				return fmt.Errorf("%w: the staged input was released after permanent storage", jobs.ErrInputInvalidated)
+			}
+		}
+		if resetsMetadata && jobs.AcquiresMetadata(j.PlanVersion) {
+			// Serialize with CreateMetadataRefresh on the storage record.
+			if _, err := lockStorageRow(ctx, tx, j.AssetID, j.AssetRevision); err != nil {
+				return err
+			}
+			busy, err := activeMetadataJob(ctx, tx, j.AssetID, j.AssetRevision, j.ID)
+			if err != nil {
+				return err
+			}
+			if busy != "" {
+				return fmt.Errorf("%w: another metadata job of this asset revision is still in progress", jobs.ErrConflict)
+			}
 		}
 		if err := resetSteps(ctx, tx, j, reset); err != nil {
 			return err

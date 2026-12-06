@@ -38,9 +38,14 @@ CREATE TABLE booru_post_metadata (
     step_id            uuid        REFERENCES job_steps (id),
     attempt            integer,
     fencing_token      bigint,
-    PRIMARY KEY (booru_post_id, metadata_version),
-    UNIQUE (booru_post_id, digest)
+    PRIMARY KEY (booru_post_id, metadata_version)
 );
+
+-- A digest is not unique per post: a post edited A -> B -> A records
+-- versions 1, 2 and 3 (versions only grow). Idempotency compares a new
+-- observation with the post's current version under the booru_posts row
+-- lock; this index serves digest lookups.
+CREATE INDEX booru_post_metadata_digest_idx ON booru_post_metadata (booru_post_id, digest);
 
 -- The post's current snapshot.
 ALTER TABLE booru_posts ADD COLUMN current_metadata_version integer CHECK (current_metadata_version >= 1);
