@@ -24,3 +24,32 @@ type StagedCursor struct {
 	CreatedAt time.Time
 	AssetID   string
 }
+
+// StagingUsage is what one principal holds in staging: the bytes and the
+// number of its staged inputs whose files are retained (not released or
+// discarded).
+type StagingUsage struct {
+	Bytes int64
+	Files int
+}
+
+// StagingQuota bounds one principal's StagingUsage. A zero field is
+// unlimited; the zero value bounds nothing (e.g. an admin).
+type StagingQuota struct {
+	MaxBytes int64
+	MaxFiles int
+}
+
+// Unlimited reports whether q bounds nothing.
+func (q StagingQuota) Unlimited() bool { return q.MaxBytes <= 0 && q.MaxFiles <= 0 }
+
+// Admits reports whether one more input of size bytes fits next to u.
+func (q StagingQuota) Admits(u StagingUsage, size int64) bool {
+	if q.MaxBytes > 0 && u.Bytes+size > q.MaxBytes {
+		return false
+	}
+	if q.MaxFiles > 0 && u.Files+1 > q.MaxFiles {
+		return false
+	}
+	return true
+}

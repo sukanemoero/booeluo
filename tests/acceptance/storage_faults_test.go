@@ -744,9 +744,11 @@ func TestAccStorageCancelRace(t *testing.T) {
 // (simulated at the proxy), (b) container stopped (real; the proxy answers
 // 502 for refused connections). Invariant: bounded retries, staging
 // retained, no false stored state; stored after recovery (b: via the
-// client retry once the step's attempts are spent).
+// client retry once the step's attempts are spent). The retention is long:
+// a job that failed without any send would otherwise be discarded after
+// it (P1 B5) while Moebooru is restarting.
 func TestAccStorageBooruUnavailableBeforeUpload(t *testing.T) {
-	s := newStorageStack(t, storageOptions{})
+	s := newStorageStack(t, storageOptions{retention: 30 * time.Minute})
 	s.up()
 	t.Run("503", func(t *testing.T) {
 		img := uniquePNG(t, 20, 20)
@@ -1184,19 +1186,21 @@ func imgsFor(jobs []storageJob, imgs [][]byte, id string) []byte {
 
 // Staging cleanup races (section 11): with a 1m retention, the cleanup loop
 // runs while inputs are (a) being uploaded (response held), (b) being
-// verified (original read-back held), (c) bound to a failed job awaiting
-// retry, (d) about to be re-bound by a new job (duplicate bytes, new key)
-// and (e) unresolved awaiting reconcile. Invariant: none of (a), (b), (c),
-// (e) is released or removed before verified storage, whatever (d) does;
-// after completing each (deliver, retry, reconcile) every input is
-// released only after its verified storage.
+// verified (original read-back held), (c) bound to a failed job that never
+// sent anything, (d) about to be re-bound by a new job (duplicate bytes,
+// new key) and (e) unresolved awaiting reconcile. Invariant: none of (a),
+// (b), (e) is released or removed before verified storage, whatever (d)
+// does; (c) is kept for the retention (it could be retried) and then
+// discarded (P1 B5: staging discarded, file removed, retry 422
+// input_invalidated); after completing each (deliver, reconcile) every
+// input is released only after its verified storage.
 //
 // The long upload/request timeouts (to hold (a) and (b) past the retention)
-// also lengthen the re-send window to 152s, so (c) and (e) are built to
-// recover without a re-send: (c) fails on an unreadable staged file
-// (input_unavailable, retried by the client after it is readable again),
-// (e) has its only send's response lost while lookups find nothing
-// (unresolved), and is reconciled by lookup once lookups work.
+// also lengthen the re-send window to 152s, so (e) is built to recover
+// without a re-send: (c) fails on an unreadable staged file
+// (input_unavailable, before any send), (e) has its only send's response
+// lost while lookups find nothing (unresolved), and is reconciled by lookup
+// once lookups work.
 func TestAccStorageCleanupRaces(t *testing.T) {
 	s := newStorageStack(t, storageOptions{concurrency: 3, uploadTimeout: 150 * time.Second,
 		requestTimeout: 150 * time.Second, handlerTimeout: 320 * time.Second, maxSends: 1})
@@ -1216,6 +1220,7 @@ func TestAccStorageCleanupRaces(t *testing.T) {
 	if jc.State != "failed" || jc.storageState() == "stored" {
 		t.Fatalf("(c) %s", jc)
 	}
+	failedC := time.Now()
 	t.Logf("(c) failed: %s / storage %s", jc.stepCode(), jc.storageState())
 	// (e) unresolved: the only allowed send's response lost (max_sends 1)
 	// and lookups answering nothing.
@@ -1241,25 +1246,40 @@ func TestAccStorageCleanupRaces(t *testing.T) {
 	// complete (bound to the post (a)'s held send created) and be released
 	// on its own schedule; that must never touch (a)'s file.
 	jd := s.client.mustUpload("race-rebind", imgA)
-	protected := []storageJob{ja, jb, jc, je}
+	protected := []storageJob{ja, jb, je}
 	for time.Since(t0) < 75*time.Second {
 		for _, j := range protected {
 			if r, _ := s.storageRowOf(j.ID); r.released || !s.stagedPresent(j.ID) {
 				t.Fatalf("input of %s released/removed while not verified: %+v", j.ID, r)
 			}
 		}
+		// (c) stays retryable for the retention (minus the cleanup tick
+		// and clock margin).
+		if time.Since(failedC) < 50*time.Second && !s.stagedPresent(jc.ID) {
+			t.Fatalf("(c) input removed within the retention")
+		}
 		time.Sleep(2 * time.Second)
 	}
 	ha.release <- true
 	hb.release <- true
-	must(t, os.Chmod(pc, 0o444))
-	if r := s.client.post("/v1/jobs/"+jc.ID+"/retry", nil); r.code != 202 && r.code != 200 {
-		t.Fatalf("(c) retry = %d %s", r.code, r.body)
+	// (c) never sent anything: discarded after the retention, then
+	// refused on retry.
+	waitFor(t, "(c) discarded", 2*time.Minute, func() bool {
+		return s.client.storageJob(jc.ID).Storage.Staging == "discarded" && !s.stagedPresent(jc.ID)
+	})
+	if r := s.client.post("/v1/jobs/"+jc.ID+"/retry", nil); r.code != 422 || !strings.Contains(string(r.body), "input_invalidated") {
+		t.Fatalf("(c) retry after discard = %d %s", r.code, r.body)
+	}
+	if !slices.Contains(s.eventTypes(jc.ID), "staging.discarded") {
+		t.Fatalf("(c) events %v", s.eventTypes(jc.ID))
+	}
+	if len(s.postsFor(imgC)) != 0 {
+		t.Fatal("(c) a post exists for a never-sent upload")
 	}
 	if r := s.reconcile(je.ID); r.code != 202 && r.code != 200 {
 		t.Fatalf("(e) reconcile = %d %s", r.code, r.body)
 	}
-	pairs := map[string][]byte{ja.ID: imgA, jb.ID: imgB, jc.ID: imgC, jd.ID: imgA, je.ID: imgE}
+	pairs := map[string][]byte{ja.ID: imgA, jb.ID: imgB, jd.ID: imgA, je.ID: imgE}
 	for id, b := range pairs {
 		s.assertStored(s.waitStored(id, 4*time.Minute), b)
 	}

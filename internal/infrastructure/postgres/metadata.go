@@ -625,6 +625,22 @@ func lockStorageRow(ctx context.Context, tx pgx.Tx, assetID string, revision int
 // jobs.ErrInputInvalidated, jobs.ErrInvalidTransition with
 // metadata.ErrNotStored.
 func (s *JobStore) CreateMetadataRefresh(ctx context.Context, principal string, admin bool, assetID string, revision int, key, traceID string) (jobs.Job, bool, error) {
+	return s.CreateMetadataRefreshAfter(ctx, principal, admin, assetID, revision, key, traceID, 0)
+}
+
+// CreateMetadataRefreshAfter is CreateMetadataRefresh with a cooldown:
+// when minInterval is positive, a new refresh job is created only if the
+// revision's last metadata attempt (asset_metadata.last_attempt_at) and the
+// creation of its last refresh job are both at least minInterval old
+// (database time); otherwise it fails with a *metadata.RefreshTooSoonError
+// (metadata.ErrRefreshTooSoon) carrying the remaining wait. The check runs
+// after the key replay and the in-progress check, under the storage record
+// lock, so a replay or an in-progress refresh is still returned. The API
+// passes 0 for admins.
+func (s *JobStore) CreateMetadataRefreshAfter(ctx context.Context, principal string, admin bool, assetID string, revision int, key, traceID string, minInterval time.Duration) (jobs.Job, bool, error) {
+	if minInterval < 0 {
+		return jobs.Job{}, false, fmt.Errorf("%w: refresh interval must not be negative", jobs.ErrInvalidArgument)
+	}
 	nj, err := jobs.P1MetadataRefreshPlan().NewJob(jobs.Submission{Principal: principal, Scope: MetadataRefreshScope,
 		IdempotencyKey: key, AssetID: assetID, AssetRevision: revision, TraceID: traceID})
 	if err != nil {
@@ -671,6 +687,22 @@ func (s *JobStore) CreateMetadataRefresh(ctx context.Context, principal string, 
 		if active != "" {
 			job, err = getJob(ctx, tx, active, false)
 			return err
+		}
+		if minInterval > 0 {
+			var wait *float64
+			err := tx.QueryRow(ctx, `
+				SELECT extract(epoch FROM greatest(
+				         (SELECT m.last_attempt_at FROM asset_metadata m WHERE m.asset_id = $1 AND m.asset_revision = $2),
+				         (SELECT max(j.created_at) FROM jobs j WHERE j.asset_id = $1 AND j.asset_revision = $2
+				          AND j.plan_version = $4))
+				       + $3 * interval '1 microsecond' - now())::float8`,
+				assetID, revision, minInterval.Microseconds(), jobs.P1MetadataRefreshPlanVersion).Scan(&wait)
+			if err != nil {
+				return mapErr(err)
+			}
+			if wait != nil && *wait > 0 {
+				return &metadata.RefreshTooSoonError{RetryAfter: time.Duration(*wait * float64(time.Second))}
+			}
 		}
 		job, created, err = insertJob(ctx, tx, nj, gen)
 		if err != nil || !created {

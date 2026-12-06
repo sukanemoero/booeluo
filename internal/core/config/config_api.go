@@ -131,7 +131,20 @@ type APIConfig struct {
 	// because the metadata section is loaded by worker-metadata only
 	// (environment: BOOELUO_API_METADATA_STALE_AFTER).
 	MetadataStaleAfter time.Duration `yaml:"metadata_stale_after"`
+	// MetadataRefreshMinInterval is the cooldown of POST
+	// /v1/jobs/{id}/metadata/refresh for non-admin principals: a refresh
+	// of an asset revision whose last metadata attempt (or refresh
+	// request) is younger is refused with 429 metadata_refresh_too_soon.
+	// Default DefaultAPIMetadataRefreshMinInterval; 0 disables it
+	// (environment: BOOELUO_API_METADATA_REFRESH_MIN_INTERVAL).
+	MetadataRefreshMinInterval time.Duration `yaml:"metadata_refresh_min_interval"`
 }
+
+// Bounds and default of api.metadata_refresh_min_interval.
+const (
+	DefaultAPIMetadataRefreshMinInterval = time.Minute
+	MaxAPIMetadataRefreshMinInterval     = 24 * time.Hour
+)
 
 // Bounds and default of api.metadata_stale_after.
 const (
@@ -169,8 +182,42 @@ type APIUploadsConfig struct {
 	AllowedFormats []string `yaml:"allowed_formats"`
 	// QuotaBytes bounds the staged bytes (finalized files plus uploads in
 	// progress); at least MaxBytes.
-	QuotaBytes int64                   `yaml:"quota_bytes"`
-	Cleanup    APIStagingCleanupConfig `yaml:"cleanup"`
+	QuotaBytes int64 `yaml:"quota_bytes"`
+	// MaxBytesPerPrincipal bounds the staged bytes one non-admin principal
+	// holds (its retained inputs plus its uploads in progress), so one
+	// client cannot fill the global quota. 0 (default) derives it:
+	// max(MaxBytes, QuotaBytes/4). Otherwise MaxBytes..QuotaBytes.
+	// Admins are bound by the global quota only.
+	MaxBytesPerPrincipal int64 `yaml:"max_bytes_per_principal"`
+	// MaxFilesPerPrincipal bounds the number of staged inputs one non-admin
+	// principal holds. 0 (default): DefaultAPIUploadMaxFilesPerPrincipal.
+	MaxFilesPerPrincipal int                     `yaml:"max_files_per_principal"`
+	Cleanup              APIStagingCleanupConfig `yaml:"cleanup"`
+}
+
+// Per-principal staging bounds (api.uploads.max_files_per_principal).
+const (
+	DefaultAPIUploadMaxFilesPerPrincipal = 10000
+	MaxAPIUploadMaxFilesPerPrincipal     = 1 << 20
+	// apiUploadPrincipalShare is the default per-principal share of the
+	// global quota (1/apiUploadPrincipalShare).
+	apiUploadPrincipalShare = 4
+)
+
+// PrincipalMaxBytes returns the effective api.uploads.max_bytes_per_principal.
+func (u APIUploadsConfig) PrincipalMaxBytes() int64 {
+	if u.MaxBytesPerPrincipal == 0 {
+		return max(u.MaxBytes, u.QuotaBytes/apiUploadPrincipalShare)
+	}
+	return u.MaxBytesPerPrincipal
+}
+
+// PrincipalMaxFiles returns the effective api.uploads.max_files_per_principal.
+func (u APIUploadsConfig) PrincipalMaxFiles() int {
+	if u.MaxFilesPerPrincipal == 0 {
+		return DefaultAPIUploadMaxFilesPerPrincipal
+	}
+	return u.MaxFilesPerPrincipal
 }
 
 // APIStagingCleanupConfig configures the staging reconciliation loop.
@@ -340,6 +387,7 @@ func (a APIConfig) validate() []error {
 	if a.MetadataStaleAfter != 0 {
 		durationIn("metadata_stale_after", a.MetadataStaleAfter, MinAPIMetadataStaleAfter, MaxAPIMetadataStaleAfter)
 	}
+	durationIn("metadata_refresh_min_interval", a.MetadataRefreshMinInterval, 0, MaxAPIMetadataRefreshMinInterval)
 	errs = append(errs, a.Uploads.validate()...)
 	return errs
 }
@@ -366,6 +414,14 @@ func (u APIUploadsConfig) validate() []error {
 	}
 	if u.QuotaBytes < max(u.MaxBytes, MinAPIUploadMaxBytes) || u.QuotaBytes > MaxAPIUploadQuota {
 		add("api.uploads.quota_bytes %d must be between api.uploads.max_bytes and %d", u.QuotaBytes, int64(MaxAPIUploadQuota))
+	}
+	if v := u.MaxBytesPerPrincipal; v != 0 && (v < u.MaxBytes || v > u.QuotaBytes) {
+		add("api.uploads.max_bytes_per_principal %d must be 0 (derived: max(max_bytes, quota_bytes/%d)) or between api.uploads.max_bytes and api.uploads.quota_bytes",
+			v, apiUploadPrincipalShare)
+	}
+	if v := u.MaxFilesPerPrincipal; v < 0 || v > MaxAPIUploadMaxFilesPerPrincipal {
+		add("api.uploads.max_files_per_principal %d must be 0 (default %d) or between 1 and %d",
+			v, DefaultAPIUploadMaxFilesPerPrincipal, MaxAPIUploadMaxFilesPerPrincipal)
 	}
 	formats, err := u.Formats()
 	if err != nil {

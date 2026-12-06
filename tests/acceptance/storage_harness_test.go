@@ -753,6 +753,9 @@ api:
       role: client
       token_file: {{CLIENT2TOKEN}}
   request_timeout: 10s
+  # The refresh cooldown (P1 B5) is covered by the unit and integration
+  # tests; the scenarios here refresh right after a metadata attempt.
+  metadata_refresh_min_interval: 0s
   sse:
     poll_interval: 100ms
     keepalive_interval: 5s
@@ -761,6 +764,10 @@ api:
     max_bytes: {{UPMAX}}
     staging_root: {{STAGING}}
     quota_bytes: {{UPQUOTA}}
+    # One client fills the global quota in the quota scenario; the
+    # per-principal share (P1 B5) is covered by the unit and integration
+    # tests.
+    max_bytes_per_principal: {{UPQUOTA}}
     allowed_formats: [png, jpeg, ppm]
     cleanup:
       interval: 1s

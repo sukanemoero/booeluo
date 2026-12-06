@@ -281,7 +281,7 @@ func newStack(t *testing.T, o stackOptions) *stack {
 		s.natsURL, os.Getenv("BOOELUO_ACC_NATS_USER"), filepath.Join(secrets, "nats"),
 		s.fixtures, s.staging,
 		s.apiAddr, filepath.Join(secrets, "admin"), filepath.Join(secrets, "client"),
-		maxBytes, s.staging, quota)), 0o600))
+		maxBytes, s.staging, quota, quota)), 0o600))
 	s.client = newAPIClient(t, "http://"+s.apiAddr, s.tokens[0], s.tokens[1])
 	s.resetStreams()
 	return s
@@ -362,6 +362,9 @@ api:
     max_bytes: %d
     staging_root: %s
     quota_bytes: %d
+    # One client fills the global quota in TestAccStagingAndInputFaults;
+    # the per-principal share is covered by unit and integration tests.
+    max_bytes_per_principal: %d
     allowed_formats: [png, jpeg, ppm]
 `
 

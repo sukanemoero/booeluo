@@ -52,14 +52,18 @@ type storeFault struct {
 	fn func(ctx context.Context, c jobs.AssetContent, build func(string, int) (jobs.NewJob, error)) (jobs.Job, bool, error)
 }
 
-func (s *storeFault) CreateStaged(ctx context.Context, c jobs.AssetContent, build func(string, int) (jobs.NewJob, error)) (jobs.Job, bool, error) {
+func (s *storeFault) CreateStagedWithin(ctx context.Context, c jobs.AssetContent, q jobs.StagingQuota, build func(string, int) (jobs.NewJob, error)) (jobs.Job, bool, error) {
 	s.mu.Lock()
 	fn := s.fn
 	s.mu.Unlock()
 	if fn != nil {
 		return fn(ctx, c, build)
 	}
-	return s.real.CreateStaged(ctx, c, build)
+	return s.real.CreateStagedWithin(ctx, c, q, build)
+}
+
+func (s *storeFault) StagedUsage(ctx context.Context, principal string) (jobs.StagingUsage, error) {
+	return s.real.StagedUsage(ctx, principal)
 }
 
 func (s *storeFault) set(fn func(context.Context, jobs.AssetContent, func(string, int) (jobs.NewJob, error)) (jobs.Job, bool, error)) {
@@ -69,6 +73,13 @@ func (s *storeFault) set(fn func(context.Context, jobs.AssetContent, func(string
 }
 
 func newUploadEnv(t *testing.T, quota int64) *uploadEnv {
+	t.Helper()
+	return newUploadEnvWith(t, quota, nil)
+}
+
+// newUploadEnvWith is newUploadEnv with an options hook run after the
+// upload options are set.
+func newUploadEnvWith(t *testing.T, quota int64, mut func(*api.Options)) *uploadEnv {
 	t.Helper()
 	pool, _ := schemaPool(t)
 	t.Parallel()
@@ -86,6 +97,9 @@ func newUploadEnv(t *testing.T, quota int64) *uploadEnv {
 	e.srv, e.http = newServerWith(t, pool, func(s *api.Stores) { s.Uploads, s.Staging = e.uploads, st }, func(o *api.Options) {
 		o.Uploads = api.UploadOptions{Enabled: true, MaxBytes: 64 << 10, MaxPixels: 10000,
 			AllowedFormats: []media.Format{media.PNG, media.JPEG, media.PPM}}
+		if mut != nil {
+			mut(o)
+		}
 	})
 	return e
 }
@@ -724,5 +738,42 @@ func TestIntegrationStagedAssetAccess(t *testing.T) {
 	// Idempotency still decides first: the owner's stored job replays.
 	if r := post(itClient, "own", byID); r.code != 200 || r.header.Get("Idempotent-Replayed") != "true" {
 		t.Fatalf("owner replay = %d %s", r.code, r.body)
+	}
+}
+
+// The per-principal staging share is enforced against the real database:
+// a client over its share gets 507 staging_principal_quota_exceeded and
+// nothing is stored, while replays, other clients and admins proceed.
+func TestIntegrationUploadPrincipalQuota(t *testing.T) {
+	e := newUploadEnvWith(t, 1<<20, func(o *api.Options) { o.Uploads.MaxFilesPerPrincipal = 1 })
+	img := genPNG(t, 3, 3, 7)
+	if r := e.upload(itClient, "q1", "image/png", img, false); r.code != http.StatusAccepted {
+		t.Fatalf("first = %d %s", r.code, r.body)
+	}
+	r := e.upload(itClient, "q2", "image/png", img, false)
+	if r.code != http.StatusInsufficientStorage || !strings.Contains(string(r.body), "staging_principal_quota_exceeded") ||
+		r.header.Get("Retry-After") == "" {
+		t.Fatalf("over share = %d %s", r.code, r.body)
+	}
+	if got := e.stagedFiles(true); len(got) != 1 || e.count("SELECT count(*) FROM assets") != 1 {
+		t.Fatalf("refused upload stored something: %v", got)
+	}
+	if r := e.upload(itClient, "q1", "image/png", img, false); r.code != http.StatusOK {
+		t.Fatalf("replay = %d %s", r.code, r.body)
+	}
+	if r := e.upload(itOther, "q1", "image/png", img, false); r.code != http.StatusAccepted {
+		t.Fatalf("other client = %d %s", r.code, r.body)
+	}
+	for _, k := range []string{"a1", "a2"} {
+		if r := e.upload(itAdmin, k, "image/png", img, false); r.code != http.StatusAccepted {
+			t.Fatalf("admin %s = %d %s", k, r.code, r.body)
+		}
+	}
+	// A released input stops counting.
+	if _, err := e.pool.Exec(testCtx(t), `UPDATE assets SET lifecycle = 'deleted' WHERE owner_principal = 'client'`); err != nil {
+		t.Fatal(err)
+	}
+	if r := e.upload(itClient, "q3", "image/png", img, false); r.code != http.StatusAccepted {
+		t.Fatalf("after release = %d %s", r.code, r.body)
 	}
 }

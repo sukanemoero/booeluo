@@ -25,8 +25,16 @@
 //     storage record is stored with a recorded verification, and, when the
 //     stored bytes differ from the submitted ones (transformed), only if
 //     ReleaseTransformed is set. The record is marked staging_released;
-//     the asset stays active as a Booru-backed asset. A failed, canceled,
-//     uncertain, unresolved or not yet stored upload is never released.
+//     the asset stays active as a Booru-backed asset. An uncertain,
+//     unresolved or not yet stored upload that may have sent anything is
+//     never released.
+//     - staged_upload never sent: when every job bound to it ended
+//     canceled or failed and no upload operation ever sent anything
+//     (send_count 0; never sending, uncertain, uploaded, verified or
+//     unresolved), it is discarded like a staged_mock input (revision
+//     invalidated, asset deleted, staging.discarded event; a retry is
+//     then 422 input_invalidated), so abandoned uploads cannot pin the
+//     quota forever.
 //     Store.ListReleasable and Store.ReleaseStaged apply these rules (the
 //     loop passes ReleaseTransformed through).
 //  3. Orphans: finalized files older than OrphanGrace with no staged
@@ -37,7 +45,8 @@
 //     both staged source types, so a staged_upload file is never taken for
 //     an orphan, and it reports a staged_upload revision as Active until
 //     its staging was released (whatever the asset and job state), so its
-//     file is removed here only after a verified release.
+//     file is removed here only after a verified release or a discard
+//     of a never-sent input.
 //
 // A file is never removed while a non-terminal job references its
 // revision, or while it is younger than OrphanGrace and unregistered (its

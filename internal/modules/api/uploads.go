@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/sukanemoero/booeluo/internal/core/jobs"
@@ -33,7 +34,14 @@ const discardTimeout = 5 * time.Second
 // UploadStore accepts a staged input and its job in one transaction
 // (postgres.JobStore.CreateStaged).
 type UploadStore interface {
-	CreateStaged(ctx context.Context, c jobs.AssetContent, build func(assetID string, revision int) (jobs.NewJob, error)) (jobs.Job, bool, error)
+	// CreateStagedWithin registers the input and accepts its job unless the
+	// principal's retained staged inputs plus this one exceed q
+	// (jobs.ErrStagingPrincipalQuotaExceeded, nothing committed); the zero
+	// quota bounds nothing. A replay is never refused by the quota.
+	CreateStagedWithin(ctx context.Context, c jobs.AssetContent, q jobs.StagingQuota, build func(assetID string, revision int) (jobs.NewJob, error)) (jobs.Job, bool, error)
+	// StagedUsage returns what the principal holds in staging (an early,
+	// lock-free check; CreateStagedWithin decides).
+	StagedUsage(ctx context.Context, principal string) (jobs.StagingUsage, error)
 }
 
 // Staging is the Processing-owned staging storage (staging.Store). Errors
@@ -61,6 +69,21 @@ type UploadOptions struct {
 	// DefaultPlan is the plan of an upload without ?plan= (empty:
 	// p0-embedding-v1, so existing clients are unchanged).
 	DefaultPlan string
+	// MaxBytesPerPrincipal and MaxFilesPerPrincipal bound what one
+	// non-admin principal holds in staging (retained inputs plus its
+	// uploads in progress); 0 is unlimited. Admins are bound by the global
+	// quota only.
+	MaxBytesPerPrincipal int64
+	MaxFilesPerPrincipal int
+}
+
+// principalQuota returns the staging quota of p (zero: unlimited, for
+// admins).
+func (o UploadOptions) principalQuota(p *principal) jobs.StagingQuota {
+	if p.admin {
+		return jobs.StagingQuota{}
+	}
+	return jobs.StagingQuota{MaxBytes: o.MaxBytesPerPrincipal, MaxFiles: o.MaxFilesPerPrincipal}
 }
 
 // storageFormats are the formats the storage plan accepts: those the
@@ -95,6 +118,10 @@ func (o UploadOptions) validate() []error {
 	var errs []error
 	if o.MaxBytes < 1 || o.MaxPixels < 1 {
 		errs = append(errs, errors.New("api: upload max bytes and max pixels must be positive"))
+	}
+	if o.MaxBytesPerPrincipal < 0 || o.MaxFilesPerPrincipal < 0 ||
+		o.MaxBytesPerPrincipal > 0 && o.MaxBytesPerPrincipal < o.MaxBytes {
+		errs = append(errs, errors.New("api: per-principal staging bounds must be 0 (unlimited) or positive, bytes at least the upload max bytes"))
 	}
 	if len(o.AllowedFormats) == 0 {
 		errs = append(errs, errors.New("api: at least one upload format must be allowed"))
@@ -208,6 +235,8 @@ var (
 	errTooManyPixels   = newError(http.StatusUnprocessableEntity, "too_many_pixels", "the image exceeds the pixel limit")
 	errStagingQuota    = &apiError{status: http.StatusInsufficientStorage, code: "staging_quota_exceeded",
 		message: "the staging quota is exhausted; retry later", retryAfter: 60}
+	errStagingPrincipalQuota = &apiError{status: http.StatusInsufficientStorage, code: "staging_principal_quota_exceeded",
+		message: "your share of the staging quota is exhausted; retry after your earlier uploads were stored or released", retryAfter: 60}
 	errStagingFull = &apiError{status: http.StatusInsufficientStorage, code: "insufficient_storage",
 		message: "the staging storage is full; retry later", retryAfter: 60}
 	errStagingUnavailable = &apiError{status: http.StatusServiceUnavailable, code: "staging_unavailable",
@@ -343,7 +372,23 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request, p *principal) {
 	var up staged.Upload
 	h := sha256.New()
 	dst := io.Writer(h)
+	quota := o.principalQuota(p)
 	if !found {
+		if !quota.Unlimited() {
+			usageCtx, cancelUsage := context.WithTimeout(r.Context(), s.opts.RequestTimeout)
+			usage, err := s.st.Uploads.StagedUsage(usageCtx, p.name)
+			cancelUsage()
+			if err != nil {
+				s.storeError(w, r, "staged usage", err)
+				return
+			}
+			release, ok := s.reserveForPrincipal(p.name, usage, declaredSize, quota)
+			if !ok {
+				s.uploadError(w, r, errStagingPrincipalQuota)
+				return
+			}
+			defer release()
+		}
 		if up, err = s.st.Staging.Begin(declaredSize); err != nil {
 			s.stagingError(w, r, "begin upload", err)
 			return
@@ -411,7 +456,7 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request, p *principal) {
 	}
 	content := jobs.AssetContent{SourceType: sel.source, StorageRef: storageKey, Size: size, SHA256: sum}
 	traceID := requestID(r.Context())
-	job, created, err := s.st.Uploads.CreateStaged(r.Context(), content, func(assetID string, revision int) (jobs.NewJob, error) {
+	job, created, err := s.st.Uploads.CreateStagedWithin(r.Context(), content, quota, func(assetID string, revision int) (jobs.NewJob, error) {
 		return plan.NewStagedJob(jobs.Submission{Principal: p.name, Scope: ScopeUpload, IdempotencyKey: key,
 			AssetID: assetID, AssetRevision: revision, TraceID: traceID}, reqHash)
 	})
@@ -422,6 +467,11 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request, p *principal) {
 		s.discardFile(r, storageKey, "idempotency conflict")
 		s.metrics.uploadRejected("idempotency_conflict")
 		s.conflict(w, r)
+	case errors.Is(err, jobs.ErrStagingPrincipalQuotaExceeded):
+		// Another upload of the principal committed while this one
+		// streamed; this transaction was rolled back.
+		s.discardFile(r, storageKey, "principal staging quota")
+		s.uploadError(w, r, errStagingPrincipalQuota)
 	case err != nil:
 		s.afterFailedCommit(r, sel.source, storageKey, err)
 		s.storeError(w, r, "accept staged upload", err)
@@ -442,6 +492,43 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request, p *principal) {
 			"trace_id", job.TraceID, "principal", p.name, "plan_version", plan.Version, "format", info.Format, "size_bytes", size)
 		s.writeJSON(w, r, http.StatusAccepted, uploadResponse{jobSummary: summarize(job), Input: in})
 	}
+}
+
+// reserveForPrincipal admits an upload of size bytes for principal name
+// when its retained staged inputs (usage, read from the database) plus its
+// uploads in progress in this process plus this one fit q, and then
+// counts it as in progress until release is called. Uploads in progress
+// are counted so that concurrent uploads of one principal cannot together
+// pin more than its share of the global quota while they stream; the
+// accepting transaction re-checks the committed inputs
+// (CreateStagedWithin). An input counted both as committed and as still in
+// progress (between its commit and release) only makes the check stricter.
+func (s *Server) reserveForPrincipal(name string, usage jobs.StagingUsage, size int64, q jobs.StagingQuota) (release func(), ok bool) {
+	s.upMu.Lock()
+	defer s.upMu.Unlock()
+	cur := s.upInFlight[name]
+	if !q.Admits(jobs.StagingUsage{Bytes: usage.Bytes + cur.Bytes, Files: usage.Files + cur.Files}, size) {
+		return nil, false
+	}
+	if s.upInFlight == nil {
+		s.upInFlight = map[string]jobs.StagingUsage{}
+	}
+	s.upInFlight[name] = jobs.StagingUsage{Bytes: cur.Bytes + size, Files: cur.Files + 1}
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			s.upMu.Lock()
+			defer s.upMu.Unlock()
+			c := s.upInFlight[name]
+			c.Bytes -= size
+			c.Files--
+			if c.Files <= 0 {
+				delete(s.upInFlight, name)
+				return
+			}
+			s.upInFlight[name] = c
+		})
+	}, true
 }
 
 func (s *Server) replayUpload(w http.ResponseWriter, r *http.Request, job jobs.Job, in uploadInput) {

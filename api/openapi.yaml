@@ -199,8 +199,11 @@ paths:
           policy allows release (a transformed upload — stored bytes differ
           from the submitted ones, e.g. JPEG metadata stripped by the Booru —
           is kept unless `api.uploads.cleanup.release_transformed`); it is
-          never released for a failed, canceled, uncertain or unresolved
-          upload. No tags are sent to the Booru; `rating` and `source` are
+          never released for an uncertain or unresolved upload or one that
+          sent anything to the Booru. A canceled or failed upload that
+          never sent anything is discarded after the staging retention
+          (`staging: discarded`; a retry is then `422 input_invalidated`).
+          No tags are sent to the Booru; `rating` and `source` are
           not supported yet (`400 unknown_parameter`). Requires the storage
           plan to be enabled on the server (`400 plan_unavailable`
           otherwise).
@@ -251,6 +254,17 @@ paths:
           system: `507 insufficient_storage`; other storage errors: `503
           staging_unavailable`. Retained inputs are never evicted to make
           room.
+        * The caller's share of staging (non-admin principals only;
+          `api.uploads.max_bytes_per_principal` and
+          `max_files_per_principal`, default a quarter of the quota and
+          10000 inputs): its retained staged inputs plus its uploads in
+          progress plus this one, checked before anything is written and
+          again when the upload is accepted: `507
+          staging_principal_quota_exceeded` (nothing is stored). A replay
+          of an existing key is never refused by it. Space is freed when
+          inputs are released after verified storage or, for a canceled
+          or failed storage upload that never sent anything, discarded
+          after the staging retention.
 
         Idempotency: keys are scoped to the principal and this endpoint
         (`POST/v1/uploads`) and bound to the content identity (SHA-256,
@@ -372,7 +386,7 @@ paths:
             application/json:
               schema: {$ref: '#/components/schemas/Error'}
         '507':
-          description: Staging quota exhausted (`staging_quota_exceeded`) or staging file system full (`insufficient_storage`). Nothing was stored.
+          description: Staging quota exhausted (`staging_quota_exceeded`), the caller's share of the staging quota exhausted (`staging_principal_quota_exceeded`, non-admin principals) or staging file system full (`insufficient_storage`). Nothing was stored.
           headers:
             Retry-After:
               schema: {type: integer}
@@ -440,9 +454,15 @@ paths:
         Storage jobs (`p1-storage-v1`, `p1-storage-v2`) additionally carry
         `storage.uploading`, `storage.uncertain`, `storage.stored`,
         `storage.transformed`, `storage.unresolved`, `storage.failed`,
-        `storage.reconcile_requested` and `staging.released`. Event payloads
+        `storage.reconcile_requested`, `staging.released` and
+        `staging.discarded` (the staged original of a canceled or failed
+        upload that never sent anything was released after the staging
+        retention; the input can no longer be retried). Event payloads
         never contain secrets, file paths or Booru URLs; a payload larger
         than 16 KiB is replaced by `{"payload_omitted": true}`. For a
+        non-admin caller, `actor` (the principal that requested an
+        operator action, e.g. the admin of `storage.reconcile_requested`)
+        is removed from every payload. For a
         non-admin caller, `post_id` and `provenance` are removed from every
         payload of a storage job whose binding is not `created` (and from
         any payload recording such a provenance): the post may have been
@@ -460,9 +480,9 @@ paths:
         `metadata.failed`. Their payloads are reduced to allowlisted
         scalar fields — `asset_id`, `asset_revision`, `metadata_version`,
         `version`, `previous_version`, `digest`, `new_version`,
-        `superseded_observation`, `state`, `code`, `error_code`, `actor`,
+        `superseded_observation`, `state`, `code`, `error_code`,
         `refresh_job_id`, `job_id`, `step`, `attempt`, `reason` (strings of
-        at most 128 bytes) — for every caller, plus `booru_instance`,
+        at most 128 bytes) — for every caller, plus `actor`, `booru_instance`,
         `instance`, `post_id`, `reported_md5`, `conflict_md5`, `booru_md5`,
         `stored_md5` for administrators. For a non-admin caller whose
         binding is not `created`, `metadata_version`, `version`,
@@ -650,7 +670,13 @@ paths:
         refresh per asset revision is in progress. If one already is, no
         job is created: the caller gets that job (`200`, without
         `Idempotent-Replayed`) when it may see it, otherwise `409
-        metadata_refresh_in_progress`.
+        metadata_refresh_in_progress`. For a non-admin caller a new refresh
+        is also refused while the revision's last metadata attempt or its
+        last refresh request is younger than
+        `api.metadata_refresh_min_interval` (default 1 minute): `429
+        metadata_refresh_too_soon` with `Retry-After` (seconds). A key
+        replay and an in-progress refresh are still returned; admins are
+        exempt.
 
         Idempotency: the same key for the same revision returns the job it
         created (`200`, `Idempotent-Replayed: true`); the same key for a
@@ -694,6 +720,16 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Error'}
+        '429':
+          description: '`metadata_refresh_too_soon`: a non-admin requested a new refresh within `api.metadata_refresh_min_interval` of the revision''s last metadata attempt or refresh request. Nothing was created.'
+          headers:
+            Retry-After:
+              description: Seconds until a new refresh is accepted (at least 1).
+              schema: {type: integer, minimum: 1}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+              example: {error: {code: metadata_refresh_too_soon, message: the metadata of this asset revision was read or a refresh was requested recently; retry later, request_id: 6e0c8a56-2b8b-4f35-9a63-1d2b0c7f9e10}}
         '500': {$ref: '#/components/responses/Internal'}
         '503': {$ref: '#/components/responses/Unavailable'}
   /v1/jobs/{id}/cancel:
@@ -1262,8 +1298,8 @@ components:
         verified_at: {oneOf: [{$ref: '#/components/schemas/Timestamp'}, {type: 'null'}]}
         staging:
           type: string
-          enum: [retained, released]
-          description: Whether the staged original is still held. It is released only after verified storage and the retention policy.
+          enum: [retained, released, discarded]
+          description: 'Whether the staged original is still held. `released`: after verified storage and the retention policy. `discarded`: the upload was canceled or failed without ever sending anything to the Booru and its original was released after the staging retention (nothing was stored; the job can no longer be retried, `422 input_invalidated`).'
         unresolved_reason: {type: [string, 'null'], maxLength: 512, description: Safe reason of a failed or unresolved upload.}
     ReconcileStorageRequest:
       type: object

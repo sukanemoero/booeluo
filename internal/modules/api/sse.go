@@ -415,8 +415,8 @@ func (st *stream) duplicateBinding(evs []jobs.Event) (bool, error) {
 	return rec.Provenance != "" && rec.Provenance != storage.ProvenanceCreated, nil
 }
 
-// redact removes post_id and provenance from an event payload for a
-// non-admin stream when the binding is duplicate_existing (dup) or the
+// redact removes the actor (redactActor) and post_id and provenance from
+// an event payload for a non-admin stream when the binding is duplicate_existing (dup) or the
 // event itself records that provenance (hideDuplicate), and with dup also
 // the metadata step's snapshot version fields (metadata_version,
 // new_version, previous_version of step.succeeded: metadataStepFields
@@ -426,6 +426,7 @@ func (st *stream) redact(data json.RawMessage, dup bool) json.RawMessage {
 	if st.p == nil || st.p.admin {
 		return data
 	}
+	data = redactActor(data)
 	hasPost := bytes.Contains(data, []byte(`"post_id"`))
 	hasVersion := false
 	for _, k := range metadataStepFields {
@@ -454,6 +455,29 @@ func (st *stream) redact(data json.RawMessage, dup bool) json.RawMessage {
 			delete(m, k)
 		}
 	}
+	out, err := json.Marshal(m)
+	if err != nil {
+		return omittedPayload
+	}
+	return out
+}
+
+// redactActor removes the actor field (the principal that requested an
+// operator action, e.g. the admin of storage.reconcile_requested) from a
+// payload streamed to a non-admin: administrator names are not shown to
+// clients. Other payloads are returned unchanged.
+func redactActor(data json.RawMessage) json.RawMessage {
+	if !bytes.Contains(data, []byte(`"actor"`)) {
+		return data
+	}
+	var m map[string]json.RawMessage
+	if json.Unmarshal(data, &m) != nil {
+		return omittedPayload
+	}
+	if _, ok := m["actor"]; !ok {
+		return data
+	}
+	delete(m, "actor")
 	out, err := json.Marshal(m)
 	if err != nil {
 		return omittedPayload

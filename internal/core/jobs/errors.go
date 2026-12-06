@@ -52,6 +52,10 @@ var (
 	// ErrStagingQuotaExceeded: storing a staged input would exceed the
 	// configured staging quota.
 	ErrStagingQuotaExceeded = errors.New("staging quota exceeded")
+	// ErrStagingPrincipalQuotaExceeded: storing a staged input would
+	// exceed the uploading principal's share of the staging quota
+	// (api.uploads.max_bytes_per_principal / max_files_per_principal).
+	ErrStagingPrincipalQuotaExceeded = errors.New("staging quota of the principal exceeded")
 	// ErrStagingFull: the staging file system has no space left (ENOSPC or
 	// a file system quota).
 	ErrStagingFull = errors.New("staging file system full")

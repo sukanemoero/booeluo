@@ -32,12 +32,20 @@ type StorageStore interface {
 	// handles) or jobs.ErrInputInvalidated (the input is no longer
 	// active).
 	ReconcileStorage(ctx context.Context, jobID, actor string) (jobs.Job, error)
+	// StagingDiscarded reports whether the staged input of the revision
+	// was discarded without ever being sent (a canceled or failed upload,
+	// released after the staging retention); used for revisions without a
+	// storage record.
+	StagingDiscarded(ctx context.Context, assetID string, revision int) (bool, error)
 }
 
 // Staging states of a storage view.
 const (
 	stagingRetained = "retained"
 	stagingReleased = "released"
+	// stagingDiscarded: released without ever being sent (canceled or
+	// failed upload, after the staging retention); nothing was stored.
+	stagingDiscarded = "discarded"
 )
 
 // storageView is the storage object of a job snapshot. It never carries a
@@ -56,7 +64,8 @@ type storageView struct {
 	Provenance    *string `json:"provenance"`
 	VerifiedAt    *string `json:"verified_at"`
 	// Staging tells whether the staged original is still held
-	// (retained) or was released after verified storage.
+	// (retained), was released after verified storage (released) or was
+	// discarded without ever being sent (discarded).
 	Staging          string  `json:"staging"`
 	UnresolvedReason *string `json:"unresolved_reason"`
 }
@@ -102,8 +111,11 @@ func viewStorage(rec storage.Record, p *principal) *storageView {
 		t := *rec.Transformed
 		v.Transformed = &t
 	}
-	if rec.StagingReleased {
+	switch {
+	case rec.StagingReleased:
 		v.Staging = stagingReleased
+	case rec.StagingDiscarded:
+		v.Staging = stagingDiscarded
 	}
 	if rec.State == storage.StateUnresolved || rec.State == storage.StateFailed {
 		v.UnresolvedReason = optString(rec.UnresolvedReason)
@@ -115,7 +127,8 @@ func viewStorage(rec storage.Record, p *principal) *storageView {
 // of its asset revision when there is one; for a storage-plan job whose
 // record does not exist (its ingestion never opened it) a placeholder —
 // pending while the job runs, failed once the job is terminal (nothing
-// was sent) — and nil otherwise. It also returns the record itself (nil
+// was sent; staging discarded once its input was discarded) — and nil
+// otherwise. It also returns the record itself (nil
 // when there is none), which decides metadata visibility.
 func (s *Server) jobStorage(ctx context.Context, j jobs.Job, p *principal) (*storageView, *storage.Record, error) {
 	if s.st.Storage == nil {
@@ -127,11 +140,18 @@ func (s *Server) jobStorage(ctx context.Context, j jobs.Job, p *principal) (*sto
 		if !jobs.StoresPermanently(j.PlanVersion) {
 			return nil, nil, nil
 		}
-		st := storage.StatePending
+		v := &storageView{State: string(storage.StatePending), Staging: stagingRetained}
 		if j.State.Terminal() {
-			st = storage.StateFailed
+			v.State = string(storage.StateFailed)
+			discarded, err := s.st.Storage.StagingDiscarded(ctx, j.AssetID, j.AssetRevision)
+			if err != nil {
+				return nil, nil, err
+			}
+			if discarded {
+				v.Staging = stagingDiscarded
+			}
 		}
-		return &storageView{State: string(st), Staging: stagingRetained}, nil, nil
+		return v, nil, nil
 	case err != nil:
 		return nil, nil, err
 	}

@@ -388,7 +388,23 @@ type Reader interface {
 var (
 	// ErrNotStored: the revision has no verified stored binding.
 	ErrNotStored = errors.New("metadata: asset revision is not stored")
+	// ErrRefreshTooSoon: a refresh was requested within the cooldown after
+	// the revision's last metadata attempt or refresh request (the error
+	// is a *RefreshTooSoonError carrying the remaining wait).
+	ErrRefreshTooSoon = errors.New("metadata: refresh requested too soon")
 )
+
+// RefreshTooSoonError is ErrRefreshTooSoon with the remaining wait.
+type RefreshTooSoonError struct {
+	RetryAfter time.Duration
+}
+
+func (e *RefreshTooSoonError) Error() string {
+	return fmt.Sprintf("%v: retry after %s", ErrRefreshTooSoon, e.RetryAfter)
+}
+
+// Unwrap returns ErrRefreshTooSoon.
+func (e *RefreshTooSoonError) Unwrap() error { return ErrRefreshTooSoon }
 
 // Job event types (payloads never carry secrets, paths or URLs).
 const (

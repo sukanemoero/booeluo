@@ -316,3 +316,49 @@ func TestComposeConfigUploadWorkerBound(t *testing.T) {
 
 func pemA() testPEMPair { a, _ := testPEMs(); return a }
 func otherKey() string  { _, b := testPEMs(); return b.key }
+
+// Per-principal staging bounds and the metadata refresh cooldown: derived
+// defaults, environment bindings and bounds.
+func TestAPIPrincipalQuotaAndRefreshCooldown(t *testing.T) {
+	cfg, err := loadRole(t, RoleAPI, validYAML, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u := cfg.API.Uploads
+	if u.MaxBytesPerPrincipal != 0 || u.PrincipalMaxBytes() != (1<<30)/4 || u.MaxFilesPerPrincipal != 0 ||
+		u.PrincipalMaxFiles() != DefaultAPIUploadMaxFilesPerPrincipal || cfg.API.MetadataRefreshMinInterval != time.Minute {
+		t.Fatalf("defaults = %+v, refresh %s", u, cfg.API.MetadataRefreshMinInterval)
+	}
+	// The derived share never drops below one upload.
+	if small := (APIUploadsConfig{MaxBytes: 1 << 20, QuotaBytes: 2 << 20}); small.PrincipalMaxBytes() != 1<<20 {
+		t.Fatalf("derived share = %d", small.PrincipalMaxBytes())
+	}
+	cfg, err = loadRole(t, RoleAPI, validYAML, fakeEnv{
+		"BOOELUO_API_UPLOADS_MAX_BYTES_PER_PRINCIPAL": "33554432",
+		"BOOELUO_API_UPLOADS_MAX_FILES_PER_PRINCIPAL": "50",
+		"BOOELUO_API_METADATA_REFRESH_MIN_INTERVAL":   "0s",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if u := cfg.API.Uploads; u.PrincipalMaxBytes() != 32<<20 || u.PrincipalMaxFiles() != 50 || cfg.API.MetadataRefreshMinInterval != 0 {
+		t.Fatalf("env = %+v, refresh %s", u, cfg.API.MetadataRefreshMinInterval)
+	}
+	for _, c := range []struct {
+		env  fakeEnv
+		want string
+	}{
+		{fakeEnv{"BOOELUO_API_UPLOADS_MAX_BYTES_PER_PRINCIPAL": "1024"}, "api.uploads.max_bytes_per_principal"},
+		{fakeEnv{"BOOELUO_API_UPLOADS_MAX_BYTES_PER_PRINCIPAL": "2147483648"}, "api.uploads.max_bytes_per_principal"},
+		{fakeEnv{"BOOELUO_API_UPLOADS_MAX_BYTES_PER_PRINCIPAL": "-1"}, "api.uploads.max_bytes_per_principal"},
+		{fakeEnv{"BOOELUO_API_UPLOADS_MAX_FILES_PER_PRINCIPAL": "-1"}, "api.uploads.max_files_per_principal"},
+		{fakeEnv{"BOOELUO_API_UPLOADS_MAX_FILES_PER_PRINCIPAL": "2000000"}, "api.uploads.max_files_per_principal"},
+		{fakeEnv{"BOOELUO_API_METADATA_REFRESH_MIN_INTERVAL": "25h"}, "api.metadata_refresh_min_interval"},
+		{fakeEnv{"BOOELUO_API_METADATA_REFRESH_MIN_INTERVAL": "-1s"}, "api.metadata_refresh_min_interval"},
+		{fakeEnv{"BOOELUO_API_METADATA_REFRESH_MIN_INTERVAL": "soon"}, "BOOELUO_API_METADATA_REFRESH_MIN_INTERVAL"},
+	} {
+		if _, err := loadRole(t, RoleAPI, validYAML, c.env); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%v: err = %v, want %s", c.env, err, c.want)
+		}
+	}
+}

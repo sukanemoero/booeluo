@@ -423,19 +423,39 @@ hold: storage is `stored` and verified, no job or reader still needs it,
 `api.uploads.cleanup.retention` has elapsed, and — for a **transformed**
 upload — `api.uploads.cleanup.release_transformed` is `true` (default
 **false**: the submitted bytes of transformed uploads are kept until a
-retention policy is approved). Failed, canceled, uncertain and unresolved
-inputs are never released automatically. Releasing the staged file does
-not delete the asset (it lives on as a Booru-backed asset). A full staging
-area answers 507/503 and never evicts a retained input; plan
-`api.uploads.quota_bytes` accordingly.
+retention policy is approved). Uncertain and unresolved inputs, and inputs
+whose upload sent anything to Moebooru, are never released automatically.
+Releasing the staged file does not delete the asset (it lives on as a
+Booru-backed asset). A full staging area answers 507/503 and never evicts
+a retained input; plan `api.uploads.quota_bytes` accordingly.
 
-**Unreleased inputs have no expiry.** Every `staged_upload` input that is
-not released — failed, canceled, uncertain or unresolved uploads, inputs
-whose ingestion never opened their storage, and transformed uploads while
-`release_transformed` is false — is retained indefinitely and counts
-against `api.uploads.quota_bytes`. Staging use therefore grows with them;
-operators remove such inputs deliberately (after deciding the upload is not
-needed), there is no automatic retention for them.
+**Never-sent uploads are discarded.** A canceled or failed upload that
+never sent anything — every job bound to it ended `canceled` or `failed`,
+no upload operation recorded a send (`send_count` 0, a withdrawn pre-send
+attempt included) or is `sending`, `uncertain`, `uploaded`, `verified` or
+`unresolved`, and its storage record is absent, `pending` or `failed` — is
+discarded after `api.uploads.cleanup.retention` (idle like any release):
+the revision is invalidated, the asset deleted, `staging.discarded` is
+appended to its jobs, the job's `storage.staging` reads `discarded` and the
+file is removed. Within the retention it can still be retried; afterwards a
+retry or reconcile is `422 input_invalidated`. The discard re-checks all of
+this under the locks of the jobs, asset, revision, upload operations and
+storage record (the order of retry, reconcile and the fenced send
+checkpoint), so a retry that commits first keeps the input and nothing that
+may have reached Moebooru is ever discarded. This bounds what a client can
+pin by uploading with `?plan=p1-storage-v1`/`v2` and canceling at once
+(also while no ingestion worker runs: canceling a pending job ends it);
+the per-principal staging quota
+(`api.uploads.max_bytes_per_principal`, `max_files_per_principal`) bounds
+it in the meantime.
+
+**Other unreleased inputs have no expiry.** Uncertain or unresolved
+uploads, uploads that sent anything and then failed, and transformed
+uploads while `release_transformed` is false are retained indefinitely and
+count against `api.uploads.quota_bytes` (and their owner's per-principal
+share). Operators resolve or remove such inputs deliberately (after
+deciding the upload is not needed); there is no automatic retention for
+them.
 
 ### Access and exposure
 
@@ -460,8 +480,11 @@ needed), there is no automatic retention for them.
   the metadata read), not by a Moebooru permission: the key it holds could
   upload and edit. Its reads are GET requests (`post.json`), so the key
   travels in the query string: Moebooru filters it from its own log, but a
-  proxy between booeluo and Moebooru would not. A separate read-only
-  Booru account for `worker-metadata` is a deferred hardening item.
+  proxy between booeluo and Moebooru would not. A read-only path for
+  `worker-metadata` is a deferred hardening item: a second Moebooru account
+  would not give one (even a Member-level account can edit posts), so it
+  needs anonymous reads or a proxy that only forwards `GET post.json`
+  ([security.md](security.md#accepted-risks-and-known-gaps)).
 * Metadata snapshots follow the same rule as `post_id`: a non-admin sees
   the snapshot content (tags, tag types, source, rating, status,
   dimensions, MD5) only when its own upload created the post; otherwise

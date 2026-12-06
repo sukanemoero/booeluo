@@ -382,6 +382,7 @@ The other keys configure the heartbeat every long-running role records in Postgr
 | `write_timeout` | `30s` | 1s .. 5m; lifted for SSE streams |
 | `idle_timeout` | `1m` | 1s .. 10m |
 | `metadata_stale_after` | `720h` (30 days) | 1m .. 87600h; source metadata whose last successful observation is older is reported as `stale` in job snapshots (derived when read; nothing refreshes automatically — use `POST /v1/jobs/{id}/metadata/refresh`). Environment `BOOELUO_API_METADATA_STALE_AFTER`; Go duration syntax only (`720h`, not `30d`) |
+| `metadata_refresh_min_interval` | `1m` | 0 .. 24h; per asset revision cooldown of a non-admin's `POST /v1/jobs/{id}/metadata/refresh`: a new refresh while the revision's last metadata attempt or refresh request is younger is `429 metadata_refresh_too_soon` with `Retry-After` (a key replay and an in-progress refresh are still returned). `0` disables it; admins are exempt. Environment `BOOELUO_API_METADATA_REFRESH_MIN_INTERVAL` |
 | `request_timeout` | `10s` | 1s .. 2m, below `write_timeout` |
 | `default_page_size` | `20` | 1 .. `max_page_size` |
 | `max_page_size` | `100` | 1 .. 500 |
@@ -406,6 +407,8 @@ Staged uploads (`POST /v1/uploads`) and the staging cleanup loop. See [architect
 | `max_pixels` | `16777216` (4096²) | 1 .. 268435456 (2²⁸) |
 | `allowed_formats` | `[png, jpeg, ppm]` | subset of `png`, `jpeg`, `ppm` |
 | `quota_bytes` | `1073741824` (1 GiB) | `max_bytes` .. 1 TiB; finalized files plus uploads in progress |
+| `max_bytes_per_principal` | `0` (derived: `max(max_bytes, quota_bytes / 4)`) | `0` or `max_bytes` .. `quota_bytes`; staged bytes one non-admin principal may hold (its retained inputs plus its uploads in progress), so one client cannot fill the global quota; beyond it `507 staging_principal_quota_exceeded`. Admins are bound by `quota_bytes` only. Environment `BOOELUO_API_UPLOADS_MAX_BYTES_PER_PRINCIPAL` |
+| `max_files_per_principal` | `0` (derived: `10000`) | `0` or 1 .. 1048576 staged inputs per non-admin principal, counted like `max_bytes_per_principal`. Environment `BOOELUO_API_UPLOADS_MAX_FILES_PER_PRINCIPAL` |
 | `cleanup.interval` | `1m` | 1s .. 1h between cleanup ticks |
 | `cleanup.orphan_grace` | `1h` | 10m .. 7d before unregistered or stale temporary files are removed |
 | `cleanup.retention` | `24h` | 1m .. 90d after the last job activity before an unreferenced input is released |
@@ -413,6 +416,8 @@ Staged uploads (`POST /v1/uploads`) and the staging cleanup loop. See [architect
 | `cleanup.release_transformed` | `false` | release the staged original of a storage-plan upload that Moebooru stored transformed (e.g. a JPEG whose metadata it stripped); by default those originals are kept until a retention policy is approved ([booru.md](booru.md#staging-retention)) |
 
 The staging volume is not size-limited by Compose; keep `quota_bytes` below the free space of its file system.
+
+The per-principal bounds count a principal's staged inputs whose files are retained (P0 inputs until released; storage-plan inputs until released after verified storage or discarded) plus its uploads in progress in the api process. The upload is checked before anything is written (against the database and the in-progress uploads, under one lock) and again in the transaction that accepts it (serialized per principal), so concurrent uploads of one principal cannot exceed the bound together. A canceled or failed storage-plan upload that never sent anything to the Booru is discarded after `cleanup.retention` and stops counting ([booru.md](booru.md#staging-retention)); an uncertain or unresolved one keeps counting until an operator resolves it.
 
 ### `booru` (roles that require the Booru)
 
