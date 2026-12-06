@@ -397,7 +397,7 @@ The api serves on its main listener:
 - `GET /health/ready` (no authentication): 200 when no required check fails, otherwise 503 (see below). NATS is not a dependency of the api.
 - `GET /metrics` (admin token): Prometheus text format 0.0.4.
 - `GET /v1/system/health` (admin token): every role instance with its readiness checks and staleness, from the role heartbeats (see [System health view](#system-health-view)).
-- `GET /v1/workers` (admin token): the worker-embedding instances from their heartbeats, with the step leases each holds.
+- `GET /v1/workers` (admin token): the worker instances (worker-embedding, worker-ingestion, worker-metadata) from their heartbeats, with the step leases each holds.
 
 The coordinator, outbox and worker have no API. When `health.listen_address` (`BOOELUO_HEALTH_LISTEN_ADDRESS`) is set, each serves `GET /health/live` and `GET /health/ready` on that loopback-only address (disabled when unset, which is the default outside Compose); Compose sets 127.0.0.1:9101 (coordinator), :9102 (outbox), :9103 (worker-embedding), :9104 (worker-ingestion) and :9105 (worker-metadata) inside each container's own network namespace, and nothing is published. These listeners serve health only, no metrics.
 
@@ -498,7 +498,7 @@ Not implemented. Today every role writes structured JSON logs to stdout, and the
 
 ## Acceptance test stack
 
-[tests/acceptance/](../tests/acceptance) holds two runners. Both need an explicit test project name, `BOOELUO_ACC_PROJECT=booeluo-acc-<name>`, refuse any other name (including the default project `booeluo`) and remove only what they created. The results of the latest runs are recorded in [acceptance.md](acceptance.md).
+[tests/acceptance/](../tests/acceptance) holds three runners (Compose stack, P0 fault injection and the P1 storage fault matrix); [tests/topology/](../tests/topology) adds the P1 topology matrix and TLS/authentication runners and [tests/backup/drill.sh](../tests/backup/drill.sh) the backup/restore drill, all described in [testing.md](testing.md#suites-and-gates-at-a-glance). The three acceptance runners need an explicit test project name, `BOOELUO_ACC_PROJECT=booeluo-acc-<name>`, refuse any other name (including the default project `booeluo`) and remove only what they created. The results of the latest runs are recorded in [acceptance.md](acceptance.md).
 
 **Compose stack** ([stack.sh](../tests/acceptance/stack.sh)): builds the images under their own tag (`0.1.0-p0-acc`), starts `deploy/compose.yaml` as project `<name>` with test-only random secrets in `${TMPDIR:-/tmp}/booeluo-acc/<name>/secrets` (never `deploy/secrets/`), starts PostgreSQL and NATS, provisions the database roles with the one-shot `db-provision` (as `make bootstrap` does on a new volume), starts the rest, runs the end-to-end check followed by `db-provision check` and the privilege tests ([tests/dbprivileges](../tests/dbprivileges)), restarts the roles and re-runs `migrate`, checks again (earlier jobs must still be there), and removes the project with `down -v`, which deletes only that project's volumes. BOOELUO_* variables of your shell are ignored.
 
@@ -529,6 +529,13 @@ DOCKER_HOST=unix:///path/to/podman.sock BOOELUO_ACC_COMPOSE=docker-compose BOOEL
 ```bash
 BOOELUO_ACC_PROJECT=booeluo-acc-faults make test-acceptance
 BOOELUO_ACC_PROJECT=booeluo-acc-faults make test-acceptance RUN='^TestAccNATSOutage$'
+```
+
+**Storage fault matrix** ([storage.sh](../tests/acceptance/storage.sh), `make test-storage-acceptance`, P1): the role binaries including worker-ingestion and worker-metadata as processes against `<name>-pg`, `<name>-nats` and a disposable Moebooru (Compose project `<name>`, image from `make booru-image`) behind an in-test Booru fault proxy; loopback ports 55460, 54250, 18310, 55461 and 18311. Scenarios and assertions: [tests/acceptance/STORAGE.md](../tests/acceptance/STORAGE.md); how to run: [testing.md](testing.md#storage-acceptance-p1).
+
+```bash
+make booru-image BOOELUO_MOEBOORU_IMAGE_TAG=<tag>
+BOOELUO_ACC_PROJECT=booeluo-acc-storage BOOELUO_ACC_MOEBOORU_IMAGE_TAG=<tag> make test-storage-acceptance
 ```
 
 ## Recovery
@@ -598,7 +605,7 @@ After a restore, services that were stopped at the backup point are not started.
 
 How to move a running P0 installation (the stack built from the P0 sources, images `localhost/booeluo/processing-*:0.1.0-p0`, schema migrations 0001–0006, every role logging in as the PostgreSQL superuser `booeluo_processing`) to this version in place. Your data stays where it is. The procedure was exercised on a disposable copy of a P0 install with fixture and upload jobs and their embeddings. Afterwards the P0 data was unchanged (jobs, steps, events, assets, embeddings), P0 jobs and idempotency replays still worked, and a `p1-storage-v2` upload was stored in Moebooru with its metadata.
 
-**Point of no return.** Everything up to and including step 5 can be undone by starting the P0 checkout again: P0 images keep working after the adoption, because they log in as the superuser. Step 6 runs migrations 0007 and 0008. After that the P0 binaries refuse the database (`schema is incompatible: database has migration 0008_post_metadata unknown to this binary`), and the only way back is the backup from step 2 (see [Rollback](#rollback)).
+**Point of no return.** Everything up to and including step 5 can be undone by starting the P0 checkout again: P0 images keep working after the adoption, because they log in as the superuser. Step 6 runs migrations 0007, 0008 and 0009. After that the P0 binaries refuse the database (`schema is incompatible: database has migration 0009_staging_principal_quota unknown to this binary`), and the only way back is the backup from step 2 (see [Rollback](#rollback)).
 
 1. **Update the checkout** (`git fetch` and check out the new version). This changes no container: the P0 stack keeps running. `deploy/secrets/` is git-ignored and stays as it is. Note the P0 commit for a rollback. For a non-default project or ports, export `COMPOSE_PROJECT_NAME` and the `BOOELUO_*_HOST_PORT` variables of the P0 stack in every following step.
 2. **Back up** with this version's tools (they work on a P0 installation; no Moebooru needed):
@@ -634,7 +641,7 @@ How to move a running P0 installation (the stack built from the P0 sources, imag
    make compose-up
    ```
 
-   `migrate` runs as `booeluo_migrator`, applies 0007 (storage) and 0008 (source metadata), keeps the existing JetStream streams and adds the consumers of the new workers (`-provision-nats`). The roles connect as `booeluo_app`. Check:
+   `migrate` runs as `booeluo_migrator`, applies 0007 (storage), 0008 (source metadata) and 0009 (index for the per-principal staging quota), keeps the existing JetStream streams and adds the consumers of the new workers (`-provision-nats`). The roles connect as `booeluo_app`. Check:
 
    ```bash
    curl -s http://127.0.0.1:8080/v1/system/health -H "Authorization: Bearer $(cat deploy/secrets/api_admin_token)" | jq .status   # "ok"
@@ -684,6 +691,6 @@ How to move a running P0 installation (the stack built from the P0 sources, imag
 - The staging volume has no size limit of its own; `api.uploads.quota_bytes` must stay below the free space of its file system. Storage-plan uploads that are transformed or unresolved stay in it until a retention policy releases them or an operator resolves them ([Staging retention](#staging-retention)).
 - Storage ingestion makes no exactly-once claim: Moebooru has no idempotency key, so a lost response is resolved by md5 lookup and a bounded tagless re-send (see [booru.md](booru.md#retries-and-reconciliation)). worker-ingestion runs as a single replica.
 - Source metadata is refreshed only on request (no polling, no watchdog). Tag types are passed through as Moebooru reports them, from its cache, so a recent type change may show up to a day late. A post replaced in Moebooru (different MD5) is recorded as `content_conflict` and not handled further: content replacement is deferred beyond P1 B4. worker-metadata runs as a single replica.
-- Running against external PostgreSQL and NATS is supported by configuration but has not yet been tested end to end (including provisioning the database roles on an external server).
+- External PostgreSQL and NATS (including provisioning the database roles on the external server with `make processing-db-provision`) are exercised by the topology matrix ([acceptance.md](acceptance.md#p1-topology-matrix)); TLS to them is exercised only by the host-process TLS/auth runner, not with the role containers and the TLS overlay.
 - Database password rotation is manual ([Rotating database passwords](#rotating-database-passwords)).
 - Backups are full, quiesced copies with upload downtime: no point-in-time recovery, no incremental backups, no retention or rotation, and only bundled servers ([Backup and restore](#backup-and-restore)). Schema migrations have no down steps; going back to an earlier version after its migrations ran means restoring a backup ([Upgrading from P0](#upgrading-from-p0)).

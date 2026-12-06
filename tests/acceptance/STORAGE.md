@@ -15,7 +15,7 @@ process-level runner plus Go scenarios. They replace the ad-hoc B3 QA scripts
 - [TLS and authentication failure paths](#tls-and-authentication-failure-paths)
 - [Results of the preparation run](#results-of-the-preparation-run)
 - [Results of the metadata/TLS run (B5-QA2)](#results-of-the-metadatatls-run-b5-qa2)
-- [Proposed Makefile targets and doc changes](#proposed-makefile-targets-and-doc-changes)
+- [Makefile targets and doc changes (applied)](#makefile-targets-and-doc-changes-applied)
 - [Limits and open points](#limits-and-open-points)
 
 ## What runs where
@@ -74,6 +74,9 @@ never reset; every scenario uploads images derived from a per-run random seed,
 so the MD5 evidence of one scenario never collides with another's.
 
 ## How to run
+
+`make test-storage-acceptance` (with `BOOELUO_ACC_PROJECT=booeluo-acc-<name>`, optional `RUN=<regexp>`)
+wraps `storage.sh run`; see also [docs/testing.md](../../docs/testing.md#storage-acceptance-p1).
 
 ```sh
 make booru-image BOOELUO_MOEBOORU_IMAGE_TAG=<tag>           # once (cache ok)
@@ -245,7 +248,8 @@ Moebooru image `localhost/booeluo/moebooru:b5qa-486b723` built with
 **Storage matrix** — final full run from a clean state, `storage.sh run` with
 race-instrumented binaries (`BOOELUO_ACC_RACE=1`), log `full-run.log`:
 `ok ... 821.751s` — **26 tests PASS** (all subtests pass), **1 SKIP**
-(`TestAccStorageMetadataFailureKeepsStorage`, TODO(B4)), no data race
+(`TestAccStorageMetadataFailureKeepsStorage`, still a TODO(B4) placeholder
+at that base; it is implemented now, see the B5-QA2 run below), no data race
 reported by any role, infrastructure removed by the runner afterwards.
 
 Every scenario had also passed individually before (logs `happy`, `batch1b`,
@@ -313,10 +317,12 @@ here (the Lead runs it on the final HEAD).
   at load — split into `pg-disable-with-ca` and `pg-plain-to-tls` (without
   TLS material).
 
-## Proposed Makefile targets and doc changes
+## Makefile targets and doc changes (applied)
 
-Not applied (the Makefile, `faults.sh`, `stack.sh` and docs are owned by the
-Lead). Proposed diff for `Makefile`:
+Applied: the Makefile has `test-storage-acceptance`, `acceptance-topology`
+and `acceptance-tlsauth` (the latter added with the TLS/auth runner), and
+docs/testing.md, docs/acceptance.md and `tests/acceptance/doc.go` describe
+them. The diff originally proposed for `Makefile` is kept for reference:
 
 ```diff
 @@ .PHONY
@@ -353,16 +359,19 @@ Lead). Proposed diff for `Makefile`:
 `MOEBOORU_IMAGE_TAG` is defined in `deploy/moebooru/booru.mk`, included later;
 recipe variables are expanded at run time, so the order is fine.
 
-Docs to update by their owner: `docs/testing.md` (acceptance table: the two
-targets and the `BOOELUO_TEST_STORAGE_ACCEPTANCE` gate; the broker-sharing
-rule now also covers `storage.sh`), `docs/acceptance.md` (P1 storage fault
-matrix and topology rows with the results below), `tests/acceptance/doc.go`
-(mention `storage_*_test.go`).
+The doc changes listed here at the time (testing.md acceptance table and
+gate, acceptance.md P1 matrices, doc.go) are done; the release status of
+every scenario is kept in
+[docs/acceptance.md](../../docs/acceptance.md#p1-storage-fault-matrix).
 
 ## Limits and open points
 
 - **B4 metadata**: covered by `storage_metadata_test.go` (v2 happy path,
-  metadata failure, content conflict via the proxy, refresh). Not covered:
+  metadata failure, content conflict via the proxy, refresh). The refresh
+  cooldown (`api.metadata_refresh_min_interval`, B5) applies to non-admins;
+  the scenario configuration disables it (`metadata_refresh_min_interval: 0s`),
+  so the cooldown itself is covered by unit and integration tests only
+  (`TestRefreshMetadataCooldown`, `TestIntegrationMetadataRefreshCooldown`). Not covered:
   a real content replacement inside Moebooru (deferred in B4), metadata of
   posts shared by several principals beyond the existing storage scenario,
   stale state (`api.metadata_stale_after`), and worker-metadata crash/lease
@@ -386,7 +395,11 @@ matrix and topology rows with the results below), `tests/acceptance/doc.go`
 
 ### Observations for the owners (not fixed here)
 
-1. **Reconcile waits can spend the step's attempts.** A
+1. **Reconcile waits can spend the step's attempts.** *Fixed after this
+   run (c8ec02c): the reconcile wait now carries a minimum retry delay
+   (`Failure.RetryAfter`) that the worker runtime honours, so each send costs
+   at most three attempts; see docs/booru.md, Retries and reconciliation.*
+   A
    `booru_reconcile_wait` attempt logs `retry_after` (~7s here) but the next
    attempt came after the ordinary retry backoff (1–3s in this suite): in the
    lost-response JPEG case all 8 attempts were spent with 2 of 3 sends
@@ -396,7 +409,8 @@ matrix and topology rows with the results below), `tests/acceptance/doc.go`
    works) but means `max_sends` is often not the effective bound. Either
    honour `retry_after` as the step's due time or document the
    backoff/attempts sizing rule.
-2. **5xx on upload is treated as possibly sent**, so a Booru outage behind a
+2. **5xx on upload is treated as possibly sent** (now documented in
+   docs/configuration.md and docs/booru.md), so a Booru outage behind a
    reverse proxy (502/503) ends unresolved and needs an admin reconcile rather
    than a client retry. Fail-safe, but operators should expect it
    (docs/operations.md).

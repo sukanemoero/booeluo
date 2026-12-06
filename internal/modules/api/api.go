@@ -79,7 +79,7 @@ type HeartbeatStore interface {
 	// Overview returns per-role counts and at most perRole instances of
 	// each role.
 	Overview(ctx context.Context, perRole int) (heartbeat.Overview, error)
-	// Workers returns at most limit worker-embedding instances with their
+	// Workers returns at most limit worker instances with their
 	// step leases, and lease owners without a recorded instance.
 	Workers(ctx context.Context, limit int) ([]heartbeat.Worker, []jobs.WorkerLease, error)
 }

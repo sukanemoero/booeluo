@@ -596,8 +596,8 @@ source change never invalidates the verified stored original or results
 derived from it.
 
 **Availability states** per asset revision: `not_acquired`, `available`,
-`stale` (available, last success older than the configured stale
-threshold; derived when read, nothing refreshes automatically), `failed`
+`stale` (available, last success older than
+`api.metadata_stale_after`, default 30 days; derived when read, nothing refreshes automatically), `failed`
 (last attempt failed; an earlier snapshot stays readable) and
 `content_conflict`.
 
@@ -742,10 +742,12 @@ restored stack). Upgrades between Moebooru revisions are not verified.
 ## Not verified
 
 The storage ingestion path end to end against the real service (upload,
-duplicate, lost response, crash and outage scenarios) is covered by the B3
-and B5 acceptance runs, and the metadata path (tag/rating/source changes,
-source-only edits, tag types, outages) by the B4 acceptance run, not by the
-tests above.
+duplicate, lost response, crash and outage scenarios) and the metadata path
+(v2 storage then metadata, outages, content conflict, invalid key,
+untrusted TLS) are covered by the P1 storage fault matrix
+(`make test-storage-acceptance`, [acceptance.md](acceptance.md#p1-storage-fault-matrix)),
+and tag/rating/source changes, source-only edits and tag types by the B4
+development runs and the live adapter tests, not by the tests above.
 TLS to PostgreSQL from the Moebooru containers (supported by `booru-config`
 via file paths, not exercised), an external PostgreSQL server, Docker as
 the engine (only Podman 6.2 with the docker-compose provider), multi-worker

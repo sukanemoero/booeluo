@@ -265,7 +265,8 @@ The contract is [api/openapi.yaml](../api/openapi.yaml); a unit test checks that
 | `GET /v1/jobs/{id}` | owner/admin | 200 snapshot | 401, 404 |
 | `GET /v1/jobs/{id}/events` | owner/admin | 200 `text/event-stream` | 400, 401, 404, 503 `too_many_streams` |
 | `POST /v1/jobs/{id}/retry` | owner/admin | 202 | 404, 409 `job_not_retryable` / `job_canceled`, 422 `input_invalidated` |
-| `POST /v1/jobs/{id}/metadata/refresh` | owner/admin | 202 + `Location` (refresh job), 200 (replay or refresh in progress) | 400, 401, 404, 409, 422 (codes in [api/openapi.yaml](../api/openapi.yaml)) |
+| `POST /v1/jobs/{id}/metadata/refresh` | owner/admin | 202 + `Location` (refresh job), 200 (replay or refresh in progress) | 400, 401, 404, 409, 422, 429 `metadata_refresh_too_soon` + `Retry-After` (non-admins, `api.metadata_refresh_min_interval`) (codes in [api/openapi.yaml](../api/openapi.yaml)) |
+| `POST /v1/jobs/{id}/storage/reconcile` | admin | 202 | 400 `acknowledgement_required`, 401, 403, 404, 409 (e.g. `reconcile_not_applicable`, `job_canceled`), 413, 415, 422 `input_invalidated` |
 | `POST /v1/jobs/{id}/cancel` | owner/admin | 202 (idempotent) | 404, 409 `job_finished` |
 | `GET /v1/workers` | admin | 200 | 401, 403 |
 | `GET /v1/system/health` | admin | 200 | 401, 403 |

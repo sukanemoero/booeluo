@@ -130,7 +130,7 @@ paths:
             (`plan_source_mismatch`): `POST /v1/jobs` creates
             `p0-embedding-v1` jobs, which bind only fixture and `staged_mock`
             inputs. A `staged_upload` input (uploaded with
-            `?plan=p1-storage-v1`) is stored by the job created with its
+            `?plan=p1-storage-v1` or `?plan=p1-storage-v2`) is stored by the job created with its
             upload and can never be bound here. The access check comes
             first, so another principal's upload is still `asset_not_found`.
           content:
@@ -231,8 +231,10 @@ paths:
         request):
         * `Idempotency-Key` header (required; 1..128 printable ASCII).
         * Query: only `plan`, at most once (`400 unknown_parameter`, `400
-          invalid_parameter`); a known plan (`400 unknown_plan`) enabled on
-          this server (`400 plan_unavailable`).
+          invalid_parameter`, `400 invalid_query` for a malformed query
+          string); a known plan (`400 unknown_plan`) enabled on this server
+          and accepting at least one of `api.uploads.allowed_formats` (`400
+          plan_unavailable`).
         * `Content-Type` must be an image type allowed for the plan (`415
           unsupported_media_type`; `p1-storage-v1` and `p1-storage-v2`
           accept `image/png` and `image/jpeg` only).
@@ -334,7 +336,7 @@ paths:
             application/json:
               schema: {$ref: '#/components/schemas/UploadResponse'}
         '400':
-          description: Missing or invalid `Idempotency-Key`, query parameters (`unknown_parameter`, `invalid_parameter`), unknown plan (`unknown_plan`), plan not enabled on this server (`plan_unavailable`), empty body, body shorter than Content-Length (`body_incomplete`) or unreadable body.
+          description: Missing or invalid `Idempotency-Key` (`idempotency_key_required`, `invalid_idempotency_key`), query parameters (`unknown_parameter`, `invalid_parameter`, `invalid_query`), unknown plan (`unknown_plan`), plan not enabled on this server (`plan_unavailable`), empty body (`empty_body`), body shorter than Content-Length (`body_incomplete`), unreadable body (`body_read_failed`) or an invalid request (`invalid_argument`).
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Error'}
@@ -453,6 +455,8 @@ paths:
 
         Storage jobs (`p1-storage-v1`, `p1-storage-v2`) additionally carry
         `storage.uploading`, `storage.uncertain`, `storage.stored`,
+        `storage.uploaded` (the post of a send is known; verification
+        follows), `storage.send_withdrawn` (a recorded send never left),
         `storage.transformed`, `storage.unresolved`, `storage.failed`,
         `storage.reconcile_requested`, `staging.released` and
         `staging.discarded` (the staged original of a canceled or failed
@@ -548,6 +552,7 @@ paths:
         '400': {$ref: '#/components/responses/BadRequest'}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '404': {$ref: '#/components/responses/NotFound'}
+        '500': {$ref: '#/components/responses/Internal'}
         '503': {$ref: '#/components/responses/Unavailable'}
   /v1/jobs/{id}/retry:
     post:
@@ -658,7 +663,8 @@ paths:
         the Booru API and records a new snapshot version only when it
         changed. It never uploads, deletes or re-verifies the image and
         never changes the storage. Takes no body; `Idempotency-Key` is
-        required (keys are scoped to the principal).
+        required (keys are scoped to the principal and this endpoint, across
+        all jobs).
 
         Preconditions: the job stores its input permanently (`p1-storage-v1`
         or `p1-storage-v2`; `409 not_a_storage_job` otherwise, including a
@@ -766,12 +772,13 @@ paths:
       operationId: listWorkers
       summary: Worker status (admin)
       description: |
-        The worker-embedding instances recorded by their heartbeats
+        The worker instances (roles `worker-embedding`, `worker-ingestion`
+        and `worker-metadata`) recorded by their heartbeats
         (`service_heartbeats`; every role process records its readiness
         every `health.heartbeat_interval`): not stopped first, newest first,
         at most 100. Each carries its heartbeat fields (as in
         `GET /v1/system/health`) and the step leases it holds (lease owner
-        `worker-embedding-<instance_id>`); `oldest_started_at` and
+        `<role>-<instance_id>`, e.g. `worker-embedding-<instance_id>`); `oldest_started_at` and
         `lease_expires_at` are present only while it holds leases. An idle
         worker is listed with `active_steps: 0`. Lease owners holding active
         steps without a recorded instance (for example a row already
@@ -790,7 +797,7 @@ paths:
               schema: {$ref: '#/components/schemas/Workers'}
               example:
                 source: heartbeats
-                note: worker-embedding instances from their heartbeats (stale when not refreshed within stale_after_ms; stopped after a graceful shutdown), with the step leases each holds
+                note: worker instances (worker-embedding, worker-ingestion, worker-metadata) from their heartbeats (stale when not refreshed within stale_after_ms; stopped after a graceful shutdown), with the step leases each holds
                 workers:
                   - instance_id: 0b6f2c1e-8a4d-4f3b-9c2e-5d7a1b3c4e5f
                     role: worker-embedding
@@ -819,8 +826,8 @@ paths:
       operationId: systemHealth
       summary: System health view (admin)
       description: |
-        Every role instance (api, coordinator, outbox, worker-embedding)
-        from the role heartbeats, grouped by role, with each instance's
+        Every role instance (api, coordinator, outbox, worker-embedding,
+        worker-ingestion, worker-metadata) from the role heartbeats, grouped by role, with each instance's
         readiness checks as recorded by the instance itself (fixed names
         and codes and the check duration only; error details stay in that
         role's logs). All times are database time.
@@ -834,7 +841,10 @@ paths:
           24h) by the coordinator.
         * Role `status`: `failing` without a fresh (not stale) ready
           instance, `degraded` when a fresh instance is not ready, `ok`
-          otherwise. The overall `status` is the worst role status.
+          otherwise. The optional roles `worker-ingestion` and
+          `worker-metadata` are `ok` while they have no recorded instance
+          (not deployed); once an instance was recorded the same rules
+          apply. The overall `status` is the worst role status.
         * The counts cover every recorded instance. Each role lists at
           most 50 `instances` (not stopped first, then newest
           `last_seen_at` first), so a role with many rows (for example a
@@ -1107,7 +1117,7 @@ components:
             self: {type: string}
             events: {type: string}
     UploadResponse:
-      description: The accepted job plus the staged input as accepted. The storage key is internal and never returned. `staged_upload` / `booru_pending` (plan p1-storage-v1) are additions; P0 responses keep `staged_mock` / `mock_staging`.
+      description: The accepted job plus the staged input as accepted. The storage key is internal and never returned. `staged_upload` / `booru_pending` (plans p1-storage-v1 and p1-storage-v2) are additions; P0 responses keep `staged_mock` / `mock_staging`.
       allOf:
         - $ref: '#/components/schemas/JobSummary'
         - type: object
@@ -1202,8 +1212,9 @@ components:
         Cross-principal privacy (as for `Storage.post_id`): a non-admin
         sees `snapshot`, `version`, `observed_at`, `digest` and
         `conflict_booru_md5` only when its own upload created the post
-        (storage provenance `created`); otherwise they are `null` and
-        `snapshot_withheld` is `post_not_created_by_this_upload` (only
+        (storage provenance `created`); otherwise they are `null` and, when
+        the revision has a snapshot version, a snapshot or a recorded
+        conflict, `snapshot_withheld` is `post_not_created_by_this_upload` (only
         `state`, `last_attempt_at`, `last_success_at` and `error_code` are
         shown: the version history of another principal's post is not
         revealed). Administrators see everything.
@@ -1353,7 +1364,7 @@ components:
       required: [instance_id, role, status, stale, stale_after_ms, started_at, last_seen_at, checks]
       properties:
         instance_id: {type: string, format: uuid, description: Random per-process ID (no host name).}
-        role: {type: string, enum: [api, coordinator, outbox, worker-embedding]}
+        role: {type: string, enum: [api, coordinator, outbox, worker-embedding, worker-ingestion, worker-metadata]}
         label: {type: string, description: Optional operator-provided label (health.instance_label).}
         version: {type: string, description: Build version of the binary when known.}
         status: {type: string, enum: [ready, not_ready, stopped]}
@@ -1375,12 +1386,12 @@ components:
         truncated: {type: boolean, description: Some role has more instances than listed.}
         roles:
           type: array
-          description: Always the four roles api, coordinator, outbox, worker-embedding, in this order.
+          description: Always the six roles api, coordinator, outbox, worker-embedding, worker-ingestion, worker-metadata, in this order.
           items:
             type: object
             required: [role, status, ready_instances, not_ready_instances, stale_instances, stopped_instances, truncated, instances]
             properties:
-              role: {type: string, enum: [api, coordinator, outbox, worker-embedding]}
+              role: {type: string, enum: [api, coordinator, outbox, worker-embedding, worker-ingestion, worker-metadata]}
               status: {type: string, enum: [ok, degraded, failing]}
               ready_instances: {type: integer, description: Fresh ready instances.}
               not_ready_instances: {type: integer, description: Fresh instances that are not ready.}

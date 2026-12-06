@@ -264,9 +264,9 @@ test-storage-acceptance:
 
 # acceptance-topology: POSTGRES_INSTANCES x NATS_INSTANCES matrix in
 # disposable Compose projects (tests/topology/topology.sh); TOPO_PREFIX
-# (booeluo-topo-<name>) is required, TOPO_CASES selects cases.
+# (booeluo-[acc-]<name>) is required, TOPO_CASES selects cases.
 acceptance-topology:
-	@test -n "$$TOPO_PREFIX" || { echo "TOPO_PREFIX=booeluo-topo-<name> is required"; exit 1; }
+	@test -n "$$TOPO_PREFIX" || { echo "TOPO_PREFIX=booeluo-[acc-]<name> is required"; exit 1; }
 	CONTAINER_ENGINE=$(CONTAINER_ENGINE) TOPO_MOEBOORU_IMAGE_TAG="$${TOPO_MOEBOORU_IMAGE_TAG:-$(MOEBOORU_IMAGE_TAG)}" \
 	  tests/topology/topology.sh run
 

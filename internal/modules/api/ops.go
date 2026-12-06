@@ -206,7 +206,8 @@ type apiStatus struct {
 	Ready bool   `json:"ready"`
 }
 
-// workers lists the worker-embedding instances from their heartbeats,
+// workers lists the worker instances (embedding, ingestion, metadata) from
+// their heartbeats,
 // with the step leases each holds (admin only).
 func (s *Server) workers(w http.ResponseWriter, r *http.Request, _ *principal) {
 	ws, orphans, err := s.st.Heartbeats.Workers(r.Context(), maxWorkersListed)
@@ -216,7 +217,7 @@ func (s *Server) workers(w http.ResponseWriter, r *http.Request, _ *principal) {
 	}
 	out := workersBody{
 		Source: "heartbeats",
-		Note: "worker-embedding instances from their heartbeats (stale when not refreshed within stale_after_ms; " +
+		Note: "worker instances (worker-embedding, worker-ingestion, worker-metadata) from their heartbeats (stale when not refreshed within stale_after_ms; " +
 			"stopped after a graceful shutdown), with the step leases each holds",
 		Workers:            make([]workerView, 0, len(ws)),
 		UnattributedLeases: make([]leaseView, 0, len(orphans)),

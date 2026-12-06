@@ -3,7 +3,8 @@
 # tests/acceptance/STORAGE.md).
 #
 # Starts disposable infrastructure named after the test project, runs the
-# role binaries (api, coordinator, outbox, worker-ingestion, migrate) as real
+# role binaries (api, coordinator, outbox, worker-ingestion, worker-metadata,
+# migrate) as real
 # processes against it, injects faults, and removes exactly what it created:
 #
 #   <project>-pg, <project>-nats     Processing PostgreSQL (pgvector) and NATS

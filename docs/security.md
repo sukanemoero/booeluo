@@ -1,6 +1,6 @@
 # Security
 
-This page describes what booeluo processing protects against today, how, and what it deliberately does not do yet. It reflects the P0 milestone: a single-host Compose stack with a mock embedder. It is based on a whole-repository review; the few issues that review found were fixed (see [Recent fixes](#recent-fixes)). Nothing here is a certification or an audit result.
+This page describes what booeluo processing protects against today, how, and what it deliberately does not do yet. It reflects the P1 Storage First milestone: a single-host Compose stack with a mock embedder, a self-hosted Moebooru that stores the uploaded originals, and the opt-in storage ingestion and source metadata workers. It is based on whole-repository reviews at the end of P0 and in P1 B5; the issues they found were fixed (see [Recent fixes](#recent-fixes)). Nothing here is a certification or an audit result.
 
 - [Scope and threat model](#scope-and-threat-model)
 - [Controls in place](#controls-in-place)
@@ -11,7 +11,7 @@ This page describes what booeluo processing protects against today, how, and wha
 
 ## Scope and threat model
 
-**Deployment.** One host runs the Compose stack from [deploy/compose.yaml](../deploy/compose.yaml): PostgreSQL with pgvector and NATS JetStream (bundled or external), the one-shot `migrate`, and the `api`, `coordinator`, `outbox` and `worker-embedding` roles.
+**Deployment.** One host runs the Compose stack from [deploy/compose.yaml](../deploy/compose.yaml): PostgreSQL with pgvector and NATS JetStream (bundled or external), the one-shot `migrate`, and the `api`, `coordinator`, `outbox` and `worker-embedding` roles; optionally (Compose profiles `booru`, `ingestion`, `metadata`) a pinned Moebooru with its own database roles and the `worker-ingestion` and `worker-metadata` roles, which reach Moebooru only over its HTTP API.
 
 **Trusted.** The operator and anyone with a shell on the host or access to the container engine. They can read the secret files, the database and the volumes; nothing in booeluo tries to defend against them.
 
@@ -45,6 +45,7 @@ This page describes what booeluo processing protects against today, how, and wha
 | `POST /v1/jobs/{id}/retry` | client | own job |
 | `POST /v1/jobs/{id}/metadata/refresh` | client | own stored job; creates a `p1-metadata-refresh-v1` job (at most one in progress per revision; non-admins: per-revision cooldown, `429 metadata_refresh_too_soon`) |
 | `POST /v1/jobs/{id}/cancel` | client | own job |
+| `POST /v1/jobs/{id}/storage/reconcile` | admin | re-arms an `uncertain` or `unresolved` storage job; requires `acknowledge_duplicate_risk` |
 | `GET /v1/workers` | admin | worker instances and their leases |
 | `GET /v1/system/health` | admin | per-role heartbeats and readiness checks |
 
@@ -116,7 +117,7 @@ Indirect dependencies are listed in `go.mod` and pinned by `go.sum`. Everything 
 
 ## Accepted risks and known gaps
 
-These are known and accepted for the single-host P0 milestone. Several of them must be addressed before the API is exposed beyond the host or real models are added.
+These are known and accepted for the single-host P1 milestone. Several of them must be addressed before the API is exposed beyond the host or real models are added.
 
 - **No rate limiting or lockout** on authentication, and few per-principal bounds: staging space has a per-principal share and a non-admin's metadata refresh of a revision has a cooldown (`api.metadata_refresh_min_interval`, default 1m, `429 metadata_refresh_too_soon`), but job submissions, uploads per second and SSE streams are bounded globally, not per client.
 - **Token strength is only length-checked** (32..1024 characters). `make secrets-init` generates strong values; hand-written tokens are not checked for entropy.

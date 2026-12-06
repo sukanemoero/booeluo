@@ -12,6 +12,8 @@ What works today:
 - Durable job tracking in PostgreSQL, with work delivered to workers over NATS JetStream.
 - An embedding worker that uses a deterministic mock embedder in place of a real model. The vectors are stable for the same input, but they are derived from a hash of the bytes and carry no semantic meaning.
 - Job status over a REST API and live progress over Server-Sent Events.
+- Opt-in permanent storage (P1): uploads with `?plan=p1-storage-v1` or `p1-storage-v2` are stored in a self-hosted, pinned Moebooru through its HTTP API and the stored original is verified; `p1-storage-v2` also records the post's source metadata as versioned snapshots.
+- Coordinated backup and restore of the database, the Booru and the staging volume, and an in-place upgrade path from P0.
 
 The current milestone (P1) is **Storage First**: before any AI work, images uploaded to booeluo are stored permanently in a self-hosted Moebooru and every stored original is verified. It is delivered in five reviewed steps:
 
@@ -20,12 +22,12 @@ The current milestone (P1) is **Storage First**: before any AI work, images uplo
 | B1 | Per-role PostgreSQL configuration, least-privilege Processing database roles, local bootstrap of zero, one or two PostgreSQL servers and external infrastructure | done |
 | B2 | Pinned Moebooru deployment (own database roles, sign-ups disabled, service account) and a verified HTTP client | done |
 | B3 | Storage ingestion pipeline (opt-in): `POST /v1/uploads?plan=p1-storage-v1` stages the image, `worker-ingestion` uploads it to Moebooru, reads the stored original back, and records the post binding, both hashes and whether Moebooru transformed the file. Uncertain uploads are reconciled instead of blindly repeated, and the staged original is kept until storage is verified | done |
-| B4 | Metadata worker (new, opt-in): `POST /v1/uploads?plan=p1-storage-v2` stores the image like `p1-storage-v1` and then the new `worker-metadata` reads the post's original metadata (tags, the tag types Moebooru reports, source, rating, status, dimensions, MD5, upstream timestamps) through the Booru API into versioned snapshots: a new version only when the content digest changes, independent of Moebooru's change sequence and of image content revisions. Owners and admins can request a refresh (`POST /v1/jobs/{id}/metadata/refresh`). A post whose content was replaced in Moebooru is reported as a `content_conflict`; handling such a replacement is deferred | new, in review |
-| B5 | Storage acceptance: fault matrix, backup/restore drill, operational review | next |
+| B4 | Metadata worker (opt-in): `POST /v1/uploads?plan=p1-storage-v2` stores the image like `p1-storage-v1` and then the new `worker-metadata` reads the post's original metadata (tags, the tag types Moebooru reports, source, rating, status, dimensions, MD5, upstream timestamps) through the Booru API into versioned snapshots: a new version only when the content digest changes, independent of Moebooru's change sequence and of image content revisions. Owners and admins can request a refresh (`POST /v1/jobs/{id}/metadata/refresh`). A post whose content was replaced in Moebooru is reported as a `content_conflict`; handling such a replacement is deferred | done |
+| B5 | Storage acceptance: storage fault matrix against a real Moebooru (`make test-storage-acceptance`), deployment topology matrix (`make acceptance-topology`), TLS/authentication failure paths (`make acceptance-tlsauth`), coordinated backup and restore into a new project (`make backup` / `make restore`), the in-place upgrade from P0, and a security review (never-sent storage uploads discarded after the retention, a per-principal staging quota, a metadata refresh cooldown, admin names withheld from client event streams) | done; final acceptance run pending |
 
-Without the opt-in `ingestion` and `metadata` profiles the stack behaves as before (P0 plan `p0-embedding-v1`, the default for uploads). Not there yet: storage acceptance (B5), handling of content replaced in the Booru, real embedding or vision models, search, the knowledge graph and a web UI. Expect breaking changes to the API, the database schema and the configuration.
+Without the opt-in `ingestion` and `metadata` profiles the stack behaves as before (P0 plan `p0-embedding-v1`, the default for uploads). Not there yet: handling of content replaced in the Booru (reported as `content_conflict`), a read-only Booru credential for the metadata worker, real embedding or vision models, search, the knowledge graph and a web UI. Expect breaking changes to the API, the database schema and the configuration.
 
-[docs/acceptance.md](docs/acceptance.md) has a detailed breakdown of what is implemented and what has actually been tested, including the crash and outage scenarios and what still has to be checked.
+[docs/acceptance.md](docs/acceptance.md) has a detailed breakdown of what is implemented and what has actually been tested for P0 and P1, including the crash, outage and storage fault scenarios, and what is unmet or deferred.
 
 [docs/security.md](docs/security.md) describes the threat model, the security controls, the known gaps and how to report a security problem.
 
@@ -85,7 +87,7 @@ make secrets-init
 make compose-up
 ```
 
-`make secrets-init` writes random values to `deploy/secrets/` and never overwrites existing files. `make compose-up` builds the images, starts PostgreSQL, NATS, the one-shot `migrate` service and the four roles (the opt-in ingestion worker is started separately, see below), and waits until every service reports healthy. With Docker, use `make compose-up CONTAINER_ENGINE=docker`. With rootless Podman, health checks and service-name DNS need a normal systemd user session (see [docs/operations.md](docs/operations.md#rootless-podman)).
+`make secrets-init` writes random values to `deploy/secrets/` and never overwrites existing files. `make compose-up` builds the images, starts PostgreSQL, NATS, the one-shot `migrate` service and the four roles (the opt-in ingestion and metadata workers are started separately, see below), and waits until every service reports healthy. With Docker, use `make compose-up CONTAINER_ENGINE=docker`. With rootless Podman, health checks and service-name DNS need a normal systemd user session (see [docs/operations.md](docs/operations.md#rootless-podman)).
 
 To choose which local servers run, use `make bootstrap-plan` (prints the topology, changes nothing) and `make bootstrap POSTGRES_INSTANCES=0|1|2 NATS_INSTANCES=0|1` (default 1 and 1) before `make compose-up`. `0` means an external server; `2` adds a separate PostgreSQL server for Booru. The chosen topology is recorded, and later count changes are refused instead of silently pointing roles at an empty database (see [Bootstrap](docs/operations.md)).
 
@@ -137,7 +139,9 @@ curl -s -X POST 'http://127.0.0.1:8080/v1/uploads?plan=p1-storage-v2' \
   --data-binary @my-image.png | jq
 ```
 
-The job's `storage` object (`GET /v1/jobs/<id>`) reports the Moebooru post, the upload and stored hashes and whether the stored file was transformed; its `metadata` object reports the metadata state and version and, when your own upload created the post, the tags and other source fields. `p1-storage-v1` stores without reading metadata. See [Storage ingestion](docs/operations.md#storage-ingestion) and [Source metadata](docs/operations.md#source-metadata).
+Storage and metadata are opt-in: without `make ingestion-up` / `make metadata-up` (Compose profiles `ingestion` and `metadata`) nothing is sent to the Booru. `make ingestion-down` and `make metadata-down` remove just those workers. The job's `storage` object (`GET /v1/jobs/<id>`) reports the Moebooru post, the upload and stored hashes and whether the stored file was transformed; its `metadata` object reports the metadata state and version and, when your own upload created the post, the tags and other source fields. `p1-storage-v1` stores without reading metadata. Owners can ask for fresh metadata with `POST /v1/jobs/<id>/metadata/refresh` (non-admins at most once per `api.metadata_refresh_min_interval`, default 1 minute, per image). See [Storage ingestion](docs/operations.md#storage-ingestion) and [Source metadata](docs/operations.md#source-metadata).
+
+Staged originals of storage uploads stay in the staging volume until Moebooru holds a verified copy, so back up the Booru, the staging volume and the database together: `make backup` / `make restore` ([Backup and restore](docs/operations.md#backup-and-restore)). To move an existing P0 installation to P1 in place, follow [Upgrading from P0](docs/operations.md#upgrading-from-p0).
 
 Admin endpoints such as `/metrics` and `/v1/workers` use the token in `deploy/secrets/api_admin_token`. The full API is described in [api/openapi.yaml](api/openapi.yaml).
 
@@ -174,7 +178,7 @@ BOOELUO_TEST_NATS_USER=it BOOELUO_TEST_NATS_PASSWORD=itpass \
 
 `make test-e2e` runs the whole pipeline in one process, from an HTTP request to the stored result and the event stream. It uses the same variables, resets the JetStream streams, and must not run at the same time as `make test-integration` against the same NATS server. Never point these tests at a database or broker that holds real data. [docs/testing.md](docs/testing.md) explains how to start the test services and what the tests cover.
 
-`make test-acceptance` and `make acceptance` run the real binaries and the Compose stack, including crash and outage scenarios, as a separate test project; see [docs/testing.md](docs/testing.md#acceptance-tests).
+`make test-acceptance` and `make acceptance` run the real binaries and the Compose stack, including crash and outage scenarios, as a separate test project. The P1 suites are `make test-storage-acceptance` (storage fault matrix against a disposable Moebooru), `make acceptance-topology`, `make acceptance-tlsauth` and the backup drill `tests/backup/drill.sh`; see [docs/testing.md](docs/testing.md#suites-and-gates-at-a-glance) for what each needs.
 
 ## Project layout
 
@@ -182,14 +186,14 @@ BOOELUO_TEST_NATS_USER=it BOOELUO_TEST_NATS_PASSWORD=itpass \
 api/            OpenAPI specification of the HTTP API
 cmd/            one main package per binary: api, coordinator, outbox, worker-embedding, worker-ingestion, worker-metadata, migrate, booru-config
 configs/        example configuration
-deploy/         Compose files, the configuration used in Compose, NATS config, PostgreSQL provisioning, the Moebooru image, local secrets
+deploy/         Compose files, the configuration used in Compose, NATS config, PostgreSQL provisioning, the Moebooru image, backup and restore, local secrets
 docs/           architecture, configuration, operations, testing and acceptance notes
 internal/
   core/           configuration, lifecycle, logging, the job model and message contracts
   infrastructure/ PostgreSQL, NATS JetStream, fixture and staging file adapters
   modules/        api, coordinator, outbox, embedding (with the mock embedder), ingestion, metadata and staging cleanup
   runtime/        shared worker runtime (fetch, claim, lease renewal, commit, ack), role health listeners and heartbeats
-tests/          acceptance runners and fault-injection tests, bootstrap/Compose render tests, Booru tests, database privilege tests
+tests/          acceptance runners and fault-injection tests (P0 and the P1 storage matrix), topology and TLS/auth runners, the backup drill, bootstrap/Compose render tests, Booru tests, database privilege tests
 testdata/       small synthetic test fixtures
 Dockerfile      shared multi-stage build for all role images
 Makefile        build, test and Compose commands
@@ -199,8 +203,8 @@ Makefile        build, test and Compose commands
 
 Roughly in this order:
 
-1. **Storage First (P1, in progress):** configuration and infrastructure (B1, done), Moebooru deployment and client (B2, done), storage ingestion (B3, done), original metadata worker (B4, new, in review), storage acceptance with fault matrix and backup/restore drill (B5, next).
-2. Prometheus-based monitoring and end-to-end tests against external PostgreSQL and NATS.
+1. **Storage First (P1):** configuration and infrastructure (B1), Moebooru deployment and client (B2), storage ingestion (B3), original metadata worker (B4) and storage acceptance with fault matrix, backup/restore drill and security review (B5) are done; the final acceptance run is pending. Deferred: handling content replaced in the Booru, a read-only Booru credential for the metadata worker.
+2. Prometheus-based monitoring.
 3. Real embedding and vision models, recognition workers.
 4. Consistency checks between the Booru and the derived data, vector search and the knowledge graph.
 5. A web interface.

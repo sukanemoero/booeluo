@@ -31,8 +31,9 @@ import (
 // order. The one-shot migrate never does.
 var Roles = []string{"api", "coordinator", "outbox", "worker-embedding", "worker-ingestion", "worker-metadata"}
 
-// OptionalRoles are the roles a deployment may leave out: only
-// worker-ingestion (the P1 storage plan, an opt-in Compose profile). A role
+// OptionalRoles are the roles a deployment may leave out: worker-ingestion
+// and worker-metadata (the P1 storage and metadata plans, opt-in Compose
+// profiles). A role
 // without any recorded instance is "not deployed" and does not make the
 // system failing; once an instance was recorded (ready, not ready, stale or
 // stopped) the normal rules apply. Stale rows are deleted after
