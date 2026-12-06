@@ -75,7 +75,7 @@ PostgreSQL `verify-full` and NATS `tls://` were exercised against real servers w
 
 ### Data protection
 
-- booeluo makes **no outbound network calls** other than to the configured PostgreSQL and NATS. There is no telemetry, no update check and no external model API. Uploaded and fixture images are read only from the local fixture mount and the staging volume; **private images never leave the system**. The only HTTP client in the code is the role's own `-healthcheck` probe of its loopback readiness endpoint.
+- booeluo makes **no outbound network calls** other than to the configured PostgreSQL and NATS and, for a role that requires the Booru (none in P0), the configured internal Moebooru endpoint (`booru.endpoint`; the adapter never follows redirects to another origin and never sends credentials to file URLs). There is no telemetry, no update check and no external model API. Moebooru itself must stay on the private network: upstream does not access-control originals and its sign-up endpoints are disabled by a booeluo guard ([booru.md](booru.md)). Uploaded and fixture images are read only from the local fixture mount and the staging volume; **private images never leave the system**. The only HTTP client in the code is the role's own `-healthcheck` probe of its loopback readiness endpoint.
 - Staged uploads are scratch storage, bounded by a global quota (`api.uploads.quota_bytes`). A cleanup loop in the api releases inputs no unfinished job needs after a retention period and removes orphaned files.
 - Heartbeats record a random instance ID, the role, an optional operator label and the build version; never host names, addresses or error text.
 

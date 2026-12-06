@@ -286,17 +286,17 @@ done
 if [ -n "${BOOELUO_BOORU_POSTGRES_HOST:-}" ]; then BOORU_HOST="$BOOELUO_BOORU_POSTGRES_HOST"; BOORU_SRC="env BOOELUO_BOORU_POSTGRES_HOST"
 else BOORU_HOST="$(cfg booru.postgres.host)"; BOORU_SRC="config booru.postgres.host"; fi
 case "$PG:$BOORU_HOST" in
-2:) BOORU_LINE="NOT SET: set booru.postgres.host (or BOOELUO_BOORU_POSTGRES_HOST) to postgres-booru; unset, Booru inherits the Processing host 'postgres' (local server 2 is unused until then; database 'moebooru' is provisioned by B2, not now)"
+2:) BOORU_LINE="NOT SET: set booru.postgres.host (or BOOELUO_BOORU_POSTGRES_HOST) to postgres-booru; unset, Booru inherits the Processing host 'postgres' (local server 2 is unused until then; database 'moebooru': make booru-provision)"
 	warn "POSTGRES_INSTANCES=2 starts postgres-booru, but booru.postgres.host is not set: Booru would inherit the Processing host 'postgres'; set it to postgres-booru" ;;
-2:postgres-booru) BOORU_LINE="postgres-booru:5432 [$BOORU_SRC] (database 'moebooru' is provisioned by B2, not now)" ;;
+2:postgres-booru) BOORU_LINE="postgres-booru:5432 [$BOORU_SRC] (database 'moebooru': make booru-provision)" ;;
 2:*) BOORU_LINE="$BOORU_HOST [$BOORU_SRC]"
 	refuse "Booru PostgreSQL is configured as '$BOORU_HOST' ($BOORU_SRC) but POSTGRES_INSTANCES=2 starts a local Booru server nobody would use; use POSTGRES_INSTANCES=1 (or 0) with an external Booru database, or unset it" ;;
 1:postgres-booru | 0:postgres-booru | 0:postgres)
 	BOORU_LINE="$BOORU_HOST [$BOORU_SRC]"
 	refuse "Booru PostgreSQL is the bundled service '$BOORU_HOST' ($BOORU_SRC) but POSTGRES_INSTANCES=$PG does not start it" ;;
-1: | 1:postgres) BOORU_LINE="postgres:5432 (shared local server; separate database 'moebooru' provisioned by B2, not now)" ;;
+1: | 1:postgres) BOORU_LINE="postgres:5432 (shared local server; separate database 'moebooru': make booru-provision)" ;;
 1:*) BOORU_LINE="$BOORU_HOST [$BOORU_SRC] (external; the local server serves Processing only)" ;;
-0:) BOORU_LINE="external, not configured yet (required once B2 enables Moebooru)" ;;
+0:) BOORU_LINE="external, not configured (set booru.postgres for make booru-provision)" ;;
 0:*) BOORU_LINE="$BOORU_HOST [$BOORU_SRC] (external)" ;;
 esac
 
@@ -500,10 +500,11 @@ for n in "${SECRET_NAMES[@]}"; do
 	echo "created $p"
 done
 
-# Hook point for B2: authorized Moebooru database/role provisioning (a
-# separate `moebooru` database owned by a non-superuser role on postgres or
-# postgres-booru) runs as its own explicit step after the server is healthy;
-# it is intentionally not implemented in B1 and never done by an init script.
+# Moebooru database/role provisioning (a separate `moebooru` database owned
+# by moebooru_owner, runtime login moebooru_app, on postgres or
+# postgres-booru) is its own explicit, privileged step after the server is
+# healthy: `make booru-provision` (deploy/moebooru/booru.mk, docs/booru.md).
+# It is never done by bootstrap or an init script.
 
 if [ "${#SERVICES[@]}" -gt 0 ]; then
 	echo "starting ${SERVICES[*]} (profiles $PROFILES) and waiting until healthy"

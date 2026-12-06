@@ -57,7 +57,7 @@ The coordinator decides, workers execute, and the outbox publishes. Workers neve
 
 - **PostgreSQL** owns durable job state: assets and their revisions, immutable execution plans, steps, results (embeddings), the replayable per-job event log and the outbox.
 - **NATS JetStream** only delivers work. Messages are notifications that carry identities; workers always load the authoritative state from PostgreSQL. Losing a message never loses a job.
-- **Moebooru** will own the permanent image files and its own database. booeluo never writes to it. The current code only reads booeluo-owned inputs: registered fixtures and staged uploads, both of which are test or scratch data. Private images are never sent to external services.
+- **Moebooru** owns the permanent image files and its own database. booeluo may write to it only through its authorized HTTP API (the Moebooru adapter, `internal/infrastructure/moebooru`), never into its database tables or image directory; no Processing role uses the adapter yet (P1 B3 adds ingestion). The current code only reads booeluo-owned inputs: registered fixtures and staged uploads, both of which are test or scratch data. Private images are never sent to external services.
 
 ## Design principles
 

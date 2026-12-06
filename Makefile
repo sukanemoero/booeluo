@@ -207,3 +207,8 @@ test-acceptance:
 # Processing PostgreSQL privilege model (db-provision, legacy overlay); it
 # extends COMPOSE and compose-up, so it is included last.
 include deploy/postgres/processing.mk
+
+# Booru (Moebooru) deployment targets (opt-in Compose overlay
+# deploy/compose.booru.yaml; docs/booru.md). Uses the variables above.
+include deploy/moebooru/booru.mk
+compose-config: booru-compose-config

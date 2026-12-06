@@ -1,0 +1,164 @@
+# Moebooru application image for the booeluo Booru deployment (P1 B2).
+#
+# Build (from the repository root; see deploy/moebooru/booru.mk, `booru-image`):
+#
+#   podman build --platform linux/amd64 \
+#     --build-context moebooru=deploy/moebooru \
+#     -f deploy/moebooru/Containerfile \
+#     -t localhost/booeluo/moebooru:<tag> .
+#
+# Build contexts:
+#   . (repo root)   only for the booru-config Go binary (cmd/booru-config);
+#                   the root .dockerignore excludes deploy/ and tests/.
+#   moebooru        deploy/moebooru: entrypoint, local_config.rb, the
+#                   signup-guard initializer and the one-shot tasks.
+# The Moebooru source itself is fetched by full commit id inside the build
+# and verified; it is never taken from the build context.
+#
+# Pins (refresh procedure: docs/booru.md#refreshing-pins):
+#   RUBY_IMAGE       ruby 3.4.13 on Debian 13 (trixie), linux/amd64 manifest
+#                    digest (the multi-arch index is
+#                    sha256:f27392919e908fcde59839b4d2f126e520a27a27318266d58c332d4e6c59bdef)
+#   GO_IMAGE         the same pinned Go image as the repository Dockerfile
+#   DEBIAN_SNAPSHOT  snapshot.debian.org timestamp of every APT source
+#   MOEBOORU_COMMIT  upstream moebooru/moebooru commit
+# Gems come from the upstream Gemfile.lock (frozen deployment bundle), npm
+# packages from the upstream package-lock.json (npm ci, integrity-checked).
+# The installed Debian package list is stored at
+# /usr/share/doc/booeluo-moebooru/dpkg-packages.txt.
+
+ARG RUBY_IMAGE=docker.io/library/ruby:3.4.13-trixie@sha256:67082bbcc8e239ef10a7c91bce965201dd0926c4bda9875ad1fffe22f62e98b6
+ARG GO_IMAGE=docker.io/library/golang:1.27.4-trixie@sha256:0265811751813d84b20ece57dc7af6c2f9832595c5e8dc3d138f05aca9f9bf28
+
+# --- booru-config (deployment-only bridge, cmd/booru-config) ----------------
+FROM --platform=linux/amd64 ${GO_IMAGE} AS booru-config
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download && go mod verify
+COPY . .
+RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -buildvcs=false -ldflags="-s -w" \
+      -o /out/booru-config ./cmd/booru-config
+
+# --- upstream source, fetched by commit and verified -------------------------
+FROM --platform=linux/amd64 ${RUBY_IMAGE} AS source
+ARG MOEBOORU_REPO=https://github.com/moebooru/moebooru.git
+ARG MOEBOORU_COMMIT=fc5b4e2810d799075cfc28b350d6a819ea8f3100
+RUN set -eu; \
+    git init -q /src; cd /src; \
+    git fetch -q --depth 1 "${MOEBOORU_REPO}" "${MOEBOORU_COMMIT}"; \
+    git -c advice.detachedHead=false checkout -q FETCH_HEAD; \
+    test "$(git rev-parse HEAD)" = "${MOEBOORU_COMMIT}"; \
+    git rev-parse HEAD > /moebooru-commit; \
+    rm -rf .git
+
+# --- application -------------------------------------------------------------
+FROM --platform=linux/amd64 ${RUBY_IMAGE} AS app
+ARG MOEBOORU_COMMIT=fc5b4e2810d799075cfc28b350d6a819ea8f3100
+ARG DEBIAN_SNAPSHOT=20261205T000000Z
+
+# APT from a fixed snapshot. Signatures are verified against the image's
+# debian-archive-keyring (Signed-By). check-valid-until=no is required only
+# because a snapshot's trixie-updates/trixie-security Release files carry a
+# Valid-Until about a week after the snapshot: it disables the freshness
+# (freeze-attack) check, which a deliberately frozen snapshot cannot pass,
+# and does not disable signature or hash verification (docs/booru.md).
+RUN set -eu; \
+    rm -f /etc/apt/sources.list /etc/apt/sources.list.d/*; \
+    printf '%s\n' \
+      'Types: deb' \
+      "URIs: https://snapshot.debian.org/archive/debian/${DEBIAN_SNAPSHOT}" \
+      'Suites: trixie trixie-updates' \
+      'Components: main' \
+      'Signed-By: /usr/share/keyrings/debian-archive-keyring.pgp' \
+      'Check-Valid-Until: no' \
+      '' \
+      'Types: deb' \
+      "URIs: https://snapshot.debian.org/archive/debian-security/${DEBIAN_SNAPSHOT}" \
+      'Suites: trixie-security' \
+      'Components: main' \
+      'Signed-By: /usr/share/keyrings/debian-archive-keyring.pgp' \
+      'Check-Valid-Until: no' \
+      > /etc/apt/sources.list.d/debian-snapshot.sources; \
+    printf 'Acquire::Retries "5";\nAcquire::http::Timeout "60";\nAcquire::https::Timeout "60";\n' > /etc/apt/apt.conf.d/80booeluo-snapshot; \
+    apt-get update; \
+    DEBIAN_FRONTEND=noninteractive apt-get -y upgrade; \
+    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+      imagemagick jhead nodejs npm postgresql-client libpq-dev; \
+    rm -rf /var/lib/apt/lists/*; \
+    install -d /usr/share/doc/booeluo-moebooru; \
+    dpkg-query -W -f='${Package}\t${Version}\t${Architecture}\n' | LC_ALL=C sort \
+      > /usr/share/doc/booeluo-moebooru/dpkg-packages.txt; \
+    printf 'moebooru_commit=%s\ndebian_snapshot=%s\n' "${MOEBOORU_COMMIT}" "${DEBIAN_SNAPSHOT}" \
+      > /usr/share/doc/booeluo-moebooru/pins.txt
+
+RUN groupadd --system --gid 1000 moebooru \
+ && useradd --system --uid 1000 --gid moebooru --home-dir /nonexistent --no-create-home --shell /usr/sbin/nologin moebooru
+
+# NEW_RELIC_AGENT_ENABLED=false: the upstream bundle includes newrelic_rpm;
+# this deployment never reports to an external monitoring service.
+ENV RAILS_ENV=production \
+    NODE_ENV=production \
+    BUNDLE_DEPLOYMENT=1 \
+    BUNDLE_FROZEN=1 \
+    BUNDLE_WITHOUT=development:test \
+    BUNDLE_PATH=/usr/local/bundle \
+    HOME=/tmp \
+    LANG=C.UTF-8 \
+    NEW_RELIC_AGENT_ENABLED=false
+
+WORKDIR /app
+COPY --from=source /src/Gemfile /src/Gemfile.lock ./
+RUN bundle install --jobs 4 && rm -rf /usr/local/bundle/cache /tmp/.bundle /tmp/.gem
+
+COPY --from=source /src/package.json /src/package-lock.json ./
+# Build tools are listed under "dependencies" upstream (no dev split).
+RUN npm ci --include=dev --no-audit --no-fund && rm -rf /tmp/.npm
+
+COPY --from=source /src/ ./
+COPY --from=source /moebooru-commit /usr/share/doc/booeluo-moebooru/moebooru-commit
+
+# Assets need no live database or secret, but Rails requires some database
+# configuration (there is no database.yml); this URL is never connected.
+RUN SECRET_KEY_BASE_DUMMY=1 MB_DATABASE_URL=postgres://build@127.0.0.1:1/build \
+      bundle exec rake assets:precompile \
+ && rm -rf node_modules tmp/cache tmp/local_secret.txt /tmp/.npm
+
+# booeluo deployment files (version-controlled under deploy/moebooru):
+#   local_config.rb       native settings; secrets are read from files
+#   initializer           signup guard (registration disabled in the app)
+#   tasks                 one-shot account setup and DB provisioning
+COPY --from=booru-config /out/booru-config /usr/local/bin/booru-config
+COPY --from=moebooru local_config.rb /app/config/local_config.rb
+COPY --from=moebooru booeluo_signup_guard.rb /app/config/initializers/zz_booeluo_signup_guard.rb
+COPY --from=moebooru setup_accounts.rb provision.sql /opt/booeluo-moebooru/
+COPY --from=moebooru --chmod=0755 entrypoint.sh /usr/local/bin/moebooru-entrypoint
+COPY --from=moebooru --chmod=0755 provision.sh /opt/booeluo-moebooru/provision.sh
+
+# Persistent state lives on one volume mounted at /var/lib/moebooru: the
+# originals/previews (public/data) and Moebooru's upload work directory
+# (tmp/work), which must be on the same file system because uploads are
+# moved (rename) from tmp/work into public/data. The mount points are
+# created here owned by the runtime user so a new named volume is writable.
+# tmp/cache and tmp/pids are tmpfs mounts (compose.booru.yaml); the root
+# file system can stay read-only.
+RUN set -eu; \
+    install -d -o moebooru -g moebooru -m 0755 /var/lib/moebooru /var/lib/moebooru/data /var/lib/moebooru/work; \
+    rm -rf public/data tmp/work; \
+    install -d tmp log; \
+    ln -s /var/lib/moebooru/data public/data; \
+    ln -s /var/lib/moebooru/work tmp/work; \
+    install -d -o moebooru -g moebooru tmp/cache tmp/pids; \
+    test ! -e config/database.yml; \
+    ruby -c config/local_config.rb >/dev/null; \
+    ruby -c config/initializers/zz_booeluo_signup_guard.rb >/dev/null; \
+    ruby -c /opt/booeluo-moebooru/setup_accounts.rb >/dev/null; \
+    /usr/local/bin/booru-config -h 2>/dev/null || true
+
+USER 1000:1000
+EXPOSE 3000
+# No VOLUME instruction: the one-shot containers need no data volume and must
+# not leave anonymous volumes behind; compose.booru.yaml mounts the named
+# volume moebooru-data at /var/lib/moebooru for the server.
+STOPSIGNAL SIGTERM
+ENTRYPOINT ["/usr/local/bin/moebooru-entrypoint"]
+CMD ["server"]
