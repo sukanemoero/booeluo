@@ -232,7 +232,7 @@ func (e *env) gate(sc malware.Scanner, mod func(*security.Policy), now func() ti
 }
 
 // stage writes data as a staged upload and accepts a
-// p1-storage-attributes-v1 job for it.
+// p2-semantic-v1 job for it.
 func (e *env) stage(key string, data []byte, ext string) jobs.Job {
 	e.t.Helper()
 	sum := sha256.Sum256(data)
@@ -244,7 +244,7 @@ func (e *env) stage(key string, data []byte, ext string) jobs.Job {
 	if err := os.WriteFile(filepath.Join(e.staging, ref), data, 0o640); err != nil {
 		e.t.Fatal(err)
 	}
-	plan := jobs.P1StorageAttributesPlan()
+	plan := jobs.P2SemanticPlan()
 	uh, err := plan.UploadHash(sum, int64(len(data)), ext)
 	if err != nil {
 		e.t.Fatal(err)
@@ -364,7 +364,7 @@ func TestG1SecurityIngestionAttributes(t *testing.T) {
 		if n := e.count(`SELECT count(*) FROM asset_storage WHERE asset_id = $1 AND state = 'stored'`, j.AssetID); n != 1 {
 			t.Fatalf("not stored (%d)", n)
 		}
-		if err := e.run(j, jobs.P1AttributesStep, ah); err != nil {
+		if err := e.run(j, jobs.P2AttributesStep, ah); err != nil {
 			t.Fatalf("attributes: %v", err)
 		}
 		m, err := e.attrs.Measurement(c, j.AssetID, 1, imaging.MeasureAlgorithmVersion)
@@ -396,7 +396,7 @@ func TestG1SecurityIngestionAttributes(t *testing.T) {
 		var transformed *bool
 		_ = e.pool.QueryRow(c, `SELECT transformed FROM asset_storage WHERE asset_id = $1`, j.AssetID).Scan(&transformed)
 		t.Logf("moebooru stored the JPEG transformed=%v", transformed != nil && *transformed)
-		if err := e.run(j, jobs.P1AttributesStep, ah); err != nil {
+		if err := e.run(j, jobs.P2AttributesStep, ah); err != nil {
 			t.Fatalf("attributes: %v", err)
 		}
 		m, err := e.attrs.Measurement(c, j.AssetID, 1, imaging.MeasureAlgorithmVersion)
@@ -525,7 +525,7 @@ func TestG1SecurityIngestionAttributes(t *testing.T) {
 		if err := e.run(j, jobs.P1IngestionStep, ing); err != nil {
 			t.Fatalf("ingestion: %v", err)
 		}
-		if err := e.run(j, jobs.P1AttributesStep, ah); err != nil {
+		if err := e.run(j, jobs.P2AttributesStep, ah); err != nil {
 			t.Fatalf("attributes: %v", err)
 		}
 		mm, err := e.attrs.Measurement(c, j.AssetID, 1, imaging.MeasureAlgorithmVersion)

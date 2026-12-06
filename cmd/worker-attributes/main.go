@@ -1,5 +1,5 @@
 // Command worker-attributes is the attributes worker role (S2, plan
-// p1-storage-attributes-v1): it consumes attributes dispatches from the
+// p2-semantic-v1): it consumes attributes dispatches from the
 // durable JetStream pull consumer worker-attributes, runs the shared worker
 // runtime (claim, lease renewal, fenced commit, ack after durable outcome)
 // with the attributes handler (internal/modules/attributes), reads each

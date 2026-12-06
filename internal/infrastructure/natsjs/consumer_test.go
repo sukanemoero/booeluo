@@ -22,7 +22,7 @@ func TestDefaultTopologyWorkerConsumers(t *testing.T) {
 		EmbeddingConsumer:  messaging.JobsSubject(jobs.P0EmbeddingStep),
 		IngestionConsumer:  messaging.JobsSubject(jobs.P1IngestionStep),
 		MetadataConsumer:   messaging.JobsSubject(jobs.P1MetadataStep),
-		AttributesConsumer: messaging.JobsSubject(jobs.P1AttributesStep),
+		AttributesConsumer: messaging.JobsSubject(jobs.P2AttributesStep),
 	}
 	for _, c := range p2StepConsumers {
 		want[c.durable] = messaging.JobsSubject(c.step)

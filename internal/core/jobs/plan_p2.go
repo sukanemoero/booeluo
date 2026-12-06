@@ -72,6 +72,16 @@ func P2SemanticPlan() Plan {
 	}
 }
 
+// MeasuresAttributes reports whether plan v has the attributes step
+// (measured by worker-attributes, internal/modules/attributes).
+func MeasuresAttributes(v string) bool { return v == P2SemanticPlanVersion }
+
+// UploadPlanVersions lists the plans a client may select on POST
+// /v1/uploads (IsUploadPlan), for error messages.
+func UploadPlanVersions() []string {
+	return []string{P0PlanVersion, P1StoragePlanVersion, P1StorageMetadataPlanVersion, P2SemanticPlanVersion}
+}
+
 // StoragePlanVersions lists the plans that store their staged_upload input
 // permanently (StoresPermanently), for SQL filters.
 func StoragePlanVersions() []string {

@@ -463,7 +463,7 @@ func (u APIUploadsConfig) validate() []error {
 
 // uploadPlanList names the plans api.uploads.default_plan accepts
 // (jobs.IsUploadPlan; never the metadata refresh plan).
-var uploadPlanList = jobs.P0PlanVersion + ", " + jobs.P1StoragePlanVersion + ", " + jobs.P1StorageMetadataPlanVersion + " or " + jobs.P1StorageAttributesPlanVersion
+var uploadPlanList = strings.Join(jobs.UploadPlanVersions(), ", ")
 
 // DefaultUploadPlan is the default api.uploads.default_plan: the P0 plan,
 // so clients that do not select a plan keep the P0 behavior.

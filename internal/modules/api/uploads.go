@@ -159,7 +159,7 @@ type uploadPlan struct {
 
 var (
 	errUnknownPlan = badRequest("unknown_plan",
-		"plan must be one of: "+jobs.P0PlanVersion+", "+jobs.P1StoragePlanVersion+", "+jobs.P1StorageMetadataPlanVersion+", "+jobs.P1StorageAttributesPlanVersion)
+		"plan must be one of: "+strings.Join(jobs.UploadPlanVersions(), ", "))
 	errPlanUnavailable = badRequest("plan_unavailable", "this plan is not enabled on this server")
 )
 

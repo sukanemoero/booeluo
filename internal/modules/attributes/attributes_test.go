@@ -161,7 +161,7 @@ func newEnv(t *testing.T, stored []byte, withArtifacts bool) *env {
 
 func task(plan string) worker.Task {
 	return worker.Task{Job: jobs.Job{ID: "j", AssetID: assetID, AssetRevision: 1, AssetGeneration: 1, PlanVersion: plan},
-		Step:  jobs.Step{ID: "s", JobID: "j", Name: jobs.P1AttributesStep, MaxAttempts: 5},
+		Step:  jobs.Step{ID: "s", JobID: "j", Name: jobs.P2AttributesStep, MaxAttempts: 5},
 		Lease: jobs.Lease{JobID: "j", StepID: "s", Owner: "w", Attempt: 1, FencingToken: 1, DispatchGeneration: 1}}
 }
 
@@ -177,7 +177,7 @@ func run(t *testing.T, e *env, plan string) error {
 func TestHandleMeasuresStoredRevision(t *testing.T) {
 	src := it.WithExifOrientation(it.JPEG(it.Solid(3000, 2000, color.NRGBA{R: 10, G: 10, B: 12, A: 255})), 6)
 	e := newEnv(t, src, true)
-	if err := run(t, e, jobs.P1StorageAttributesPlanVersion); err != nil {
+	if err := run(t, e, jobs.P2SemanticPlanVersion); err != nil {
 		t.Fatal(err)
 	}
 	if len(e.store.results) != 1 {
@@ -216,7 +216,7 @@ func TestHandleMeasuresStoredRevision(t *testing.T) {
 
 func TestHandleTransparentAndStoredMismatch(t *testing.T) {
 	e := newEnv(t, it.PNG(it.Solid(40, 20, color.NRGBA{})), false)
-	if err := run(t, e, jobs.P1StorageAttributesPlanVersion); err != nil {
+	if err := run(t, e, jobs.P2SemanticPlanVersion); err != nil {
 		t.Fatal(err)
 	}
 	r := e.store.results[0]
@@ -226,7 +226,7 @@ func TestHandleTransparentAndStoredMismatch(t *testing.T) {
 	// The Booru serves other bytes than the verified stored revision.
 	e2 := newEnv(t, it.PNG(it.Gradient(30, 30)), false)
 	e2.store.target.Ref.StoredSHA256[0] ^= 1
-	err := run(t, e2, jobs.P1StorageAttributesPlanVersion)
+	err := run(t, e2, jobs.P2SemanticPlanVersion)
 	var f *worker.Failure
 	if !errors.As(err, &f) || f.Code != attributes.CodeStoredMismatch || f.Class != jobs.ClassDataIntegrity {
 		t.Fatalf("mismatch: %v", err)
@@ -243,17 +243,17 @@ func TestHandleFailures(t *testing.T) {
 	}
 	e.store.targetErr = attributes.ErrNotStored
 	var f *worker.Failure
-	if err := run(t, e, jobs.P1StorageAttributesPlanVersion); !errors.As(err, &f) || f.Code != attributes.CodeNotStored {
+	if err := run(t, e, jobs.P2SemanticPlanVersion); !errors.As(err, &f) || f.Code != attributes.CodeNotStored {
 		t.Fatalf("not stored: %v", err)
 	}
 	e.store.targetErr = jobs.ErrCanceled
-	c, err := e.h.Handle(context.Background(), task(jobs.P1StorageAttributesPlanVersion))
+	c, err := e.h.Handle(context.Background(), task(jobs.P2SemanticPlanVersion))
 	if err != nil || c == nil || !errors.Is(c(context.Background(), jobs.Lease{}), jobs.ErrCanceled) {
 		t.Fatalf("canceled: %v", err)
 	}
 	e.store.targetErr = nil
 	e.mock.FailNext(mock.OpGetPosts, mock.FaultUnavailable)
-	if err := run(t, e, jobs.P1StorageAttributesPlanVersion); !errors.As(err, &f) || f.Category != jobs.CategoryTransient {
+	if err := run(t, e, jobs.P2SemanticPlanVersion); !errors.As(err, &f) || f.Category != jobs.CategoryTransient {
 		t.Fatalf("booru down: %v", err)
 	}
 	if _, err := attributes.New(e.store, e.mock, nil, attributes.Options{Policy: attributes.DefaultPolicy(), MaxInputBytes: 1}); err == nil {

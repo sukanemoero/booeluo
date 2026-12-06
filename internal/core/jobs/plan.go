@@ -47,7 +47,7 @@ const (
 // plan (p0-embedding-v1) only to fixture and staged_mock inputs.
 func PlanAcceptsSource(planVersion string, t SourceType) bool {
 	switch planVersion {
-	case P1StoragePlanVersion, P1StorageMetadataPlanVersion, P1MetadataRefreshPlanVersion, P2SemanticPlanVersion, P1StorageAttributesPlanVersion:
+	case P1StoragePlanVersion, P1StorageMetadataPlanVersion, P1MetadataRefreshPlanVersion, P2SemanticPlanVersion:
 		return t == SourceStagedUpload
 	}
 	return t == SourceFixture || t == SourceStagedMock
@@ -103,19 +103,19 @@ func P1MetadataRefreshPlan() Plan {
 // StoresPermanently reports whether plan v has the ingestion step (its
 // input is a staged_upload that the job stores in the Booru).
 func StoresPermanently(v string) bool {
-	return v == P1StoragePlanVersion || v == P1StorageMetadataPlanVersion || v == P2SemanticPlanVersion || v == P1StorageAttributesPlanVersion
+	return v == P1StoragePlanVersion || v == P1StorageMetadataPlanVersion || v == P2SemanticPlanVersion
 }
 
 // AcquiresMetadata reports whether plan v has the metadata step.
 func AcquiresMetadata(v string) bool {
-	return v == P1StorageMetadataPlanVersion || v == P1MetadataRefreshPlanVersion || v == P2SemanticPlanVersion || v == P1StorageAttributesPlanVersion
+	return v == P1StorageMetadataPlanVersion || v == P1MetadataRefreshPlanVersion || v == P2SemanticPlanVersion
 }
 
 // IsUploadPlan reports whether a client may select plan v for POST
 // /v1/uploads (the refresh plan is created only by the refresh endpoint).
 func IsUploadPlan(v string) bool {
 	switch v {
-	case P0PlanVersion, P1StoragePlanVersion, P1StorageMetadataPlanVersion, P2SemanticPlanVersion, P1StorageAttributesPlanVersion:
+	case P0PlanVersion, P1StoragePlanVersion, P1StorageMetadataPlanVersion, P2SemanticPlanVersion:
 		return true
 	}
 	return false
@@ -136,8 +136,6 @@ func PlanByVersion(v string) (Plan, error) {
 		return P1MetadataRefreshPlan(), nil
 	case P2SemanticPlanVersion:
 		return P2SemanticPlan(), nil
-	case P1StorageAttributesPlanVersion:
-		return P1StorageAttributesPlan(), nil
 	}
 	return Plan{}, fmt.Errorf("%w: unknown plan %q", ErrNotFound, v)
 }

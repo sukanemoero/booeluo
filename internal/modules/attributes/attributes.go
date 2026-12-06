@@ -1,5 +1,5 @@
 // Package attributes is the attributes step feature module (plan
-// p1-storage-attributes-v1): the worker runtime Handler that measures
+// p2-semantic-v1, worker-attributes): the worker runtime Handler that measures
 // objective image attributes of the VERIFIED STORED revision, never of the
 // submitted bytes.
 //
@@ -134,7 +134,7 @@ func New(store Store, client Booru, dec Decoder, o Options) (*Handler, error) {
 }
 
 // Step implements worker.Handler.
-func (h *Handler) Step() string { return jobs.P1AttributesStep }
+func (h *Handler) Step() string { return jobs.P2AttributesStep }
 
 func failure(cat jobs.ErrorCategory, class jobs.FailureClass, code, msg string, err error) error {
 	return &worker.Failure{Failure: jobs.Failure{Category: cat, Code: code, Message: msg, Class: class}, Err: err}
@@ -142,7 +142,7 @@ func failure(cat jobs.ErrorCategory, class jobs.FailureClass, code, msg string, 
 
 // Handle implements worker.Handler.
 func (h *Handler) Handle(ctx context.Context, t worker.Task) (worker.Commit, error) {
-	if !jobs.MeasuresAttributes(t.Job.PlanVersion) || t.Step.Name != jobs.P1AttributesStep {
+	if !jobs.MeasuresAttributes(t.Job.PlanVersion) || t.Step.Name != jobs.P2AttributesStep {
 		return nil, worker.Permanent(CodePlanUnsupported, "step is not the attributes step of an attributes plan", nil)
 	}
 	log := t.Logger

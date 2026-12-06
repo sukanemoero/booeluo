@@ -46,7 +46,7 @@ func beginAttributesAttempt(ctx context.Context, tx pgx.Tx, l jobs.Lease) (jobs.
 	if err != nil {
 		return jobs.Job{}, jobs.Step{}, err
 	}
-	if !jobs.MeasuresAttributes(job.PlanVersion) || st.Name != jobs.P1AttributesStep {
+	if !jobs.MeasuresAttributes(job.PlanVersion) || st.Name != jobs.P2AttributesStep {
 		return jobs.Job{}, jobs.Step{}, fmt.Errorf("%w: step %s of plan %s is not an attributes step",
 			jobs.ErrInvalidArgument, st.Name, job.PlanVersion)
 	}
@@ -124,7 +124,11 @@ func (s *AttributesStore) Target(ctx context.Context, l jobs.Lease) (coreattr.Ta
 	return t, nil
 }
 
-// Complete implements attributes.Store.
+// Complete implements attributes.Store. It commits through the runtime's
+// generic fenced step commit (StepStore.CompleteStepWith: lease, cancel and
+// active-input checks, job_step_results row, step succeeded, job refresh)
+// and writes measurement, classification, profiles and artifacts in the
+// same transaction.
 func (s *AttributesStore) Complete(ctx context.Context, l jobs.Lease, r coreattr.Result) (coreattr.Committed, error) {
 	m := r.Measurement
 	if err := m.Validate(); err != nil {
@@ -139,64 +143,59 @@ func (s *AttributesStore) Complete(ctx context.Context, l jobs.Lease, r coreattr
 		}
 	}
 	var out coreattr.Committed
-	var outcome error
-	err := WithTx(ctx, s.pool, func(tx pgx.Tx) error {
-		job, st, err := beginAttributesAttempt(ctx, tx, l)
-		if err != nil {
-			return err
-		}
-		if st.State == jobs.StateCancelRequested {
-			outcome = fmt.Errorf("%w: attributes not committed", jobs.ErrCanceled)
-			return finishCanceled(ctx, tx, job, st)
-		}
-		if err := requireActiveInput(ctx, tx, job); err != nil {
-			return err
+	_, err := NewStepStore(s.pool).CompleteStepWith(ctx, l, func(ctx context.Context, tx pgx.Tx, job jobs.Job, st jobs.Step) (StepResult, error) {
+		out = coreattr.Committed{}
+		if !jobs.MeasuresAttributes(job.PlanVersion) || st.Name != jobs.P2AttributesStep {
+			return StepResult{}, fmt.Errorf("%w: step %s of plan %s is not an attributes step",
+				jobs.ErrInvalidArgument, st.Name, job.PlanVersion)
 		}
 		t, err := storedTarget(ctx, tx, job)
 		if err != nil {
-			return err
+			return StepResult{}, err
 		}
 		if t.Ref != m.Source {
-			return fmt.Errorf("%w: measurement source is not the job's stored revision", jobs.ErrInvalidArgument)
+			return StepResult{}, fmt.Errorf("%w: measurement source is not the job's stored revision", jobs.ErrInvalidArgument)
 		}
 		out.MeasurementID, out.Created, err = insertMeasurement(ctx, tx, st, m)
 		if err != nil {
-			return err
+			return StepResult{}, err
 		}
 		c := r.Classification
 		c.MeasurementID = out.MeasurementID
 		if err := c.Validate(); err != nil {
-			return err
+			return StepResult{}, err
 		}
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO image_classifications (measurement_id, policy_version, brightness_class, orientation_class, technical_tags)
 			VALUES ($1, $2, $3, $4, $5) ON CONFLICT (measurement_id, policy_version) DO NOTHING`,
 			c.MeasurementID, c.PolicyVersion, string(c.Brightness), string(c.Orientation), append([]string{}, c.TechnicalTags...)); err != nil {
-			return mapErr(err)
+			return StepResult{}, mapErr(err)
 		}
 		for _, p := range r.Profiles {
 			if err := putProfile(ctx, tx, p); err != nil {
-				return err
+				return StepResult{}, err
 			}
 		}
 		for _, a := range r.Artifacts {
 			if err := insertArtifact(ctx, tx, st, a); err != nil {
-				return err
+				return StepResult{}, err
 			}
 		}
 		if _, err := appendEvent(ctx, tx, job.ID, EventAttributesMeasured, map[string]any{
 			"step_id": st.ID, "measurement_id": out.MeasurementID, "policy_version": c.PolicyVersion,
 			"brightness": c.Brightness, "orientation": c.Orientation, "artifacts": len(r.Artifacts),
 		}); err != nil {
-			return err
+			return StepResult{}, err
 		}
-		return succeedStep(ctx, tx, job, st, map[string]any{"measurement_id": out.MeasurementID})
+		res, err := json.Marshal(map[string]any{"measurement_id": out.MeasurementID, "policy_version": c.PolicyVersion,
+			"brightness": c.Brightness, "orientation": c.Orientation, "artifacts": len(r.Artifacts)})
+		if err != nil {
+			return StepResult{}, err
+		}
+		return StepResult{Output: res}, nil
 	})
 	if err != nil {
-		return coreattr.Committed{}, mapErr(err)
-	}
-	if outcome != nil {
-		return coreattr.Committed{}, outcome
+		return coreattr.Committed{}, err
 	}
 	return out, nil
 }

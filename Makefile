@@ -70,7 +70,9 @@ test-integration:
 	@test -n "$$BOOELUO_TEST_POSTGRES_DSN" || { echo "BOOELUO_TEST_POSTGRES_DSN is required"; exit 1; }
 	# BOOELUO_TEST_E2E is cleared: the e2e test and the natsjs tests both reset
 	# the IMAGEGRAPH_* streams and must never share a broker concurrently.
-	BOOELUO_TEST_E2E= $(GO) test -count=1 -race ./cmd/migrate/ ./internal/infrastructure/postgres/... ./internal/infrastructure/natsjs/... ./internal/modules/coordinator/... ./internal/modules/embedding/... ./internal/modules/api/... ./internal/modules/cleanup/... ./internal/infrastructure/staging/...
+	# -p 1: the natsjs and outbox suites reset the same JetStream streams, so
+	# packages run one at a time.
+	BOOELUO_TEST_E2E= $(GO) test -p 1 -count=1 -race ./cmd/migrate/ ./internal/infrastructure/postgres/... ./internal/infrastructure/natsjs/... ./internal/modules/coordinator/... ./internal/modules/embedding/... ./internal/modules/api/... ./internal/modules/cleanup/... ./internal/infrastructure/staging/... ./internal/modules/outbox/... ./internal/runtime/... ./internal/modules/pipeline/... ./internal/modules/knowledgesvc/...
 
 # In-process end-to-end tests (HTTP -> coordinator -> outbox -> JetStream ->
 # worker -> HTTP/SSE) for a fixture job and a staged upload. Needs the PostgreSQL and NATS variables

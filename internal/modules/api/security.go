@@ -55,7 +55,7 @@ func (s *Server) jobDimensions(ctx context.Context, j jobs.Job, steps []jobs.Ste
 		case jobs.P1IngestionStep:
 			v := ingestionState(st, rec)
 			d.Ingestion = &v
-		case jobs.P1AttributesStep:
+		case jobs.P2AttributesStep:
 			d.Attributes = &state
 		case jobs.P0EmbeddingStep:
 			d.AI = state
