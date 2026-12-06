@@ -140,26 +140,21 @@ func run(args []string) int {
 
 // The staging store serves both the upload handler and the cleanup loop.
 var (
-	_ api.Staging   = (*staging.Store)(nil)
-	_ cleanup.Files = (*staging.Store)(nil)
-	_ cleanup.Store = p0StagingStore{}
+	_ api.Staging      = (*staging.Store)(nil)
+	_ cleanup.Files    = (*staging.Store)(nil)
+	_ cleanup.Store    = (*postgres.StagingStore)(nil)
+	_ api.StorageStore = storageStore{}
 )
 
-// p0StagingStore adapts the PostgreSQL staging store, which knows only
-// staged_mock inputs, to the cleanup port that passes the
-// release_transformed policy of staged_upload inputs. It is safe because
-// that store never lists or releases a staged_upload revision, and the
-// storage plan cannot be selected while Stores.Storage is unset.
-// TODO(B3 integration): remove once postgres.StagingStore implements
-// cleanup.Store with staged_upload support, and wire api.Stores.Storage.
-type p0StagingStore struct{ *postgres.StagingStore }
-
-func (s p0StagingStore) ListReleasable(ctx context.Context, retention time.Duration, _ bool, after *jobs.StagedCursor, limit int) ([]jobs.StagedRevision, error) {
-	return s.StagingStore.ListReleasable(ctx, retention, after, limit)
+// storageStore combines the PostgreSQL storage reader with the job store's
+// operator reconcile for the API.
+type storageStore struct {
+	*postgres.StorageStore
+	jobs *postgres.JobStore
 }
 
-func (s p0StagingStore) ReleaseStaged(ctx context.Context, assetID string, revision int, retention time.Duration, _ bool) (bool, error) {
-	return s.StagingStore.ReleaseStaged(ctx, assetID, revision, retention)
+func (s storageStore) ReconcileStorage(ctx context.Context, jobID, actor string) (jobs.Job, error) {
+	return s.jobs.ReconcileStorage(ctx, jobID, actor)
 }
 
 // options maps the validated api section to module options.
@@ -252,7 +247,8 @@ func serve(ctx context.Context, cfg *config.Config, log *slog.Logger) (err error
 	jobStore := postgres.NewJobStore(pool)
 	stores := api.Stores{
 		Jobs: jobStore, Assets: postgres.NewAssetStore(pool), Results: postgres.NewResultStore(pool),
-		Status: postgres.NewStatusStore(pool),
+		Status:  postgres.NewStatusStore(pool),
+		Storage: storageStore{StorageStore: postgres.NewStorageStore(pool), jobs: jobStore},
 	}
 	tasks := []lifecycle.Task{}
 	if up := cfg.API.Uploads; up.Enabled {
@@ -263,7 +259,7 @@ func serve(ctx context.Context, cfg *config.Config, log *slog.Logger) (err error
 		defer st.Close()
 		stores.Uploads, stores.Staging = jobStore, st
 		checks = append(checks, corehealth.Registration{Checker: staging.NewCheck(st), Required: false})
-		rec, err := cleanup.New(st, p0StagingStore{postgres.NewStagingStore(pool)}, cleanupOptions(up.Cleanup, log))
+		rec, err := cleanup.New(st, postgres.NewStagingStore(pool), cleanupOptions(up.Cleanup, log))
 		if err != nil {
 			return err
 		}
