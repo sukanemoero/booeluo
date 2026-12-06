@@ -130,7 +130,9 @@ func (c *Config) Effective() ([]byte, error) {
 		return nil, fmt.Errorf("config: render: %w", err)
 	}
 	// Module override blocks are merged into postgres (and zeroed by
-	// Load); booru and embedding hold nothing else yet.
+	// Load). booru is omitted: its native database blocks are never part of
+	// a role's configuration, and no P0 role requires the Booru client (a
+	// role that does must add a redacted rendering of its client settings).
 	delete(doc, "booru")
 	delete(doc, "embedding")
 	for _, s := range []string{"api", "coordinator", "outbox"} {

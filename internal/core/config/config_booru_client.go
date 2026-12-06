@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/sukanemoero/booeluo/internal/core/secrets"
 )
@@ -46,7 +47,6 @@ const (
 	maxBooruOriginalBytes    = 1 << 30
 	minBooruMaxResponseBytes = 4 << 10
 	maxBooruMaxResponseBytes = 64 << 20
-	maxBooruUsernameBytes    = 100
 )
 
 // booruInstanceIDRe is the format of booru.instance_id.
@@ -222,8 +222,12 @@ func (b BooruConfig) validateClient() []error {
 	}
 	if u := b.Auth.Username; u == "" {
 		add("booru.auth.username is required")
-	} else if len(u) > maxBooruUsernameBytes || strings.IndexFunc(u, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) >= 0 {
-		add("booru.auth.username must be at most %d bytes without whitespace or control characters", maxBooruUsernameBytes)
+	} else if n := utf8.RuneCountInString(u); n < 2 || n > 20 || strings.ContainsAny(u, ";,") ||
+		strings.IndexFunc(u, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) >= 0 {
+		// The account rules of deploy/moebooru/setup_accounts.rb (NAME_RE),
+		// so Processing is never configured with a name the setup task
+		// cannot create.
+		add("booru.auth.username must be 2..20 characters without whitespace, control characters, ';' or ','")
 	}
 	if k := b.Auth.APIKey; k.Empty() {
 		add("booru.auth.api_key is required (api_key_file or api_key)")

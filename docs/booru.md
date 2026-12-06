@@ -293,6 +293,15 @@ administrator, with the `users` row count unchanged.
   (moebooru 1g/256, setup 768m/128, provision 512m/128). Readiness:
   `GET /post.json?limit=1` (touches the database; 500 while it is down).
 
+## Operational notes and limits
+
+- **Keep `booru.endpoint` on the private backend network.** Reads send the service account's API key as a query parameter (Moebooru's `post.json` accepts GET only), over plain HTTP unless the endpoint is https. Moebooru filters it from its own log (`[FILTERED]`, verified live), but any proxy between booeluo and Moebooru would log it.
+- **Registration is closed in two layers:** the controller guard refuses `UserController#create` and `#signup` (every format and alias), and a model-level `before_create` guard refuses every new `User` row unless the one-shot setup task opened its account-setup block. On the pinned revision those two actions are the only account-creating paths (the other `User.new` calls only render forms; the admin actions edit existing users).
+- **Changing `MB_ADMIN_NAME`** after the first setup creates an additional Admin account with the new name; the old one is not changed or removed.
+- **Do not run Moebooru with `RAILS_LOG_LEVEL=debug`:** ActiveRecord SQL logging can then include the API key and password hashes. Debug logging is unsupported.
+- **`make booru-up`** starts the `moebooru` service and its dependencies; if the `postgres` service definition changed since it was started, Compose may recreate it. Run `make compose-up` (with its preflight) first after any Processing change.
+- **Originals:** `OpenOriginal` is bounded end to end by `booru.http.request_timeout` (default 30s); very large originals on a slow link need a larger timeout.
+
 ## Persistence and backup
 
 Volume `moebooru-data` at `/var/lib/moebooru`: `data/` (= `public/data`:

@@ -8,7 +8,7 @@
 -- psql variables (set by provision.sh; identifiers validated there):
 --   db, schema, migrator, app, adopt ('' = none), apply (true|false),
 --   schema_is_public (true|false), lock_key, and in apply mode the role
---   passwords migrator_pw / app_pw (used only when a role is CREATED;
+--   SCRAM-SHA-256 verifiers migrator_pw / app_pw (never plaintext; used only when a role is CREATED;
 --   existing roles keep their passwords: provisioning never rotates them).
 --
 -- Model:

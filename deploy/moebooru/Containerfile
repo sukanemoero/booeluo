@@ -152,7 +152,7 @@ RUN set -eu; \
     ruby -c config/local_config.rb >/dev/null; \
     ruby -c config/initializers/zz_booeluo_signup_guard.rb >/dev/null; \
     ruby -c /opt/booeluo-moebooru/setup_accounts.rb >/dev/null; \
-    /usr/local/bin/booru-config -h 2>/dev/null || true
+    rc=0; /usr/local/bin/booru-config -h 2>/dev/null || rc=$?; test "$rc" -eq 2
 
 USER 1000:1000
 EXPOSE 3000

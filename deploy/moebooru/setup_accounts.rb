@@ -77,6 +77,7 @@ module BooeluoAccountSetup
     report = { "admin" => {}, "service" => {} }
     errors = []
     warnings = []
+    BooeluoSignupGuard.allow_account_creation do
     User.transaction do
       User.connection.execute("SELECT pg_advisory_xact_lock(hashtext('#{LOCK_KEY}'))")
 
@@ -112,6 +113,7 @@ module BooeluoAccountSetup
       end
       svc.reload
       report["service"].merge!("id" => svc.id, "name" => svc.name, "level" => svc.level, "api_key_matches" => svc.api_key == api_key)
+    end
     end
     report["users_total"] = User.count
     report["warnings"] = warnings

@@ -83,7 +83,10 @@ booru-secrets-init:
 	    moebooru_service_api_key) v="$$(LC_ALL=C tr -dc 'A-Za-z0-9' < /dev/urandom | head -c 43)" ;; \
 	    *) v="p$$(LC_ALL=C tr -dc 'A-Za-z0-9' < /dev/urandom | head -c 47)" ;; \
 	  esac; \
-	  (set -o noclobber; printf '%s\n' "$$v" > "$$p") && chmod 644 "$$p" && echo "created $$p" || { rm -f "$$p"; exit 1; }; \
+	  t="$$p.tmp.$$$$"; \
+	  if ! { (umask 077; printf '%s\n' "$$v" > "$$t") && chmod 644 "$$t"; }; then rm -f "$$t"; echo "cannot write $$t" >&2; exit 1; fi; \
+	  if ln "$$t" "$$p" 2>/dev/null; then rm -f "$$t"; echo "created $$p"; \
+	  else rm -f "$$t"; if [ -s "$$p" ]; then echo "$$p exists, keeping it"; else echo "cannot create $$p" >&2; exit 1; fi; fi; \
 	done
 
 booru-image:

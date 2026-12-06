@@ -105,11 +105,29 @@ done
 say "$MODE: database $DB at $HOST:$PORT, schema $SCHEMA, migration role $MIG, runtime role $APP${ADOPT:+, adopting objects of $ADOPT}"
 [ "$SCHEMA" = public ] && PUB=true || PUB=false
 [ "$MODE" = apply ] && APPLY=true || APPLY=false
-# Passwords reach psql on standard input only (psql variables), never argv.
+# Role passwords are sent as SCRAM-SHA-256 verifiers computed here (perl,
+# Digest::SHA), so the plaintext never reaches the server (statement logs,
+# pg_stat_activity, whatever the server's logging settings). The verifiers
+# reach psql on standard input only (psql variables), never argv.
+scram_verifier() {
+	[ -n "$1" ] || { printf ''; return 0; }
+	printf '%s' "$1" | perl -MDigest::SHA=hmac_sha256,sha256 -MMIME::Base64 -e '
+	  local $/; my $pw = <STDIN>;
+	  die "password must be printable ASCII\n" unless $pw =~ /\A[\x21-\x7e]+\z/;
+	  open(my $r, "<:raw", "/dev/urandom") or die "urandom: $!\n";
+	  read($r, my $salt, 16) == 16 or die "urandom: short read\n";
+	  my $it = 4096; my $u = hmac_sha256($salt . pack("N", 1), $pw); my $k = $u;
+	  for (2 .. $it) { $u = hmac_sha256($u, $pw); $k ^= $u; }
+	  my $ck = hmac_sha256("Client Key", $k); my $sk = hmac_sha256("Server Key", $k);
+	  my $e = sub { encode_base64($_[0], "") };
+	  print "SCRAM-SHA-256\$$it:" . $e->($salt) . "\$" . $e->(sha256($ck)) . ":" . $e->($sk);'
+}
+MIG_VER="$(scram_verifier "$MIG_PW")" || fail "cannot compute the migration role verifier" 2
+APP_VER="$(scram_verifier "$APP_PW")" || fail "cannot compute the runtime role verifier" 2
 set +e
 {
-	printf '\\set migrator_pw %s\n' "$(psql_quote "$MIG_PW")"
-	printf '\\set app_pw %s\n' "$(psql_quote "$APP_PW")"
+	printf '\\set migrator_pw %s\n' "$(psql_quote "$MIG_VER")"
+	printf '\\set app_pw %s\n' "$(psql_quote "$APP_VER")"
 	cat "$SQL"
 } | PGPASSWORD="$ADMIN_PW" psql -X -q --no-psqlrc --single-transaction -v ON_ERROR_STOP=1 \
 	-h "$HOST" -p "$PORT" -U "$ADMIN" -d "$DB" \

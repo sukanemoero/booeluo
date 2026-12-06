@@ -20,11 +20,17 @@ const (
 )
 
 // metatagRe matches tags Moebooru interprets as commands when a post is
-// created or a duplicate merges tags (Post::TagMethods): pool:, -pool:,
-// rating:, parent:, child: and the bare ratings q, s, e. They could move a
-// post into a pool, reparent another post or change a rating, so the
-// adapter refuses them.
-var metatagRe = regexp.MustCompile(`(?i)^((?:-pool|pool|rating|parent|child):|[qse]$)`)
+// created or a duplicate merges tags (Post::TagMethods at the pinned
+// revision): commit_metatags handles hold, unhold, show, hide, +flag and
+// source:<value>; commit_tags handles pool:, -pool:, rating:, parent:,
+// child: and the bare ratings q, s, e. They could hold, hide or flag a
+// post, rewrite its source, move it into a pool, reparent another post or
+// change a rating, so the adapter refuses them.
+var metatagRe = regexp.MustCompile(`(?i)^((?:-pool|pool|rating|parent|child|source):|[qse]$|hold$|unhold$|show$|hide$|\+flag$)`)
+
+// tagAlteringChars are removed by Moebooru's Tag.scan_tags; a tag
+// containing them would be stored differently from what was sent.
+const tagAlteringChars = "%,"
 
 var md5Re = regexp.MustCompile(`^[0-9a-f]{32}$`)
 
@@ -59,6 +65,8 @@ func ValidateUpload(req booru.UploadRequest, maxBytes int64) error {
 			return inv("tag %d contains whitespace or control characters", i)
 		case metatagRe.MatchString(t):
 			return inv("tag %d is a Moebooru metatag", i)
+		case strings.ContainsAny(t, tagAlteringChars):
+			return inv("tag %d contains %% or , (Moebooru would drop them)", i)
 		}
 	}
 	switch req.Rating {

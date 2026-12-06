@@ -709,7 +709,9 @@ func (o *originalBody) Read(p []byte) (int, error) {
 			return 0, o.err
 		}
 		if err == nil {
-			return 0, nil
+			// The source returned neither data nor an error at the
+			// limit; report it instead of letting the caller spin.
+			return 0, io.ErrNoProgress
 		}
 		if errors.Is(err, io.EOF) {
 			return 0, io.EOF

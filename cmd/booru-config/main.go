@@ -15,7 +15,6 @@
 package main
 
 import (
-	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -93,7 +92,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 			return 1
 		}
 		err = syscall.Exec(bin, cmd, nativeEnv(os.Environ(), dsn))
-		fmt.Fprintln(stderr, "booru-config: exec:", errors.Unwrap(err))
+		fmt.Fprintln(stderr, "booru-config: exec:", err)
 		return 1
 	default:
 		fmt.Fprintf(stderr, "booru-config: unknown action %q\n", action)
