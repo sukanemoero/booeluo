@@ -1,15 +1,15 @@
-# Backup and restore targets (deploy/backup/README.md). Meant to be included
-# by the top-level Makefile after the Booru fragment (it uses COMPOSE,
-# CONTAINER_ENGINE, SECRETS_DIR and BOOTSTRAP_STATE); until then run it
-# standalone:
-#   make -f Makefile -f deploy/backup/backup.mk <target> ...
+# Backup and restore targets (docs/operations.md#backup-and-restore,
+# reference deploy/backup/README.md). Included by the top-level Makefile
+# after the Booru fragment (it uses COMPOSE, CONTAINER_ENGINE, SECRETS_DIR and
+# BOOTSTRAP_STATE).
 #
 #   backup-plan      what a backup of BACKUP_PROJECT would stop and copy (read-only)
 #   backup           quiesced, coordinated backup into BACKUP_DIR/<backup-id>/ (stops the
 #                    api, drains, stops the roles and Moebooru, dumps, copies, restarts)
 #   backup-secrets   SEPARATE bundle of the secret files and local configuration into
 #                    BACKUP_SECRETS_OUT/<BACKUP_ID>-secrets.tar (mode 0600, not encrypted)
-#   backup-verify    check BACKUP_PATH against its SHA256SUMS and manifest
+#   backup-verify    check BACKUP_PATH against its SHA256SUMS and manifest (and
+#                    BACKUP_EXPECT_SHA256, the digest `backup` printed, when given)
 #   restore-plan     verify BACKUP_PATH and every restore guard; print the plan (read-only)
 #   restore          restore BACKUP_PATH (+ RESTORE_SECRETS) into a NEW project
 #                    COMPOSE_PROJECT_NAME with its own secrets dir, state file and ports
@@ -34,10 +34,14 @@ BOOELUO_BACKUP_MK := 1
 BACKUP_PROJECT ?= $(or $(COMPOSE_PROJECT_NAME),booeluo)
 BACKUP_ENV = CONTAINER_ENGINE='$(CONTAINER_ENGINE)' BACKUP_PROJECT='$(BACKUP_PROJECT)' \
   BOOELUO_SECRETS_DIR='$(abspath $(SECRETS_DIR))' BOOELUO_BOOTSTRAP_STATE='$(BOOTSTRAP_STATE)'
-# Restore: the Processing compose command plus the Booru overlay. The
-# secrets directory and state file are the restore target's own, taken from
-# the environment (deploy/backup/restore.sh refuses them when missing).
-RESTORE_ENV = CONTAINER_ENGINE='$(CONTAINER_ENGINE)' COMPOSE_BASE='$(COMPOSE) -f deploy/compose.booru.yaml'
+# Restore: deploy/backup/restore.sh builds its own compose command
+# (deploy/compose.yaml + deploy/compose.booru.yaml with an explicit, empty env
+# file): deploy/compose.override.yaml and deploy/.env of this checkout are
+# never inherited. The secrets directory and state file are the restore
+# target's own, taken from the environment (restore.sh refuses them when
+# missing). BACKUP_EXPECT_SHA256 (the digest printed by `backup`) is passed
+# through from the command line or the environment.
+RESTORE_ENV = CONTAINER_ENGINE='$(CONTAINER_ENGINE)' $(if $(BACKUP_EXPECT_SHA256),BACKUP_EXPECT_SHA256='$(BACKUP_EXPECT_SHA256)')
 
 .PHONY: backup-plan backup backup-secrets backup-verify restore-plan restore restore-verify
 
@@ -51,7 +55,7 @@ backup-secrets:
 	@$(BACKUP_ENV) deploy/backup/backup.sh secrets
 
 backup-verify:
-	@CONTAINER_ENGINE='$(CONTAINER_ENGINE)' deploy/backup/backup.sh verify
+	@CONTAINER_ENGINE='$(CONTAINER_ENGINE)' $(if $(BACKUP_EXPECT_SHA256),BACKUP_EXPECT_SHA256='$(BACKUP_EXPECT_SHA256)') deploy/backup/backup.sh verify
 
 restore-plan:
 	@$(RESTORE_ENV) deploy/backup/restore.sh plan

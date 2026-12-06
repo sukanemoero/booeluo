@@ -1,15 +1,15 @@
-# Backup and restore (draft section for docs/operations.md)
+# Backup and restore: reference
 
-P1 B5. A documented, coordinated, **quiesced** backup of one booeluo Compose
-installation, and a restore that only ever creates a **new, disposable**
-project. Tooling: [backup.sh](backup.sh), [restore.sh](restore.sh),
-[lib.sh](lib.sh), Make fragment [backup.mk](backup.mk) (until it is included
-by the top-level Makefile: `make -f Makefile -f deploy/backup/backup.mk
-<target>`), drill [tests/backup/drill.sh](../../tests/backup/drill.sh).
+Operator procedure (commands, refusals, digest, restore into a new project,
+upgrade and rollback): [docs/operations.md, *Backup and restore*](../../docs/operations.md#backup-and-restore)
+and [*Upgrading from P0*](../../docs/operations.md#upgrading-from-p0). This
+file is the detailed reference behind it: what exactly is backed up and why,
+the quiesce internals, the directory and manifest format, the restore steps
+and their checks, the trust model, and the drill.
 
-There is no point-in-time recovery, no continuous archiving and no
-zero-data-loss claim: a restore returns the installation to the **backup
-point**; everything accepted after it is not in the backup.
+Tooling: [backup.sh](backup.sh), [restore.sh](restore.sh), [lib.sh](lib.sh),
+Make fragment [backup.mk](backup.mk) (included by the top-level Makefile),
+drill [tests/backup/drill.sh](../../tests/backup/drill.sh).
 
 ## What a complete backup is
 
@@ -18,7 +18,7 @@ unit is the whole installation at one quiesced point:
 
 | Part | Where | How it is backed up |
 |---|---|---|
-| Processing database (`booeluo_processing`: jobs, steps, outbox, assets, revisions, storage records, Booru bindings, metadata tables of later migrations) | `postgres` server | `pg_dump -Fc` of the **whole database** (every schema and table; tables added by later migrations, e.g. B4's 0008, are included without a change) |
+| Processing database (`booeluo_processing`: jobs, steps, events, outbox, assets, revisions, embeddings, storage records, Booru bindings, source metadata snapshots `booru_post_metadata`, `asset_metadata`, `booru_posts.current_metadata_version`) | `postgres` server | `pg_dump -Fc` of the **whole database** (every schema and table; tables added by later migrations are included without a change) |
 | Moebooru database (`moebooru`: posts, md5 index, users incl. the service account and its API key) | `postgres-booru` (`POSTGRES_INSTANCES=2`) or the shared `postgres` | `pg_dump -Fc` of the whole database; the server is found per project (`postgres-booru` when that service exists) |
 | Other non-template databases on those servers (e.g. the empty maintenance database `booru_admin`) | same | dumped too (generic), so nothing on a bundled server is silently skipped; only `postgres` is excluded |
 | Moebooru originals (`data/image/…`, previews, `work/`) | volume `moebooru-data` | tar of the volume (numeric owners, permissions, ACLs, xattrs) + sorted sha256 list of every file |
@@ -84,9 +84,10 @@ exercised in the drill:
    continues; `BACKUP_REQUIRE_DRAINED=1` aborts instead (and restarts
    everything).
 3. **Stop every other long-running booeluo role** (coordinator, outbox,
-   worker-embedding, worker-ingestion, and any role added later such as
-   worker-metadata: every service that is not infrastructure, Moebooru or a
-   one-shot). A worker stops fetching and finishes or hands back its attempt
+   worker-embedding and the opt-in worker-ingestion and worker-metadata:
+   every service that is not infrastructure, Moebooru or a one-shot and is
+   `running` or `restarting`; roles in any other state are recorded in
+   `quiesce.not_running` and left alone). A worker stops fetching and finishes or hands back its attempt
    within `drain_deadline`. An upload whose outcome is unknown stays
    `uncertain` in the database and is reconciled by md5 later: Moebooru is
    stopped only **after** the worker, so the Moebooru database and the
@@ -105,31 +106,27 @@ the Processing dump and the staging volume of the same point.
 The downtime is the drain plus the copy time; uploads are refused for the
 whole window. A live, non-quiesced backup is not supported in P1.
 
-## Commands
+## Commands and protection
 
-```bash
-export BACKUP_DIR=/srv/backup/booeluo           # private, outside the repository
-export BACKUP_SECRETS_OUT=/srv/backup-secrets/booeluo   # private, NOT inside BACKUP_DIR (other media)
-M='make -f Makefile -f deploy/backup/backup.mk'
+The commands are in [docs/operations.md](../../docs/operations.md#taking-a-backup).
+Implementation notes:
 
-$M backup-plan                                  # what would be stopped and copied (read-only)
-$M backup                                       # prints the backup directory …/bk-<UTC time>-<random>
-$M backup-secrets BACKUP_ID=bk-…                # separate secrets/config bundle, paired by id
-$M backup-verify BACKUP_PATH=$BACKUP_DIR/bk-…   # SHA256SUMS + manifest
-```
+- Both tools refuse output directories inside the repository (dumps and
+  secrets can never become committable files) and a secrets directory inside
+  the data directory. A directory they create is made under umask 077; an
+  existing parent (e.g. `$HOME`) is never chmod-ed. Each backup is a new
+  subdirectory (0700), every file 0600; the temporary dump inside the
+  PostgreSQL container is written under umask 077 and removed even when the
+  copy fails.
+- Values from the catalog that reach SQL (schema and database names) are
+  checked against `^[a-z_][a-z0-9_]*$` first; a database with another name is
+  not backed up by this tool (error).
+- `make backup` prints the **backup digest**: the sha256 of `SHA256SUMS`,
+  which lists `manifest.json` and every other file. Recorded out of band, it
+  turns the directory's self-consistency check into an integrity check
+  (`BACKUP_EXPECT_SHA256` for `backup-verify`, `restore-plan`, `restore`).
 
-`BACKUP_PROJECT` defaults to `COMPOSE_PROJECT_NAME`, else `booeluo`. Both
-output directories are created with mode 0700, every file with 0600; the
-tools refuse directories inside the repository (so dumps and secrets can
-never become committable files) and a secrets directory inside the data
-directory. Secret values are never printed (only file names). The secrets
-bundle is **not encrypted** by these tools: move it to separate, encrypted
-storage (e.g. `gpg --encrypt`) yourself.
-
-The data backup is sensitive too, and is protected the same way: it holds
-the private images, and the Moebooru database contains the Moebooru users'
-password hashes and the service account's API key (Moebooru stores it in
-its `users` table). Neither tool decrypts, prints or extracts these values.
+### Directory layout
 
 The backup directory:
 
@@ -143,7 +140,7 @@ bk-<id>/
   volumes/<volume>.other             non-regular entries (symlinks, …), normally empty
 ```
 
-### Manifest (`manifest_version: 1`)
+### Manifest (`manifest_version: 1`; fields added later are optional for readers)
 
 | Key | Content |
 |---|---|
@@ -151,44 +148,46 @@ bk-<id>/
 | `timestamps` | `started`, `quiesced` (the backup point), `copied`, `finished` (UTC) |
 | `source` | `git_sha` and `git_dirty` of the checkout running the tool, engine, kernel |
 | `topology` | PostgreSQL servers present; Processing database and schema |
-| `quiesce` | `drained`, the services stopped per group |
+| `quiesce` | `drained`, the services stopped per group (`stopped.ingress/roles/booru`), roles that were not running (`not_running`, with their state) |
 | `images[]` | per container: service, state at backup, image reference, image id, repo digests |
 | `moebooru.pins` | from the image: Moebooru commit, Debian snapshot, base images |
-| `databases[]` | server, database, owner, administrator, server and pg_dump versions, dump file, **row count of every table**, `schema_migrations` rows (Processing: version, name, checksum; Moebooru: versions), **state summaries** (group counts of every `state`/`status` column: jobs, job_steps, outbox, asset_storage, booru_upload_operations, …), extensions, object owners |
+| `databases[]` | server, database, owner, administrator, server and pg_dump versions, dump file, **row count of every table**, **content fingerprint of every table** (`table_sha256`: sha256 of the sorted text form of all rows under fixed output settings — UTC, ISO dates, hex bytea, exact floats; streamed through `COPY`), `schema_migrations` rows (Processing: version, name, checksum; Moebooru: versions), **state summaries** (group counts of every `state`/`status` column: jobs, job_steps, outbox, asset_storage, booru_upload_operations, …), extensions, object owners |
+| `source_metadata` | B4 summary (or `null` before migration 0008): posts with metadata, snapshot versions, current versions histogram, `asset_metadata` states |
 | `volumes[]` | volume key, archive, file list and its sha256, regular file count, other entries, total bytes |
 | `not_backed_up` | the skipped volumes with the reason; secrets/config pointer |
 | `files[]` | path, sha256 and size of every dump and archive |
 
 ## Restore (into a new project only)
 
-```bash
-export COMPOSE_PROJECT_NAME=booeluo-restore1    # NEW project
-export BOOELUO_SECRETS_DIR=/srv/restore1/secrets BOOELUO_BOOTSTRAP_STATE=/srv/restore1/bootstrap-state
-export BOOELUO_API_HOST_PORT=18080 BOOELUO_POSTGRES_HOST_PORT=15432 BOOELUO_NATS_HOST_PORT=14222 \
-       BOOELUO_BOORU_POSTGRES_HOST_PORT=15433   # two-server backups
-$M restore-plan   BACKUP_PATH=$BACKUP_DIR/bk-…
-$M restore        BACKUP_PATH=$BACKUP_DIR/bk-… RESTORE_SECRETS=$BACKUP_SECRETS_OUT/bk-…-secrets.tar
-$M restore-verify BACKUP_PATH=$BACKUP_DIR/bk-…
-```
+Commands, refusals and port advice: [docs/operations.md](../../docs/operations.md#restoring-into-a-new-project-only).
 
-Choose the target ports outside the defaults; on hosts with many outgoing
-connections a port inside the kernel's ephemeral range
-(`/proc/sys/net/ipv4/ip_local_port_range`, often 32768-60999) can be taken
-by a connection between the check and the start (seen in the drill as
-`rootlessport ... address already in use`); remove the half-created project
-with `compose -p <project> down -v` and retry with other ports.
+### Trust model
 
-Refused (exit 3, nothing changed): the default project `booeluo`, the
-backup's source project, a project with any container, volume or network
-(also volumes/networks named `<project>_*`), an existing or non-empty
-secrets directory or an existing state file (and the repository's
-`deploy/secrets`), a missing or default host port (8080, 5432, 5433, 4222,
-3000) or one already listening, a backup that fails its checksums, a backup
-of an external broker, and a backup whose `localhost/` images are not
-present locally (the restore never builds or pulls; build the recorded git
-SHA first; a different image id is only warned about). Restoring over a
-running collection is not possible with these tools; replacing a
-production installation is a manual decision after a verified restore.
+The backup directory and the secrets bundle are **input**, not code:
+
+- Every manifest value that reaches SQL, a path or a shell string is
+  validated before use: database and owner names and the Processing
+  database/schema `^[a-z_][a-z0-9_]{0,62}$`, servers `postgres` or
+  `postgres-booru`, dump paths exactly `db/<server>/<database>.pgdump`,
+  volume keys and archive paths `volumes/<volume>.tar`, image references and
+  service names; the backup directory must contain only regular files and
+  directories. Catalog values read back from the restored databases and used
+  in helper-container commands (Moebooru md5 and file extension, staging
+  references) are validated the same way in `restore-verify`.
+- The secrets bundle is listed before extraction: only regular files and
+  directories, only `./SHA256SUMS`, `./secrets/<file>` and `./config/<file>`,
+  no absolute or `..` paths, no links or devices. It is extracted with
+  `--no-same-owner`, checked again for non-regular entries and against its
+  own `SHA256SUMS`, and copied with `cp -P`.
+- The checksums inside the directory detect accidental damage only. Against
+  a deliberate rewrite, pass the digest recorded at backup time
+  (`BACKUP_EXPECT_SHA256`); without it the tool logs that it trusts the
+  directory as it is.
+- `pg_restore` runs as the superuser of the **new** project's own server,
+  never against the source or any other project.
+- The restore does not inherit the checkout's local Compose context:
+  `deploy/compose.override.yaml` and `deploy/.env` are ignored (Compose runs
+  with an explicit, empty `--env-file`; Make runs with `COMPOSE_OVERRIDE=`).
 
 `restore` then:
 
@@ -196,15 +195,21 @@ production installation is a manual decision after a verified restore.
    secrets directory (0700; values never printed);
 2. `make bootstrap` with the backup's topology (`POSTGRES_INSTANCES` 1 or 2,
    one local NATS) on new volumes: provisions the Processing roles;
-3. `make booru-provision`: Moebooru roles and the empty `moebooru` database;
+3. `make booru-provision`: Moebooru roles and the empty `moebooru` database
+   (only when the backup has the Booru; a backup of a P0 installation has
+   neither the Moebooru database nor its image);
 4. `pg_restore --single-transaction --exit-on-error` of every dumped
    database as the server administrator (a database that does not exist
    yet is created with its recorded owner);
 5. creates every backed-up volume as `<project>_<volume>` (with the Compose
    project labels) and extracts the archive;
-6. **data verification before anything writes:** the row count of every
-   table of every database, all `schema_migrations` rows and the sha256 list
-   of every volume must equal the manifest, otherwise it stops;
+6. **data verification before anything writes:** the row count **and the
+   content fingerprint** of every table of every database (so metadata
+   versions and digests, `asset_metadata`, `current_metadata_version`,
+   storage, job, step and event rows are byte-identical), all
+   `schema_migrations` rows and the sha256 list of every volume must equal
+   the manifest, otherwise it stops (a manifest without fingerprints, from
+   an older tool, is checked by row counts only);
 7. starts the services that were running at the backup point (with their
    Compose profiles, `--no-build --wait`): `migrate` (migrations verified,
    JetStream provisioned fresh), Moebooru setup (migrations, accounts
@@ -217,7 +222,11 @@ post exists in Moebooru with the recorded md5 and its original file in
 `booru_posts` row has its post; every unreleased staged input (pending,
 uncertain, unresolved, failed, transformed) is present with its revision
 sha256; backup-point vs current state summaries and every non-stored storage
-record (pending/unresolved, with reason); metadata tables (B4) when present;
+record (pending/unresolved, with reason); source metadata when present
+(`current_metadata_version` is each post's newest snapshot, every available
+`asset_metadata` row has its snapshot, summary and table fingerprints vs the
+backup point; a later refresh is reported, not failed); parts that do not
+exist in the backup (Booru, storage tables) are skipped;
 `make processing-db-check` and `make booru-check` (roles, grants, logins);
 JetStream streams and consumers; every long-running service healthy.
 
@@ -234,24 +243,42 @@ secrets, state and backups in a scratch directory outside the repository:
 
 ```bash
 make booru-image BOOELUO_MOEBOORU_IMAGE_TAG=<tag>
-export DRILL_PREFIX=booeluo-b5bk DRILL_DIR=/tmp/claude/booeluo-b5bk/drill DRILL_PORT_BASE=59000 DRILL_IMAGE_TAG=<tag>
+export DRILL_PREFIX=booeluo-b5bk DRILL_DIR=/tmp/booeluo-b5bk/drill DRILL_PORT_BASE=59000 DRILL_IMAGE_TAG=<tag>
 tests/backup/drill.sh all     # up, content, backup, restore, verify, post
 # DRILL_POSTGRES_INSTANCES=1: Moebooru on the shared postgres server (default 2: postgres-booru)
+# DRILL_POISON_LOCAL_CONFIG=1: prove the restore ignores deploy/.env and deploy/compose.override.yaml
 tests/backup/drill.sh down    # remove both projects with their volumes, and the scratch files
 ```
 
-Content: two PNGs (stored, staging released by a 1-minute retention), a
-JPEG with a comment segment (stored **transformed**, staging retained), an
-unresolved upload (the post of a stored PNG is marked deleted in the source
-Moebooru, then the same bytes are uploaded again: `booru_post_deleted`), and
-a pending accepted image (worker-ingestion stopped, so its dispatch exists
-only in the source broker). After the restore the drill checks the guards
-(source/default project, busy/default port, existing secrets directory,
-tampered backup are all refused), runs `restore-verify`, compares every
-job's storage facts with the source, starts worker-ingestion on the
-restored stack (the pending image is redispatched on the new broker and
-stored), uploads a new image and a duplicate of a restored post, and finally
-shows the source stack still storing images.
+Source content: two PNGs (stored, staging released by a 1-minute
+retention), a JPEG with a comment segment (stored **transformed**, staging
+retained), a `p1-storage-v2` PNG whose metadata is acquired (version 1),
+then its post is re-tagged through the Moebooru API and an explicit refresh
+records version 2, an unresolved upload (`booru_post_deleted`), and a
+pending accepted image (worker-ingestion stopped, so its dispatch exists
+only in the source broker). worker-ingestion and worker-metadata run in the
+source.
+
+Checks: the backup stops worker-metadata, lists it in the manifest and
+fingerprints the metadata tables; the source state is unchanged across the
+backup window; the digest is recorded apart. Refused, with nothing created:
+source and default project, busy and default port, existing secrets
+directory, tampered checksums, a manifest with an injected database name
+(checksums regenerated), a digest mismatch (`backup-verify` and
+`restore-plan`), secrets bundles with a symbolic-link, hard-link or `..`
+member, and a second restore into the restored project. The restore itself
+runs with the recorded digest; with `DRILL_POISON_LOCAL_CONFIG=1` it proves
+that the local `deploy/.env` and `compose.override.yaml` were not applied.
+Then `restore-verify`. The API facts of every job (storage and metadata:
+version, digest, tags, timestamps) and a row-level listing (posts with every
+metadata version and digest, `asset_metadata`, storage, jobs with steps and
+events) are compared with the source at the backup point; the only expected
+difference is a `step.redispatched` event of the pending image on the new
+broker. Finally: worker-ingestion on the restored stack stores the pending
+image; a new image and a duplicate of a restored post are stored; another
+tag edit and refresh produce metadata version 3 on the restored stack; a
+new `p1-storage-v2` upload gets metadata version 1; the source stack still
+stores images.
 
 ## Limitations
 
@@ -267,11 +294,16 @@ shows the source stack still storing images.
   exercised: provisioning creates that schema before `pg_restore`, which
   then fails on `CREATE SCHEMA`; restore such a database manually.
 - Verified topologies: `POSTGRES_INSTANCES=2` and `=1` with one bundled
-  NATS, public Processing schema, committed configuration files.
+  NATS, public Processing schema, committed configuration files; and a P0
+  installation without the Booru (restored for a rollback, then started
+  from the P0 checkout; docs/operations.md#rollback).
 - The restore is verified into a new project on the same host and engine
   (rootless Podman); a different host, engine or PostgreSQL major version is
   not verified.
-- The secrets bundle is not encrypted by the tools.
+- The secrets bundle and the data backup are not encrypted by the tools.
+- Table fingerprints assume the same PostgreSQL major version and collation
+  on both sides (the bundled image); a restore elsewhere would fail the
+  check even with identical rows.
 - Backups are full copies; their size grows with the image collection;
   there is no retention or rotation of backups.
 - Volumes are copied with a helper container from the local PostgreSQL

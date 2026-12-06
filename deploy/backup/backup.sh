@@ -16,15 +16,17 @@
 #     logically) and broker state (not backed up: reconstructed from
 #     PostgreSQL, see README.md): the Moebooru image volume `moebooru-data`,
 #     the staging volume `staging`, and any volume added later;
-#   - a manifest (identity, versions, image ids, migrations, row counts of
-#     every table, state summaries, per-file sha256, volume file hashes).
+#   - a manifest (identity, versions, image ids, migrations, row counts and
+#     content fingerprints of every table, state summaries, source metadata
+#     summary, per-file sha256, volume file hashes).
 # Not included: secrets and configuration (use `secrets`, stored apart), the
 # JetStream volume, external servers.
 #
 # Quiesce order: stop `api` (no new uploads, no staging writes) -> wait until
 # no step is running and no outbox row is pending (BACKUP_DRAIN_TIMEOUT) ->
 # stop every other long-running booeluo role (generic: any service that is not
-# infrastructure, Booru or one-shot) -> stop `moebooru` -> dump and copy ->
+# infrastructure, Booru or one-shot, e.g. worker-ingestion and worker-metadata
+# of the opt-in profiles) -> stop `moebooru` -> dump and copy ->
 # start exactly the containers that were stopped (unless BACKUP_RESTART=0).
 # PostgreSQL and NATS keep running. The containers are stopped and started
 # with the engine (no recreation, no image build, no compose up).
@@ -34,7 +36,10 @@
 #   BACKUP_DIR              parent directory of the backup (required; outside the repository)
 #   BACKUP_SECRETS_OUT      parent directory of the secrets bundle (`secrets`; required;
 #                           outside the repository and not inside BACKUP_DIR)
-#   BACKUP_ID               backup id for `secrets` (to pair it with a data backup) / `verify` path
+#   BACKUP_ID               backup id for `secrets` (to pair it with a data backup)
+#   BACKUP_PATH             backup directory for `verify`
+#   BACKUP_EXPECT_SHA256    `verify`: the backup digest printed by `backup` (sha256 of SHA256SUMS,
+#                           which covers manifest.json and every dump and archive); refused on mismatch
 #   BACKUP_DRAIN_TIMEOUT    seconds to wait for running steps / pending outbox rows (default 120)
 #   BACKUP_REQUIRE_DRAINED  1: abort (and restart) if not drained in time (default 0: record and continue)
 #   BACKUP_RESTART          0: leave the stopped containers stopped (default 1)
@@ -71,7 +76,11 @@ verify_backup() { # DIR
 		grep -qxF "$h  $p" "$d/SHA256SUMS" || die "manifest entry $p does not match SHA256SUMS"
 	done
 	[ "$(jq -r '.complete' "$d/manifest.json")" = true ] || die "manifest of $d is not marked complete"
-	log "verify: $d ok ($(jq '.files | length' "$d/manifest.json") files, backup $(jq -r .backup_id "$d/manifest.json"))"
+	if [ -n "${BACKUP_EXPECT_SHA256:-}" ]; then
+		[ "$(sha256_file "$d/SHA256SUMS")" = "$BACKUP_EXPECT_SHA256" ] || die "backup digest mismatch for $d (BACKUP_EXPECT_SHA256)"
+		log "verify: backup digest matches BACKUP_EXPECT_SHA256"
+	fi
+	log "verify: $d ok ($(jq '.files | length' "$d/manifest.json") files, backup $(jq -r .backup_id "$d/manifest.json"), digest $(sha256_file "$d/SHA256SUMS"))"
 }
 
 if [ "$ACTION" = verify ]; then
@@ -95,8 +104,10 @@ if [ "$ACTION" = secrets ]; then
 	ID="${BACKUP_ID:-sec-$(date -u +%Y%m%dT%H%M%SZ)-$(od -An -N3 -tx1 /dev/urandom | tr -d ' \n')}"
 	[[ "$ID" =~ ^[A-Za-z0-9._-]{1,128}$ ]] || refuse "invalid BACKUP_ID"
 	umask 077
-	mkdir -p -- "$OUT"
-	chmod 700 -- "$OUT"
+	# A directory created here is private (umask 077); an existing one is
+	# never chmod-ed (it may be a shared parent such as $HOME): the bundle
+	# itself is mode 0600.
+	[ -d "$OUT" ] || mkdir -p -- "$OUT"
 	DEST="$OUT/$ID-secrets.tar"
 	[ ! -e "$DEST" ] || refuse "$DEST already exists"
 	STAGE="$(mktemp -d "${TMPDIR:-/tmp}/booeluo-secrets.XXXXXX")"
@@ -138,10 +149,13 @@ PG_BOORU="$(container_of "$PROJECT" postgres-booru running)"
 HELPER_IMAGE="$("$ENGINE" inspect --format '{{.Image}}' "$PG_MAIN")"
 
 # Classification of running containers.
-STOP_INGRESS=() STOP_ROLES=() STOP_BOORU=()
+# A container that is restarting (crash loop) is stopped like a running one,
+# so it cannot come back during the copy; other states (created, exited,
+# stopped, paused) are recorded and left as they are.
+STOP_INGRESS=() STOP_ROLES=() STOP_BOORU=() NOT_RUNNING=()
 while IFS=$'\t' read -r id svc status _ _; do
-	[ "$status" = running ] || continue
 	if in_list "$svc" "$BK_INFRA_SERVICES" || in_list "$svc" "$BK_ONESHOT_SERVICES"; then continue; fi
+	case "$status" in running | restarting) ;; *) NOT_RUNNING+=("$id:$svc($status)"); continue ;; esac
 	if in_list "$svc" "$BK_INGRESS_SERVICES"; then STOP_INGRESS+=("$id:$svc")
 	elif in_list "$svc" "$BK_BOORU_SERVICES"; then STOP_BOORU+=("$id:$svc")
 	else STOP_ROLES+=("$id:$svc"); fi
@@ -164,6 +178,7 @@ if [ "$ACTION" = plan ]; then
 	echo "  stop first (ingress):   $(names "${STOP_INGRESS[@]}")"
 	echo "  then (roles):           $(names "${STOP_ROLES[@]}")"
 	echo "  then (Booru):           $(names "${STOP_BOORU[@]}")"
+	echo "  not running (left):     $(names "${NOT_RUNNING[@]}")"
 	for s in "${SERVERS[@]}"; do
 		echo "  databases on ${s%%:*}:  $(pg_query "${s#*:}" postgres "$SQL_DATABASES" | cut -f1 | tr '\n' ' ')"
 	done
@@ -180,10 +195,12 @@ refuse_inside_repo "$OUTP" BACKUP_DIR
 [[ "$DRAIN_TIMEOUT" =~ ^[0-9]+$ ]] || refuse "BACKUP_DRAIN_TIMEOUT must be a number of seconds"
 ID="bk-$(date -u +%Y%m%dT%H%M%SZ)-$(od -An -N3 -tx1 /dev/urandom | tr -d ' \n')"
 umask 077
-mkdir -p -- "$OUTP"
-chmod 700 -- "$OUTP"
+# Only directories this script creates are private by construction (umask
+# 077); an existing BACKUP_DIR is never chmod-ed. The backup itself is a new
+# per-backup subdirectory (mode 0700).
+[ -d "$OUTP" ] || mkdir -p -- "$OUTP"
 B="$OUTP/$ID"
-mkdir -- "$B"
+mkdir -m 700 -- "$B"
 mkdir -p "$B/db" "$B/volumes"
 W="$B/.work"
 mkdir -p "$W"
@@ -220,8 +237,10 @@ restart_stopped() {
 	done
 	STOPPED=()
 }
+DUMP_TMP=""   # "<container>:<path>" of an in-container dump being written
 on_exit() {
 	local rc=$?
+	if [ -n "$DUMP_TMP" ]; then "$ENGINE" exec -u postgres "${DUMP_TMP%%:*}" rm -f -- "${DUMP_TMP#*:}" 2>/dev/null || true; fi
 	restart_stopped || true
 	if [ $rc -ne 0 ] && [ -d "$B" ]; then
 		mv -- "$B" "$B.incomplete" 2>/dev/null && log "backup FAILED; partial data kept in $B.incomplete (not a usable backup)"
@@ -240,9 +259,11 @@ stop_group() { # label entries...
 	"$ENGINE" stop -t "$STOP_TIMEOUT" "${ids[@]}" >/dev/null
 }
 
+[[ "$PROC_DB" =~ ^[a-z_][a-z0-9_]{0,62}$ ]] || refuse "invalid BACKUP_PROCESSING_DB '$PROC_DB'"
 SCHEMA="$(pg_query "$PG_MAIN" "$PROC_DB" "SELECT n.nspname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.relname = 'job_steps' AND c.relkind = 'r' ORDER BY 1 LIMIT 1")" ||
 	die "cannot read the Processing database '$PROC_DB'"
 [ -n "$SCHEMA" ] || die "no Processing schema (table job_steps) in database '$PROC_DB'"
+[[ "$SCHEMA" =~ ^[a-z_][a-z0-9_]{0,62}$ ]] || die "unsupported Processing schema name '$SCHEMA'"
 
 stop_group "ingress (no new uploads)" "${STOP_INGRESS[@]}"
 
@@ -292,27 +313,44 @@ for s in "${SERVERS[@]}"; do
 		[ -n "$db" ] || continue
 		rel="db/$svc/$db.pgdump"
 		mkdir -p "$B/db/$svc"
+		[[ "$db" =~ ^[a-z_][a-z0-9_]{0,62}$ ]] || die "unsupported database name '$db' on $svc (not backed up by this tool)"
 		tmpin="/tmp/booeluo-backup-$ID-$db.pgdump"
 		log "dumping database $db on $svc"
-		"$ENGINE" exec -u postgres "$c" pg_dump -w -U "$admin" -d "$db" -Fc -f "$tmpin"
+		DUMP_TMP="$c:$tmpin"
+		# umask 077 inside the container: the temporary dump is readable by postgres only.
+		"$ENGINE" exec -u postgres "$c" sh -c 'umask 077 && exec pg_dump -w -U "$1" -d "$2" -Fc -f "$3"' sh "$admin" "$db" "$tmpin"
 		"$ENGINE" cp "$c:$tmpin" "$B/$rel"
 		"$ENGINE" exec -u postgres "$c" rm -f -- "$tmpin"
+		DUMP_TMP=""
 		chmod 600 "$B/$rel"
 		pgdump_version="$("$ENGINE" exec -u postgres "$c" pg_dump --version)"
 		counts="$(pg_query "$c" "$db" "$SQL_TABLE_COUNTS" | jq -Rn '[inputs | split("\t") | {key: .[0], value: (.[1] | tonumber)}] | from_entries')"
 		migrations="$(pg_migrations_json "$c" "$db")"
 		summaries="$(summaries_json "$c" "$db")"
+		log "fingerprinting the tables of $db on $svc"
+		hashes="$(pg_table_hashes "$c" "$db" | jq -Rn '[inputs | split("\t") | {key: .[0], value: .[1]}] | from_entries')"
 		# Extensions and schema owners (restore needs the roles to exist first).
 		extensions="$(pg_query "$c" "$db" "SELECT coalesce(json_object_agg(extname, extversion), '{}'::json) FROM pg_extension")"
 		owners="$(pg_query "$c" "$db" "SELECT coalesce(json_agg(DISTINCT pg_get_userbyid(c.relowner)), '[]'::json) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname NOT LIKE 'pg\_toast%'")"
 		jq -nc --arg server "$svc" --arg db "$db" --arg owner "$owner" --arg admin "$admin" --arg version "$version" \
 			--arg dumpver "$pgdump_version" --arg file "$rel" --argjson counts "$counts" --argjson mig "$migrations" \
-			--argjson sum "$summaries" --argjson ext "$extensions" --argjson owners "$owners" \
+			--argjson sum "$summaries" --argjson ext "$extensions" --argjson owners "$owners" --argjson hashes "$hashes" \
 			'{server:$server, database:$db, owner:$owner, server_admin:$admin, server_version:$version, pg_dump:$dumpver,
-			  dump:$file, format:"custom", row_counts:$counts, migrations:$mig, state_summaries:$sum,
+			  dump:$file, format:"custom", row_counts:$counts, table_sha256:$hashes, migrations:$mig, state_summaries:$sum,
 			  extensions:$ext, object_owners:$owners}' >>"$W/databases.jsonl"
 	done < <(pg_query "$c" postgres "$SQL_DATABASES")
 done
+
+# ---- source metadata summary (B4 tables, when the Processing schema has them)
+METADATA_JSON=null
+if [ -n "$(pg_query "$PG_MAIN" "$PROC_DB" "SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = '$SCHEMA' AND c.relname = 'booru_post_metadata' AND c.relkind = 'r'")" ]; then
+	METADATA_JSON="$(pg_query "$PG_MAIN" "$PROC_DB" "SET search_path TO \"$SCHEMA\"; SELECT json_build_object(
+	  'posts_with_metadata', (SELECT count(*) FROM booru_posts WHERE current_metadata_version IS NOT NULL),
+	  'snapshot_versions', (SELECT count(*) FROM booru_post_metadata),
+	  'max_current_version', (SELECT max(current_metadata_version) FROM booru_posts),
+	  'current_versions', (SELECT coalesce(json_object_agg(v, n), '{}'::json) FROM (SELECT current_metadata_version::text AS v, count(*) AS n FROM booru_posts WHERE current_metadata_version IS NOT NULL GROUP BY 1) s),
+	  'asset_metadata_states', (SELECT coalesce(json_object_agg(state, n), '{}'::json) FROM (SELECT state, count(*) AS n FROM asset_metadata GROUP BY 1) s))" | sed '/^SET$/d')"
+fi
 
 # ---- volumes (file copies through a helper container from the local postgres image)
 : >"$W/volumes.jsonl"
@@ -346,19 +384,20 @@ jq -n \
 	--arg id "$ID" --arg project "$PROJECT" --arg started "$STARTED_AT" --arg quiesced "$QUIESCED_AT" --arg copied "$COPIED_AT" \
 	--arg finished "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg git "$GIT_SHA" --argjson dirty "$GIT_DIRTY" --arg engine "$ENGINE" \
 	--arg host "$(uname -sr)" --argjson drained "$DRAINED" --arg schema "$SCHEMA" --arg procdb "$PROC_DB" \
-	--argjson pins "$MOEBOORU_PINS" --argjson files "$FILES_JSON" \
+	--argjson pins "$MOEBOORU_PINS" --argjson files "$FILES_JSON" --argjson metadata "$METADATA_JSON" \
 	--slurpfile images "$W/images.jsonl" --slurpfile dbs "$W/databases.jsonl" --slurpfile vols "$W/volumes.jsonl" \
 	--arg stopped_ingress "$(names "${STOP_INGRESS[@]}")" --arg stopped_roles "$(names "${STOP_ROLES[@]}")" --arg stopped_booru "$(names "${STOP_BOORU[@]}")" \
-	--arg skipped "$BK_SKIP_VOLUMES" \
+	--arg skipped "$BK_SKIP_VOLUMES" --arg not_running "$(names "${NOT_RUNNING[@]}")" \
 	'{
 	  manifest_version: 1, complete: true, backup_id: $id, project: $project,
 	  timestamps: {started: $started, quiesced: $quiesced, copied: $copied, finished: $finished},
 	  source: {git_sha: $git, git_dirty: $dirty, engine: $engine, host_kernel: $host},
 	  topology: {postgres_servers: ([$dbs[].server] | unique), processing: {database: $procdb, schema: $schema}},
 	  quiesce: {drained: $drained, stopped: {ingress: ($stopped_ingress | split(" ") | map(select(. != ""))),
-	            roles: ($stopped_roles | split(" ") | map(select(. != ""))), booru: ($stopped_booru | split(" ") | map(select(. != "")))}},
+	            roles: ($stopped_roles | split(" ") | map(select(. != ""))), booru: ($stopped_booru | split(" ") | map(select(. != "")))},
+	            not_running: ($not_running | split(" ") | map(select(. != "")))},
 	  images: $images, moebooru: {pins: $pins},
-	  databases: $dbs, volumes: $vols,
+	  databases: $dbs, volumes: $vols, source_metadata: $metadata,
 	  not_backed_up: {volumes: ($skipped | split(" ")), reason: {"postgres-data": "logical dumps of every database instead",
 	    "postgres-booru-data": "logical dumps of every database instead",
 	    "nats-data": "JetStream holds no durable state: streams/consumers are re-provisioned by migrate -provision-nats, pending outbox rows are republished and lost dispatches are redispatched by the coordinator"},
@@ -373,4 +412,5 @@ find "$B" -type d -exec chmod 700 {} +
 find "$B" -type f -exec chmod 600 {} +
 verify_backup "$B"
 log "backup complete: $B"
+log "backup digest (sha256 of SHA256SUMS; record it OUT OF BAND and pass it to restore as BACKUP_EXPECT_SHA256): $(sha256_file "$B/SHA256SUMS")"
 echo "$B"

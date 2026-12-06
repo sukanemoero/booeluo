@@ -92,6 +92,29 @@ WHERE c.relkind IN ('r', 'p') AND n.nspname NOT IN ('pg_catalog', 'information_s
   AND NOT c.relispartition
 ORDER BY 1"
 
+# Content fingerprint of every table (all user schemas) of a database:
+# lines "schema.table<TAB>sha256", where the hash covers the text form of
+# every row, sorted, under fixed output settings (UTC, ISO dates, hex bytea,
+# shortest exact floats), so the same rows give the same hash on any server
+# of the same major version. Streams through COPY (no table is held in
+# memory). Generic like SQL_TABLE_COUNTS: tables of later migrations (e.g.
+# B4's booru_post_metadata / asset_metadata) are covered without a change.
+#   pg_table_hashes CONTAINER DB
+PG_HASH_SETTINGS="SET TimeZone = 'UTC'; SET DateStyle = 'ISO, YMD'; SET IntervalStyle = 'postgres'; SET bytea_output = 'hex'; SET extra_float_digits = 1"
+pg_table_hashes() {
+	local c="$1" db="$2" admin tbl h
+	admin="$(pg_admin_of "$c")"
+	[ -n "$admin" ] || die "cannot determine the administrator of PostgreSQL container ${c:0:12}"
+	while IFS= read -r tbl; do
+		[ -n "$tbl" ] || continue
+		h="$("$ENGINE" exec -u postgres "$c" psql -X -w -q -v ON_ERROR_STOP=1 -U "$admin" -d "$db" \
+			-c "$PG_HASH_SETTINGS" -c "COPY (SELECT t::text FROM $tbl t ORDER BY 1) TO STDOUT" | sha256sum | awk '{print $1}')" ||
+			die "cannot read table $tbl of database $db"
+		printf '%s\t%s\n' "$tbl" "$h"
+	done < <(pg_query "$c" "$db" "SELECT format('%I.%I', n.nspname, c.relname) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+	  WHERE c.relkind IN ('r', 'p') AND n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname NOT LIKE 'pg\_toast%' AND NOT c.relispartition ORDER BY 1")
+}
+
 # Non-template databases of a server except the maintenance database "postgres".
 SQL_DATABASES="SELECT datname, pg_get_userbyid(datdba) FROM pg_database WHERE NOT datistemplate AND datname <> 'postgres' ORDER BY 1"
 
@@ -101,6 +124,8 @@ pg_migrations_json() { # CONTAINER DB
 	local c="$1" db="$2" schemas s out="{}" rows
 	schemas="$(pg_query "$c" "$db" "SELECT n.nspname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.relname = 'schema_migrations' AND c.relkind = 'r' ORDER BY 1")"
 	for s in $schemas; do
+		# The name is interpolated into SQL below: only plain identifiers.
+		[[ "$s" =~ ^[a-z_][a-z0-9_]{0,62}$ ]] || die "unsupported schema name '$s' in database $db"
 		rows="$(pg_query "$c" "$db" "SELECT coalesce(json_agg(to_jsonb(t) ORDER BY t.version), '[]'::json) FROM \"$s\".schema_migrations t")"
 		# Processing stores the checksum as bytea: render it as hex.
 		out="$(jq -c --arg s "$s" --argjson r "$rows" '. + {($s): ($r | map(if has("checksum") then .checksum |= ltrimstr("\\x") else . end))}' <<<"$out")"

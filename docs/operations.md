@@ -20,6 +20,8 @@ How to run the booeluo stack with Compose, what the one-shot `migrate` step does
 - [Monitoring (planned)](#monitoring-planned)
 - [Acceptance test stack](#acceptance-test-stack)
 - [Recovery](#recovery)
+- [Backup and restore](#backup-and-restore)
+- [Upgrading from P0](#upgrading-from-p0)
 - [Known limits](#known-limits)
 
 ## Running with Compose
@@ -187,7 +189,7 @@ These targets come from the Make fragment [deploy/postgres/processing.mk](../dep
 
 An installation created before these roles existed (P0) has every object owned by the superuser `booeluo_processing`, and its roles log in with it. Updating such a checkout changes nothing in the database by itself; the new wiring cannot log in until the installation is adopted, and `make compose-up` refuses at its preflight (above). Choose one:
 
-1. **Adopt (recommended).** Back up the database first. Then:
+1. **Adopt (recommended).** Back up first (`make backup`, [Backup and restore](#backup-and-restore)); the whole P0 upgrade sequence, with rollback, is in [Upgrading from P0](#upgrading-from-p0). Then:
 
    ```bash
    make processing-db-provision ADOPT_OWNER=booeluo_processing   # creates the roles, moves ownership, grants
@@ -249,7 +251,7 @@ The exact request and response are specified in [api/openapi.yaml](../api/openap
 
 ### Staging retention
 
-Storage-plan originals stay in the staging volume until they are stored **and verified**, no job needs them and `api.uploads.cleanup.retention` (default 24h) has passed; transformed uploads (JPEGs whose metadata Moebooru stripped) are kept indefinitely unless `api.uploads.cleanup.release_transformed: true`. Failed, canceled, uncertain and unresolved uploads, and uploads whose ingestion never opened their storage, are never released automatically and have **no expiry**: they are retained until an operator removes them deliberately. The staging volume and the staging quota therefore grow with such inputs and with transformed uploads: watch its free space, keep `api.uploads.quota_bytes` below it, resolve unresolved jobs, and remove inputs you have decided not to store. A full staging area refuses new uploads (507/503) instead of evicting anything. Back the staging volume up as long as it holds the only copy of unresolved uploads.
+Storage-plan originals stay in the staging volume until they are stored **and verified**, no job needs them and `api.uploads.cleanup.retention` (default 24h) has passed; transformed uploads (JPEGs whose metadata Moebooru stripped) are kept indefinitely unless `api.uploads.cleanup.release_transformed: true`. A canceled or failed upload that **never sent anything** to Moebooru (including one whose ingestion never opened its storage) is discarded after the same retention, and a later retry answers `422 input_invalidated`. Uploads that sent anything (failed after a send, uncertain, unresolved) are never released automatically and have **no expiry**: they are retained until an operator removes them deliberately. Each non-admin principal is limited to its share of the staging quota (`api.uploads.max_bytes_per_principal`, `max_files_per_principal`). The staging volume and the staging quota therefore grow with such inputs and with transformed uploads: watch its free space, keep `api.uploads.quota_bytes` below it, resolve unresolved jobs, and remove inputs you have decided not to store. A full staging area refuses new uploads (507/503) instead of evicting anything. Back the staging volume up as long as it holds the only copy of unresolved uploads.
 
 ## Source metadata
 
@@ -296,7 +298,7 @@ Following a job: `GET /v1/jobs/<id>` shows a `metadata` object next to `storage`
 
 Role images are built from the shared [Dockerfile](../Dockerfile), selected with `--build-arg SERVICE=<role>` (`api`, `coordinator`, `outbox`, `worker-embedding`, `worker-ingestion`, `worker-metadata` or `migrate`). The runtime image is `scratch`: one static binary, CA certificates, no shell, a non-root user and an exec-form entrypoint.
 
-Compose always tags them explicitly as `localhost/booeluo/processing-<role>:${BOOELUO_IMAGE_TAG:-0.1.0-p0}`; `latest` is never used. Third-party images (pgvector, NATS, the Go build image) are pinned by version tag and digest. No credentials are baked into an image.
+Compose always tags them explicitly as `localhost/booeluo/processing-<role>:${BOOELUO_IMAGE_TAG:-0.1.0-p0}`; `latest` is never used. The default tag has not changed since P0: when you update a checkout, build the new version under a new `BOOELUO_IMAGE_TAG` so that the images of the previous version stay available for a rollback ([Upgrading from P0](#upgrading-from-p0)). Third-party images (pgvector, NATS, the Go build image) are pinned by version tag and digest. No credentials are baked into an image.
 
 ## TLS in Compose
 
@@ -541,6 +543,135 @@ What to do after common failures of a running stack. All of these keep the durab
 - **Moebooru or PostgreSQL was unavailable during metadata acquisition, or worker-metadata crashed.** The metadata step is retried with backoff; an interrupted attempt's lease expires and the coordinator reclaims it, and a stale attempt cannot commit (fencing). Storage stays `stored` throughout; a step that exhausted its attempts leaves the metadata `failed` (an earlier snapshot stays readable) and is retried with `POST /v1/jobs/<id>/retry` or refreshed later. An unavailable or missing post is never taken as a deleted original.
 - **Restarting everything.** `make compose-down` then `make compose-up` keeps all volumes; `migrate` runs again and is idempotent.
 
+## Backup and restore
+
+P1 B5. A coordinated, **quiesced** backup of one Compose installation, and a restore that only ever creates a **new** project. There is no point-in-time recovery, no continuous archiving and no zero-loss claim: a restore returns the installation to the **backup point**, and everything accepted after it is not in the backup. The tools are [deploy/backup/backup.sh](../deploy/backup/backup.sh) and [restore.sh](../deploy/backup/restore.sh), run through the Make targets below. The detailed reference (every backed-up part, quiesce internals, directory layout, manifest fields, restore steps, the drill) is [deploy/backup/README.md](../deploy/backup/README.md).
+
+### What a complete backup is
+
+A database dump alone is not a backup of an image collection. One backup holds, from one quiesced point: a `pg_dump -Fc` of **every** database on the bundled PostgreSQL servers (the Processing database with all its tables, including the storage tables of 0007 and the metadata snapshots of 0008, and the Moebooru database `moebooru` on `postgres-booru` or the shared `postgres`); a file copy of every project volume (Moebooru originals `moebooru-data`, retained uploads `staging`, any later volume); and a manifest with the row count and a content fingerprint of every table, the migrations, state summaries (jobs, steps, outbox, storage, metadata), a source-metadata summary, the image IDs and per-file sha256 sums. Secret files, the bootstrap state and local configuration go into a **separate** bundle that is never stored with the data. JetStream (`nats-data`) is not backed up: PostgreSQL is the source of truth, `migrate -provision-nats` re-creates streams and consumers on the restored stack, pending outbox rows are republished and a dispatch that existed only in the old broker is redispatched by the coordinator (after `coordinator.stale_dispatch_after`, default 15m; one use of the redispatch budget).
+
+### Quiesce and downtime
+
+`make backup` stops `api` first (no uploads, no staging writes), waits until no step is running and no outbox row is pending (`BACKUP_DRAIN_TIMEOUT`, default 120s; a timeout is recorded, `BACKUP_REQUIRE_DRAINED=1` aborts instead), then stops **every** other long-running role that is running — coordinator, outbox, worker-embedding and the opt-in `worker-ingestion` and `worker-metadata` (generic: any service that is not infrastructure, Moebooru or a one-shot) — then `moebooru`. A role that was not running is recorded as such and left alone. PostgreSQL and NATS keep running while the databases are dumped and the volumes copied; afterwards exactly the stopped containers are started again (also when the backup fails). The manifest lists what was stopped (`quiesce.stopped`) and what was not running (`quiesce.not_running`). Uploads are refused for the whole window (drain plus copy).
+
+### Taking a backup
+
+```bash
+export BACKUP_DIR=/srv/backup/booeluo                    # private, outside the repository
+export BACKUP_SECRETS_OUT=/srv/backup-secrets/booeluo    # private, NOT inside BACKUP_DIR (other media)
+make backup-plan                                         # what would be stopped and copied (read-only)
+make backup                                              # prints the directory …/bk-<UTC time>-<random> and the backup digest
+make backup-secrets BACKUP_ID=bk-…                       # separate secrets/config bundle, paired by id
+make backup-verify BACKUP_PATH=$BACKUP_DIR/bk-… BACKUP_EXPECT_SHA256=<digest>
+```
+
+`BACKUP_PROJECT` defaults to `COMPOSE_PROJECT_NAME`, else `booeluo`. Both tools refuse output directories inside the repository and a secrets directory inside `BACKUP_DIR`. A directory they create is mode 0700, every file 0600; an existing parent directory is not changed. Secret values are never printed.
+
+- **Record the backup digest out of band.** `make backup` prints `backup digest (sha256 of SHA256SUMS…)`. `SHA256SUMS` covers `manifest.json` and every dump and archive, so this one value pins the whole backup. Keep it somewhere other than the backup medium (a ticket, a password manager). Without it, the checksums inside the directory only detect accidental damage, not a deliberate rewrite, and the restore has to trust the directory as it is.
+- **Protect both artifacts.** The data backup contains the private images and the Moebooru database (user password hashes and the service account's API key). The secrets bundle contains every password and token. Neither is encrypted by these tools: encrypt them (e.g. `gpg --encrypt`) and store them apart.
+
+### Restoring (into a new project only)
+
+```bash
+export COMPOSE_PROJECT_NAME=booeluo-restore1            # NEW project
+export BOOELUO_SECRETS_DIR=/srv/restore1/secrets BOOELUO_BOOTSTRAP_STATE=/srv/restore1/bootstrap-state
+export BOOELUO_API_HOST_PORT=18080 BOOELUO_POSTGRES_HOST_PORT=15432 BOOELUO_NATS_HOST_PORT=14222 \
+       BOOELUO_BOORU_POSTGRES_HOST_PORT=15433           # two-server backups only
+make restore-plan   BACKUP_PATH=$BACKUP_DIR/bk-… BACKUP_EXPECT_SHA256=<digest>
+make restore        BACKUP_PATH=$BACKUP_DIR/bk-… BACKUP_EXPECT_SHA256=<digest> \
+                    RESTORE_SECRETS=$BACKUP_SECRETS_OUT/bk-…-secrets.tar
+make restore-verify BACKUP_PATH=$BACKUP_DIR/bk-…
+```
+
+**Refused** (exit 3, nothing changed): the default project `booeluo`; the backup's source project; any project that already has containers, volumes or networks (including a project restored earlier); an existing or non-empty secrets directory or state file, and the repository's `deploy/secrets`; a missing, default (8080, 5432, 5433, 4222, 3000) or busy host port; a backup that fails its checksums or does not match `BACKUP_EXPECT_SHA256`; a manifest with invalid database, owner, schema, volume or path names; a backup directory that contains anything but regular files; a secrets bundle with a member that is not a regular file or directory (symbolic or hard links, devices) or that has an absolute or `..` path; a backup of an external broker; and a backup whose `localhost/` images are not present locally. The restore never builds or pulls: build the recorded git SHA first. The restore runs `pg_restore` as the superuser of the **new** project's own server only, and the source installation is never touched. Restoring over a running collection is not possible with these tools. Replacing a production installation is a manual decision you make after a verified restore.
+
+The restore does **not** inherit this checkout's local Compose context. `deploy/compose.override.yaml` and `deploy/.env` are ignored (Compose runs with an explicit, empty env file and only `deploy/compose.yaml` + `deploy/compose.booru.yaml`), so pass what the restored stack needs as `BOOELUO_*` variables, e.g. `BOOELUO_CONFIG_FILE` if the source used a custom configuration (its copy is in the secrets bundle under `config/`).
+
+`restore` copies the secret files, runs `make bootstrap` with the backup's topology on new volumes (provisioning the Processing roles), `make booru-provision` (Moebooru roles and database; only when the backup has the Booru), `pg_restore --single-transaction` of every database and extracts every volume. Then, **before anything writes**, it compares the row count and content fingerprint of every table of every database, all migrations and the sha256 list of every volume with the manifest, and stops on any difference. Only after that does it start the services that were running at the backup point (`migrate` re-provisions JetStream). `restore-verify` (read-only, re-runnable) checks the running project: migrations; for every `stored` asset revision its post, md5 and original sha256 in Moebooru; every `booru_posts` row has its post; every retained staged input with its hash; the source metadata (`booru_posts.current_metadata_version` is each post's newest snapshot, every available `asset_metadata` row has its snapshot, the summary and the metadata tables against the backup point); `processing-db-check` and `booru-check`; JetStream; every service healthy. A backup without the Booru (e.g. a P0 installation) is restored and verified without the Moebooru parts. Choose restore ports outside the kernel's ephemeral range when possible: a port inside it can be taken by an outgoing connection between the check and the start. If that happens, remove the half-created project with `podman compose -p <project> down -v` and retry with other ports.
+
+After a restore, services that were stopped at the backup point are not started. Old role instances appear as stale in `GET /v1/system/health` until the heartbeat retention removes them. Set `BOOELUO_COORDINATOR_STALE_DISPATCH_AFTER` (minimum 30s) on the restored stack if jobs that were queued at the backup point should be redispatched sooner than after 15 minutes.
+
+**Verified** by the drill [tests/backup/drill.sh](../tests/backup/drill.sh) (`POSTGRES_INSTANCES=2` and `=1`, one bundled NATS, rootless Podman). Its source collection has stored, transformed, unresolved and pending uploads and a `p1-storage-v2` job whose metadata reached version 2 through a Moebooru tag edit and an explicit refresh. After the restore into a new project, the drill checks that table contents, metadata versions and digests, `asset_metadata` states, `current_metadata_version`, storage, job, step and event state, posts and files are identical to the backup point. It also refreshes to metadata version 3 and stores new images on the restored stack. Not verified: an external PostgreSQL server, an external broker or an external Moebooru (back those up with their own tools, in the same quiesce order); a non-`public` Processing schema; a different host, engine or PostgreSQL major version. See the reference for the full list of limitations.
+
+## Upgrading from P0
+
+How to move a running P0 installation (the stack built from the P0 sources, images `localhost/booeluo/processing-*:0.1.0-p0`, schema migrations 0001–0006, every role logging in as the PostgreSQL superuser `booeluo_processing`) to this version in place. Your data stays where it is. The procedure was exercised on a disposable copy of a P0 install with fixture and upload jobs and their embeddings. Afterwards the P0 data was unchanged (jobs, steps, events, assets, embeddings), P0 jobs and idempotency replays still worked, and a `p1-storage-v2` upload was stored in Moebooru with its metadata.
+
+**Point of no return.** Everything up to and including step 5 can be undone by starting the P0 checkout again: P0 images keep working after the adoption, because they log in as the superuser. Step 6 runs migrations 0007 and 0008. After that the P0 binaries refuse the database (`schema is incompatible: database has migration 0008_post_metadata unknown to this binary`), and the only way back is the backup from step 2 (see [Rollback](#rollback)).
+
+1. **Update the checkout** (`git fetch` and check out the new version). This changes no container: the P0 stack keeps running. `deploy/secrets/` is git-ignored and stays as it is. Note the P0 commit for a rollback. For a non-default project or ports, export `COMPOSE_PROJECT_NAME` and the `BOOELUO_*_HOST_PORT` variables of the P0 stack in every following step.
+2. **Back up** with this version's tools (they work on a P0 installation; no Moebooru needed):
+
+   ```bash
+   make backup BACKUP_DIR=/srv/backup/booeluo                 # note the printed directory and backup digest
+   make backup-secrets BACKUP_ID=bk-… BACKUP_DIR=/srv/backup/booeluo BACKUP_SECRETS_OUT=/srv/backup-secrets/booeluo
+   make backup-verify BACKUP_PATH=/srv/backup/booeluo/bk-… BACKUP_EXPECT_SHA256=<digest>
+   ```
+
+   The P0 roles are stopped for the drain and copy and started again afterwards.
+3. **Keep the P0 images.** The default image tag is still `0.1.0-p0` (`BOOELUO_IMAGE_TAG`), so `make compose-up` would build the new version **under the same tag** and overwrite the only P0 images. Choose a new tag for every following step, e.g. `export BOOELUO_IMAGE_TAG=0.2.0-p1` (or put it into `deploy/.env`), or retag the P0 images first (`podman tag localhost/booeluo/processing-<role>:0.1.0-p0 localhost/booeluo/processing-<role>:p0-rollback` for each of the five roles).
+4. **Stop the P0 roles; keep PostgreSQL and NATS running.**
+
+   ```bash
+   podman compose -f deploy/compose.yaml stop api coordinator outbox worker-embedding
+   ```
+
+5. **Secrets, topology and roles.**
+
+   ```bash
+   make secrets-init                                            # adds postgres_migrator_password, postgres_app_password (add-only)
+   make bootstrap-plan                                          # adopts the existing volumes (1 PostgreSQL, 1 NATS)
+   make bootstrap                                               # records deploy/.bootstrap-state; never provisions on an existing volume
+   make processing-db-provision ADOPT_OWNER=booeluo_processing  # creates the roles, moves ownership to booeluo_migrator
+   make processing-db-check
+   ```
+
+   `make bootstrap` brings the bundled servers up with the new service definitions: in the exercise it recreated the `nats` container (same volume) and kept `postgres` running. Without the adoption, `make compose-up` refuses at its preflight and changes nothing ([Adopting an existing installation](#adopting-an-existing-installation)).
+6. **Start the new version** (point of no return):
+
+   ```bash
+   make compose-up
+   ```
+
+   `migrate` runs as `booeluo_migrator`, applies 0007 (storage) and 0008 (source metadata), keeps the existing JetStream streams and adds the consumers of the new workers (`-provision-nats`). The roles connect as `booeluo_app`. Check:
+
+   ```bash
+   curl -s http://127.0.0.1:8080/v1/system/health -H "Authorization: Bearer $(cat deploy/secrets/api_admin_token)" | jq .status   # "ok"
+   ```
+
+   Existing jobs are readable with their results, P0-style jobs (`POST /v1/jobs`, plain `POST /v1/uploads`, default plan `p0-embedding-v1`) keep working, and replaying a P0 `Idempotency-Key` returns the existing job.
+7. **Opt in to the Booru and the P1 workers** (optional; P0 behavior is unchanged without them). See [booru.md](booru.md#quick-start-local):
+
+   ```bash
+   make booru-plan && make booru-secrets-init && make booru-image
+   make booru-provision          # database moebooru and its roles on the shared postgres server
+   make booru-up
+   make ingestion-up             # worker-ingestion (profile ingestion)
+   make metadata-up              # worker-metadata (profile metadata)
+   ```
+
+   Then `POST /v1/uploads?plan=p1-storage-v2` stores the image in Moebooru and records its source metadata. Earlier P0 jobs get no storage or metadata (their `storage` and `metadata` stay `null`), and nothing is uploaded to the Booru retroactively. A separate Booru server (`POSTGRES_INSTANCES=2`) is a topology change of an existing installation (`BOOTSTRAP_TRANSITION=1`, [Bootstrap](#bootstrap)) and was not part of the exercise.
+8. **Take a new backup** of the upgraded installation. Backups taken before the upgrade restore the P0 state only.
+
+### Rollback
+
+- **Before step 6:** stop the new containers, check out the P0 commit and start it with the P0 images (`BOOELUO_IMAGE_TAG` pointing at them; `make compose-up` of the P0 checkout). The adoption, the extra roles and secrets and `deploy/.bootstrap-state` do not disturb P0 (it logs in as the superuser and ignores them). Verified with the P0 images on an adopted, unmigrated database: existing and new jobs succeed.
+- **After step 6:** the P0 images refuse the migrated schema, and the migrations have no down steps. Restore the step-2 backup into a **new** project with this version's tools, without starting it, and then start that project from the P0 checkout:
+
+  ```bash
+  export COMPOSE_PROJECT_NAME=booeluo-p0back BOOELUO_SECRETS_DIR=/srv/p0back/secrets BOOELUO_BOOTSTRAP_STATE=/srv/p0back/state \
+         BOOELUO_API_HOST_PORT=18080 BOOELUO_POSTGRES_HOST_PORT=15432 BOOELUO_NATS_HOST_PORT=14222
+  make restore BACKUP_PATH=/srv/backup/booeluo/bk-… BACKUP_EXPECT_SHA256=<digest> \
+       RESTORE_SECRETS=/srv/backup-secrets/booeluo/bk-…-secrets.tar RESTORE_START=0
+  # in the P0 checkout (its deploy/secrets holds the same secret values), with the P0 image tag:
+  COMPOSE_PROJECT_NAME=booeluo-p0back BOOELUO_IMAGE_TAG=0.1.0-p0 BOOELUO_API_HOST_PORT=18080 \
+    BOOELUO_POSTGRES_HOST_PORT=15432 BOOELUO_NATS_HOST_PORT=14222 make compose-up
+  ```
+
+  Verified: the restored P0 project had the same jobs, steps, assets and embeddings as before the upgrade and processed new jobs. Everything accepted after the backup point is not in it (uploads, Moebooru posts, metadata). Switching clients back to it, and retiring the upgraded project, is your decision.
+- The P0 images must still exist (step 3). Without them, build the P0 commit under its own tag first; the restore never builds.
+
 ## Known limits
 
 - Every role runs as a single replica. Multiple coordinators or outbox publishers are safe by design and tested, but multi-host operation and high availability are not claimed. Scaling the api would additionally need shared staging storage.
@@ -555,3 +686,4 @@ What to do after common failures of a running stack. All of these keep the durab
 - Source metadata is refreshed only on request (no polling, no watchdog). Tag types are passed through as Moebooru reports them, from its cache, so a recent type change may show up to a day late. A post replaced in Moebooru (different MD5) is recorded as `content_conflict` and not handled further: content replacement is deferred beyond P1 B4. worker-metadata runs as a single replica.
 - Running against external PostgreSQL and NATS is supported by configuration but has not yet been tested end to end (including provisioning the database roles on an external server).
 - Database password rotation is manual ([Rotating database passwords](#rotating-database-passwords)).
+- Backups are full, quiesced copies with upload downtime: no point-in-time recovery, no incremental backups, no retention or rotation, and only bundled servers ([Backup and restore](#backup-and-restore)). Schema migrations have no down steps; going back to an earlier version after its migrations ran means restoring a backup ([Upgrading from P0](#upgrading-from-p0)).

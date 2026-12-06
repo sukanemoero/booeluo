@@ -698,9 +698,18 @@ Volume `moebooru-data` at `/var/lib/moebooru`: `data/` (= `public/data`:
 same file system because uploads are renamed from `work` into `data`). Post
 records live in the `moebooru` database. Back up both together (database
 dump + volume); restoring one without the other leaves missing originals or
-orphan files. Verified: posts and originals survive `restart`, container
-removal/recreation and database container recreation on the same volumes.
-Upgrades between Moebooru revisions and backup/restore are not verified.
+orphan files. `make backup` does exactly that, at one quiesced point together
+with the Processing database and the staging volume (worker-ingestion and
+worker-metadata are stopped before Moebooru, so both databases describe the
+same sends and snapshots), and `make restore` restores it into a new project
+only ([operations.md, *Backup and restore*](operations.md#backup-and-restore)).
+Verified: posts and originals survive `restart`, container
+removal/recreation and database container recreation on the same volumes;
+backup and restore into a new project with the Moebooru database on
+`postgres-booru` and on the shared `postgres` server (drill
+`tests/backup/drill.sh`: posts, md5s, original files and their sha256,
+accounts and the service API key, tag edits and metadata refreshes on the
+restored stack). Upgrades between Moebooru revisions are not verified.
 
 ## Tests
 
@@ -740,5 +749,7 @@ tests above.
 TLS to PostgreSQL from the Moebooru containers (supported by `booru-config`
 via file paths, not exercised), an external PostgreSQL server, Docker as
 the engine (only Podman 6.2 with the docker-compose provider), multi-worker
-Puma, memcached, reverse proxies, Moebooru upgrades, backup/restore,
-bit-for-bit reproducible images.
+Puma, memcached, reverse proxies, Moebooru upgrades, backup/restore with an
+external Moebooru or an external PostgreSQL server (bundled servers only; see
+[operations.md](operations.md#backup-and-restore)), bit-for-bit reproducible
+images.
