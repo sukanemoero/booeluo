@@ -10,11 +10,34 @@ CONTAINER_ENGINE ?= podman
 # project directory.
 COMPOSE_OVERRIDE := $(wildcard deploy/compose.override.yaml)
 COMPOSE          ?= $(CONTAINER_ENGINE) compose -f deploy/compose.yaml $(if $(COMPOSE_OVERRIDE),-f $(COMPOSE_OVERRIDE))
+# Secret files (git-ignored). BOOELUO_SECRETS_DIR (absolute) selects another
+# directory, e.g. for a disposable test project; Compose reads the same
+# variable (deploy/compose.yaml).
+SECRETS_DIR := $(or $(BOOELUO_SECRETS_DIR),deploy/secrets)
+# Topology recorded by `make bootstrap` (git-ignored; deploy/bootstrap.sh).
+# BOOELUO_BOOTSTRAP_STATE selects another file (relative to the repo root).
+BOOTSTRAP_STATE   := $(or $(BOOELUO_BOOTSTRAP_STATE),deploy/.bootstrap-state)
+BOOTSTRAP_RECORDED := $(wildcard $(BOOTSTRAP_STATE))
+RECORDED_PROFILES  := $(if $(BOOTSTRAP_RECORDED),$(shell sed -n 's/^profiles=//p' '$(BOOTSTRAP_STATE)'))
 # Compose profiles for the bundled infrastructure (see deploy/compose.yaml).
-# Set COMPOSE_PROFILES= (empty) to use external PostgreSQL/NATS only.
-COMPOSE_PROFILES ?= bundled
+# An explicit COMPOSE_PROFILES (command line or environment; empty = external
+# PostgreSQL/NATS only) wins; otherwise the profiles recorded by
+# `make bootstrap`, or bundled (postgres + nats) when nothing is recorded.
+ifeq ($(origin COMPOSE_PROFILES),undefined)
+ifneq ($(BOOTSTRAP_RECORDED),)
+COMPOSE_PROFILES := $(RECORDED_PROFILES)
+else
+COMPOSE_PROFILES := bundled
+endif
+endif
+# Runs deploy/bootstrap.sh with this Makefile's compose command. The counts
+# POSTGRES_INSTANCES / NATS_INSTANCES reach it from the make command line or
+# the environment (make exports both); their origin is reported in the plan.
+BOOTSTRAP = COMPOSE='$(COMPOSE)' CONTAINER_ENGINE='$(CONTAINER_ENGINE)' \
+  POSTGRES_INSTANCES_ORIGIN='$(origin POSTGRES_INSTANCES)' NATS_INSTANCES_ORIGIN='$(origin NATS_INSTANCES)' \
+  deploy/bootstrap.sh
 
-.PHONY: all check fmt fmt-check vet test test-race test-integration test-e2e test-acceptance acceptance acceptance-isolated build migrate compose-config compose-up compose-down secrets-init
+.PHONY: all check fmt fmt-check vet test test-race test-integration test-e2e test-acceptance acceptance acceptance-isolated build migrate compose-config compose-up compose-down secrets-init bootstrap bootstrap-plan bootstrap-check
 
 all: check
 
@@ -69,6 +92,10 @@ migrate:
 # settings, with the committed .env and override templates, and with the
 # acceptance overlays (placeholder paths and ports; nothing is read or
 # started). A local deploy/compose.override.yaml is included when present.
+# Then every bootstrap topology, POSTGRES_INSTANCES 0|1|2 x NATS_INSTANCES
+# 0|1 (profiles and checks of deploy/bootstrap.sh render; external
+# placeholder hosts where no local server is selected; no state, volume or
+# secret is read).
 compose-config:
 	COMPOSE_PROFILES= $(COMPOSE) config --quiet
 	COMPOSE_PROFILES=bundled $(COMPOSE) config --quiet
@@ -83,6 +110,14 @@ compose-config:
 	COMPOSE_PROFILES=bundled BOOELUO_ACC_SECRETS_DIR=/nonexistent/booeluo-acc BOOELUO_ACC_PG_PORT=55450 \
 	  BOOELUO_ACC_NATS_PORT=54240 BOOELUO_ACC_NATS_MON_PORT=54241 BOOELUO_ACC_API_PORT=18090 \
 	  $(COMPOSE) -f tests/acceptance/compose.acceptance.yaml -f tests/acceptance/compose.isolated.yaml config --quiet
+	@set -e; for pg in 0 1 2; do for n in 0 1; do \
+	  if [ $$pg = 0 ]; then ph="BOOELUO_POSTGRES_HOST=db.example.invalid"; else ph=; fi; \
+	  if [ $$n = 0 ]; then nh="BOOELUO_NATS_URL=nats://nats.example.invalid:4222"; else nh=; fi; \
+	  env -u BOOELUO_POSTGRES_HOST -u BOOELUO_NATS_URL -u BOOELUO_BOORU_POSTGRES_HOST -u BOOELUO_CONFIG_FILE \
+	    -u BOOELUO_API_POSTGRES_HOST -u BOOELUO_COORDINATOR_POSTGRES_HOST -u BOOELUO_OUTBOX_POSTGRES_HOST -u BOOELUO_EMBEDDING_POSTGRES_HOST \
+	    $$ph $$nh BOOELUO_SECRETS_DIR=/nonexistent/booeluo-secrets POSTGRES_INSTANCES=$$pg NATS_INSTANCES=$$n \
+	    $(BOOTSTRAP) render; \
+	done; done
 
 # Creates local secret files (database and broker passwords, API bearer
 # tokens) with random values if they do not exist yet.
@@ -91,8 +126,8 @@ compose-config:
 # the host user) can read the bind-mounted secrets. Values are alphanumeric
 # and start with a letter, as NATS config variable resolution requires.
 secrets-init:
-	@chmod 700 deploy/secrets; for f in postgres_password nats_password api_admin_token api_client_token; do \
-	  p="deploy/secrets/$$f"; \
+	@mkdir -p '$(SECRETS_DIR)'; chmod 700 '$(SECRETS_DIR)'; for f in postgres_password nats_password api_admin_token api_client_token; do \
+	  p="$(SECRETS_DIR)/$$f"; \
 	  if [ -e "$$p" ]; then echo "$$p exists, keeping it"; \
 	  else v="p$$(LC_ALL=C tr -dc 'A-Za-z0-9' < /dev/urandom | head -c 47)"; \
 	    printf '%s\n' "$$v" > "$$p" && chmod 644 "$$p" && echo "created $$p"; fi; \
@@ -107,13 +142,40 @@ secrets-init:
 # and waits until postgres, nats and every role report healthy (role health
 # checks run `/app -healthcheck`; needs an engine that runs health checks,
 # e.g. Podman with a systemd user session). Docker Compose v2.20.2+ provider.
-compose-up: secrets-init
+#
+# When `make bootstrap` recorded a topology, its profiles are used (so a
+# second PostgreSQL server is started and stopped with the rest) and the
+# recorded topology is checked against the current environment first
+# (bootstrap-check; refuses e.g. an external-only topology whose roles still
+# point at the bundled service names).
+compose-up: $(if $(BOOTSTRAP_RECORDED),bootstrap-check) secrets-init
 	COMPOSE_PROFILES=$(COMPOSE_PROFILES) $(COMPOSE) up -d --build --wait
 
 # Stops containers but keeps volumes (durable data). Remove volumes manually
-# with `$(COMPOSE) down -v` only when intended.
+# with `$(COMPOSE) down -v` only when intended. Uses the recorded bootstrap
+# profiles when present, so no bundled server is left running.
 compose-down:
 	COMPOSE_PROFILES=$(COMPOSE_PROFILES) $(COMPOSE) down
+
+# Local infrastructure bootstrap (deploy/bootstrap.sh, docs/operations.md):
+#   make bootstrap-plan [POSTGRES_INSTANCES=0|1|2] [NATS_INSTANCES=0|1]
+#   make bootstrap      [POSTGRES_INSTANCES=0|1|2] [NATS_INSTANCES=0|1]
+# Counts are local servers (default 1/1): validated first, then a redacted
+# plan is printed; bootstrap creates missing secrets (never rotates them),
+# starts only the selected PostgreSQL/NATS servers, waits until healthy and
+# records the topology in $(BOOTSTRAP_STATE). Precedence: make command line >
+# environment > recorded state > default; deploy/.env is not read for counts.
+# A count change against the recorded state or existing volumes is refused
+# unless BOOTSTRAP_TRANSITION=1 (no data is migrated or deleted).
+bootstrap-plan:
+	@$(BOOTSTRAP) plan
+
+bootstrap:
+	@$(BOOTSTRAP) apply
+
+bootstrap-check:
+	@$(BOOTSTRAP) check
+	@if [ '$(COMPOSE_PROFILES)' != '$(RECORDED_PROFILES)' ]; then echo "bootstrap: warning: explicit COMPOSE_PROFILES='$(COMPOSE_PROFILES)' differs from the recorded profiles '$(RECORDED_PROFILES)'"; fi
 
 # Acceptance tests (tests/acceptance, docs/acceptance.md). Every target
 # requires an explicit test project name, BOOELUO_ACC_PROJECT=booeluo-acc-<name>
