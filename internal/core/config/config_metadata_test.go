@@ -27,7 +27,7 @@ func TestMetadataDefaults(t *testing.T) {
 	want := MetadataConfig{
 		Worker: WorkerConfig{Concurrency: 1, LeaseDuration: 30 * time.Second, RenewInterval: 10 * time.Second,
 			HandlerTimeout: 2 * time.Minute, StoreTimeout: 5 * time.Second, FetchMaxWait: 10 * time.Second,
-			NakDelay: 5 * time.Second, DrainDeadline: 15 * time.Second, RetryBackoffBase: 10 * time.Second,
+			NakDelay: 5 * time.Second, DrainDeadline: 15 * time.Second, RetryBackoffBase: 30 * time.Second,
 			RetryBackoffMax: 5 * time.Minute},
 	}
 	if cfg.Metadata != want {

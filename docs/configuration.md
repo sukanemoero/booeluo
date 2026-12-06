@@ -329,7 +329,7 @@ The Compose configuration sets the whole section explicitly. The worker's loopba
 
 The source metadata worker (P1 B4, Compose service `worker-metadata`, profile `metadata`): it reads the original metadata of stored posts through the Booru API and records versioned snapshots ([booru.md](booru.md#source-metadata)). It runs the `metadata` step of the plans `p1-storage-v2` and `p1-metadata-refresh-v1`. It also requires the [`booru`](#booru-roles-that-require-the-booru) client block (read use only: it never uploads, edits or deletes), PostgreSQL and NATS; its own PostgreSQL refinement is `metadata.postgres` ([Module overrides](#module-overrides-modulepostgres)). Every other role ignores the section, and worker-metadata ignores the `worker` and `ingestion` sections.
 
-`metadata.worker` has the keys, bounds and rules of [`worker`](#worker-worker-embedding-role-only) (same JetStream consumer contract), reported as `metadata.worker.*`, with these differences: `fixture_root`, `staging_root` and `max_input_bytes` are unused (accepted and ignored; the worker never reads image inputs and has no environment variable for them), and `retry_backoff_base` defaults to `10s` because a transient failure is usually an unreachable Booru: the step's 6 attempts should span a short outage instead of being spent within seconds.
+`metadata.worker` has the keys, bounds and rules of [`worker`](#worker-worker-embedding-role-only) (same JetStream consumer contract), reported as `metadata.worker.*`, with these differences: `fixture_root`, `staging_root` and `max_input_bytes` are unused (accepted and ignored; the worker never reads image inputs and has no environment variable for them), and `retry_backoff_base` defaults to `30s` because a transient failure is usually an unreachable Booru: the step's 6 attempts should span an outage of minutes instead of being spent within seconds (the backoff uses full jitter, so this is an average, not a guaranteed minimum; a job whose attempts ran out during a long outage is recovered with `POST /v1/jobs/{id}/retry` or a metadata refresh — storage is never affected).
 
 | Key | Environment | Default | Allowed |
 |---|---|---|---|
@@ -341,7 +341,7 @@ The source metadata worker (P1 B4, Compose service `worker-metadata`, profile `m
 | `worker.fetch_max_wait` | `BOOELUO_METADATA_WORKER_FETCH_MAX_WAIT` | `10s` | 500ms .. 30s |
 | `worker.nak_delay` | `BOOELUO_METADATA_WORKER_NAK_DELAY` | `5s` | 100ms .. 5m |
 | `worker.drain_deadline` | `BOOELUO_METADATA_WORKER_DRAIN_DEADLINE` | `15s` | 1s .. 5m |
-| `worker.retry_backoff_base` | `BOOELUO_METADATA_WORKER_RETRY_BACKOFF_BASE` | `10s` | 100ms .. 1h (full jitter) |
+| `worker.retry_backoff_base` | `BOOELUO_METADATA_WORKER_RETRY_BACKOFF_BASE` | `30s` | 100ms .. 1h (full jitter) |
 | `worker.retry_backoff_max` | `BOOELUO_METADATA_WORKER_RETRY_BACKOFF_MAX` | `5m` | `retry_backoff_base` .. 24h |
 
 Additional rules (reported for worker-metadata):

@@ -36,9 +36,10 @@ const (
 	DefaultMetadataHandlerTimeout = 2 * time.Minute
 	// DefaultMetadataRetryBackoffBase is larger than the embedding worker's
 	// (2s): a transient failure is mostly an unreachable Booru, and the
-	// step's attempts (jobs.P1MetadataMaxAttempts) should span a short
-	// outage instead of being spent within seconds.
-	DefaultMetadataRetryBackoffBase = 10 * time.Second
+	// step's attempts (jobs.P1MetadataMaxAttempts) should span an outage
+	// of minutes instead of being spent within seconds. The backoff uses
+	// full jitter, so this is an average, not a guaranteed minimum.
+	DefaultMetadataRetryBackoffBase = 30 * time.Second
 )
 
 // defaultMetadata returns the metadata defaults applied before the YAML

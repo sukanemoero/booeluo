@@ -467,6 +467,15 @@ plans:
 `p1-storage-v1` keeps its meaning (storage only), and the default upload
 plan stays `p0-embedding-v1`. No AI worker is involved in either plan.
 
+**Shared posts, per-revision view.** Snapshot versions belong to the post
+and are shared by every asset revision bound to it, but each revision shows
+the version its own last successful metadata step applied. When another
+revision's refresh records a newer version of the same post, this revision
+keeps showing its earlier version (state `available`) until it is
+refreshed itself (verified live: the creator's job kept version 1 after
+another principal's refresh recorded version 3). Request a refresh to see
+the post's current metadata.
+
 ```text
 worker-metadata  ->  GET <endpoint>/post.json?tags=id:<post> deleted:all&api_version=2&include_tags=1
                      (service account, read only)
