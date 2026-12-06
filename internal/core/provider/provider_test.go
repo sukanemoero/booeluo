@@ -3,8 +3,10 @@ package provider
 import (
 	"crypto/sha256"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/sukanemoero/booeluo/internal/core/jobs"
 )
@@ -67,5 +69,66 @@ func TestClassificationAndCaption(t *testing.T) {
 	}
 	if (EmbedItem{}).Modality() != "empty" || (EmbedItem{Text: "x", Image: &Image{}}).Modality() != "mixed" {
 		t.Fatal("modality")
+	}
+}
+
+func TestNormalizeClassification(t *testing.T) {
+	cases := []struct {
+		name   string
+		in     Classification
+		want   Classification
+		fields []string
+	}{
+		{"exact", Classification{Domain: "acg", Medium: "illustration", Subjects: []string{"character"}, Composition: "single_scene"},
+			Classification{Domain: "acg", Medium: "illustration", Subjects: []string{"character"}, Composition: "single_scene"}, []string{}},
+		{"case and spacing", Classification{Domain: " ACG ", Medium: "Illustration", Subjects: []string{"Character"}, Composition: "Single Scene"},
+			Classification{Domain: "acg", Medium: "illustration", Subjects: []string{"character"}, Composition: "single_scene"},
+			[]string{"composition", "domain", "medium", "subjects"}},
+		{"hyphen", Classification{Domain: "general", Medium: "pixel-art", Subjects: []string{}, Composition: "single-scene"},
+			Classification{Domain: "general", Medium: "pixel_art", Subjects: []string{}, Composition: "single_scene"},
+			[]string{"composition", "medium"}},
+		{"out of vocabulary", Classification{Domain: "anime", Medium: "digital painting", Subjects: []string{"human", "girl"}, Composition: "portrait"},
+			Classification{Domain: "unknown", Medium: "unknown", Subjects: []string{"other"}, Composition: "unknown"},
+			[]string{"composition", "domain", "medium", "subjects"}},
+		{"duplicates", Classification{Domain: "acg", Medium: "illustration", Subjects: []string{"character", "character", "Character", "animal"}, Composition: "manga"},
+			Classification{Domain: "acg", Medium: "illustration", Subjects: []string{"character", "animal"}, Composition: "manga"},
+			[]string{"subjects"}},
+		{"too many", Classification{Domain: "mixed", Medium: "mixed", Subjects: []string{"character", "landscape", "architecture", "animal", "object", "text", "other", "character"}, Composition: "collage"},
+			Classification{Domain: "mixed", Medium: "mixed", Subjects: []string{"character", "landscape", "architecture", "animal", "object", "text"}, Composition: "collage"},
+			[]string{"subjects"}},
+	}
+	for _, tc := range cases {
+		got, n := NormalizeClassification(tc.in)
+		if err := ValidateClassification(got); err != nil {
+			t.Errorf("%s: result invalid: %v", tc.name, err)
+		}
+		if got.Domain != tc.want.Domain || got.Medium != tc.want.Medium || got.Composition != tc.want.Composition ||
+			!slices.Equal(got.Subjects, tc.want.Subjects) {
+			t.Errorf("%s: got %+v want %+v", tc.name, got, tc.want)
+		}
+		if !slices.Equal(n.Fields, tc.fields) {
+			t.Errorf("%s: fields %v want %v", tc.name, n.Fields, tc.fields)
+		}
+		for _, f := range n.Fields {
+			if _, ok := n.Raw[f]; !ok {
+				t.Errorf("%s: raw value of %s missing", tc.name, f)
+			}
+		}
+	}
+	// Raw values are sanitized and bounded.
+	long := strings.Repeat("x", 500)
+	_, n := NormalizeClassification(Classification{Domain: "evil\x00\x1b[31m" + long, Medium: "3d", Composition: "manga",
+		Subjects: slices.Repeat([]string{"human"}, 40)})
+	raw := n.Raw["domain"].(string)
+	if strings.ContainsAny(raw, "\x00\x1b") || utf8.RuneCountInString(raw) > MaxRawValueRunes {
+		t.Fatalf("raw domain not sanitized: %q", raw)
+	}
+	if rs := n.Raw["subjects"].([]string); len(rs) != MaxRawSubjects || !n.RawSubjectsTruncated {
+		t.Fatalf("raw subjects not bounded: %d", len(rs))
+	}
+	// Errors name the field, not the value.
+	err := ValidateClassification(Classification{Domain: "acg", Medium: "oil painting by someone", Composition: "manga"})
+	if err == nil || !strings.Contains(err.Error(), "medium") || strings.Contains(err.Error(), "oil") {
+		t.Fatalf("error = %v", err)
 	}
 }

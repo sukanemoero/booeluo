@@ -124,7 +124,10 @@ func (s *Server) chat(w http.ResponseWriter, body map[string]any) {
 	if tags == nil {
 		tags = []string{"red_square", "blue_background", "synthetic"}
 	}
-	out, _ := json.Marshal(map[string]any{"domain": "general", "medium": "illustration", "subjects": []string{"object"},
+	// The classification deviates from the schema enums the way real
+	// upstreams do (C1 live run 1: enums are not enforced), so the e2e
+	// smoke exercises the adapter's tolerant normalization.
+	out, _ := json.Marshal(map[string]any{"domain": "general", "medium": "Illustration", "subjects": []string{"object", "Object", "geometric shape"},
 		"composition": "single_scene", "caption": caption, "tags": tags})
 	content := string(out)
 	writeJSON(w, 200, map[string]any{"id": "gen-mock-vision", "model": body["model"], "provider": "MockFeatherless",

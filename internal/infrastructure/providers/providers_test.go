@@ -6,11 +6,13 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -176,7 +178,11 @@ func TestVisionRejectsInvalidOutput(t *testing.T) {
 		"not json":      {"Sure! here is", "stop", "output_schema_invalid"},
 		"extra field":   {`{"domain":"acg","medium":"illustration","subjects":[],"composition":"single_scene","caption":"x","tags":[],"asset_id":"other"}`, "stop", "output_schema_invalid"},
 		"missing field": {`{"domain":"acg","medium":"illustration","subjects":[],"composition":"single_scene","caption":"x"}`, "stop", "output_schema_invalid"},
-		"bad enum":      {`{"domain":"anime","medium":"illustration","subjects":[],"composition":"single_scene","caption":"x","tags":[]}`, "stop", "output_schema_invalid"},
+		"wrong type":    {`{"domain":7,"medium":"illustration","subjects":[],"composition":"single_scene","caption":"x","tags":[]}`, "stop", "output_schema_invalid"},
+		"null field":    {`{"domain":null,"medium":"illustration","subjects":[],"composition":"single_scene","caption":"x","tags":[]}`, "stop", "output_schema_invalid"},
+		"long caption":  {`{"domain":"acg","medium":"illustration","subjects":[],"composition":"single_scene","caption":"` + strings.Repeat("a", 401) + `","tags":[]}`, "stop", "output_schema_invalid"},
+		"caption ctrl":  {`{"domain":"acg","medium":"illustration","subjects":[],"composition":"single_scene","caption":"a\u0007b","tags":[]}`, "stop", "output_schema_invalid"},
+		"model url":     {`{"domain":"acg","medium":"illustration","subjects":[],"composition":"single_scene","caption":"x","tags":[],"url":"https://evil.example/"}`, "stop", "output_schema_invalid"},
 		"empty caption": {`{"domain":"acg","medium":"illustration","subjects":[],"composition":"single_scene","caption":"  ","tags":[]}`, "stop", "output_schema_invalid"},
 		"trailing":      {goodVision + `{}`, "stop", "output_schema_invalid"},
 	}
@@ -191,6 +197,68 @@ func TestVisionRejectsInvalidOutput(t *testing.T) {
 				t.Fatalf("billed invalid output must keep usage: %+v", pe)
 			}
 		})
+	}
+}
+
+// TestVisionNormalizesDeviantClassification covers realistic outputs of
+// upstreams that do not enforce the schema enums (C1 live run 1): the
+// classification is normalized with provenance instead of failing the
+// paid call.
+func TestVisionNormalizesDeviantClassification(t *testing.T) {
+	tags := make([]string, 30)
+	for i := range tags {
+		tags[i] = fmt.Sprintf("tag %d", i)
+	}
+	tj, _ := json.Marshal(tags)
+	cases := map[string]struct {
+		content  string
+		want     provider.Classification
+		fields   []string
+		rawField string
+		rawValue any
+		tags     int
+	}{
+		"capitalized medium": {`{"domain":"ACG","medium":"Illustration","subjects":["Character"],"composition":"single scene","caption":"A girl.","tags":["hat"]}`,
+			provider.Classification{Domain: "acg", Medium: "illustration", Subjects: []string{"character"}, Composition: "single_scene"},
+			[]string{"composition", "domain", "medium", "subjects"}, "medium", "Illustration", 1},
+		"anime domain": {`{"domain":"anime","medium":"illustration","subjects":["character"],"composition":"single_scene","caption":"A girl.","tags":[]}`,
+			provider.Classification{Domain: "unknown", Medium: "illustration", Subjects: []string{"character"}, Composition: "single_scene"},
+			[]string{"domain"}, "domain", "anime", 0},
+		"human and duplicates": {`{"domain":"acg","medium":"illustration","subjects":["human","character","character","girl"],"composition":"portrait","caption":"A girl.","tags":[]}`,
+			provider.Classification{Domain: "acg", Medium: "illustration", Subjects: []string{"other", "character"}, Composition: "unknown"},
+			[]string{"composition", "subjects"}, "composition", "portrait", 0},
+		"too many tags": {`{"domain":"acg","medium":"illustration","subjects":[],"composition":"single_scene","caption":"A girl.","tags":` + string(tj) + `}`,
+			provider.Classification{Domain: "acg", Medium: "illustration", Subjects: []string{}, Composition: "single_scene"},
+			[]string{"tags"}, "tags_count", 30, provider.MaxTags},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			_, c := newMock(t, func(w http.ResponseWriter, r *http.Request, body map[string]any) {
+				writeJSON(w, 200, chatOK(tc.content, "stop"))
+			})
+			res, err := build(t, c).Vision.Recognize(context.Background(), provider.VisionRequest{Image: testImage(800, 600)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := res.Classification
+			if got.Domain != tc.want.Domain || got.Medium != tc.want.Medium || got.Composition != tc.want.Composition ||
+				!slices.Equal(got.Subjects, tc.want.Subjects) {
+				t.Fatalf("classification %+v want %+v", got, tc.want)
+			}
+			n := res.Normalization
+			if n == nil || !slices.Equal(n.Fields, tc.fields) || n.Raw[tc.rawField] != tc.rawValue {
+				t.Fatalf("normalization %+v", n)
+			}
+			if len(res.Tags) != tc.tags {
+				t.Fatalf("tags %v", res.Tags)
+			}
+		})
+	}
+	_, c := newMock(t, func(w http.ResponseWriter, r *http.Request, body map[string]any) {
+		writeJSON(w, 200, chatOK(goodVision, "stop"))
+	})
+	if res, err := build(t, c).Vision.Recognize(context.Background(), provider.VisionRequest{Image: testImage(800, 600)}); err != nil || res.Normalization != nil {
+		t.Fatalf("exact output must carry no normalization: %+v %v", res.Normalization, err)
 	}
 }
 

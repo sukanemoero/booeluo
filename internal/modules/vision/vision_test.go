@@ -288,3 +288,33 @@ func TestObservationsBindIdentity(t *testing.T) {
 		t.Fatal("caption not marked untrusted text")
 	}
 }
+
+func TestObservationsRecordNormalization(t *testing.T) {
+	ref := content.RevisionRef{AssetID: assetID, Revision: 1, Generation: 1, StoredSHA256: stored}
+	cls, n := provider.NormalizeClassification(provider.Classification{Domain: "anime", Medium: "Illustration",
+		Subjects: []string{"human", "character", "character"}, Composition: "single_scene"})
+	obs, err := Observations(ref, artifactID, "p1", "req-1", provider.VisionResult{Classification: cls, Caption: "x", Normalization: &n})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var v struct {
+		Domain        string   `json:"domain"`
+		Subjects      []string `json:"subjects"`
+		Normalization struct {
+			Fields []string       `json:"fields"`
+			Raw    map[string]any `json:"raw"`
+		} `json:"normalization"`
+	}
+	if err := json.Unmarshal(obs[0].Observation.Value, &v); err != nil {
+		t.Fatal(err)
+	}
+	if v.Domain != "unknown" || strings.Join(v.Subjects, ",") != "other,character" ||
+		strings.Join(v.Normalization.Fields, ",") != "domain,medium,subjects" || v.Normalization.Raw["domain"] != "anime" {
+		t.Fatalf("classification value %s", obs[0].Observation.Value)
+	}
+	// Without normalization the value carries no provenance block.
+	obs, _ = Observations(ref, artifactID, "p1", "req-1", provider.VisionResult{Classification: cls, Caption: "x"})
+	if strings.Contains(string(obs[0].Observation.Value), "normalization") {
+		t.Fatal("unexpected normalization block")
+	}
+}

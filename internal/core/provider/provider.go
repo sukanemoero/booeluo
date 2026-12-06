@@ -23,6 +23,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -222,7 +223,10 @@ type VisionResult struct {
 	Caption        string
 	// Tags are normalized general tag candidates (lowercase, underscores).
 	Tags []string
-	Info CallInfo
+	// Normalization is set when the model output had to be normalized
+	// onto the vocabularies (provenance; nil when it matched exactly).
+	Normalization *Normalization
+	Info          CallInfo
 }
 
 // Recognizer runs vision recognition.
@@ -230,22 +234,138 @@ type Recognizer interface {
 	Recognize(ctx context.Context, req VisionRequest) (VisionResult, error)
 }
 
-// ValidateClassification checks c against the vocabularies.
+// ValidateClassification checks c against the vocabularies. The error
+// names the offending field, never the raw model text.
 func ValidateClassification(c Classification) error {
-	if !oneOf(c.Domain, Domains) || !oneOf(c.Medium, Media) || !oneOf(c.Composition, Compositions) {
-		return fmt.Errorf("%w: classification outside the vocabulary", jobs.ErrInvalidArgument)
+	for _, f := range []struct {
+		name, v string
+		set     []string
+	}{{"domain", c.Domain, Domains}, {"medium", c.Medium, Media}, {"composition", c.Composition, Compositions}} {
+		if !oneOf(f.v, f.set) {
+			return fmt.Errorf("%w: classification field %s is outside the vocabulary", jobs.ErrInvalidArgument, f.name)
+		}
 	}
 	if len(c.Subjects) > MaxSubjects {
-		return fmt.Errorf("%w: too many subjects", jobs.ErrInvalidArgument)
+		return fmt.Errorf("%w: classification field subjects has too many items", jobs.ErrInvalidArgument)
 	}
 	seen := map[string]bool{}
 	for _, s := range c.Subjects {
 		if !oneOf(s, Subjects) || seen[s] {
-			return fmt.Errorf("%w: subject outside the vocabulary or duplicated", jobs.ErrInvalidArgument)
+			return fmt.Errorf("%w: classification field subjects is outside the vocabulary or duplicated", jobs.ErrInvalidArgument)
 		}
 		seen[s] = true
 	}
 	return nil
+}
+
+// Normalization bounds of the recorded raw model values.
+const (
+	MaxRawValueRunes = 64
+	MaxRawSubjects   = 2 * MaxSubjects
+)
+
+// Normalization records how a model classification was normalized: the
+// normalized field names (stable order) and the raw model values of those
+// fields, sanitized (printable runes only) and bounded. Raw values are
+// untrusted model text kept only for provenance; they never route.
+type Normalization struct {
+	Fields []string       `json:"fields"`
+	Raw    map[string]any `json:"raw"`
+	// RawSubjectsTruncated is set when the raw subjects list was longer
+	// than MaxRawSubjects (only the first ones are recorded).
+	RawSubjectsTruncated bool `json:"raw_subjects_truncated,omitempty"`
+}
+
+// Changed reports whether any field was normalized.
+func (n Normalization) Changed() bool { return len(n.Fields) > 0 }
+
+// vocabKey canonicalizes a vocabulary value: trimmed, lowercase, spaces and
+// hyphens as underscores, repeated underscores collapsed.
+func vocabKey(s string) string {
+	s = strings.ToLower(strings.TrimSpace(s))
+	s = strings.Map(func(r rune) rune {
+		if r == '-' || unicode.IsSpace(r) {
+			return '_'
+		}
+		return r
+	}, s)
+	for strings.Contains(s, "__") {
+		s = strings.ReplaceAll(s, "__", "_")
+	}
+	return strings.Trim(s, "_")
+}
+
+// SanitizeRaw bounds an untrusted model string for provenance records:
+// invalid UTF-8 and non-printable runes are dropped, at most
+// MaxRawValueRunes runes are kept.
+func SanitizeRaw(s string) string {
+	var b strings.Builder
+	n := 0
+	for _, r := range strings.ToValidUTF8(s, "") {
+		if !unicode.IsPrint(r) {
+			continue
+		}
+		if n == MaxRawValueRunes {
+			break
+		}
+		b.WriteRune(r)
+		n++
+	}
+	return b.String()
+}
+
+// NormalizeClassification maps a model classification onto the
+// vocabularies tolerantly (upstreams do not all enforce json_schema enums):
+// values are canonicalized (vocabKey); an out-of-vocabulary domain, medium
+// or composition becomes "unknown" and an out-of-vocabulary subject
+// "other"; subjects are deduplicated (first occurrence kept) and cut to
+// MaxSubjects. Every changed field is listed with its sanitized raw value.
+// The result always passes ValidateClassification.
+func NormalizeClassification(c Classification) (Classification, Normalization) {
+	n := Normalization{Fields: []string{}, Raw: map[string]any{}}
+	one := func(name, v string, set []string) string {
+		out := vocabKey(v)
+		if !oneOf(out, set) {
+			out = "unknown"
+		}
+		if out != v {
+			n.Fields = append(n.Fields, name)
+			n.Raw[name] = SanitizeRaw(v)
+		}
+		return out
+	}
+	out := Classification{Domain: one("domain", c.Domain, Domains), Medium: one("medium", c.Medium, Media),
+		Composition: one("composition", c.Composition, Compositions), Subjects: []string{}}
+	seen := map[string]bool{}
+	changed := false
+	for _, s := range c.Subjects {
+		k := vocabKey(s)
+		if !oneOf(k, Subjects) {
+			k = "other"
+		}
+		if k != s || seen[k] || len(out.Subjects) == MaxSubjects {
+			changed = true
+		}
+		if seen[k] || len(out.Subjects) == MaxSubjects {
+			continue
+		}
+		seen[k] = true
+		out.Subjects = append(out.Subjects, k)
+	}
+	if changed {
+		n.Fields = append(n.Fields, "subjects")
+		raw := c.Subjects
+		if len(raw) > MaxRawSubjects {
+			raw, n.RawSubjectsTruncated = raw[:MaxRawSubjects], true
+		}
+		rs := make([]string, len(raw))
+		for i, s := range raw {
+			rs[i] = SanitizeRaw(s)
+		}
+		n.Raw["subjects"] = rs
+	}
+	slices.Sort(n.Fields)
+	return out, n
 }
 
 // ValidateCaption checks a model caption: valid UTF-8, no control

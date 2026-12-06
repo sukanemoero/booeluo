@@ -148,8 +148,13 @@ func (h *Handler) Handle(ctx context.Context, t worker.Task) (worker.Commit, err
 			return provider.CallInfo{}, nil, err
 		}
 		res = r
+		normalized := []string{}
+		if r.Normalization != nil {
+			normalized = r.Normalization.Fields
+		}
 		sum, _ := json.Marshal(map[string]any{"tags": len(r.Tags), "domain": r.Classification.Domain,
-			"reasoning_tokens": r.Info.Usage.ReasoningTokens, "finish_reason": r.Info.FinishReason})
+			"reasoning_tokens": r.Info.Usage.ReasoningTokens, "finish_reason": r.Info.FinishReason,
+			"normalized_fields": normalized})
 		return r.Info, sum, nil
 	})
 	if err != nil {
@@ -199,8 +204,16 @@ func Observations(ref content.RevisionRef, artifactID, profileID, requestRef str
 	}
 	var out []ObservationInput
 	c := r.Classification
-	o, err := mk(evidence.KindClassification, map[string]any{"taxonomy": provider.TaxonomyVersion, "domain": c.Domain,
-		"medium": c.Medium, "subjects": c.Subjects, "composition": c.Composition})
+	cv := map[string]any{"taxonomy": provider.TaxonomyVersion, "domain": c.Domain,
+		"medium": c.Medium, "subjects": c.Subjects, "composition": c.Composition}
+	if n := r.Normalization; n != nil && n.Changed() {
+		// Provenance of the tolerant normalization: which fields were
+		// mapped and the sanitized, bounded raw model values (untrusted
+		// text, never used for routing).
+		cv["normalization"] = map[string]any{"fields": n.Fields, "raw": n.Raw, "raw_untrusted_text": true,
+			"raw_subjects_truncated": n.RawSubjectsTruncated}
+	}
+	o, err := mk(evidence.KindClassification, cv)
 	if err != nil {
 		return nil, err
 	}

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"slices"
 
 	"github.com/sukanemoero/booeluo/internal/core/provider"
 )
@@ -246,23 +247,31 @@ func (v *Vision) validate(cr chatResponse, info provider.CallInfo) (provider.Vis
 	if out.Domain == nil || out.Medium == nil || out.Subjects == nil || out.Composition == nil || out.Caption == nil || out.Tags == nil {
 		return provider.VisionResult{}, invalidOutput("output_schema_invalid", "model output misses required fields", info, nil)
 	}
-	cls := provider.Classification{Domain: *out.Domain, Medium: *out.Medium, Subjects: *out.Subjects, Composition: *out.Composition}
-	if cls.Subjects == nil {
-		cls.Subjects = []string{}
-	}
+	// Upstreams do not all enforce the schema enums: the classification
+	// is normalized onto the vocabularies (provenance kept), never failed
+	// for an out-of-vocabulary value.
+	cls, norm := provider.NormalizeClassification(provider.Classification{Domain: *out.Domain, Medium: *out.Medium,
+		Subjects: *out.Subjects, Composition: *out.Composition})
 	if err := provider.ValidateClassification(cls); err != nil {
-		return provider.VisionResult{}, invalidOutput("output_schema_invalid", "model classification is outside the vocabulary", info, err)
+		// Unreachable by construction; the error names the field only.
+		return provider.VisionResult{}, invalidOutput("output_schema_invalid", "model classification could not be normalized", info, err)
 	}
 	caption, err := provider.ValidateCaption(*out.Caption)
 	if err != nil {
 		return provider.VisionResult{}, invalidOutput("output_schema_invalid", "model caption is invalid", info, err)
 	}
-	if len(*out.Tags) > provider.MaxTags {
-		return provider.VisionResult{}, invalidOutput("output_schema_invalid", "model returned too many tags", info, nil)
+	rawTags := *out.Tags
+	if len(rawTags) > provider.MaxTags {
+		// maxItems is not enforced by every upstream either: excess tag
+		// candidates are dropped and the cut is recorded.
+		rawTags = rawTags[:provider.MaxTags]
+		norm.Fields = append(norm.Fields, "tags")
+		norm.Raw["tags_count"] = len(*out.Tags)
+		slices.Sort(norm.Fields)
 	}
-	tags := make([]string, 0, len(*out.Tags))
+	tags := make([]string, 0, len(rawTags))
 	seen := map[string]bool{}
-	for _, t := range *out.Tags {
+	for _, t := range rawTags {
 		n, err := provider.NormalizeTag(t)
 		if err != nil {
 			// A single unusable tag candidate is dropped, not fatal: tags
@@ -274,7 +283,11 @@ func (v *Vision) validate(cr chatResponse, info provider.CallInfo) (provider.Vis
 			tags = append(tags, n)
 		}
 	}
-	return provider.VisionResult{Classification: cls, Caption: caption, Tags: tags, Info: info}, nil
+	res := provider.VisionResult{Classification: cls, Caption: caption, Tags: tags, Info: info}
+	if norm.Changed() {
+		res.Normalization = &norm
+	}
+	return res, nil
 }
 
 var _ provider.Recognizer = (*Vision)(nil)
