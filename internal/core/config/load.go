@@ -80,6 +80,15 @@ func Load(opts LoadOptions) (*Config, error) {
 		}
 	}
 	cfg.extra = append([]Dependency(nil), opts.AlsoRequire...)
+	// Contract placeholder: module overrides are declared but not resolved
+	// yet; refuse them rather than silently ignoring them.
+	for name, o := range map[string]PostgresOverride{"api.postgres": cfg.API.Postgres,
+		"coordinator.postgres": cfg.Coordinator.Postgres, "outbox.postgres": cfg.Outbox.Postgres,
+		"embedding.postgres": cfg.Embedding.Postgres, "booru.postgres": cfg.Booru.Postgres} {
+		if !o.IsZero() {
+			return nil, fmt.Errorf("config: %s is not supported yet", name)
+		}
+	}
 
 	if err := applyEnv(&cfg, opts.LookupEnv); err != nil {
 		return nil, fmt.Errorf("config: %w", err)

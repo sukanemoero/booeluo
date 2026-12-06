@@ -243,6 +243,12 @@ type Config struct {
 	Coordinator CoordinatorConfig `yaml:"coordinator"`
 	Worker      WorkerConfig      `yaml:"worker"`
 	API         APIConfig         `yaml:"api"`
+	// Embedding holds module settings of the worker-embedding role
+	// (embedding.postgres); see PostgresOverride.
+	Embedding EmbeddingConfig `yaml:"embedding"`
+	// Booru holds the Booru integration settings (booru.postgres: Moebooru's
+	// native database, used by the deployment layer only).
+	Booru BooruConfig `yaml:"booru"`
 	// Health is the heartbeat of every long-running role and the loopback
 	// readiness listener of the roles without an HTTP API (coordinator,
 	// outbox, worker-embedding). The api keeps the heartbeat settings only
@@ -528,6 +534,9 @@ func (n NATSConfig) TLSEnabled() bool {
 // claim that still expires mid-batch only causes a republish with the same
 // message ID (deduplicated by JetStream within its duplicate window).
 type OutboxConfig struct {
+	// Postgres optionally overrides the top-level postgres baseline for this
+	// role; see PostgresOverride.
+	Postgres PostgresOverride `yaml:"postgres"`
 	// BatchSize bounds the rows claimed per iteration.
 	BatchSize int `yaml:"batch_size"`
 	// PollInterval is the idle wait when no row is due.
@@ -550,6 +559,9 @@ type OutboxConfig struct {
 
 // CoordinatorConfig configures the coordinator role (scheduling ticks).
 type CoordinatorConfig struct {
+	// Postgres optionally overrides the top-level postgres baseline for this
+	// role; see PostgresOverride.
+	Postgres PostgresOverride `yaml:"postgres"`
 	// PollInterval is the wait between ticks when no phase hit its batch
 	// limit (and after a failed tick).
 	PollInterval time.Duration `yaml:"poll_interval"`
