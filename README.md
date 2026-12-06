@@ -17,6 +17,8 @@ Not there yet: real embedding or vision models, Moebooru integration, search, th
 
 [docs/acceptance.md](docs/acceptance.md) has a detailed breakdown of what is implemented and what has actually been tested, including the crash and outage scenarios and what still has to be checked.
 
+[docs/security.md](docs/security.md) describes the threat model, the security controls, the known gaps and how to report a security problem.
+
 ## What it does
 
 You submit a job for an image. booeluo records the job and its execution plan in PostgreSQL, schedules each step, hands the work to a worker through a message queue, stores the result and reports progress along the way. Right now the only plan has a single step, computing an embedding, but the scheduler already handles multi-step plans with dependencies, retries, cancellation and explicit re-runs of failed jobs.

@@ -145,11 +145,15 @@ func (f *fakeStore) CreateStaged(ctx context.Context, c jobs.AssetContent, build
 	var job jobs.Job
 	created := false
 	if err == nil {
+		f.mu.Lock()
+		f.owners[id] = nj.Principal
+		f.mu.Unlock()
 		job, created, err = f.Create(ctx, nj)
 	}
 	if err != nil || !created {
 		f.mu.Lock()
 		delete(f.assets, id)
+		delete(f.owners, id)
 		f.mu.Unlock()
 	}
 	return job, created, err
@@ -585,5 +589,65 @@ func TestUploadDatabasePhaseGetsFullTimeout(t *testing.T) {
 	}
 	if !hadDeadline || deadline.Before(released.Add(time.Hour)) {
 		t.Fatalf("database deadline %v, want at least %v (released + request timeout)", deadline, released.Add(time.Hour))
+	}
+}
+
+// POST /v1/jobs by asset_id: a staged upload is usable by its uploader and
+// admins; another client gets the answer of an unknown asset, also when the
+// upload is no longer active, and a stored job still replays first.
+func TestCreateJobStagedAssetAccess(t *testing.T) {
+	h, _ := uploadHarness(t, 1<<20, nil)
+	rec := h.upload(clientToken, "u-1", "image/png", pngBytes(t, 4, 3), false)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("upload = %d %s", rec.Code, rec.Body)
+	}
+	var up uploadResponse
+	decode(t, rec, &up)
+	byID := `{"asset_id":"` + up.Asset.ID + `","asset_revision":1}`
+	unknown := `{"asset_id":"22222222-2222-4222-8222-222222222222","asset_revision":1}`
+	post := func(token, key, body string) *httptest.ResponseRecorder {
+		return h.do("POST", "/v1/jobs", token, body, map[string]string{"Idempotency-Key": key})
+	}
+	message := func(rec *httptest.ResponseRecorder) string {
+		var e struct {
+			Error struct{ Code, Message string } `json:"error"`
+		}
+		decode(t, rec, &e)
+		return e.Error.Code + "|" + e.Error.Message
+	}
+
+	for name, token := range map[string]string{"owner": clientToken, "admin": adminToken} {
+		if rec := post(token, "own", byID); rec.Code != http.StatusAccepted {
+			t.Fatalf("%s = %d %s", name, rec.Code, rec.Body)
+		}
+	}
+	// Fixtures stay shared.
+	if rec := post(client2Token, "fixture", `{"asset_id":"`+assetID+`","asset_revision":1}`); rec.Code != http.StatusAccepted {
+		t.Fatalf("fixture by other client = %d %s", rec.Code, rec.Body)
+	}
+	other := post(client2Token, "theirs", byID)
+	missing := post(client2Token, "missing", unknown)
+	if other.Code != 422 || errCode(t, other) != "asset_not_found" || other.Header().Get("Location") != "" {
+		t.Fatalf("other client = %d %s", other.Code, other.Body)
+	}
+	if missing.Code != other.Code || message(missing) != message(other) {
+		t.Fatalf("another client's upload is distinguishable from an unknown asset: %s vs %s", other.Body, missing.Body)
+	}
+	// Deactivated: the owner learns it is inactive, the other client still
+	// gets not found.
+	h.store.mu.Lock()
+	a := h.store.assets[up.Asset.ID]
+	a.Lifecycle, a.RevisionLifecycle = jobs.AssetDeleted, jobs.RevisionInvalidated
+	h.store.assets[up.Asset.ID] = a
+	h.store.mu.Unlock()
+	if rec := post(clientToken, "own-2", byID); rec.Code != 422 || errCode(t, rec) != "asset_inactive" {
+		t.Fatalf("owner after deactivation = %d %s", rec.Code, rec.Body)
+	}
+	if rec := post(client2Token, "theirs-2", byID); rec.Code != 422 || errCode(t, rec) != "asset_not_found" {
+		t.Fatalf("other client after deactivation = %d %s", rec.Code, rec.Body)
+	}
+	// The owner's stored job replays before the asset is resolved again.
+	if rec := post(clientToken, "own", byID); rec.Code != http.StatusOK || rec.Header().Get("Idempotent-Replayed") != "true" {
+		t.Fatalf("owner replay = %d %s", rec.Code, rec.Body)
 	}
 }

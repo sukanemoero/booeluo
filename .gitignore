@@ -9,6 +9,20 @@ coverage.*
 /deploy/secrets/*
 !/deploy/secrets/*.example
 
+# Private keys and certificates accidentally placed at the repository root
+# or under deploy/ (keep TLS material outside the repository and point
+# BOOELUO_TLS_DIR at it). Test certificates are generated at run time.
+/*.key
+/*.pem
+/*.crt
+/*.p12
+/*.pfx
+/deploy/**/*.key
+/deploy/**/*.pem
+/deploy/**/*.crt
+/deploy/**/*.p12
+/deploy/**/*.pfx
+
 # Local environment and configuration overrides (templates: *.example*)
 .env
 .env.*

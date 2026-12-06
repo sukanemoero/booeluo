@@ -211,3 +211,120 @@ func TestIntegrationReleaseRacesCreate(t *testing.T) {
 		}
 	}
 }
+
+// --- staged input ownership (0006) ---------------------------------------------
+
+// jobFor returns a job request of principal for the given asset revision.
+func (f *fixture) jobFor(principal, key, assetID string, revision int) jobs.NewJob {
+	nj := f.newJobRequest(key, 3)
+	nj.Principal, nj.AssetID, nj.AssetRevision = principal, assetID, revision
+	hash, err := jobs.JobRequest{AssetID: assetID, AssetRevision: revision, PlanVersion: nj.PlanVersion,
+		ProfileBindings: jobs.ProfileBindings(nj.Steps)}.Hash()
+	if err != nil {
+		panic(err)
+	}
+	nj.RequestHash = hash
+	return nj
+}
+
+// Create binds a staged input only for its uploader or with AnyStagedOwner;
+// another principal gets jobs.ErrNotFound, also once the input is inactive
+// (before the lifecycle is checked). Fixtures are shared.
+func TestIntegrationCreateStagedOwnerAccess(t *testing.T) {
+	f := newFixture(t)
+	ctx := testCtx(t)
+	up, created, err := f.jobs.CreateStaged(ctx, stagedContent("aa/owned.png", "owned"), stagedBuilder("u1", [32]byte{9}))
+	if err != nil || !created {
+		t.Fatalf("staged = %v %v", created, err)
+	}
+	if n := f.count(t, "SELECT count(*) FROM assets WHERE id = $1 AND owner_principal = 'client'", up.AssetID); n != 1 {
+		t.Fatalf("owner not recorded (%d)", n)
+	}
+	if n := f.count(t, "SELECT count(*) FROM assets WHERE id = $1 AND owner_principal IS NULL", f.asset.ID); n != 1 {
+		t.Fatal("fixture asset has an owner")
+	}
+
+	if _, created, err := f.jobs.Create(ctx, f.jobFor("client", "k-owner", up.AssetID, 1)); err != nil || !created {
+		t.Fatalf("owner = %v %v", created, err)
+	}
+	admin := f.jobFor("admin", "k-admin", up.AssetID, 1)
+	admin.AnyStagedOwner = true
+	if _, created, err := f.jobs.Create(ctx, admin); err != nil || !created {
+		t.Fatalf("admin = %v %v", created, err)
+	}
+	if _, created, err := f.jobs.Create(ctx, f.jobFor("other", "k-fixture", f.asset.ID, f.asset.Revision)); err != nil || !created {
+		t.Fatalf("fixture by other = %v %v", created, err)
+	}
+	before := f.count(t, "SELECT count(*) FROM jobs")
+	_, _, err = f.jobs.Create(ctx, f.jobFor("other", "k-other", up.AssetID, 1))
+	wantErr(t, err, jobs.ErrNotFound)
+
+	if _, err := f.pool.Exec(ctx, `UPDATE asset_revisions SET lifecycle = 'invalidated' WHERE asset_id = $1`, up.AssetID); err != nil {
+		t.Fatal(err)
+	}
+	_, _, err = f.jobs.Create(ctx, f.jobFor("other", "k-other-2", up.AssetID, 1))
+	wantErr(t, err, jobs.ErrNotFound)
+	_, _, err = f.jobs.Create(ctx, f.jobFor("client", "k-owner-2", up.AssetID, 1))
+	wantErr(t, err, jobs.ErrInputInvalidated)
+	if n := f.count(t, "SELECT count(*) FROM jobs"); n != before {
+		t.Fatalf("rejected creates inserted jobs: %d -> %d", before, n)
+	}
+	// The owner column only exists on staged inputs.
+	_, err = f.pool.Exec(ctx, `UPDATE assets SET owner_principal = 'x' WHERE id = $1`, f.asset.ID)
+	wantErr(t, mapErr(err), jobs.ErrInvalidArgument)
+}
+
+// 0006 applies on top of a 0005 schema and backfills the owner of an
+// existing staged input from its upload job; fixtures stay NULL.
+func TestIntegrationMigration0006Upgrade(t *testing.T) {
+	pool := emptySchemaPool(t)
+	ctx := testCtx(t)
+	ms, err := Migrations()
+	if err != nil || len(ms) < 6 {
+		t.Fatalf("migrations = %d, %v", len(ms), err)
+	}
+	if applied, err := testMigrator(t, pool, ms[:5]).Apply(ctx); err != nil || len(applied) != 5 {
+		t.Fatalf("apply 0001-0005 = %v, %v", applied, err)
+	}
+	ids := map[string]string{}
+	for _, a := range []struct{ st, key string }{{"staged_mock", "aa/old.png"}, {"staged_mock", "aa/nojob.png"}, {"fixture", "images/f.png"}} {
+		var id string
+		if err := pool.QueryRow(ctx, `
+			WITH a AS (INSERT INTO assets (source_type, source_key) VALUES ($1, $2) RETURNING id),
+			     r AS (INSERT INTO asset_revisions (asset_id, revision, sha256, size_bytes, storage_ref)
+			           SELECT id, 1, decode(repeat('ab', 32), 'hex'), 3, $2 FROM a RETURNING asset_id)
+			SELECT asset_id::text FROM r`, a.st, a.key).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		ids[a.key] = id
+	}
+	// The upload job, then a later job of another principal (an admin).
+	for i, p := range []string{"uploader", "admin"} {
+		if _, err := pool.Exec(ctx, `INSERT INTO jobs (principal, scope, idempotency_key, request_hash, asset_id, asset_revision,
+			asset_generation, plan_version, plan, created_at) VALUES ($1, 's', 'k', decode(repeat('cd', 32), 'hex'), $2, 1, 1, 'v1', '{}',
+			now() + $3 * interval '1 second')`, p, ids["aa/old.png"], i); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO jobs (principal, scope, idempotency_key, request_hash, asset_id, asset_revision,
+		asset_generation, plan_version, plan) VALUES ('someone', 's', 'k', decode(repeat('cd', 32), 'hex'), $1, 1, 1, 'v1', '{}')`,
+		ids["images/f.png"]); err != nil {
+		t.Fatal(err)
+	}
+	if applied, err := testMigrator(t, pool, ms[:6]).Apply(ctx); err != nil || len(applied) != 1 || applied[0] != 6 {
+		t.Fatalf("apply 0006 = %v, %v", applied, err)
+	}
+	owner := func(key string) *string {
+		var o *string
+		if err := pool.QueryRow(ctx, `SELECT owner_principal FROM assets WHERE id = $1`, ids[key]).Scan(&o); err != nil {
+			t.Fatal(err)
+		}
+		return o
+	}
+	if o := owner("aa/old.png"); o == nil || *o != "uploader" {
+		t.Fatalf("backfilled owner = %v", o)
+	}
+	if owner("aa/nojob.png") != nil || owner("images/f.png") != nil {
+		t.Fatal("owner set without an upload job or on a fixture")
+	}
+}

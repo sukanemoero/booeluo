@@ -25,6 +25,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"regexp"
 	"strings"
@@ -381,12 +382,17 @@ func (s *Server) wrap(rt routeSpec) http.Handler {
 			}
 			d := s.opts.Now().Sub(start)
 			s.metrics.observeRequest(rt.pattern, r.Method, status, d)
+			// Every request on an authenticated route is logged at info,
+			// including 401 and 403 (failed authentication or a client on
+			// an admin route), so probing shows up in the log. The line
+			// carries the route pattern, never the path, query or any
+			// header (the token in particular).
 			level := slog.LevelInfo
 			if rt.auth == authNone && status < 500 {
 				level = slog.LevelDebug // health probes
 			}
 			attrs := []any{"request_id", id, "method", r.Method, "route", rt.pattern, "status", status,
-				"duration_ms", d.Milliseconds()}
+				"duration_ms", d.Milliseconds(), "remote_addr", remoteAddr(r)}
 			if p != nil {
 				attrs = append(attrs, "principal", p.name)
 			}
@@ -411,6 +417,17 @@ func (s *Server) wrap(rt routeSpec) http.Handler {
 		}
 		rt.h(s, rec, r, p)
 	})
+}
+
+// remoteAddr is the IP address of the connection's peer (r.RemoteAddr
+// without the port). Forwarding headers such as X-Forwarded-For are
+// ignored: there is no trusted-proxy configuration, so behind a reverse
+// proxy or a port-forwarding engine this is the proxy's address.
+func remoteAddr(r *http.Request) string {
+	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
+		return host
+	}
+	return r.RemoteAddr
 }
 
 // statusRecorder records the response status. Unwrap lets

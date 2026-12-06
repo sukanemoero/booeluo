@@ -2,11 +2,15 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -772,5 +776,89 @@ func TestCreateJobIdempotencyBeforeResolution(t *testing.T) {
 	rec = h.do("POST", "/v1/jobs", clientToken, byKey, map[string]string{"Idempotency-Key": "k2"})
 	if rec.Code != 503 || rec.Header().Get("Location") != "" {
 		t.Fatalf("lookup failure = %d", rec.Code)
+	}
+}
+
+// syncBuffer is a goroutine-safe log sink.
+type syncBuffer struct {
+	mu sync.Mutex
+	b  strings.Builder
+}
+
+func (s *syncBuffer) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Write(p)
+}
+
+func (s *syncBuffer) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.String()
+}
+
+// Access log lines carry the peer address (not X-Forwarded-For) and the
+// route pattern; 401 and 403 are logged at info; no token material, path
+// values or query strings are ever logged.
+func TestAccessLogRemoteAddrAndAuthFailures(t *testing.T) {
+	var buf syncBuffer
+	h := newHarness(t, func(o *Options) {
+		o.Logger = slog.New(slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	})
+	const wrongToken = "wrong-token-SECRET-0123456789abcdefghijklmnop"
+	send := func(method, target, auth string) int {
+		req := httptest.NewRequest(method, target, nil)
+		req.RemoteAddr = "192.0.2.10:40404"
+		req.Header.Set("X-Forwarded-For", "203.0.113.99")
+		if auth != "" {
+			req.Header.Set("Authorization", auth)
+		}
+		rec := httptest.NewRecorder()
+		h.srv.Handler().ServeHTTP(rec, req)
+		return rec.Code
+	}
+	cases := []struct {
+		auth  string
+		route string
+		code  int
+	}{
+		{"", "/v1/jobs", 401},
+		{"Bearer " + wrongToken, "/v1/jobs", 401},
+		{"Basic " + wrongToken, "/v1/jobs", 401},
+		{"Bearer " + clientToken, "/v1/workers", 403},
+		{"Bearer " + clientToken, "/v1/jobs", 400}, // unknown query parameter
+	}
+	for _, c := range cases {
+		if got := send("GET", c.route+"?q="+wrongToken, c.auth); got != c.code {
+			t.Fatalf("%s %q = %d, want %d", c.route, c.auth, got, c.code)
+		}
+	}
+	out := buf.String()
+	for _, secret := range []string{wrongToken, clientToken, adminToken, "SECRET", "Bearer", "Basic", "203.0.113.99"} {
+		if strings.Contains(out, secret) {
+			t.Fatalf("log contains %q:\n%s", secret, out)
+		}
+	}
+	var lines []map[string]any
+	for _, l := range strings.Split(strings.TrimSpace(out), "\n") {
+		var m map[string]any
+		if err := json.Unmarshal([]byte(l), &m); err != nil {
+			t.Fatalf("log line %q: %v", l, err)
+		}
+		if m["msg"] == "http request" {
+			lines = append(lines, m)
+		}
+	}
+	if len(lines) != len(cases) {
+		t.Fatalf("access lines = %d, want %d:\n%s", len(lines), len(cases), out)
+	}
+	for i, m := range lines {
+		if m["level"] != "INFO" || m["remote_addr"] != "192.0.2.10" || m["route"] != cases[i].route ||
+			m["status"] != float64(cases[i].code) {
+			t.Errorf("line %d = %v", i, m)
+		}
+	}
+	if lines[3]["principal"] != "client" || lines[0]["principal"] != nil {
+		t.Errorf("principal attribution: %v / %v", lines[3], lines[0])
 	}
 }

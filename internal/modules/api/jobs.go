@@ -146,9 +146,10 @@ func viewStep(st jobs.Step) stepView {
 
 // --- POST /v1/jobs --------------------------------------------------------
 
-// createJobRequest names a registered fixture asset: either asset_id with
-// asset_revision, or the fixture's source_key (its registered storage
-// reference, resolved to the current revision).
+// createJobRequest names a registered asset: either asset_id with
+// asset_revision (a fixture asset, or a staged upload of the caller; admins
+// may name any staged upload), or a fixture's source_key (its registered
+// storage reference, resolved to the current revision).
 type createJobRequest struct {
 	AssetID       *string `json:"asset_id"`
 	AssetRevision *int    `json:"asset_revision"`
@@ -239,6 +240,9 @@ func (s *Server) createJob(w http.ResponseWriter, r *http.Request, p *principal)
 		s.writeError(w, r, errInvalidArgument)
 		return
 	}
+	// A staged upload is bound only by its uploader or an admin; another
+	// principal's upload is reported like an unknown asset.
+	nj.AnyStagedOwner = p.admin
 	// Create returns only after the job, its steps and the job.accepted
 	// event are committed (or the existing job for a replay).
 	job, created, err := s.st.Jobs.Create(r.Context(), nj)

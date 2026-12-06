@@ -38,6 +38,7 @@ type fakeStore struct {
 	events  map[string][]jobs.Event
 	keys    map[string]string
 	assets  map[string]jobs.Asset // by id
+	owners  map[string]string     // staged asset id -> uploading principal
 	results map[string]jobs.EmbeddingRecord
 
 	createErr error
@@ -64,6 +65,7 @@ func newFakeStore() *fakeStore {
 		base: time.Date(2026, 12, 6, 10, 0, 0, 0, time.FixedZone("x", 3600)),
 		jobs: map[string]jobs.Job{}, steps: map[string][]jobs.Step{}, events: map[string][]jobs.Event{},
 		keys: map[string]string{}, assets: map[string]jobs.Asset{}, results: map[string]jobs.EmbeddingRecord{},
+		owners: map[string]string{},
 	}
 	f.assets[assetID] = jobs.Asset{ID: assetID, Lifecycle: jobs.AssetActive, Generation: 1, Revision: 1,
 		RevisionLifecycle: jobs.RevisionActive, Content: jobs.AssetContent{SourceType: jobs.SourceFixture, StorageRef: fixtureKey}}
@@ -93,6 +95,11 @@ func (f *fakeStore) Create(_ context.Context, nj jobs.NewJob) (jobs.Job, bool, e
 		return j, false, nil
 	}
 	a, ok := f.assets[nj.AssetID]
+	// Asset access as in PostgreSQL: fixtures for everyone, staged inputs
+	// for their uploader or AnyStagedOwner; checked before the lifecycle.
+	if ok && a.Content.SourceType != jobs.SourceFixture && !nj.AnyStagedOwner && f.owners[nj.AssetID] != nj.Principal {
+		ok = false
+	}
 	if !ok || a.Revision != nj.AssetRevision {
 		return jobs.Job{}, false, fmt.Errorf("%w: asset revision", jobs.ErrNotFound)
 	}
