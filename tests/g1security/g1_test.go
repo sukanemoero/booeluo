@@ -130,6 +130,7 @@ func newEnv(t *testing.T) *env {
 	}
 	pc.ConnConfig.RuntimeParams["search_path"] = schema + ",public"
 	pc.ConnConfig.RuntimeParams["timezone"] = "UTC"
+	pc.MaxConns = 6
 	e.pool, err = postgres.Connect(c, pc)
 	if err != nil {
 		t.Fatal(err)

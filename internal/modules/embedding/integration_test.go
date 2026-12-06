@@ -125,7 +125,7 @@ func (e *env) newPool() *pgxpool.Pool {
 		e.t.Fatal(err)
 	}
 	pc.ConnConfig.RuntimeParams["search_path"] = e.schema + ",public"
-	pc.MaxConns = 8
+	pc.MaxConns = 4
 	pool, err := postgres.Connect(testCtx(e.t), pc)
 	if err != nil {
 		e.t.Fatal(err)

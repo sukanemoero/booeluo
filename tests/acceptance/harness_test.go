@@ -76,6 +76,7 @@ func newAccPool(dsn string) (*pgxpool.Pool, error) {
 		return nil, err
 	}
 	pc.ConnConfig.RuntimeParams["search_path"] = sp
+	pc.MaxConns = 4
 	return pgxpool.NewWithConfig(context.Background(), pc)
 }
 

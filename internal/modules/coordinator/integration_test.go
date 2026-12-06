@@ -55,6 +55,7 @@ func testPool(t *testing.T) *pgxpool.Pool {
 	}
 	pc.ConnConfig.RuntimeParams["search_path"] = schema + ",public"
 	pc.ConnConfig.RuntimeParams["timezone"] = "UTC"
+	pc.MaxConns = 4
 	pool, err := postgres.Connect(ctx, pc)
 	if err != nil {
 		t.Fatal(err)
