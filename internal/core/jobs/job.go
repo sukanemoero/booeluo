@@ -40,6 +40,27 @@ type StepSpec struct {
 	// MaxAttempts bounds worker attempts, including attempts lost to lease
 	// expiry.
 	MaxAttempts int
+
+	// The fields below extend the plan model (S1, plan_branches.go). Their
+	// zero values keep the original meaning, so existing plans and their
+	// persisted documents are unchanged.
+
+	// OptionalDependsOn names earlier steps this step waits for (until
+	// they are terminal) without requiring their success: a failed,
+	// canceled or superseded optional dependency is recorded as missing
+	// input, not propagated. Disjoint from DependsOn.
+	OptionalDependsOn []string
+	// Optional marks a step whose failure does not fail the job; the job
+	// may end with partial results. A non-optional step must not list an
+	// optional step in DependsOn (it uses OptionalDependsOn instead).
+	Optional bool
+	// FanOut lets this step expand, when it commits, into a bounded set of
+	// child steps recorded in a branch manifest (nil: no expansion).
+	FanOut *FanOutSpec
+	// FanIn names an earlier fan-out step whose manifest and children this
+	// step waits for. The fan-out step must also be listed in DependsOn or
+	// OptionalDependsOn.
+	FanIn string
 }
 
 // NewJob is an accepted job request with its bound immutable plan.
@@ -134,7 +155,7 @@ func ValidateSteps(steps []StepSpec) error {
 		}
 		seen[s.Name] = true
 	}
-	return nil
+	return validateBranches(steps)
 }
 
 // ValidateOwner checks a worker lease owner identity.

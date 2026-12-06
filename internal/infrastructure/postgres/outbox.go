@@ -107,7 +107,8 @@ func (s *OutboxStore) Claim(ctx context.Context, owner string, limit int, ttl ti
 		SET claimed_by = $2, claim_expires_at = clock_timestamp() + $3::interval
 		FROM due WHERE o.id = due.id
 		RETURNING o.id, o.message_id::text, o.subject, o.schema_version, o.payload::text,
-		          coalesce(o.job_id::text, ''), coalesce(o.step_id::text, ''), o.attempts, o.claim_expires_at`,
+		          coalesce(o.job_id::text, ''), coalesce(o.step_id::text, ''), o.attempts, o.claim_expires_at,
+		          o.backend, o.route_revision`,
 		limit, owner, ttl)
 	if err != nil {
 		return nil, mapErr(err)
@@ -115,7 +116,8 @@ func (s *OutboxStore) Claim(ctx context.Context, owner string, limit int, ttl ti
 	recs, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (messaging.OutboxRecord, error) {
 		var r messaging.OutboxRecord
 		var payload string
-		err := row.Scan(&r.ID, &r.MessageID, &r.Subject, &r.SchemaVersion, &payload, &r.JobID, &r.StepID, &r.Attempts, &r.ClaimExpiresAt)
+		err := row.Scan(&r.ID, &r.MessageID, &r.Subject, &r.SchemaVersion, &payload, &r.JobID, &r.StepID, &r.Attempts, &r.ClaimExpiresAt,
+			&r.Route.Backend, &r.Route.Revision)
 		r.Payload = []byte(payload)
 		return r, err
 	})

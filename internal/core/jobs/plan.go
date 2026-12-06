@@ -1,8 +1,10 @@
 package jobs
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"slices"
 )
 
 // Fixed P0 execution plan. A plan is versioned and immutable: changing a
@@ -175,6 +177,21 @@ type stepDocument struct {
 	DependsOn   []string `json:"depends_on"`
 	ProfileID   string   `json:"profile_id,omitempty"`
 	MaxAttempts int      `json:"max_attempts"`
+	// Extension fields (plan_branches.go); omitted when zero so documents
+	// of existing plans are byte-identical.
+	OptionalDependsOn []string   `json:"optional_depends_on,omitempty"`
+	Optional          bool       `json:"optional,omitempty"`
+	FanOut            *fanOutDoc `json:"fan_out,omitempty"`
+	FanIn             string     `json:"fan_in,omitempty"`
+}
+
+type fanOutDoc struct {
+	Kind             BranchKind `json:"kind"`
+	ChildName        string     `json:"child_name"`
+	ChildProfileID   string     `json:"child_profile_id,omitempty"`
+	ChildMaxAttempts int        `json:"child_max_attempts"`
+	MaxChildren      int        `json:"max_children"`
+	ChildrenOptional bool       `json:"children_optional,omitempty"`
 }
 
 // Document returns the canonical JSON document of a valid plan, persisted
@@ -186,7 +203,13 @@ func (p Plan) Document() (json.RawMessage, error) {
 	doc := planDocument{Version: p.Version, Steps: make([]stepDocument, len(p.Steps))}
 	for i, s := range p.Steps {
 		deps := append([]string{}, s.DependsOn...)
-		doc.Steps[i] = stepDocument{Name: s.Name, DependsOn: deps, ProfileID: s.ProfileID, MaxAttempts: s.MaxAttempts}
+		sd := stepDocument{Name: s.Name, DependsOn: deps, ProfileID: s.ProfileID, MaxAttempts: s.MaxAttempts,
+			OptionalDependsOn: slices.Clone(s.OptionalDependsOn), Optional: s.Optional, FanIn: s.FanIn}
+		if f := s.FanOut; f != nil {
+			sd.FanOut = &fanOutDoc{Kind: f.Kind, ChildName: f.Child.Name, ChildProfileID: f.Child.ProfileID,
+				ChildMaxAttempts: f.Child.MaxAttempts, MaxChildren: f.MaxChildren, ChildrenOptional: f.ChildrenOptional}
+		}
+		doc.Steps[i] = sd
 	}
 	b, err := json.Marshal(doc)
 	if err != nil {
@@ -220,8 +243,7 @@ func (p Plan) NewJob(s Submission) (NewJob, error) {
 	}
 	steps := make([]StepSpec, len(p.Steps))
 	for i, st := range p.Steps {
-		st.DependsOn = append([]string(nil), st.DependsOn...)
-		steps[i] = st
+		steps[i] = cloneStep(st)
 	}
 	hash, err := JobRequest{AssetID: s.AssetID, AssetRevision: s.AssetRevision, PlanVersion: p.Version,
 		ProfileBindings: ProfileBindings(steps)}.Hash()
@@ -262,4 +284,50 @@ func (p Plan) NewStagedJob(s Submission, uploadHash [32]byte) (NewJob, error) {
 	}
 	nj.RequestHash = uploadHash
 	return nj, nil
+}
+
+// ParseDocument decodes a persisted plan document (jobs.plan) back into a
+// Plan and validates it. Documents written before the plan extension have
+// none of the extension fields and decode to the same plan. Unknown fields
+// are rejected: a document is only ever written by Document.
+func ParseDocument(raw json.RawMessage) (Plan, error) {
+	if len(raw) == 0 || len(raw) > MaxPlanBytes {
+		return Plan{}, fmt.Errorf("%w: plan document must be 1..%d bytes", ErrInvalidArgument, MaxPlanBytes)
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	var doc planDocument
+	if err := dec.Decode(&doc); err != nil {
+		return Plan{}, fmt.Errorf("%w: plan document: %v", ErrInvalidArgument, err)
+	}
+	p := Plan{Version: doc.Version, Steps: make([]StepSpec, len(doc.Steps))}
+	for i, sd := range doc.Steps {
+		st := StepSpec{Name: sd.Name, ProfileID: sd.ProfileID, MaxAttempts: sd.MaxAttempts,
+			Optional: sd.Optional, FanIn: sd.FanIn}
+		if len(sd.DependsOn) > 0 {
+			st.DependsOn = sd.DependsOn
+		}
+		if len(sd.OptionalDependsOn) > 0 {
+			st.OptionalDependsOn = sd.OptionalDependsOn
+		}
+		if f := sd.FanOut; f != nil {
+			st.FanOut = &FanOutSpec{Kind: f.Kind, MaxChildren: f.MaxChildren, ChildrenOptional: f.ChildrenOptional,
+				Child: ChildTemplate{Name: f.ChildName, ProfileID: f.ChildProfileID, MaxAttempts: f.ChildMaxAttempts}}
+		}
+		p.Steps[i] = st
+	}
+	if err := p.Validate(); err != nil {
+		return Plan{}, err
+	}
+	return p, nil
+}
+
+// StepByName returns the static step spec with the given name.
+func (p Plan) StepByName(name string) (StepSpec, bool) {
+	for _, s := range p.Steps {
+		if s.Name == name {
+			return cloneStep(s), true
+		}
+	}
+	return StepSpec{}, false
 }

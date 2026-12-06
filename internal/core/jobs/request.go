@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
+	"strings"
 )
 
 // RequestHash returns a canonical SHA-256 over the ordered fields. Each field
@@ -67,6 +68,13 @@ func ProfileBindings(steps []StepSpec) map[string]string {
 		if s.ProfileID != "" {
 			out[s.Name] = s.ProfileID
 		}
+		// A fan-out child template's profile is part of what the job does.
+		// The key "<parent>/<child>" cannot collide with a step name ('/'
+		// is not allowed in step names); plans without fan-out keep their
+		// bindings (and request hashes) unchanged.
+		if f := s.FanOut; f != nil && f.Child.ProfileID != "" {
+			out[s.Name+"/"+f.Child.Name] = f.Child.ProfileID
+		}
 	}
 	return out
 }
@@ -83,7 +91,7 @@ func (r JobRequest) Hash() ([32]byte, error) {
 		return [32]byte{}, fmt.Errorf("%w: request hash: plan version %q is invalid", ErrInvalidArgument, r.PlanVersion)
 	}
 	for step, profile := range r.ProfileBindings {
-		if !stepNameRe.MatchString(step) || !profileIDRe.MatchString(profile) {
+		if !validBindingKey(step) || !profileIDRe.MatchString(profile) {
 			return [32]byte{}, fmt.Errorf("%w: request hash: invalid profile binding %q -> %q", ErrInvalidArgument, step, profile)
 		}
 	}
@@ -149,7 +157,7 @@ func (r UploadRequest) Hash() ([32]byte, error) {
 		return [32]byte{}, fmt.Errorf("%w: upload hash: plan version %q is invalid", ErrInvalidArgument, r.PlanVersion)
 	}
 	for step, profile := range r.ProfileBindings {
-		if !stepNameRe.MatchString(step) || !profileIDRe.MatchString(profile) {
+		if !validBindingKey(step) || !profileIDRe.MatchString(profile) {
 			return [32]byte{}, fmt.Errorf("%w: upload hash: invalid profile binding %q -> %q", ErrInvalidArgument, step, profile)
 		}
 	}
@@ -162,4 +170,13 @@ func (r UploadRequest) Hash() ([32]byte, error) {
 	fields = appendSorted(fields, "profile_bindings", r.ProfileBindings)
 	fields = appendSorted(fields, "options", r.Options)
 	return RequestHash(fields...), nil
+}
+
+// validBindingKey accepts a step name or "<parent>/<child>" (a fan-out
+// child template binding, see ProfileBindings).
+func validBindingKey(k string) bool {
+	if parent, child, ok := strings.Cut(k, "/"); ok {
+		return stepNameRe.MatchString(parent) && stepNameRe.MatchString(child)
+	}
+	return stepNameRe.MatchString(k)
 }

@@ -19,6 +19,9 @@ type OutboxRecord struct {
 	StepID string
 	// Attempts counts failed publish attempts so far.
 	Attempts int
+	// Route is the backend and route revision the row was bound to at
+	// creation (migration 0014; DefaultRoute for legacy rows).
+	Route Route
 	// ClaimExpiresAt is the claim expiry in database time.
 	ClaimExpiresAt time.Time
 }

@@ -128,6 +128,10 @@ type Failure struct {
 	// Message is a safe, human-readable reason. It must not contain
 	// secrets, file system paths or image content.
 	Message string
+	// Class is the typed failure class (failure_class.go). Empty means
+	// unclassified (legacy callers); when set, Category must equal
+	// Class.Category().
+	Class FailureClass
 }
 
 // Validate checks the failure fields. The code must match
@@ -137,6 +141,9 @@ type Failure struct {
 func (f Failure) Validate() error {
 	if !f.Category.Valid() {
 		return fmt.Errorf("%w: error category %q", ErrInvalidArgument, f.Category)
+	}
+	if f.Class != "" && (!f.Class.Valid() || f.Class.Category() != f.Category) {
+		return fmt.Errorf("%w: failure class %q does not match category %q", ErrInvalidArgument, f.Class, f.Category)
 	}
 	if !validCode(f.Code) {
 		return fmt.Errorf("%w: error code must match [a-z0-9_.]{1,%d}", ErrInvalidArgument, MaxErrorCodeLen)
