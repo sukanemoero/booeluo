@@ -367,3 +367,106 @@ func assertVector(t *testing.T, q interface {
 		}
 	}
 }
+
+// systemView is GET /v1/system/health.
+type systemView struct {
+	Status string `json:"status"`
+	Roles  []struct {
+		Role      string `json:"role"`
+		Status    string `json:"status"`
+		Ready     int    `json:"ready_instances"`
+		NotReady  int    `json:"not_ready_instances"`
+		Stale     int    `json:"stale_instances"`
+		Stopped   int    `json:"stopped_instances"`
+		Instances []struct {
+			InstanceID string `json:"instance_id"`
+			Status     string `json:"status"`
+			Stale      bool   `json:"stale"`
+			Checks     []struct {
+				Name   string `json:"name"`
+				Status string `json:"status"`
+				Code   string `json:"code"`
+			} `json:"checks"`
+		} `json:"instances"`
+	} `json:"roles"`
+}
+
+// role returns the entry of one role.
+func (v systemView) role(name string) (out struct {
+	Status                          string
+	Ready, NotReady, Stale, Stopped int
+	// Fresh lists the failing checks of each fresh (not stale, not
+	// stopped) instance.
+	Fresh [][]string
+}) {
+	for _, r := range v.Roles {
+		if r.Role != name {
+			continue
+		}
+		out.Status, out.Ready, out.NotReady, out.Stale, out.Stopped = r.Status, r.Ready, r.NotReady, r.Stale, r.Stopped
+		for _, in := range r.Instances {
+			if in.Stale || in.Status == "stopped" {
+				continue
+			}
+			failing := []string{}
+			for _, c := range in.Checks {
+				if c.Status == "failing" {
+					failing = append(failing, c.Name)
+				}
+			}
+			out.Fresh = append(out.Fresh, failing)
+		}
+	}
+	return out
+}
+
+// systemHealth reads GET /v1/system/health as admin (also checking that a
+// client token is refused).
+func (c *apiClient) systemHealth() systemView {
+	c.t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if r, err := c.try(ctx, "GET", "/v1/system/health", c.token, "", nil, nil); err != nil || r.code != 403 {
+		c.t.Fatalf("system health as client = %d %v", r.code, err)
+	}
+	r, err := c.try(ctx, "GET", "/v1/system/health", c.admin, "", nil, nil)
+	if err != nil || r.code != 200 {
+		c.t.Fatalf("system health = %d %v %s", r.code, err, r.body)
+	}
+	var v systemView
+	if err := json.Unmarshal(r.body, &v); err != nil {
+		c.t.Fatalf("system health: %v", err)
+	}
+	return v
+}
+
+// waitSystem waits until cond holds for the system health view.
+func (c *apiClient) waitSystem(what string, timeout time.Duration, cond func(systemView) bool) systemView {
+	c.t.Helper()
+	deadline := time.Now().Add(timeout)
+	for {
+		v := c.systemHealth()
+		if cond(v) {
+			return v
+		}
+		if time.Now().After(deadline) {
+			c.t.Fatalf("system health: %s not reached within %s: %+v", what, timeout, v)
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
+}
+
+// allReady reports whether every role has exactly one fresh ready instance
+// with no failing check.
+func (v systemView) allReady() bool {
+	if v.Status != "ok" || len(v.Roles) != 4 {
+		return false
+	}
+	for _, name := range []string{"api", "coordinator", "outbox", "worker-embedding"} {
+		r := v.role(name)
+		if r.Ready != 1 || r.NotReady != 0 || len(r.Fresh) != 1 || len(r.Fresh[0]) != 0 {
+			return false
+		}
+	}
+	return true
+}

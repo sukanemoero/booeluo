@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/sukanemoero/booeluo/internal/core/health"
+	"github.com/sukanemoero/booeluo/internal/core/heartbeat"
 	"github.com/sukanemoero/booeluo/internal/core/jobs"
 )
 
@@ -50,6 +51,10 @@ type fakeStore struct {
 	// readyFailing names the failing check when readyErr is set.
 	readyFailing string
 	workers      []jobs.WorkerLease
+	overview     heartbeat.Overview
+	hbWorkers    []heartbeat.Worker
+	hbErr        error
+	overviewLim  int
 	listCalls    []jobs.JobListQuery
 	eventCalls   int
 }
@@ -267,6 +272,41 @@ func (f *fakeStore) ActiveWorkers(context.Context, int) ([]jobs.WorkerLease, err
 	return f.workers, nil
 }
 
+func (f *fakeStore) Overview(_ context.Context, limit int) (heartbeat.Overview, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.overviewLim = limit
+	if f.hbErr != nil {
+		return heartbeat.Overview{}, f.hbErr
+	}
+	ov := f.overview
+	ov.Roles = append([]heartbeat.RoleSummary(nil), ov.Roles...)
+	listed := map[string]int{}
+	ov.Instances = nil
+	for _, in := range f.overview.Instances {
+		if listed[in.Role] == limit {
+			for i := range ov.Roles {
+				if ov.Roles[i].Role == in.Role {
+					ov.Roles[i].Truncated, ov.Truncated = true, true
+				}
+			}
+			continue
+		}
+		listed[in.Role]++
+		ov.Instances = append(ov.Instances, in)
+	}
+	return ov, nil
+}
+
+func (f *fakeStore) Workers(_ context.Context, limit int) ([]heartbeat.Worker, []jobs.WorkerLease, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.hbErr != nil {
+		return nil, nil, f.hbErr
+	}
+	return f.hbWorkers, f.workers, nil
+}
+
 func (f *fakeStore) Stats(context.Context) (jobs.Stats, error) {
 	if f.statsErr != nil {
 		return jobs.Stats{}, f.statsErr
@@ -361,7 +401,7 @@ func newHarness(t *testing.T, mut func(*Options)) *harness {
 	if mut != nil {
 		mut(&opts)
 	}
-	srv, err := New(Stores{Jobs: h.store, Assets: h.store, Results: h.store, Status: h.store, Readiness: h.store}, opts)
+	srv, err := New(Stores{Jobs: h.store, Assets: h.store, Results: h.store, Status: h.store, Readiness: h.store, Heartbeats: h.store}, opts)
 	if err != nil {
 		t.Fatal(err)
 	}

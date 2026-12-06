@@ -243,21 +243,33 @@ func CheckCommand(w io.Writer, listenAddr string, https bool, timeout time.Durat
 	return 0
 }
 
-// ListenRole builds the aggregators of a role and binds its listener at
-// addr: liveness runs the live checkers uncached; readiness runs the live
-// checkers (required) plus the ready registrations, cached for
-// corehealth.DefaultCacheTTL. Check transitions are logged to log.
-func ListenRole(addr string, log *slog.Logger, live []corehealth.Checker, ready []corehealth.Registration) (*Server, error) {
+// RoleAggregators builds the aggregators of a role: liveness runs the live
+// checkers uncached; readiness runs the live checkers (required) plus the
+// ready registrations, cached for corehealth.DefaultCacheTTL. Check
+// transitions are logged to log. The readiness aggregator also feeds the
+// role's heartbeat (internal/runtime/heartbeat), with or without a
+// listener.
+func RoleAggregators(log *slog.Logger, live []corehealth.Checker, ready []corehealth.Registration) (la, ra *corehealth.Aggregator, err error) {
 	var liveRegs []corehealth.Registration
 	for _, c := range live {
 		liveRegs = append(liveRegs, corehealth.Registration{Checker: c, Required: true})
 	}
-	la, err := corehealth.NewAggregator(corehealth.AggregatorOptions{Kind: "liveness", CacheTTL: -1, Logger: log}, liveRegs...)
+	la, err = corehealth.NewAggregator(corehealth.AggregatorOptions{Kind: "liveness", CacheTTL: -1, Logger: log}, liveRegs...)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	ra, err := corehealth.NewAggregator(corehealth.AggregatorOptions{Kind: "readiness", Logger: log},
+	ra, err = corehealth.NewAggregator(corehealth.AggregatorOptions{Kind: "readiness", Logger: log},
 		append(append([]corehealth.Registration{}, liveRegs...), ready...)...)
+	if err != nil {
+		return nil, nil, err
+	}
+	return la, ra, nil
+}
+
+// ListenRole builds the aggregators of a role (RoleAggregators) and binds
+// its listener at addr.
+func ListenRole(addr string, log *slog.Logger, live []corehealth.Checker, ready []corehealth.Registration) (*Server, error) {
+	la, ra, err := RoleAggregators(log, live, ready)
 	if err != nil {
 		return nil, err
 	}

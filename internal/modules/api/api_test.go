@@ -10,12 +10,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sukanemoero/booeluo/internal/core/heartbeat"
 	"github.com/sukanemoero/booeluo/internal/core/jobs"
 )
 
 func TestNewValidatesOptions(t *testing.T) {
 	st := newFakeStore()
-	stores := Stores{Jobs: st, Assets: st, Results: st, Status: st, Readiness: st}
+	stores := Stores{Jobs: st, Assets: st, Results: st, Status: st, Readiness: st, Heartbeats: st}
 	if _, err := New(Stores{}, testOptions()); err == nil {
 		t.Error("missing stores accepted")
 	}
@@ -502,14 +503,114 @@ func TestHealthAndWorkers(t *testing.T) {
 		t.Fatalf("status read = %d", rec.Code)
 	}
 
-	h.store.workers = []jobs.WorkerLease{{Owner: "worker-embedding-host-abc", ActiveSteps: 2,
+	started := h.store.base
+	h.store.hbWorkers = []heartbeat.Worker{{
+		Instance: heartbeat.Instance{InstanceID: "00000000-0000-4000-8000-0000000000aa", Role: "worker-embedding",
+			Status: heartbeat.StatusReady, StaleAfter: 30 * time.Second, StartedAt: started, LastSeenAt: started.Add(time.Minute),
+			Checks: []heartbeat.Check{{Name: "nats", Required: true, Status: "ok", Code: "ok", DurationMS: 3}}},
+		LeaseOwner: "worker-embedding-00000000-0000-4000-8000-0000000000aa", ActiveSteps: 2,
+		OldestStartedAt: &started, LeaseExpiresAt: ptr(started.Add(time.Minute))}}
+	h.store.workers = []jobs.WorkerLease{{Owner: "worker-embedding-old-abc", ActiveSteps: 1,
 		OldestStartedAt: h.store.base, LeaseExpiresAt: h.store.base.Add(time.Minute)}}
 	rec = h.do("GET", "/v1/workers", adminToken, "", nil)
 	var wb workersBody
 	decode(t, rec, &wb)
-	if rec.Code != 200 || wb.Source != "active_step_leases" || len(wb.Workers) != 1 || wb.Workers[0].ActiveSteps != 2 ||
-		wb.Workers[0].LeaseExpiresAt != "2026-12-06T09:01:00Z" || wb.API.Ready {
+	if rec.Code != 200 || wb.Source != "heartbeats" || len(wb.Workers) != 1 || wb.Workers[0].ActiveSteps != 2 ||
+		wb.Workers[0].InstanceID != "00000000-0000-4000-8000-0000000000aa" || wb.Workers[0].Status != "ready" ||
+		*wb.Workers[0].LeaseExpiresAt != "2026-12-06T09:01:00Z" || wb.Workers[0].LastSeenAt != "2026-12-06T09:01:00Z" ||
+		len(wb.Workers[0].Checks) != 1 || len(wb.UnattributedLeases) != 1 || wb.UnattributedLeases[0].ActiveSteps != 1 || wb.API.Ready {
 		t.Fatalf("workers = %d %s", rec.Code, rec.Body)
+	}
+	// An idle worker has no lease fields.
+	h.store.hbWorkers[0].ActiveSteps, h.store.hbWorkers[0].OldestStartedAt, h.store.hbWorkers[0].LeaseExpiresAt = 0, nil, nil
+	rec = h.do("GET", "/v1/workers", adminToken, "", nil)
+	if rec.Code != 200 || strings.Count(rec.Body.String(), "lease_expires_at") != 1 || !strings.Contains(rec.Body.String(), `"active_steps":0`) {
+		t.Fatalf("idle worker = %s", rec.Body)
+	}
+	h.store.hbErr = errors.New("dial tcp 10.0.0.1:5432: refused")
+	rec = h.do("GET", "/v1/workers", adminToken, "", nil)
+	if rec.Code != 500 || strings.Contains(rec.Body.String(), "10.0.0.1") {
+		t.Fatalf("workers store error = %d %s", rec.Code, rec.Body)
+	}
+}
+
+func ptr[T any](v T) *T { return &v }
+
+// GET /v1/system/health: admin only, per-role grouping and counts, overall
+// status, bounded instances, no check details beyond fixed identifiers.
+func TestSystemHealth(t *testing.T) {
+	h := newHarness(t, nil)
+	for _, tc := range []struct {
+		token string
+		code  int
+	}{{"", 401}, {"wrong-token-0123456789abcdefghijklmnopqrstu", 401}, {clientToken, 403}} {
+		rec := h.do("GET", "/v1/system/health", tc.token, "", nil)
+		if rec.Code != tc.code {
+			t.Fatalf("token %q = %d %s", tc.token, rec.Code, rec.Body)
+		}
+	}
+	at := h.store.base
+	inst := func(id, role string, st heartbeat.Status, stale bool) heartbeat.Instance {
+		return heartbeat.Instance{InstanceID: id, Role: role, Status: st, Stale: stale, StaleAfter: 30 * time.Second,
+			StartedAt: at, LastSeenAt: at, Checks: []heartbeat.Check{{Name: "postgres", Required: true, Status: "ok", Code: "ok"}}}
+	}
+	stopped := at.Add(time.Second)
+	stoppedInst := inst("00000000-0000-4000-8000-000000000005", "outbox", heartbeat.StatusStopped, false)
+	stoppedInst.StoppedAt = &stopped
+	h.store.overview = heartbeat.Overview{At: at,
+		Roles: []heartbeat.RoleSummary{{Role: "api", Ready: 1}, {Role: "coordinator", Ready: 1, Stale: 1},
+			{Role: "outbox", Ready: 1, Stopped: 1}, {Role: "worker-embedding", Ready: 1}},
+		Instances: []heartbeat.Instance{
+			inst("00000000-0000-4000-8000-000000000001", "api", heartbeat.StatusReady, false),
+			inst("00000000-0000-4000-8000-000000000002", "coordinator", heartbeat.StatusReady, false),
+			inst("00000000-0000-4000-8000-000000000003", "coordinator", heartbeat.StatusReady, true),
+			inst("00000000-0000-4000-8000-000000000004", "outbox", heartbeat.StatusReady, false),
+			inst("00000000-0000-4000-8000-000000000006", "worker-embedding", heartbeat.StatusReady, false),
+			stoppedInst,
+		}}
+	var b systemHealthBody
+	rec := h.do("GET", "/v1/system/health", adminToken, "", nil)
+	decode(t, rec, &b)
+	if rec.Code != 200 || b.Status != "ok" || len(b.Roles) != 4 || b.Truncated || b.GeneratedAt != "2026-12-06T09:00:00Z" ||
+		b.Roles[1].Role != "coordinator" || len(b.Roles[1].Instances) != 2 || !b.Roles[1].Instances[1].Stale ||
+		b.Roles[1].StaleInstances != 1 || b.Roles[2].StoppedInstances != 1 || b.Roles[2].Instances[1].StoppedAt == nil ||
+		b.API.Role != "api" || b.API.Status != "ready" || h.store.overviewLim != maxInstancesPerRole {
+		t.Fatalf("system health = %d %s", rec.Code, rec.Body)
+	}
+	// A not ready instance degrades; a role without a fresh ready instance fails.
+	h.store.overview.Roles[3] = heartbeat.RoleSummary{Role: "worker-embedding", Ready: 1, NotReady: 1}
+	decode(t, h.do("GET", "/v1/system/health", adminToken, "", nil), &b)
+	if b.Status != "degraded" || b.Roles[3].Status != "degraded" {
+		t.Fatalf("degraded = %+v", b)
+	}
+	h.store.overview.Roles[2] = heartbeat.RoleSummary{Role: "outbox", NotReady: 1}
+	decode(t, h.do("GET", "/v1/system/health", adminToken, "", nil), &b)
+	if b.Status != "failing" || b.Roles[2].Status != "failing" {
+		t.Fatalf("failing = %+v", b)
+	}
+	// Bounded per role: a role with many rows does not hide the others.
+	many := []heartbeat.Instance{inst("00000000-0000-4000-8000-000000000001", "api", heartbeat.StatusReady, false)}
+	for i := range maxInstancesPerRole + 5 {
+		many = append(many, inst(fmt.Sprintf("00000000-0000-4000-8000-%012d", i+100), "worker-embedding", heartbeat.StatusReady, false))
+	}
+	many = append(many, inst("00000000-0000-4000-8000-000000000002", "coordinator", heartbeat.StatusReady, false))
+	h.store.overview.Instances = many
+	decode(t, h.do("GET", "/v1/system/health", adminToken, "", nil), &b)
+	if !b.Truncated || len(b.Roles[3].Instances) != maxInstancesPerRole || !b.Roles[3].Truncated ||
+		len(b.Roles[0].Instances) != 1 || b.Roles[0].Truncated || len(b.Roles[1].Instances) != 1 || h.store.overviewLim != maxInstancesPerRole {
+		t.Fatalf("bounds: %+v", b)
+	}
+	// The API's own view names checks with fixed codes only.
+	h.store.readyErr = errors.New("dial tcp 10.0.0.1:5432: connection refused")
+	rec = h.do("GET", "/v1/system/health", adminToken, "", nil)
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"code":"database_unavailable"`) || strings.Contains(rec.Body.String(), "10.0.0.1") ||
+		strings.Contains(rec.Body.String(), "refused") {
+		t.Fatalf("local view = %s", rec.Body)
+	}
+	h.store.hbErr = errors.New("dial tcp 10.0.0.1:5432: refused")
+	rec = h.do("GET", "/v1/system/health", adminToken, "", nil)
+	if rec.Code != 500 || strings.Contains(rec.Body.String(), "10.0.0.1") {
+		t.Fatalf("store error = %d %s", rec.Code, rec.Body)
 	}
 }
 

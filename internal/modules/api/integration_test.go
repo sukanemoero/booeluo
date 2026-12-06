@@ -165,7 +165,8 @@ func newServerWith(t *testing.T, pool *pgxpool.Pool, stores func(*api.Stores), m
 		mut(&opts)
 	}
 	st := api.Stores{Jobs: postgres.NewJobStore(pool), Assets: postgres.NewAssetStore(pool),
-		Results: postgres.NewResultStore(pool), Status: postgres.NewStatusStore(pool), Readiness: readiness(t, pool)}
+		Results: postgres.NewResultStore(pool), Status: postgres.NewStatusStore(pool), Readiness: readiness(t, pool),
+		Heartbeats: postgres.NewHeartbeatStore(pool)}
 	if stores != nil {
 		stores(&st)
 	}

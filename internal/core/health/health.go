@@ -246,9 +246,25 @@ var (
 // up during /health/ready) cannot turn healthy checks into failures,
 // poison the cache or log false transitions. Values of ctx are kept.
 func (a *Aggregator) Report(ctx context.Context) Report {
+	return a.report(ctx, a.opts.CacheTTL)
+}
+
+// Cached returns the last report when it is younger than maxAge (whoever
+// triggered it, e.g. the container health check probing /health/ready),
+// and otherwise evaluates like Report. The heartbeat writer uses it, so
+// recording readiness adds no dependency probes while something else
+// evaluates the checks often enough. maxAge <= 0 behaves like Report.
+func (a *Aggregator) Cached(ctx context.Context, maxAge time.Duration) Report {
+	if maxAge <= 0 {
+		return a.Report(ctx)
+	}
+	return a.report(ctx, max(maxAge, a.opts.CacheTTL))
+}
+
+func (a *Aggregator) report(ctx context.Context, ttl time.Duration) Report {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.hasCache && a.opts.CacheTTL > 0 && a.opts.Now().Sub(a.cachedAt) < a.opts.CacheTTL {
+	if a.hasCache && ttl > 0 && a.opts.Now().Sub(a.cachedAt) < ttl {
 		return a.cached
 	}
 	ectx := context.WithoutCancel(ctx)

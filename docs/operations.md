@@ -12,6 +12,7 @@ How to run the booeluo stack with Compose, what the one-shot `migrate` step does
 - [Fixtures and provider profiles](#fixtures-and-provider-profiles)
 - [Running a role outside Compose](#running-a-role-outside-compose)
 - [Health and metrics](#health-and-metrics)
+- [System health view](#system-health-view)
 - [Monitoring (planned)](#monitoring-planned)
 - [Acceptance test stack](#acceptance-test-stack)
 - [Recovery](#recovery)
@@ -160,7 +161,8 @@ The api serves on its main listener:
 - `GET /health/live` (no authentication): 200 while the process serves.
 - `GET /health/ready` (no authentication): 200 when no required check fails, otherwise 503 (see below). NATS is not a dependency of the api.
 - `GET /metrics` (admin token): Prometheus text format 0.0.4.
-- `GET /v1/workers` (admin token): lease owners derived from active step leases.
+- `GET /v1/system/health` (admin token): every role instance with its readiness checks and staleness, from the role heartbeats (see [System health view](#system-health-view)).
+- `GET /v1/workers` (admin token): the worker-embedding instances from their heartbeats, with the step leases each holds.
 
 The coordinator, outbox and worker have no API. When `health.listen_address` (`BOOELUO_HEALTH_LISTEN_ADDRESS`) is set, each serves `GET /health/live` and `GET /health/ready` on that loopback-only address (disabled when unset, which is the default outside Compose); Compose sets 127.0.0.1:9101 (coordinator), :9102 (outbox) and :9103 (worker-embedding) inside each container's own network namespace, and nothing is published. These listeners serve health only, no metrics.
 
@@ -225,6 +227,36 @@ Metrics on `/metrics`:
 
 Labels are route patterns, methods, status codes, states and rejection reasons only; job, step, worker and request IDs never appear.
 
+## System health view
+
+Every long-running role process (api, coordinator, outbox, worker-embedding) records its own readiness in PostgreSQL, table `service_heartbeats` (migration 0005, in the configured `postgres.schema`): once at startup and then every `health.heartbeat_interval` (default 10s). The heartbeat writer (`internal/runtime/heartbeat`) does not probe anything itself: it takes the role's readiness report — the same checks as `/health/ready` — and reuses the cached result when the checks already ran within the interval (for example because the container health check probed `/health/ready`), so it adds one small write per interval and at most one evaluation of the checks. Waiting for the report is bounded per beat (`min(heartbeat_interval, 5s)`): a report that takes longer (hung checks) skips the beat, so the row ages towards stale, and the next beat waits for the same pending evaluation instead of starting another. A failing write (database down, schema not migrated yet) is logged once (`heartbeat write failing`, then `heartbeat write recovered`), never ends or blocks the role, and is retried at the next beat. The heartbeat runs whether or not `health.listen_address` is set.
+
+A row holds a random per-process instance ID (a UUID, never a host name), the role, the optional `health.instance_label`, the build version when known, `ready` / `not_ready` / `stopped`, the checks as name, required, status, fixed code and duration (no error text, hosts or values; the details stay in that role's log), the writer's `health.stale_after`, and `started_at` / `last_seen_at` / `stopped_at` in database time.
+
+`GET /v1/system/health` (admin token; 401 without or with an unknown token, 403 for a client) returns, for each of the four roles in a fixed order, the role status, counts and the instances:
+
+```bash
+curl -s http://127.0.0.1:8080/v1/system/health -H "Authorization: Bearer $(cat deploy/secrets/api_admin_token)"
+```
+
+```json
+{"status":"failing","generated_at":"2026-12-06T10:00:31Z","truncated":false,
+ "roles":[{"role":"outbox","status":"failing","ready_instances":0,"not_ready_instances":1,"stale_instances":0,"stopped_instances":0,"truncated":false,
+   "instances":[{"instance_id":"5c3a9d2e-1f4b-4e6a-8b7c-9d0e1f2a3b4c","role":"outbox","status":"not_ready","stale":false,
+     "stale_after_ms":30000,"started_at":"2026-12-06T09:58:00Z","last_seen_at":"2026-12-06T10:00:29Z",
+     "checks":[{"name":"nats","required":true,"status":"failing","code":"nats_disconnected","duration_ms":0}, ...]}]}, ...],
+ "api":{"role":"api","status":"ready","checks":[...]}}
+```
+
+- **Staleness.** An instance is `stale` when it is not stopped and its last heartbeat is older than its own `stale_after` (`health.stale_after`, default 3 × `heartbeat_interval`, at least 2 ×): the process was killed or crashed, hangs, or cannot reach PostgreSQL. Staleness uses database time only.
+- **Graceful shutdown.** When a role stops (SIGTERM), its writer marks the row `stopped` (bounded by 2s or half of `shutdown.timeout`), so a planned stop is not mistaken for a crash. The mark is written as soon as graceful shutdown begins, not when the process exits: a worker may still be draining in-flight attempts for up to `worker.drain_deadline`, so a `stopped` worker can show `active_steps` > 0 in `GET /v1/workers` meanwhile. The row is kept, not deleted, so the overview shows which instances went away and when.
+- **Status.** A role is `failing` when it has no fresh (not stale) ready instance, `degraded` when a fresh instance is not ready, `ok` otherwise; stale and stopped instances alone do not change it, so a restarted role is `ok` again as soon as its new instance reports ready while the old row stays listed as stale or stopped. The overall `status` is the worst role status. The `api` entry is this API process's own readiness, evaluated at request time.
+- **Bounds.** The counts cover every row. Each role lists at most 50 `instances` (not stopped first, then newest `last_seen_at` first), so a role with many rows, such as a crash-looping one, never hides another role's instances; a role's `truncated` says it has more, the top-level `truncated` that some role has.
+- **Retention.** Rows whose `last_seen_at` is older than `health.retention` (default 24h, at least 2 × `stale_after`) are deleted by the coordinator's heartbeat writer, at most 1000 rows per run and at most once a minute. The coordinator is the only owner of this cleanup; without a running coordinator old rows stay until it runs again.
+- **Workers.** `GET /v1/workers` lists the worker-embedding instances from the same rows (idle workers too), each with `lease_owner` (`worker-embedding-<instance_id>`), `active_steps` and, while it holds leases, `oldest_started_at` and `lease_expires_at`. Lease owners holding active steps without a recorded instance are listed under `unattributed_leases`.
+
+Each process reads its own settings, so roles may use different intervals (Compose passes `BOOELUO_HEALTH_HEARTBEAT_INTERVAL`, `BOOELUO_HEALTH_STALE_AFTER`, `BOOELUO_HEALTH_RETENTION` and `BOOELUO_HEALTH_INSTANCE_LABEL` through to every role; see [configuration.md](configuration.md#health)).
+
 ## Monitoring (planned)
 
 Not implemented. Today every role writes structured JSON logs to stdout, and the api exposes admin-only `/metrics` in Prometheus text format; the coordinator, outbox and worker expose only liveness and readiness, no metrics. The planned direction is a Prometheus-based setup (scraping the api's `/metrics` and, later, per-role metrics, with dashboards and alerting), but no Prometheus, Grafana, Loki or Alertmanager service, scrape configuration or additional metrics endpoint exists yet.
@@ -268,7 +300,7 @@ BOOELUO_ACC_PROJECT=booeluo-acc-faults make test-acceptance RUN='^TestAccNATSOut
 
 What to do after common failures of a running stack. All of these keep the durable state in PostgreSQL; none of them needs deleting a volume.
 
-- **A role crashed or was killed.** `restart: unless-stopped` restarts it. Work it held is recovered from the database: an expired worker lease is reclaimed by the coordinator and retried, an outbox claim expires after `outbox.claim_ttl` and the row is republished with the same message ID, an interrupted scheduling or acceptance transaction rolled back entirely. Clients replay requests with the same `Idempotency-Key` and get the existing job.
+- **A role crashed or was killed.** `restart: unless-stopped` restarts it. `GET /v1/system/health` shows the old instance as stale and the new one as ready. Work it held is recovered from the database: an expired worker lease is reclaimed by the coordinator and retried, an outbox claim expires after `outbox.claim_ttl` and the row is republished with the same message ID, an interrupted scheduling or acceptance transaction rolled back entirely. Clients replay requests with the same `Idempotency-Key` and get the existing job.
 - **NATS was unavailable.** Jobs are still accepted and readable. Outbox rows stay pending with recorded attempts and backoff and are published when the broker returns (a row that exhausts `outbox.max_attempts` is marked dead and the coordinator redispatches the step within its redispatch budget); outbox and worker report unhealthy meanwhile and reconnect on their own (up to `nats.max_reconnects`, then they exit and are restarted).
 - **PostgreSQL was unavailable.** Every role reports unhealthy and retries; nothing is acknowledged as done while the database is down. When it returns, interrupted attempts are reclaimed after their lease expires.
 - **A job failed.** Inspect `GET /v1/jobs/<id>` (step error category and code) and retry it explicitly with `POST /v1/jobs/<id>/retry` once the cause is fixed.
@@ -279,6 +311,7 @@ What to do after common failures of a running stack. All of these keep the durab
 - Every role runs as a single replica. Multiple coordinators or outbox publishers are safe by design and tested, but multi-host operation and high availability are not claimed. Scaling the api would additionally need shared staging storage.
 - Each `/metrics` scrape runs exact `GROUP BY` counts over `jobs`, `job_steps` and `outbox`. It is admin-only and bounded by `api.request_timeout`, but scrape it at a modest interval.
 - `/health/ready` is unauthenticated and queries PostgreSQL on every call; the port is published on loopback only.
+- The system health view is only as current as the heartbeats: a role's state is up to `health.heartbeat_interval` old, and an instance that cannot reach PostgreSQL can only be seen as stale, not with its failing checks (those are in its log and on its `/health/ready`).
 - An admin listing filtered by `state` across all principals has no matching index and scans `jobs` by creation time.
 - Authentication attempts are not rate limited.
 - There is no automatic retention for job events or results.

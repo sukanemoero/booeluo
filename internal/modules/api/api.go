@@ -2,8 +2,9 @@
 //
 // It accepts fixture-backed jobs bound to the fixed P0 plan, serves job
 // snapshots, bounded listings, authorized retry and cancel, server-sent
-// event streams replayed from the durable job_events cursor, a minimal
-// worker status, health and Prometheus metrics. It depends only on the small
+// event streams replayed from the durable job_events cursor, the worker
+// status and the system health view (from the role heartbeats), health
+// and Prometheus metrics. It depends only on the small
 // store interfaces declared here and on internal/core; cmd/api wires the
 // PostgreSQL adapter. PostgreSQL is the only dependency: status reads keep
 // working while the broker is down.
@@ -31,6 +32,7 @@ import (
 	"time"
 
 	"github.com/sukanemoero/booeluo/internal/core/health"
+	"github.com/sukanemoero/booeluo/internal/core/heartbeat"
 	"github.com/sukanemoero/booeluo/internal/core/jobs"
 )
 
@@ -65,8 +67,17 @@ type ResultStore interface {
 
 // StatusStore reads operational status.
 type StatusStore interface {
-	ActiveWorkers(ctx context.Context, limit int) ([]jobs.WorkerLease, error)
 	Stats(ctx context.Context) (jobs.Stats, error)
+}
+
+// HeartbeatStore reads the role heartbeats (service_heartbeats).
+type HeartbeatStore interface {
+	// Overview returns per-role counts and at most perRole instances of
+	// each role.
+	Overview(ctx context.Context, perRole int) (heartbeat.Overview, error)
+	// Workers returns at most limit worker-embedding instances with their
+	// step leases, and lease owners without a recorded instance.
+	Workers(ctx context.Context, limit int) ([]heartbeat.Worker, []jobs.WorkerLease, error)
 }
 
 // Readiness reports the role's dependency checks (an
@@ -83,6 +94,8 @@ type Stores struct {
 	Results   ResultStore
 	Status    StatusStore
 	Readiness Readiness
+	// Heartbeats serves GET /v1/system/health and GET /v1/workers.
+	Heartbeats HeartbeatStore
 	// Uploads and Staging serve POST /v1/uploads; required only when
 	// Options.Uploads.Enabled.
 	Uploads UploadStore
@@ -197,7 +210,7 @@ type Server struct {
 
 // New validates the options and builds the server.
 func New(st Stores, opts Options) (*Server, error) {
-	if st.Jobs == nil || st.Assets == nil || st.Results == nil || st.Status == nil || st.Readiness == nil {
+	if st.Jobs == nil || st.Assets == nil || st.Results == nil || st.Status == nil || st.Readiness == nil || st.Heartbeats == nil {
 		return nil, errors.New("api: every store is required")
 	}
 	if opts.Uploads.Enabled && (st.Uploads == nil || st.Staging == nil) {
@@ -276,6 +289,7 @@ var routeTable = []routeSpec{
 	{http.MethodPost, "/v1/jobs/{id}/retry", authClient, false, (*Server).retryJob},
 	{http.MethodPost, "/v1/jobs/{id}/cancel", authClient, false, (*Server).cancelJob},
 	{http.MethodGet, "/v1/workers", authAdmin, false, (*Server).workers},
+	{http.MethodGet, "/v1/system/health", authAdmin, false, (*Server).systemHealth},
 }
 
 // Routes returns the registered endpoints.

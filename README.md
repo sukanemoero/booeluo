@@ -149,7 +149,7 @@ internal/
   core/           configuration, lifecycle, logging, the job model and message contracts
   infrastructure/ PostgreSQL, NATS JetStream, fixture and staging file adapters
   modules/        api, coordinator, outbox, embedding (with the mock embedder) and staging cleanup
-  runtime/        shared worker runtime (fetch, claim, lease renewal, commit, ack) and role health checks
+  runtime/        shared worker runtime (fetch, claim, lease renewal, commit, ack), role health listeners and heartbeats
 tests/acceptance/ acceptance runners and process-level fault-injection tests
 testdata/       small synthetic test fixtures
 Dockerfile      shared multi-stage build for all role images

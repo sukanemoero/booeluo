@@ -74,6 +74,7 @@ Code layout:
 - `internal/infrastructure/` holds adapters: `postgres` (pool, transactions, migrations, job/step/outbox/scheduler stores), `natsjs` (connection, topology provisioning, publisher, pull consumer; the only package importing nats.go), `fixturefs` (confined fixture reads and the worker's read-only input adapter) and `staging` (staged upload storage, quota, scans).
 - `internal/modules/` holds features: `api`, `outbox`, `coordinator`, `embedding` (with `embedding/mock`) and `cleanup`. A module depends on its own small interfaces and on `internal/core`.
 - `internal/runtime/worker` is the shared worker runtime: bounded fetch, claim, lease renewal, handler deadline, fenced commit, ack mapping and graceful drain. Step-specific work is a `worker.Handler`.
+- `internal/core/health` holds the checker contract and aggregator; `internal/runtime/health` the loopback health listener; `internal/core/heartbeat` the heartbeat records and `internal/runtime/heartbeat` the heartbeat writer every long-running role runs (see [operations.md](operations.md#system-health-view)).
 
 ## Jobs, plans and steps
 
@@ -245,6 +246,7 @@ The contract is [api/openapi.yaml](../api/openapi.yaml); a unit test checks that
 | `POST /v1/jobs/{id}/retry` | owner/admin | 202 | 404, 409 `job_not_retryable` / `job_canceled`, 422 `input_invalidated` |
 | `POST /v1/jobs/{id}/cancel` | owner/admin | 202 (idempotent) | 404, 409 `job_finished` |
 | `GET /v1/workers` | admin | 200 | 401, 403 |
+| `GET /v1/system/health` | admin | 200 | 401, 403 |
 | `GET /metrics` | admin | 200 Prometheus text 0.0.4 | 401, 403 |
 | `GET /health/live`, `GET /health/ready` | none | 200 | 503 (`ready`: `failing` names the failed checks, e.g. `postgres`, `schema`) |
 
@@ -252,7 +254,7 @@ The contract is [api/openapi.yaml](../api/openapi.yaml); a unit test checks that
 - **Submitting.** The `POST /v1/jobs` body is `{"asset_id": "<uuid>", "asset_revision": 1}` or `{"source_key": "images/gradient-4x4.ppm"}` (a registered fixture, resolved to its current revision). Unknown fields, trailing data, wrong types and bodies over `api.max_body_bytes` are rejected. The job's trace ID is the request ID. 202 is sent only after the job, its steps and the `job.accepted` event committed.
 - **Snapshot.** Aggregate and step states, attempts, timestamps (UTC RFC 3339), a safe error category and code (never the stored message), `trace_id`, `last_event_seq` and `result.available` (true only when every result-producing step succeeded and its effective embedding is stored). There is no progress percentage or ETA.
 - **Listing.** Newest first with an opaque keyset cursor (`limit` 1..`api.max_page_size`, `state` filter). `next_cursor` is set whenever a page is full, so the next page may be empty. Unknown or repeated query parameters are 400.
-- **Workers.** There is no heartbeat registry: `/v1/workers` lists lease owners derived from active step leases (idle workers are not listed; an expired lease stays listed until the coordinator reclaims it) plus this API's readiness.
+- **Workers and system health.** Every role process records a heartbeat (`service_heartbeats`). `/v1/system/health` shows every instance per role with its readiness checks and staleness; `/v1/workers` lists the worker-embedding instances (idle ones too) with the step leases each holds, attributed by the lease owner `worker-embedding-<instance_id>`, and lease owners without a recorded instance separately. Both add this API's readiness. Details in [operations.md](operations.md#system-health-view).
 - **Errors.** Every response has `X-Request-Id` (a client-supplied lowercase UUID is honored). Errors are `{"error": {"code", "message", "request_id"}}` without internal error text, SQL or file paths; details are logged under the request ID.
 
 ### Idempotent submission
@@ -325,3 +327,4 @@ All tables live in one configurable PostgreSQL schema, `postgres.schema` (defaul
 - `0002_job_steps_immutable`: a trigger rejecting updates of a step's `job_id`, `name`, `depends_on`, `profile_id` and `max_attempts`.
 - `0003_coordinator`: `jobs.trace_id` (immutable), `jobs.retry_count`, and on `job_steps` the dispatch record `dispatched_at`, `dispatch_message_id` and `redispatch_count`, plus a partial index on queued steps. Existing queued rows are backfilled.
 - `0004_api_listing`: listing indexes `jobs (principal, created_at DESC, id DESC)` and `jobs (created_at DESC, id DESC)`.
+- `0005_service_heartbeats`: `service_heartbeats`, one row per running role process: random `instance_id` (UUID primary key, never a host name), `role` (api, coordinator, outbox, worker-embedding), optional operator `label` and build `version` (both pattern-checked), `status` (`ready`, `not_ready`, `stopped`; `stopped_at` set exactly when stopped), `checks` (JSON array of name, required, status, code and duration; at most 32 entries and 8 KiB), the writer's `stale_after_ms` (2s .. 1h), `started_at` and `last_seen_at` (database time). Indexes on `(role, (status = 'stopped'), last_seen_at DESC, instance_id)` (per-role listings) and `last_seen_at` (retention). No secrets or error text.

@@ -117,8 +117,14 @@ func Load(opts LoadOptions) (*Config, error) {
 	if cfg.Role != RoleAPI {
 		cfg.API = APIConfig{}
 	}
-	if !cfg.Role.usesHealthListener() {
+	switch {
+	case !cfg.Role.writesHeartbeat():
 		cfg.Health = HealthConfig{}
+	case !cfg.Role.usesHealthListener():
+		cfg.Health.ListenAddress = ""
+	}
+	if cfg.Health.StaleAfter == 0 {
+		cfg.Health.StaleAfter = 3 * cfg.Health.HeartbeatInterval
 	}
 	if err := cfg.Validate(); err != nil {
 		return nil, fmt.Errorf("config: invalid configuration:\n%w", err)
@@ -212,6 +218,10 @@ func applyEnv(cfg *Config, lookup func(string) (string, bool)) error {
 		{"LOG_FORMAT", str(&cfg.Log.Format)},
 		{"SHUTDOWN_TIMEOUT", duration(&cfg.Shutdown.Timeout)},
 		{"HEALTH_LISTEN_ADDRESS", str(&cfg.Health.ListenAddress)},
+		{"HEALTH_HEARTBEAT_INTERVAL", duration(&cfg.Health.HeartbeatInterval)},
+		{"HEALTH_STALE_AFTER", duration(&cfg.Health.StaleAfter)},
+		{"HEALTH_RETENTION", duration(&cfg.Health.Retention)},
+		{"HEALTH_INSTANCE_LABEL", str(&cfg.Health.InstanceLabel)},
 		{"POSTGRES_HOST", str(&cfg.Postgres.Host)},
 		{"POSTGRES_PORT", integer(&cfg.Postgres.Port)},
 		{"POSTGRES_DATABASE", str(&cfg.Postgres.Database)},

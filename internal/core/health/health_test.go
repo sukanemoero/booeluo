@@ -157,6 +157,39 @@ func TestCache(t *testing.T) {
 	}
 }
 
+// Cached reuses a report younger than maxAge (also one triggered by
+// Report) and evaluates otherwise.
+func TestCached(t *testing.T) {
+	now := time.Unix(1000, 0)
+	var mu sync.Mutex
+	clock := func() time.Time { mu.Lock(); defer mu.Unlock(); return now }
+	advance := func(d time.Duration) { mu.Lock(); now = now.Add(d); mu.Unlock() }
+	f := newFake("postgres", OK())
+	a := agg(t, AggregatorOptions{CacheTTL: time.Second, Now: clock}, Registration{Checker: f, Required: true})
+	ctx := context.Background()
+	a.Report(ctx) // e.g. a /health/ready probe
+	advance(5 * time.Second)
+	if !a.Cached(ctx, 10*time.Second).Ready() || f.calls.Load() != 1 {
+		t.Fatalf("report within maxAge not reused: calls %d", f.calls.Load())
+	}
+	f.set(Failing(CodeDatabaseUnavailable, nil))
+	advance(5 * time.Second)
+	if a.Cached(ctx, 10*time.Second).Ready() || f.calls.Load() != 2 {
+		t.Fatalf("report older than maxAge not refreshed: calls %d", f.calls.Load())
+	}
+	// Report keeps its own (shorter) TTL.
+	advance(2 * time.Second)
+	a.Report(ctx)
+	if f.calls.Load() != 3 {
+		t.Fatalf("Report after its TTL: calls %d", f.calls.Load())
+	}
+	// maxAge <= 0 is Report.
+	a.Cached(ctx, 0)
+	if f.calls.Load() != 3 {
+		t.Fatalf("Cached(0) within the TTL: calls %d", f.calls.Load())
+	}
+}
+
 // Transitions are logged once, with details; steady states are not.
 func TestTransitionLogging(t *testing.T) {
 	var buf bytes.Buffer

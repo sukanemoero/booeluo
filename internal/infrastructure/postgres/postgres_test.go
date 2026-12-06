@@ -29,9 +29,9 @@ func TestLoadMigrations(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(ms) != 4 || ms[0].Version != 1 || len(ms[0].Checksum) != 64 ||
+	if len(ms) != 5 || ms[0].Version != 1 || len(ms[0].Checksum) != 64 ||
 		ms[0].Name != "init" || ms[1].Name != "job_steps_immutable" || ms[2].Name != "coordinator" ||
-		ms[3].Name != "api_listing" {
+		ms[3].Name != "api_listing" || ms[4].Name != "service_heartbeats" {
 		t.Fatalf("embedded migrations = %+v", ms)
 	}
 	ok := fstest.MapFS{
