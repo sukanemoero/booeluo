@@ -143,7 +143,7 @@ stateDiagram-v2
 
 The job's aggregate state is derived from its steps (`jobs.Aggregate`): when every step is terminal it is `failed` if any failed, else `canceled`, else `superseded`, else `succeeded`. Otherwise the first match of `cancel_requested`, `running`, `queued`, `retry_wait` wins; if only pending and terminal steps remain it is `failed` when a step failed, `running` when some step already finished, else `pending`. No progress percentage is ever invented.
 
-**Retry policy.** Transient failures go to `retry_wait` (due after capped exponential backoff with jitter) while `attempt < max_attempts`; permanent failures and exhausted attempts end in `failed`.
+**Retry policy.** Transient failures go to `retry_wait` (due after capped exponential backoff with jitter) while `attempt < max_attempts`; permanent failures and exhausted attempts end in `failed`. A handler that knows when a retry can first make progress returns `worker.TransientAfter(code, message, after, err)`: the due time is then max(backoff, `after`), with `after` capped at 24h (`jobs.MaxRetryDelay`, the bound the step store accepts). `after` is runtime-only (`worker.Failure.RetryAfter`, not persisted; only the resulting due time is) and is ignored for permanent failures. The retry is a database due time and the delivery is acknowledged, so no broker AckWait or `nak_delay` limits it; the coordinator queues the step once it is due. The waiting attempt still counts toward `max_attempts`. Today only the ingestion reconcile wait (`booru_reconcile_wait`) uses it.
 
 **Cancellation** (`POST /v1/jobs/{id}/cancel`): pending, queued and retry-waiting steps are canceled at once; running steps become `cancel_requested` until their attempt stops. Cancellation wins over a concurrent completion. It never deletes an image or asset.
 
@@ -230,7 +230,7 @@ A delivery is acknowledged only after a durable outcome:
 | Handler result committed | step `succeeded` + embedding | `Ack` |
 | Commit: cancel requested meanwhile | step `canceled` (cancel wins), no result | `Ack` |
 | Commit or handler: input invalidated | step `superseded` | `Ack` |
-| Handler transient failure, timeout (`handler_timeout`), panic | `retry_wait`, or `failed` when attempts are exhausted | `Ack` (no second broker retry) |
+| Handler transient failure, timeout (`handler_timeout`), panic | `retry_wait` (due after max(backoff, the handler's `RetryAfter`)), or `failed` when attempts are exhausted | `Ack` (no second broker retry) |
 | Handler permanent failure (e.g. `input_content_mismatch`) | `failed` | `Ack` |
 | `cancel_requested` seen on lease renewal | handler stopped; step `canceled` | `Ack` |
 | Lease lost or fenced | nothing committed | `Nak` |

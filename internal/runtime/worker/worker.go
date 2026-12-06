@@ -32,7 +32,8 @@
 //  5. Commit: a handler result is committed by its Commit function
 //     (fenced on owner, token, generation, unexpired lease and active
 //     input). A handler error is recorded with StepStore.Fail (transient
-//     with RetryPolicy delay, or permanent); invalidated input with
+//     with RetryPolicy delay, raised to the handler's Failure.RetryAfter
+//     when it set one, or permanent); invalidated input with
 //     StepStore.Supersede.
 //  6. Acknowledge only after the outcome is durable. If the commit itself
 //     fails (database unavailable, fenced, lease lost) the delivery is not
@@ -133,6 +134,12 @@ type Handler interface {
 type Failure struct {
 	jobs.Failure
 	Err error
+	// RetryAfter is an optional minimum delay before the next attempt of a
+	// transient failure (TransientAfter): the runtime schedules the retry
+	// after max(backoff, RetryAfter), with RetryAfter capped at
+	// jobs.MaxRetryDelay. It is not persisted (only the resulting due time
+	// is) and is ignored for permanent failures.
+	RetryAfter time.Duration
 }
 
 func (f *Failure) Error() string {
@@ -152,6 +159,16 @@ func Permanent(code, message string, err error) error {
 // Transient returns a transient Failure: a later attempt may succeed.
 func Transient(code, message string, err error) error {
 	return &Failure{Failure: jobs.Failure{Category: jobs.CategoryTransient, Code: code, Message: message}, Err: err}
+}
+
+// TransientAfter returns a transient Failure whose next attempt must not
+// start before after has passed: use it when the handler knows the earliest
+// time a retry can make progress (for example waiting for an earlier
+// upload to become visible). The retry delay is max(backoff, after); after
+// is capped at jobs.MaxRetryDelay, and after <= 0 behaves like Transient.
+func TransientAfter(code, message string, after time.Duration, err error) error {
+	return &Failure{Failure: jobs.Failure{Category: jobs.CategoryTransient, Code: code, Message: message}, Err: err,
+		RetryAfter: max(after, 0)}
 }
 
 // Error codes recorded by the runtime itself.
@@ -606,7 +623,7 @@ func (r *Runtime) runAttempt(ctx context.Context, d messaging.Delivery, t Task) 
 		return r.supersede(cctx, lease, log)
 	case errors.As(herr, &hf):
 		log.Warn("handler failed", "error_code", hf.Code, "error_category", hf.Category, "error", herr)
-		return r.recordFailure(cctx, lease, hf.Failure, log)
+		return r.recordFailureAfter(cctx, lease, hf.Failure, hf.RetryAfter, log)
 	default:
 		log.Warn("handler failed", "error", herr)
 		return r.recordFailure(cctx, lease, jobs.Failure{Category: jobs.CategoryTransient, Code: CodeHandlerError,
@@ -718,9 +735,15 @@ func (r *Runtime) settleCommit(ctx context.Context, lease jobs.Lease, err error,
 
 // recordFailure records a failed attempt (Fail) and maps the outcome.
 func (r *Runtime) recordFailure(ctx context.Context, lease jobs.Lease, f jobs.Failure, log *slog.Logger) Outcome {
+	return r.recordFailureAfter(ctx, lease, f, 0, log)
+}
+
+// recordFailureAfter is recordFailure with a handler-requested minimum
+// retry delay (Failure.RetryAfter).
+func (r *Runtime) recordFailureAfter(ctx context.Context, lease jobs.Lease, f jobs.Failure, after time.Duration, log *slog.Logger) Outcome {
 	var delay time.Duration
 	if f.Category == jobs.CategoryTransient {
-		delay = r.opts.Retry.Delay(lease.Attempt, r.opts.Rand)
+		delay = retryDelay(r.opts.Retry.Delay(lease.Attempt, r.opts.Rand), after)
 	}
 	state, err := r.steps.Fail(ctx, lease, f, delay)
 	if err != nil {
@@ -729,6 +752,15 @@ func (r *Runtime) recordFailure(ctx context.Context, lease jobs.Lease, f jobs.Fa
 	r.failed.Add(1)
 	log.Info("attempt failure recorded", "error_code", f.Code, "error_category", f.Category, "state", state, "retry_delay", delay)
 	return Outcome{Action: ActionAck, Reason: "failure recorded: " + f.Code, State: state}
+}
+
+// retryDelay combines the backoff with a handler's minimum delay: the
+// larger of the two, the minimum capped at jobs.MaxRetryDelay (the bound
+// the step store accepts). The retry is a database due time (retry_wait;
+// the delivery is acknowledged), so no broker AckWait or NakDelay limits
+// it: the coordinator queues and dispatches the step once it is due.
+func retryDelay(backoff, after time.Duration) time.Duration {
+	return max(backoff, min(max(after, 0), jobs.MaxRetryDelay))
 }
 
 // supersede records invalidated input (Supersede) and maps the outcome.

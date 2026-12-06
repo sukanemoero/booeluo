@@ -905,3 +905,72 @@ func TestUncertainTransformedJPEGResendBinds(t *testing.T) {
 		t.Fatalf("second post or wrong sends: uploads %d sends %d", e.uploads(), e.op().SendCount)
 	}
 }
+
+// retryAfter returns the minimum retry delay a transient failure carries.
+func retryAfter(t *testing.T, err error) time.Duration {
+	t.Helper()
+	var f *worker.Failure
+	if !errors.As(err, &f) {
+		t.Fatalf("error %v is not a worker.Failure", err)
+	}
+	return f.RetryAfter
+}
+
+func TestReconcileWaitCarriesRetryAfter(t *testing.T) {
+	// The waiting attempt tells the runtime how long the window still
+	// lasts (plus a second of slack), so the next attempt is not due
+	// before a re-send is allowed.
+	e := newEnv(t, clienttest.PNG(t, 8, 8), mock.Options{}, 3)
+	e.mock.FailNext(mock.OpUpload, mock.FaultUncertainNoEffect)
+	err := e.attempt(context.Background(), 1)
+	failure(t, err, jobs.CategoryTransient, ingestion.CodeUncertain)
+	if d := retryAfter(t, err); d != 0 {
+		t.Fatalf("uncertain send carries retry_after %s, want backoff only", d)
+	}
+	e.advance(10 * time.Second)
+	err = e.attempt(context.Background(), 2)
+	failure(t, err, jobs.CategoryTransient, ingestion.CodeReconcileWait)
+	want := resendAt - 10*time.Second + time.Second
+	if d := retryAfter(t, err); d != want {
+		t.Fatalf("retry_after = %s, want %s", d, want)
+	}
+	e.advance(want)
+	if err := e.attempt(context.Background(), 3); err != nil {
+		t.Fatal(err)
+	}
+	assertStored(t, e, storage.ProvenanceReconciled, false)
+	if e.uploads() != 2 {
+		t.Fatalf("uploads %d", e.uploads())
+	}
+}
+
+func TestReconcileWaitsDoNotExhaustAttempts(t *testing.T) {
+	// Every send stays uncertain and the post never appears. With the
+	// runtime honouring retry_after (and a backoff that happens to draw
+	// zero jitter), each send spends at most one waiting attempt: all
+	// max_sends sends happen and the storage ends unresolved on the send
+	// limit, not with the attempts used up by waiting.
+	e := newEnv(t, clienttest.PNG(t, 8, 8), mock.Options{}, 3)
+	e.mock.FailNext(mock.OpUpload, mock.FaultUncertainNoEffect, mock.FaultUncertainNoEffect, mock.FaultUncertainNoEffect)
+	policy := jobs.RetryPolicy{Base: 30 * time.Second, Max: 5 * time.Minute}
+	for n := 1; ; n++ {
+		if n > jobs.P1IngestionMaxAttempts {
+			t.Fatalf("no terminal outcome within %d attempts", jobs.P1IngestionMaxAttempts)
+		}
+		err := e.attempt(context.Background(), n)
+		var f *worker.Failure
+		if !errors.As(err, &f) {
+			t.Fatalf("attempt %d: %v", n, err)
+		}
+		if f.Category == jobs.CategoryPermanent {
+			if f.Code != ingestion.CodeUnresolved || e.op().ErrorCode != ingestion.CodeSendLimit {
+				t.Fatalf("attempt %d: %s, op error %s; want unresolved on the send limit", n, f.Code, e.op().ErrorCode)
+			}
+			break
+		}
+		e.advance(max(policy.Delay(n, func() float64 { return 0 }), f.RetryAfter))
+	}
+	if e.uploads() != 3 || e.op().SendCount != 3 {
+		t.Fatalf("uploads %d sends %d", e.uploads(), e.op().SendCount)
+	}
+}

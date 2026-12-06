@@ -300,7 +300,13 @@ Moebooru ([Source metadata](#source-metadata)). The worker never sends a URL for
 3. If an earlier send may have reached Moebooru (`uploading`/`uncertain`),
    **reconcile first** (below) instead of sending.
 4. Record the send (`sending`, send count, fencing token) in a committed,
-   lease-fenced write **before** the HTTP request, then upload:
+   lease-fenced write **before** the HTTP request, then upload. The
+   operation row (`booru_upload_operations`) keeps `send_count`,
+   `last_send_at` and `last_fencing_token` of the **last** send only:
+   earlier sends' tokens and times are overwritten, so the token identifies
+   the latest sending attempt, not every one. The per-send history is the
+   job's `storage.uploading` events (step, attempt, send number), not the
+   operation row:
 
    | Moebooru answer | Result |
    |---|---|
@@ -309,6 +315,14 @@ Moebooru ([Source metadata](#source-metadata)). The worker never sends a URL for
    | invalid input / unauthorized | `failed` (nothing was created; permanent step failure) |
    | unavailable / throttled before the body was sent | transient retry with backoff (`ingestion.worker.retry_backoff_*`) |
    | timeout or connection loss after the body was sent | `uncertain`: transient retry; reconciled (lookup) first, re-sent only after `booru.http.upload_timeout` + `ingestion.visibility_window` |
+   | any other status, including every 5xx (500, 502, 503, ...) after the body was sent | `uncertain`, like a timeout: a 5xx does not prove that Moebooru created nothing (a proxy or the application may fail after the post was committed) |
+
+   Treating a 5xx answer to an upload as possibly sent is deliberate: it
+   is never retried as "nothing happened". If the post never becomes
+   visible and the send budget runs out, the storage ends `unresolved` and
+   needs the administrator reconcile (below); that is the intended,
+   conservative outcome, not a bug. (A 5xx on a read — lookup, post or
+   original — is plain `unavailable`: reads create nothing.)
 
 5. **Verify:** read the post (md5, size, status, width, height), read the
    stored original back through the internal endpoint, compute its SHA-256
@@ -336,10 +350,19 @@ claim**. Instead an uncertain send is never repeated blindly:
   send, the attempt only looks up and retries later (transient
   `booru_reconcile_wait`): the earlier send may still be in flight for up
   to the upload timeout, and Moebooru commits an in-flight upload about a
-  second after it completes. The ingestion worker's
-  `ingestion.worker.retry_backoff_base` defaults to 30s (max 5m) so these
-  waiting attempts do not spend the step's 8 attempts before the re-send
-  is allowed;
+  second after it completes. The waiting attempt hands the remaining wait
+  (plus 1s of slack) to the worker runtime as a minimum retry delay
+  (`worker.TransientAfter`, `Failure.RetryAfter`): the step's `retry_wait`
+  due time is max(backoff, remaining wait), so the next attempt starts
+  only once a re-send is allowed. The waiting attempt still counts as an
+  attempt (the attempt counter and `max_attempts` are unchanged), but
+  each send now costs at most three attempts — the send, one wait, the
+  re-send's lookup — so the default `max_sends` 3 fits the step's 8
+  attempts: a send whose post never appears ends `unresolved` on the send
+  limit, not with `attempts_exhausted`. Before this, the wait used only the
+  full-jitter backoff, and the attempts could run out after two sends.
+  `ingestion.worker.retry_backoff_base` (default 30s, max 5m) still spaces
+  out the other transient failures;
 * after that, the worker re-sends the **identical bytes without
   tags**. Moebooru's unique index on the stored md5 and its deterministic
   transformation make this safe: it either creates the post once or answers

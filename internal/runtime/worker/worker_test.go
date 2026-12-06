@@ -345,6 +345,22 @@ func TestAttemptOutcomeMapping(t *testing.T) {
 		"transient failure": {handler: func(context.Context, Task) (Commit, error) {
 			return nil, Transient("provider_busy", "busy", nil)
 		}, action: ActionAck, state: jobs.StateRetryWait, failCode: "provider_busy", failDelay: retryDelay},
+		"transient after above backoff": {handler: func(context.Context, Task) (Commit, error) {
+			return nil, TransientAfter("wait_visible", "waiting", 90*time.Second, nil)
+		}, action: ActionAck, state: jobs.StateRetryWait, failCode: "wait_visible", failDelay: 90 * time.Second},
+		"transient after below backoff": {handler: func(context.Context, Task) (Commit, error) {
+			return nil, TransientAfter("wait_visible", "waiting", time.Millisecond, nil)
+		}, action: ActionAck, state: jobs.StateRetryWait, failCode: "wait_visible", failDelay: retryDelay},
+		"transient after capped": {handler: func(context.Context, Task) (Commit, error) {
+			return nil, TransientAfter("wait_visible", "waiting", 48*time.Hour, nil)
+		}, action: ActionAck, state: jobs.StateRetryWait, failCode: "wait_visible", failDelay: jobs.MaxRetryDelay},
+		"transient after negative": {handler: func(context.Context, Task) (Commit, error) {
+			return nil, TransientAfter("wait_visible", "waiting", -time.Hour, nil)
+		}, action: ActionAck, state: jobs.StateRetryWait, failCode: "wait_visible", failDelay: retryDelay},
+		"permanent ignores retry after": {handler: func(context.Context, Task) (Commit, error) {
+			return nil, &Failure{Failure: jobs.Failure{Category: jobs.CategoryPermanent, Code: "bad", Message: "bad"},
+				RetryAfter: time.Hour}
+		}, action: ActionAck, state: jobs.StateFailed, failCode: "bad"},
 		"permanent failure": {handler: func(context.Context, Task) (Commit, error) {
 			return nil, Permanent("input_content_mismatch", "bad bytes", nil)
 		}, action: ActionAck, state: jobs.StateFailed, failCode: "input_content_mismatch"},
@@ -896,5 +912,21 @@ func TestSlotProgress(t *testing.T) {
 	cancel()
 	if err := <-done; err != nil {
 		t.Fatal(err)
+	}
+}
+
+// The runtime retry delay is the larger of the backoff and the handler's
+// minimum, the minimum capped at jobs.MaxRetryDelay.
+func TestRetryDelayCombinesBackoffAndMinimum(t *testing.T) {
+	for _, tc := range []struct{ backoff, after, want time.Duration }{
+		{time.Second, 0, time.Second},
+		{time.Second, -time.Minute, time.Second},
+		{time.Second, 5*time.Minute + 31*time.Second, 5*time.Minute + 31*time.Second},
+		{5 * time.Minute, time.Minute, 5 * time.Minute},
+		{0, 2 * jobs.MaxRetryDelay, jobs.MaxRetryDelay},
+	} {
+		if got := retryDelay(tc.backoff, tc.after); got != tc.want {
+			t.Errorf("retryDelay(%s, %s) = %s, want %s", tc.backoff, tc.after, got, tc.want)
+		}
 	}
 }
