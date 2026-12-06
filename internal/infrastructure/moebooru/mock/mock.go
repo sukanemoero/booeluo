@@ -439,3 +439,10 @@ func clonePost(p booru.Post) booru.Post {
 
 // ErrClass is a convenience for tests: the booru.Err* class of err.
 func ErrClass(err error) error { return moebooru.ClassOf(err) }
+
+// GetPostMetadata is a B4 CONTRACT STUB: it returns the posts of GetPosts
+// and no tag types (the metadata work package implements tag types).
+func (m *Mock) GetPostMetadata(ctx context.Context, ids []int64) ([]booru.Post, booru.TagTypes, error) {
+	posts, err := m.GetPosts(ctx, ids)
+	return posts, booru.TagTypes{}, err
+}

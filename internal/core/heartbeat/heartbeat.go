@@ -29,7 +29,7 @@ import (
 
 // Roles are the long-running roles that write heartbeats, in display
 // order. The one-shot migrate never does.
-var Roles = []string{"api", "coordinator", "outbox", "worker-embedding", "worker-ingestion"}
+var Roles = []string{"api", "coordinator", "outbox", "worker-embedding", "worker-ingestion", "worker-metadata"}
 
 // OptionalRoles are the roles a deployment may leave out: only
 // worker-ingestion (the P1 storage plan, an opt-in Compose profile). A role
@@ -39,7 +39,7 @@ var Roles = []string{"api", "coordinator", "outbox", "worker-embedding", "worker
 // health.retention, after which a long-dead optional worker reads as not
 // deployed again. worker-embedding stays required (P0 behavior): a stack
 // without it reports worker-embedding failing.
-var OptionalRoles = []string{"worker-ingestion"}
+var OptionalRoles = []string{"worker-ingestion", "worker-metadata"}
 
 // Optional reports whether role is in OptionalRoles.
 func Optional(role string) bool {

@@ -759,3 +759,9 @@ func drainClose(rc io.ReadCloser) {
 	_, _ = io.Copy(io.Discard, io.LimitReader(rc, 64<<10))
 	_ = rc.Close()
 }
+
+// GetPostMetadata is a B4 CONTRACT STUB (implemented by the metadata work
+// package): it reports booru.ErrUnsupported.
+func (c *Client) GetPostMetadata(ctx context.Context, ids []int64) ([]booru.Post, booru.TagTypes, error) {
+	return nil, nil, newError(booru.ErrUnsupported, "GET post.json", 0, "post metadata is not implemented yet", nil)
+}

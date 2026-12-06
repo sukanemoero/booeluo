@@ -44,13 +44,16 @@ const (
 	// RoleWorkerIngestion uploads staged_upload inputs to the Booru (P1
 	// storage plan) and verifies them.
 	RoleWorkerIngestion Role = "worker-ingestion"
-	RoleMigrate         Role = "migrate"
+	// RoleWorkerMetadata reads source metadata of stored posts through the
+	// Booru API (P1 storage plan v2 and metadata refresh).
+	RoleWorkerMetadata Role = "worker-metadata"
+	RoleMigrate        Role = "migrate"
 )
 
 // Valid reports whether r is a known role.
 func (r Role) Valid() bool {
 	switch r {
-	case RoleAPI, RoleCoordinator, RoleOutbox, RoleWorkerEmbedding, RoleWorkerIngestion, RoleMigrate:
+	case RoleAPI, RoleCoordinator, RoleOutbox, RoleWorkerEmbedding, RoleWorkerIngestion, RoleWorkerMetadata, RoleMigrate:
 		return true
 	}
 	return false
@@ -90,7 +93,10 @@ var roleDependencies = map[Role][]Dependency{
 	// worker-ingestion: PostgreSQL, NATS and the Booru HTTP client (never
 	// the Booru database).
 	RoleWorkerIngestion: {DependencyPostgres, DependencyNATS, DependencyBooru},
-	RoleMigrate:         {DependencyPostgres},
+	// worker-metadata: PostgreSQL, NATS and the Booru HTTP client (reads
+	// only; never the Booru database).
+	RoleWorkerMetadata: {DependencyPostgres, DependencyNATS, DependencyBooru},
+	RoleMigrate:        {DependencyPostgres},
 }
 
 // Dependencies returns a copy of the infrastructure dependencies required by
@@ -267,6 +273,8 @@ type Config struct {
 	Booru BooruConfig `yaml:"booru"`
 	// Ingestion configures the worker-ingestion role (P1 storage plan).
 	Ingestion IngestionConfig `yaml:"ingestion"`
+	// Metadata configures the worker-metadata role (P1 B4).
+	Metadata MetadataConfig `yaml:"metadata"`
 	// Health is the heartbeat of every long-running role and the loopback
 	// readiness listener of the roles without an HTTP API (coordinator,
 	// outbox, worker-embedding). The api keeps the heartbeat settings only
@@ -383,7 +391,8 @@ var InstanceLabelPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$
 
 // usesHealthListener reports whether r uses HealthConfig.ListenAddress.
 func (r Role) usesHealthListener() bool {
-	return r == RoleCoordinator || r == RoleOutbox || r == RoleWorkerEmbedding || r == RoleWorkerIngestion
+	return r == RoleCoordinator || r == RoleOutbox || r == RoleWorkerEmbedding || r == RoleWorkerIngestion ||
+		r == RoleWorkerMetadata
 }
 
 // writesHeartbeat reports whether r records heartbeats (HealthConfig
@@ -772,6 +781,9 @@ func (c *Config) Validate() error {
 	}
 	if c.Role == RoleAPI {
 		errs = append(errs, c.API.validate()...)
+	}
+	if c.Role == RoleWorkerMetadata {
+		errs = append(errs, c.Metadata.validate()...)
 	}
 	if c.Role == RoleWorkerIngestion {
 		errs = append(errs, c.validateIngestion()...)

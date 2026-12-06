@@ -134,10 +134,21 @@ type Client interface {
 	// GetPosts returns the listed posts (deleted ones included; missing IDs
 	// are absent from the result). At most MaxPostsPerRequest IDs.
 	GetPosts(ctx context.Context, ids []int64) ([]Post, error)
+	// GetPostMetadata returns the listed posts like GetPosts together with
+	// the tag types the Booru reports for their tags (Moebooru:
+	// post.json?api_version=2&include_tags=1 → "tags": {name: type}). Types
+	// are passed through exactly as reported (e.g. general, artist,
+	// copyright, character, circle, faults); a tag the Booru did not type is
+	// absent from the map — never inferred. Moebooru serves the types from
+	// its cache (up to a day old), so a type may lag a recent change.
+	GetPostMetadata(ctx context.Context, ids []int64) ([]Post, TagTypes, error)
 	// OpenOriginal streams the stored original of p from the configured
 	// internal endpoint, at most the adapter's maximum original size.
 	OpenOriginal(ctx context.Context, p Post) (io.ReadCloser, error)
 }
+
+// TagTypes maps a tag to the type name the Booru reported for it.
+type TagTypes map[string]string
 
 // MaxPostsPerRequest bounds GetPosts.
 const MaxPostsPerRequest = 100

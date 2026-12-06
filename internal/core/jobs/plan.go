@@ -44,7 +44,8 @@ const (
 // staged_upload input (the only input stored permanently), every other
 // plan (p0-embedding-v1) only to fixture and staged_mock inputs.
 func PlanAcceptsSource(planVersion string, t SourceType) bool {
-	if planVersion == P1StoragePlanVersion {
+	switch planVersion {
+	case P1StoragePlanVersion, P1StorageMetadataPlanVersion, P1MetadataRefreshPlanVersion:
 		return t == SourceStagedUpload
 	}
 	return t == SourceFixture || t == SourceStagedMock
@@ -59,14 +60,78 @@ func P1StoragePlan() Plan {
 	}
 }
 
-// PlanByVersion returns the known plan with the given version: the plans a
-// client may select. It returns ErrNotFound for any other version.
+// P1 B4: storage followed by source metadata, and an explicit metadata
+// refresh of an asset revision that is already stored. p1-storage-v1 keeps
+// its one-step meaning; jobs accepted under it never gain a metadata step.
+const (
+	// P1StorageMetadataPlanVersion names ingestion → metadata.
+	P1StorageMetadataPlanVersion = "p1-storage-v2"
+	// P1MetadataRefreshPlanVersion names the explicit, authorized refresh:
+	// one metadata step bound to a stored staged_upload revision (never an
+	// upload; created by the refresh endpoint, not by POST /v1/uploads).
+	P1MetadataRefreshPlanVersion = "p1-metadata-refresh-v1"
+	// P1MetadataStep reads the bound post's source metadata through the
+	// Booru API and records a versioned snapshot.
+	P1MetadataStep = "metadata"
+	// P1MetadataMaxAttempts bounds worker attempts of the metadata step.
+	P1MetadataMaxAttempts = 6
+)
+
+// P1StorageMetadataPlan returns p1-storage-v2: ingestion, then metadata
+// (which runs only after the ingestion step succeeded, i.e. after verified
+// permanent storage).
+func P1StorageMetadataPlan() Plan {
+	return Plan{
+		Version: P1StorageMetadataPlanVersion,
+		Steps: []StepSpec{
+			{Name: P1IngestionStep, MaxAttempts: P1IngestionMaxAttempts},
+			{Name: P1MetadataStep, DependsOn: []string{P1IngestionStep}, MaxAttempts: P1MetadataMaxAttempts},
+		},
+	}
+}
+
+// P1MetadataRefreshPlan returns p1-metadata-refresh-v1 (one metadata step).
+func P1MetadataRefreshPlan() Plan {
+	return Plan{
+		Version: P1MetadataRefreshPlanVersion,
+		Steps:   []StepSpec{{Name: P1MetadataStep, MaxAttempts: P1MetadataMaxAttempts}},
+	}
+}
+
+// StoresPermanently reports whether plan v has the ingestion step (its
+// input is a staged_upload that the job stores in the Booru).
+func StoresPermanently(v string) bool {
+	return v == P1StoragePlanVersion || v == P1StorageMetadataPlanVersion
+}
+
+// AcquiresMetadata reports whether plan v has the metadata step.
+func AcquiresMetadata(v string) bool {
+	return v == P1StorageMetadataPlanVersion || v == P1MetadataRefreshPlanVersion
+}
+
+// IsUploadPlan reports whether a client may select plan v for POST
+// /v1/uploads (the refresh plan is created only by the refresh endpoint).
+func IsUploadPlan(v string) bool {
+	switch v {
+	case P0PlanVersion, P1StoragePlanVersion, P1StorageMetadataPlanVersion:
+		return true
+	}
+	return false
+}
+
+// PlanByVersion returns the known plan with the given version (every plan
+// a job may be bound to; see IsUploadPlan for the ones a client may select
+// on upload). It returns ErrNotFound for any other version.
 func PlanByVersion(v string) (Plan, error) {
 	switch v {
 	case P0PlanVersion:
 		return P0EmbeddingPlan(), nil
 	case P1StoragePlanVersion:
 		return P1StoragePlan(), nil
+	case P1StorageMetadataPlanVersion:
+		return P1StorageMetadataPlan(), nil
+	case P1MetadataRefreshPlanVersion:
+		return P1MetadataRefreshPlan(), nil
 	}
 	return Plan{}, fmt.Errorf("%w: unknown plan %q", ErrNotFound, v)
 }
