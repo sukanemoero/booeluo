@@ -43,6 +43,7 @@ tags:
   - name: jobs
   - name: events
   - name: operations
+  - name: knowledge
 paths:
   /v1/jobs:
     post:
@@ -1039,6 +1040,480 @@ paths:
         '404': {$ref: '#/components/responses/NotFound'}
         '500': {$ref: '#/components/responses/Internal'}
         '503': {$ref: '#/components/responses/Unavailable'}
+  # ---- Retrieval, rerank, semantic, graph, Atlas and review (S2/S3
+  # retrieval + semantic team; additive block). Served only when the
+  # knowledge service is configured; otherwise every route answers 503
+  # `not_enabled`. Non-admin callers only see assets they own; cached
+  # candidate sets, graph and Atlas records are filtered at read time.
+  /v1/search/text:
+    post:
+      tags: [knowledge]
+      operationId: searchText
+      summary: Exact text-origin search in one verified vector space
+      description: |
+        Embeds the text with `query_profile_id` (a member of `space_id` with
+        role `query` or `both` and the `text` scope) and runs an exact
+        pgvector search over active, stored, current-revision documents of
+        the same space. The result is an immutable candidate set; the query
+        text is never stored (digest only). An optional `rerank` with
+        strategy `text_query` is reported in `rerank`; when it is optional
+        and fails, `rerank.status` is `fallback`, `rerank.degraded` is true
+        and the candidate set keeps its retrieval order.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/TextSearchRequest'}
+      responses:
+        '200': {$ref: '#/components/responses/SearchResult'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '422': {$ref: '#/components/responses/KnowledgeUnprocessable'}
+        '502': {$ref: '#/components/responses/RerankFailed'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /v1/search/image:
+    post:
+      tags: [knowledge]
+      operationId: searchImage
+      summary: Exact image-origin search (stored vector of a visible asset)
+      description: |
+        Uses the origin asset's stored vector in the space as the query (its
+        profile must hold role `both`); the origin is excluded. No image
+        bytes are accepted. Rerank may only use `caption_assisted` (the
+        origin's adopted caption with observation/snapshot provenance) or an
+        explicit `text_query`; native image-to-image reranking is not claimed.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ImageSearchRequest'}
+      responses:
+        '200': {$ref: '#/components/responses/SearchResult'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '422': {$ref: '#/components/responses/KnowledgeUnprocessable'}
+        '502': {$ref: '#/components/responses/RerankFailed'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /v1/search/hybrid:
+    post:
+      tags: [knowledge]
+      operationId: searchHybrid
+      summary: Text + image-origin search fused by reciprocal rank fusion
+      description: Raw distances stay per component; `fusion_score` (kind `rrf`) is computed from ranks only.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [text, image]
+              properties:
+                text: {$ref: '#/components/schemas/TextSearchRequest'}
+                image: {$ref: '#/components/schemas/ImageSearchRequest'}
+                top_k: {type: integer, minimum: 1, maximum: 100}
+                rerank: {$ref: '#/components/schemas/RerankRequest'}
+      responses:
+        '200': {$ref: '#/components/responses/SearchResult'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '422': {$ref: '#/components/responses/KnowledgeUnprocessable'}
+        '502': {$ref: '#/components/responses/RerankFailed'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /v1/search/sets/{id}:
+    get:
+      tags: [knowledge]
+      operationId: getCandidateSet
+      summary: Read a candidate set with its rerank runs
+      description: |
+        Visible to its creator and administrators. Candidates no longer
+        active, stored or visible are withheld (`hidden_candidates`).
+        `ranking` is the latest successful rerank order, otherwise the
+        retrieval order (`ranking_source`).
+      parameters:
+        - $ref: '#/components/parameters/ResourceId'
+      responses:
+        '200':
+          description: Candidate set.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/CandidateSet'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /v1/search/sets/{id}/rerank:
+    post:
+      tags: [knowledge]
+      operationId: rerankCandidateSet
+      summary: Rerank an existing candidate set
+      description: '`text_query` needs `query` again (query text is never stored). Scores map onto the stable candidate IDs.'
+      parameters:
+        - $ref: '#/components/parameters/ResourceId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/RerankRequest'}
+      responses:
+        '200':
+          description: The rerank run (also when it fell back).
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  candidate_set: {type: object}
+                  rerank: {$ref: '#/components/schemas/RerankRun'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '422': {$ref: '#/components/responses/KnowledgeUnprocessable'}
+        '502': {$ref: '#/components/responses/RerankFailed'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /v1/assets/{id}/observations:
+    get:
+      tags: [knowledge]
+      operationId: listObservations
+      summary: Source-aware observations of a stored revision
+      parameters:
+        - $ref: '#/components/parameters/ResourceId'
+        - {name: revision, in: query, schema: {type: integer, minimum: 1}}
+        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 200}}
+      responses:
+        '200':
+          description: Observations, newest first, with raw score and score kind.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  observations: {type: array, items: {$ref: '#/components/schemas/Observation'}}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+    post:
+      tags: [knowledge]
+      operationId: addHumanObservation
+      summary: Record a human correction and rebuild the snapshot (admin)
+      description: |
+        `kind` is `tag` (`{"tag","namespace","action":"assert|reject"}`),
+        `caption` (`{"text"}`) or `entity_candidate` (entity reference plus
+        `action`). Human corrections prevail in fusion.
+      parameters:
+        - $ref: '#/components/parameters/ResourceId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [kind, value]
+              properties:
+                kind: {type: string, enum: [tag, caption, entity_candidate]}
+                revision: {type: integer, minimum: 1}
+                value: {type: object}
+      responses:
+        '201':
+          description: Stored and the snapshot rebuilt.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  observation_id: {type: string, format: uuid}
+                  rebuild: {$ref: '#/components/schemas/RebuildResult'}
+        '202':
+          description: Stored; the snapshot rebuild failed and can be retried.
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/KnowledgeConflict'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /v1/assets/{id}/snapshot:
+    get:
+      tags: [knowledge]
+      operationId: getSnapshot
+      summary: Latest immutable semantic snapshot of a stored revision
+      parameters:
+        - $ref: '#/components/parameters/ResourceId'
+        - {name: revision, in: query, schema: {type: integer, minimum: 1}}
+      responses:
+        '200':
+          description: Snapshot.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Snapshot'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /v1/assets/{id}/snapshot/rebuild:
+    post:
+      tags: [knowledge]
+      operationId: rebuildSnapshot
+      summary: Re-fuse stored observations under the current policy (admin, no model call)
+      description: |
+        Creates a new snapshot version only when the adopted content
+        changes, and then invalidates exactly the dependent outputs
+        (enriched vectors of earlier snapshots, AI semantic edges no longer
+        wanted). Same-entity judgments only propose review items.
+      parameters:
+        - $ref: '#/components/parameters/ResourceId'
+        - {name: revision, in: query, schema: {type: integer, minimum: 1}}
+      responses:
+        '200':
+          description: Rebuild result.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/RebuildResult'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/KnowledgeConflict'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /v1/graph/nodes/{id}/neighborhood:
+    get:
+      tags: [knowledge]
+      operationId: graphNeighborhood
+      summary: Bounded 1-2 hop subgraph with edge evidence
+      description: |
+        Only live edges (active/candidate; AI similarity edges of the active
+        generation) between visible nodes. Similarity, entity and user
+        relations are distinct relation types; directed top-K membership is
+        not symmetric. `truncated` reports a node/edge limit cut.
+      parameters:
+        - $ref: '#/components/parameters/ResourceId'
+        - {name: hops, in: query, schema: {type: integer, minimum: 1, maximum: 2, default: 1}}
+        - {name: max_nodes, in: query, schema: {type: integer, minimum: 1, maximum: 200, default: 50}}
+        - {name: max_edges, in: query, schema: {type: integer, minimum: 1, maximum: 500, default: 100}}
+        - {name: relations, in: query, description: Comma-separated relation filter, schema: {type: string}}
+      responses:
+        '200':
+          description: Subgraph.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Subgraph'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /v1/graph/similarity/rebuild:
+    post:
+      tags: [knowledge]
+      operationId: rebuildSimilarity
+      summary: Rebuild and activate the directed top-K similarity generation of a space (admin)
+      description: Bounded; human edges are never touched; the previous generation is retired atomically.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [space_id, k]
+              properties:
+                space_id: {type: string}
+                k: {type: integer, minimum: 1, maximum: 50}
+      responses:
+        '200':
+          description: Activated generation.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  generation_id: {type: string, format: uuid}
+                  edge_count: {type: integer}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '422': {$ref: '#/components/responses/KnowledgeUnprocessable'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /v1/atlas/projections:
+    post:
+      tags: [knowledge]
+      operationId: createProjection
+      summary: Compute or reuse an Atlas projection of one space (admin)
+      description: |
+        Deterministic `pca2d.v1`. Below `min_points` vectors the result is
+        `insufficient_data` with no points; no clusters are ever computed.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [space_id]
+              properties:
+                space_id: {type: string}
+                scopes: {type: array, items: {type: string, enum: [full, region, text, enriched]}}
+      responses:
+        '200':
+          description: Projection.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Projection'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '422': {$ref: '#/components/responses/KnowledgeUnprocessable'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /v1/atlas/projections/{id}:
+    get:
+      tags: [knowledge]
+      operationId: getProjection
+      summary: Read an Atlas projection (points filtered at read time)
+      parameters:
+        - $ref: '#/components/parameters/ResourceId'
+      responses:
+        '200':
+          description: Projection.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Projection'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /v1/review/items:
+    get:
+      tags: [knowledge]
+      operationId: listReviewItems
+      summary: Review queue (admin)
+      parameters:
+        - {name: state, in: query, schema: {type: string, enum: [open, approved, rejected], default: open}}
+        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 100}}
+      responses:
+        '200':
+          description: Items, oldest first.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items: {type: array, items: {$ref: '#/components/schemas/ReviewItem'}}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /v1/review/items/{id}/approve:
+    post:
+      tags: [knowledge]
+      operationId: approveReviewItem
+      summary: Approve an open review item (admin); an entity_merge merges node_b into node_a
+      parameters:
+        - $ref: '#/components/parameters/ResourceId'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/NoteRequest'}
+      responses:
+        '200': {$ref: '#/components/responses/ReviewDecision'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/KnowledgeConflict'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /v1/review/items/{id}/reject:
+    post:
+      tags: [knowledge]
+      operationId: rejectReviewItem
+      summary: Reject an open review item (admin); the same proposal is never raised again
+      parameters:
+        - $ref: '#/components/parameters/ResourceId'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/NoteRequest'}
+      responses:
+        '200': {$ref: '#/components/responses/ReviewDecision'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/KnowledgeConflict'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /v1/review/entities/merge:
+    post:
+      tags: [knowledge]
+      operationId: mergeEntities
+      summary: Merge one entity into another (admin, recorded in entity history)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [from, into]
+              properties:
+                from: {type: string, format: uuid}
+                into: {type: string, format: uuid}
+                note: {type: string, maxLength: 512}
+      responses:
+        '200':
+          description: Change.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/EntityChange'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/KnowledgeConflict'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /v1/review/entities/{id}/split:
+    post:
+      tags: [knowledge]
+      operationId: splitEntity
+      summary: Move aliases/edges of an entity to a new confirmed entity (admin)
+      parameters:
+        - $ref: '#/components/parameters/ResourceId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [display_name]
+              properties:
+                display_name: {type: string, minLength: 1, maxLength: 256}
+                aliases:
+                  type: array
+                  maxItems: 100
+                  items:
+                    type: object
+                    properties:
+                      namespace: {type: string}
+                      alias: {type: string}
+                edge_ids: {type: array, maxItems: 100, items: {type: string, format: uuid}}
+                note: {type: string, maxLength: 512}
+      responses:
+        '200':
+          description: Change.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/EntityChange'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/KnowledgeConflict'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  # ---- end of the retrieval + semantic block
 components:
   securitySchemes:
     bearerAuth:
@@ -1059,6 +1534,12 @@ components:
       description: 1..128 printable ASCII characters without spaces, scoped to principal and endpoint.
       schema: {type: string, minLength: 1, maxLength: 128, pattern: '^[\x21-\x7e]+$'}
       example: 2026-12-06-run-1
+    ResourceId:
+      name: id
+      in: path
+      required: true
+      description: Resource UUID (asset, candidate set, node, projection, review item or entity). A malformed, unknown or invisible ID is 404.
+      schema: {type: string, format: uuid}
     RequestId:
       name: X-Request-Id
       in: header
@@ -1124,6 +1605,42 @@ components:
       content:
         application/json:
           schema: {$ref: '#/components/schemas/Error'}
+    # ---- Retrieval + semantic responses (additive block)
+    SearchResult:
+      description: Candidate set plus the rerank run of this request (if any).
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/KnowledgeSearchResult'}
+    KnowledgeUnprocessable:
+      description: '`incompatible_space` (space, profile role or scope is not a verified compatible pairing), `no_caption` (caption_assisted without an adopted caption) or `invalid_vector`.'
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+    KnowledgeConflict:
+      description: '`conflict` (state changed, already decided/merged) or `input_invalidated` (revision no longer active/stored at its generation).'
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+    RerankFailed:
+      description: A required rerank failed; the body carries `error` (code `rerank_failed`), the persisted `rerank` run and `candidate_set_id`.
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              error: {$ref: '#/components/schemas/Error'}
+              rerank: {$ref: '#/components/schemas/RerankRun'}
+              candidate_set_id: {type: string, format: uuid}
+    ReviewDecision:
+      description: The decided item and, for an approved entity_merge, the entity change.
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              item: {$ref: '#/components/schemas/ReviewItem'}
+              entity_change: {$ref: '#/components/schemas/EntityChange'}
+    # ---- end of the retrieval + semantic responses
   schemas:
     State:
       type: string
@@ -1624,6 +2141,261 @@ components:
         latest_seq: {type: integer}
         retained_from: {type: integer}
         resume_from: {type: integer}
+    # ---- Retrieval + semantic components (additive block)
+    KnowledgeSearchResult:
+      type: object
+      properties:
+        candidate_set: {$ref: '#/components/schemas/CandidateSet'}
+        rerank: {$ref: '#/components/schemas/RerankRun'}
+    TextSearchRequest:
+      type: object
+      additionalProperties: false
+      required: [space_id, query_profile_id, text]
+      properties:
+        space_id: {type: string}
+        query_profile_id: {type: string}
+        text: {type: string, minLength: 1, maxLength: 2048}
+        top_k: {type: integer, minimum: 1, maximum: 100, default: 20}
+        scopes: {type: array, items: {type: string, enum: [full, region, text, enriched]}}
+        rerank: {$ref: '#/components/schemas/RerankRequest'}
+    ImageSearchRequest:
+      type: object
+      additionalProperties: false
+      required: [space_id, asset_id]
+      properties:
+        space_id: {type: string}
+        asset_id: {type: string, format: uuid}
+        revision: {type: integer, minimum: 1, description: Default the current revision}
+        origin_scope: {type: string, enum: [full, enriched], default: full}
+        top_k: {type: integer, minimum: 1, maximum: 100, default: 20}
+        scopes: {type: array, items: {type: string, enum: [full, region, text, enriched]}}
+        rerank: {$ref: '#/components/schemas/RerankRequest'}
+    RerankRequest:
+      type: object
+      additionalProperties: false
+      required: [strategy, profile_id]
+      properties:
+        strategy: {type: string, enum: [text_query, caption_assisted]}
+        profile_id: {type: string}
+        query: {type: string, maxLength: 2048, description: text_query only (defaults to the search text)}
+        top_n: {type: integer, minimum: 1, maximum: 100}
+        required: {type: boolean, default: false, description: When true a rerank failure fails the request (502) instead of falling back}
+        with_images: {type: boolean, default: false, description: Send candidate images (text_to_image / text_to_mixed capability)}
+    CandidateSet:
+      type: object
+      properties:
+        id: {type: string, format: uuid}
+        query_kind: {type: string, enum: [text, image, hybrid]}
+        origin_asset_id: {type: string, format: uuid}
+        origin_revision: {type: integer}
+        spaces:
+          type: array
+          items:
+            type: object
+            properties:
+              origin: {type: string}
+              space_id: {type: string}
+              space_fingerprint: {type: string}
+              query_profile_id: {type: string}
+              metric: {type: string}
+        top_k: {type: integer}
+        fusion: {type: string, enum: [rrf]}
+        candidates:
+          type: array
+          items:
+            type: object
+            properties:
+              candidate_id: {type: string, format: uuid}
+              ordinal: {type: integer}
+              asset_id: {type: string, format: uuid}
+              revision: {type: integer}
+              artifact_id: {type: string, format: uuid}
+              fusion_score: {type: number}
+              fusion_score_kind: {type: string, enum: [rrf]}
+              components:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    origin: {type: string}
+                    space_id: {type: string}
+                    embedding_id: {type: string, format: uuid}
+                    input_scope: {type: string}
+                    rank: {type: integer}
+                    distance: {type: number, description: Raw metric value (smaller is closer); not a probability}
+                    score_kind: {type: string, enum: [distance]}
+                    metric: {type: string}
+        hidden_candidates: {type: integer}
+        reranks: {type: array, items: {$ref: '#/components/schemas/RerankRun'}}
+        ranking: {type: array, items: {type: string, format: uuid}}
+        ranking_source: {type: string, description: '`retrieval` or `rerank:<run id>`'}
+        created_at: {$ref: '#/components/schemas/Timestamp'}
+    RerankRun:
+      type: object
+      properties:
+        id: {type: string, format: uuid}
+        strategy: {type: string, enum: [text_query, caption_assisted]}
+        capability: {type: string, enum: [text_to_text, text_to_image, text_to_mixed]}
+        profile_id: {type: string}
+        caption_observation_id: {type: string, format: uuid}
+        caption_snapshot_id: {type: string, format: uuid}
+        status: {type: string, enum: [succeeded, fallback, failed]}
+        degraded: {type: boolean}
+        error_code: {type: string}
+        error_class: {type: string}
+        required: {type: boolean}
+        score_kind: {type: string, enum: [rerank_relevance]}
+        score_direction: {type: string, enum: [higher_is_better]}
+        top_n: {type: integer}
+        scores:
+          type: array
+          items:
+            type: object
+            properties:
+              candidate_id: {type: string, format: uuid}
+              rank: {type: integer}
+              score: {type: number}
+        created_at: {$ref: '#/components/schemas/Timestamp'}
+    Observation:
+      type: object
+      properties:
+        id: {type: string, format: uuid}
+        asset_id: {type: string, format: uuid}
+        revision: {type: integer}
+        artifact_id: {type: string, format: uuid}
+        kind: {type: string}
+        source_kind: {type: string, enum: [model, computed, human, booru_source, pipeline_readback]}
+        source_ref: {type: string}
+        value: {type: object}
+        score_kind: {type: string}
+        raw_score: {type: number, nullable: true}
+        lifecycle: {type: string}
+        created_at: {$ref: '#/components/schemas/Timestamp'}
+    Snapshot:
+      type: object
+      properties:
+        id: {type: string, format: uuid}
+        asset_id: {type: string, format: uuid}
+        revision: {type: integer}
+        version: {type: integer}
+        policy_version: {type: string}
+        input_digest: {type: string}
+        observation_ids: {type: array, items: {type: string, format: uuid}}
+        content: {type: object}
+        previous_id: {type: string, format: uuid}
+        created_at: {$ref: '#/components/schemas/Timestamp'}
+    RebuildResult:
+      type: object
+      properties:
+        changed: {type: boolean}
+        snapshot: {$ref: '#/components/schemas/Snapshot'}
+        invalidated_embeddings: {type: array, items: {type: string, format: uuid}}
+        retired_edges: {type: array, items: {type: string, format: uuid}}
+        created_edges: {type: array, items: {type: string, format: uuid}}
+        review_items_proposed: {type: array, items: {type: string, format: uuid}}
+    Subgraph:
+      type: object
+      properties:
+        center: {type: string, format: uuid}
+        hops: {type: integer}
+        truncated: {type: boolean}
+        nodes:
+          type: array
+          items:
+            type: object
+            properties:
+              id: {type: string, format: uuid}
+              type: {type: string, enum: [image, character, work, artist, style, concept]}
+              asset_id: {type: string, format: uuid}
+              display_name: {type: string}
+              anonymous: {type: boolean}
+              status: {type: string, enum: [candidate, confirmed, merged, rejected]}
+              merged_into: {type: string, format: uuid}
+        edges:
+          type: array
+          items:
+            type: object
+            properties:
+              id: {type: string, format: uuid}
+              from: {type: string, format: uuid}
+              to: {type: string, format: uuid}
+              relation: {type: string}
+              directed: {type: boolean}
+              origin: {type: string, enum: [ai, human, booru_source]}
+              status: {type: string}
+              generation_id: {type: string, format: uuid}
+              snapshot_id: {type: string, format: uuid}
+              score_kind: {type: string}
+              raw_score: {type: number, nullable: true}
+              rank: {type: integer}
+              evidence:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    relation: {type: string}
+                    ref_kind: {type: string}
+                    ref_id: {type: string}
+    Projection:
+      type: object
+      properties:
+        id: {type: string, format: uuid}
+        space_id: {type: string}
+        algorithm: {type: string}
+        params: {type: object}
+        status: {type: string, enum: [ready, insufficient_data]}
+        input_digest: {type: string, description: Administrators only}
+        input_count: {type: integer, description: Administrators only}
+        min_points: {type: integer}
+        hidden_points: {type: integer}
+        note: {type: string}
+        points:
+          type: array
+          items:
+            type: object
+            properties:
+              embedding_id: {type: string, format: uuid}
+              asset_id: {type: string, format: uuid}
+              revision: {type: integer}
+              x: {type: number}
+              y: {type: number}
+        created_at: {$ref: '#/components/schemas/Timestamp'}
+    ReviewItem:
+      type: object
+      properties:
+        id: {type: string, format: uuid}
+        kind: {type: string, enum: [entity_merge, entity_link]}
+        node_a: {type: string, format: uuid}
+        node_b: {type: string, format: uuid}
+        asset_id: {type: string, format: uuid}
+        revision: {type: integer}
+        payload: {type: object}
+        state: {type: string, enum: [open, approved, rejected]}
+        decided_by: {type: string}
+        decided_at: {$ref: '#/components/schemas/Timestamp'}
+        decision_note: {type: string}
+        created_at: {$ref: '#/components/schemas/Timestamp'}
+    EntityChange:
+      type: object
+      properties:
+        action: {type: string, enum: [merge, split]}
+        node_id: {type: string, format: uuid}
+        other_node_id: {type: string, format: uuid}
+        history_id: {type: string, format: uuid}
+        moved_edges: {type: array, items: {type: string, format: uuid}}
+        moved_aliases:
+          type: array
+          items:
+            type: object
+            properties:
+              namespace: {type: string}
+              alias: {type: string}
+    NoteRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        note: {type: string, maxLength: 512}
+    # ---- end of the retrieval + semantic components
   examples:
     JobSummaryPending:
       value:

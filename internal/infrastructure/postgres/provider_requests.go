@@ -12,7 +12,7 @@ import (
 )
 
 // ProviderRequestStore records external provider attempts
-// (provider_requests, migration 0019). It implements budget.Recorder.
+// (provider_requests, migration 0018). It implements budget.Recorder.
 // Records are an audit of external calls, so they are written even for
 // attempts whose lease is later lost; they never hold bodies, prompts,
 // images or keys.

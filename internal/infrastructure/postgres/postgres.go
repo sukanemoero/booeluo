@@ -387,6 +387,40 @@ var foreignKeyErrors = map[string]error{
 	"upload_security_verdicts_asset_id_asset_revision_fkey":  jobs.ErrNotFound,
 	"upload_security_verdicts_job_id_fkey":                   jobs.ErrNotFound,
 	"upload_security_verdicts_step_id_fkey":                  jobs.ErrNotFound,
+	// 0018 provider requests (S2 provider). An unknown profile is a
+	// configuration error.
+	"provider_requests_job_id_fkey":     jobs.ErrNotFound,
+	"provider_requests_profile_id_fkey": jobs.ErrInvalidArgument,
+	"provider_requests_step_id_fkey":    jobs.ErrNotFound,
+	// 0019 retrieval, rerank, graph, review and Atlas (S2 retrieval). A
+	// missing space or reranker profile is a configuration error.
+	"atlas_points_embedding_id_fkey":                                jobs.ErrNotFound,
+	"atlas_points_projection_id_fkey":                               jobs.ErrNotFound,
+	"atlas_projections_space_id_fkey":                               jobs.ErrInvalidArgument,
+	"entity_aliases_node_id_fkey":                                   jobs.ErrNotFound,
+	"entity_history_node_id_fkey":                                   jobs.ErrNotFound,
+	"entity_history_other_node_id_fkey":                             jobs.ErrNotFound,
+	"entity_history_review_item_id_fkey":                            jobs.ErrNotFound,
+	"graph_edge_evidence_edge_id_fkey":                              jobs.ErrNotFound,
+	"graph_edges_from_node_fkey":                                    jobs.ErrNotFound,
+	"graph_edges_generation_id_fkey":                                jobs.ErrNotFound,
+	"graph_edges_semantic_snapshot_id_fkey":                         jobs.ErrNotFound,
+	"graph_edges_to_node_fkey":                                      jobs.ErrNotFound,
+	"graph_generations_space_id_fkey":                               jobs.ErrInvalidArgument,
+	"graph_nodes_asset_id_fkey":                                     jobs.ErrNotFound,
+	"graph_nodes_merged_into_fkey":                                  jobs.ErrNotFound,
+	"rerank_runs_caption_observation_id_fkey":                       jobs.ErrNotFound,
+	"rerank_runs_caption_snapshot_id_fkey":                          jobs.ErrNotFound,
+	"rerank_runs_reranker_profile_id_fkey":                          jobs.ErrInvalidArgument,
+	"rerank_runs_set_id_fkey":                                       jobs.ErrNotFound,
+	"rerank_scores_candidate_id_fkey":                               jobs.ErrNotFound,
+	"rerank_scores_run_id_fkey":                                     jobs.ErrNotFound,
+	"retrieval_candidate_sets_origin_asset_id_origin_revision_fkey": jobs.ErrNotFound,
+	"retrieval_candidates_asset_id_asset_revision_fkey":             jobs.ErrNotFound,
+	"retrieval_candidates_set_id_fkey":                              jobs.ErrNotFound,
+	"review_items_asset_id_asset_revision_fkey":                     jobs.ErrNotFound,
+	"review_items_node_a_fkey":                                      jobs.ErrNotFound,
+	"review_items_node_b_fkey":                                      jobs.ErrNotFound,
 }
 
 // mapErr converts PostgreSQL errors into domain errors (wrapping the

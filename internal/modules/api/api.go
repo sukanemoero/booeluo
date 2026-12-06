@@ -122,6 +122,10 @@ type Stores struct {
 	// dimension of storage job snapshots. Optional; without it the
 	// dimension is omitted.
 	Security uploadsec.Reader
+	// Knowledge serves the retrieval, rerank, semantic, graph, Atlas and
+	// review routes (knowledge.go). Optional; without it those routes
+	// answer 503 not_enabled.
+	Knowledge KnowledgeService
 }
 
 // PrincipalConfig declares one API caller.
@@ -347,8 +351,9 @@ var routeTable = []routeSpec{
 
 // Routes returns the registered endpoints.
 func Routes() []Route {
-	out := make([]Route, len(routeTable))
-	for i, r := range routeTable {
+	all := allRoutes()
+	out := make([]Route, len(all))
+	for i, r := range all {
 		auth := map[authLevel]string{authNone: "none", authClient: "client", authAdmin: "admin"}[r.auth]
 		out[i] = Route{Method: r.method, Pattern: r.pattern, Auth: auth, Stream: r.stream}
 	}
@@ -359,7 +364,7 @@ func (s *Server) routes() http.Handler {
 	mux := http.NewServeMux()
 	allowed := map[string][]string{}
 	var order []string
-	for _, rt := range routeTable {
+	for _, rt := range allRoutes() {
 		mux.Handle(rt.method+" "+rt.pattern, s.wrap(rt))
 		if _, ok := allowed[rt.pattern]; !ok {
 			order = append(order, rt.pattern)
