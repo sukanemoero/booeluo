@@ -72,24 +72,72 @@ func P2SemanticPlan() Plan {
 	}
 }
 
+// p2-semantic-v2 (integration C1): the same graph with the pinned provider
+// profiles bound to the provider steps, which changes the plan identity
+// (request hashes include profile bindings), so it is a new version.
+// vision and embed_image depend on attributes, the step that writes the
+// whole-jpeg-1536.v1 derivative they send; snapshot also waits for index.
+//
+//	ingestion ──► metadata (optional) ─────────────────────────────────┐
+//	    └──► verify_stored ──► attributes ──► vision (optional) ───────┤
+//	                                │                                  ├──► snapshot
+//	                                └──► embed_image (optional) ──► index (optional)
+const (
+	// P2SemanticV2PlanVersion names the profile-bound plan.
+	P2SemanticV2PlanVersion = "p2-semantic-v2"
+	// P2VisionProfileID is the pinned vision profile (OpenRouter Qwen,
+	// structured output, reasoning off).
+	P2VisionProfileID = "or-qwen4-vision-v1"
+	// P2EmbeddingProfileID is the pinned whole-image embedding profile
+	// (OpenRouter Gemini Embedding 2, 1536 dimensions).
+	P2EmbeddingProfileID = "or-gemini-embed2-1536-v1"
+	// P2VisualSpaceID is the vector space of P2EmbeddingProfileID (cosine,
+	// 1536): image documents and text queries of the same profile.
+	P2VisualSpaceID = "p2-visual-gemini2-1536-v1"
+)
+
+// P2SemanticV2Plan returns p2-semantic-v2.
+func P2SemanticV2Plan() Plan {
+	return Plan{
+		Version: P2SemanticV2PlanVersion,
+		Steps: []StepSpec{
+			{Name: P1IngestionStep, MaxAttempts: P1IngestionMaxAttempts},
+			{Name: P1MetadataStep, DependsOn: []string{P1IngestionStep}, MaxAttempts: P1MetadataMaxAttempts, Optional: true},
+			{Name: P2VerifyStoredStep, DependsOn: []string{P1IngestionStep}, MaxAttempts: P2VerifyStoredMaxAttempts},
+			{Name: P2AttributesStep, DependsOn: []string{P2VerifyStoredStep}, MaxAttempts: P2AttributesMaxAttempts},
+			{Name: P2VisionStep, DependsOn: []string{P2AttributesStep}, ProfileID: P2VisionProfileID,
+				MaxAttempts: P2VisionMaxAttempts, Optional: true},
+			{Name: P2EmbedImageStep, DependsOn: []string{P2AttributesStep}, ProfileID: P2EmbeddingProfileID,
+				MaxAttempts: P2EmbedImageMaxAttempts, Optional: true},
+			{Name: P2IndexStep, DependsOn: []string{P2EmbedImageStep}, MaxAttempts: P2IndexMaxAttempts, Optional: true},
+			{Name: P2SnapshotStep, DependsOn: []string{P2AttributesStep},
+				OptionalDependsOn: []string{P1MetadataStep, P2VisionStep, P2EmbedImageStep, P2IndexStep},
+				MaxAttempts:       P2SnapshotMaxAttempts},
+		},
+	}
+}
+
+// IsSemanticPlan reports whether v is a p2 semantic plan (any version).
+func IsSemanticPlan(v string) bool { return v == P2SemanticPlanVersion || v == P2SemanticV2PlanVersion }
+
 // MeasuresAttributes reports whether plan v has the attributes step
 // (measured by worker-attributes, internal/modules/attributes).
-func MeasuresAttributes(v string) bool { return v == P2SemanticPlanVersion }
+func MeasuresAttributes(v string) bool { return IsSemanticPlan(v) }
 
 // UploadPlanVersions lists the plans a client may select on POST
 // /v1/uploads (IsUploadPlan), for error messages.
 func UploadPlanVersions() []string {
-	return []string{P0PlanVersion, P1StoragePlanVersion, P1StorageMetadataPlanVersion, P2SemanticPlanVersion}
+	return []string{P0PlanVersion, P1StoragePlanVersion, P1StorageMetadataPlanVersion, P2SemanticPlanVersion, P2SemanticV2PlanVersion}
 }
 
 // StoragePlanVersions lists the plans that store their staged_upload input
 // permanently (StoresPermanently), for SQL filters.
 func StoragePlanVersions() []string {
-	return []string{P1StoragePlanVersion, P1StorageMetadataPlanVersion, P2SemanticPlanVersion}
+	return []string{P1StoragePlanVersion, P1StorageMetadataPlanVersion, P2SemanticPlanVersion, P2SemanticV2PlanVersion}
 }
 
 // MetadataPlanVersions lists the plans with a metadata step
 // (AcquiresMetadata), for SQL filters.
 func MetadataPlanVersions() []string {
-	return []string{P1StorageMetadataPlanVersion, P1MetadataRefreshPlanVersion, P2SemanticPlanVersion}
+	return []string{P1StorageMetadataPlanVersion, P1MetadataRefreshPlanVersion, P2SemanticPlanVersion, P2SemanticV2PlanVersion}
 }

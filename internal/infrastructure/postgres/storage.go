@@ -792,7 +792,11 @@ func (s *StorageStore) CompleteStored(ctx context.Context, l jobs.Lease, opID st
 // p1-storage-v2) bound to the revision is still in progress. The step, not
 // the job, is what matters: a p1-storage-v2 job whose ingestion ended
 // (failed) may briefly keep a pending metadata step.
-const recordSelect = `
+// storagePlanSQLList is jobs.StoragePlanVersions as a SQL literal list
+// (constants only, never user input).
+var storagePlanSQLList = "'" + strings.Join(jobs.StoragePlanVersions(), "', '") + "'"
+
+var recordSelect = `
 	SELECT s.asset_id::text, s.asset_revision, s.state, s.booru_instance_id,
 	       coalesce(p.external_post_id, CASE WHEN o.state = 'uploaded' THEN o.external_post_id END, 0),
 	       s.upload_sha256, s.upload_size, s.media_type, s.stored_sha256, s.stored_size, coalesce(s.booru_md5, ''),
@@ -804,7 +808,7 @@ const recordSelect = `
 	       coalesce(o.send_count, 0),
 	       EXISTS (SELECT 1 FROM jobs j JOIN job_steps st ON st.job_id = j.id
 	               WHERE j.asset_id = s.asset_id AND j.asset_revision = s.asset_revision
-	               AND j.plan_version IN ('` + jobs.P1StoragePlanVersion + `', '` + jobs.P1StorageMetadataPlanVersion + `', '` + jobs.P2SemanticPlanVersion + `')
+	               AND j.plan_version IN (` + storagePlanSQLList + `)
 	               AND st.name = '` + jobs.P1IngestionStep + `'
 	               AND st.state NOT IN ('succeeded', 'failed', 'canceled', 'superseded'))
 	FROM asset_storage s

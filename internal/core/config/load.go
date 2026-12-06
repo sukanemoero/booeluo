@@ -156,6 +156,12 @@ func Load(opts LoadOptions) (*Config, error) {
 	} else {
 		cfg.Attributes.Postgres = PostgresOverride{}
 	}
+	if !cfg.Role.usesProviders() {
+		cfg.Providers = ProvidersConfig{}
+	}
+	if cfg.Role != RoleWorkerVision {
+		cfg.Vision = VisionConfig{}
+	}
 	if cfg.Role != RoleAPI {
 		cfg.API = APIConfig{}
 	}
@@ -354,7 +360,11 @@ func applyEnv(cfg *Config, lookup func(string) (string, bool)) error {
 	// (config_security.go).
 	bindings = append(bindings,
 		envBinding{"SECURITY_CLAMAV_ADDRESS", func(v string) error { cfg.Security.ClamAV.Address = v; return nil }},
-		envBinding{"ATTRIBUTES_ARTIFACT_ROOT", func(v string) error { cfg.Attributes.ArtifactRoot = v; return nil }})
+		envBinding{"ATTRIBUTES_ARTIFACT_ROOT", func(v string) error { cfg.Attributes.ArtifactRoot = v; return nil }},
+		envBinding{"PROVIDERS_CONFIG_FILE", func(v string) error { cfg.Providers.ConfigFile = v; return nil }},
+		envBinding{"PROVIDERS_ARTIFACT_ROOT", func(v string) error { cfg.Providers.ArtifactRoot = v; return nil }},
+		envBinding{"PROVIDERS_LEDGER_SCRIPT", func(v string) error { cfg.Providers.Ledger.Script = v; return nil }},
+		envBinding{"PROVIDERS_LEDGER_DIR", func(v string) error { cfg.Providers.Ledger.Dir = v; return nil }})
 	// BOOELUO_API_UPLOADS_DEFAULT_PLAN, _CLEANUP_RELEASE_TRANSFORMED
 	// (config_api.go).
 	bindings = append(bindings, uploadsStorageEnv(&cfg.API.Uploads)...)

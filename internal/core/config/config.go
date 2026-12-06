@@ -57,7 +57,7 @@ const (
 func (r Role) Valid() bool {
 	switch r {
 	case RoleAPI, RoleCoordinator, RoleOutbox, RoleWorkerEmbedding, RoleWorkerIngestion, RoleWorkerMetadata, RoleMigrate,
-		RoleWorkerAttributes:
+		RoleWorkerAttributes, RoleWorkerVision:
 		return true
 	}
 	return false
@@ -104,6 +104,9 @@ var roleDependencies = map[Role][]Dependency{
 	// worker-attributes: PostgreSQL, NATS and the Booru HTTP client (reads
 	// the stored original back; never uploads).
 	RoleWorkerAttributes: {DependencyPostgres, DependencyNATS, DependencyBooru},
+	// worker-vision: PostgreSQL and NATS (model inputs are stored
+	// derivatives; it never talks to the Booru).
+	RoleWorkerVision: {DependencyPostgres, DependencyNATS},
 }
 
 // Dependencies returns a copy of the infrastructure dependencies required by
@@ -290,6 +293,11 @@ type Config struct {
 	Security SecurityConfig `yaml:"security"`
 	// Attributes configures the worker-attributes role.
 	Attributes AttributesConfig `yaml:"attributes"`
+	// Providers configures provider-backed steps and search ports
+	// (worker-vision, worker-embedding, api).
+	Providers ProvidersConfig `yaml:"providers"`
+	// Vision configures the worker-vision role.
+	Vision VisionConfig `yaml:"vision"`
 	// Health is the heartbeat of every long-running role and the loopback
 	// readiness listener of the roles without an HTTP API (coordinator,
 	// outbox, worker-embedding). The api keeps the heartbeat settings only
@@ -414,7 +422,7 @@ var InstanceLabelPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$
 // usesHealthListener reports whether r uses HealthConfig.ListenAddress.
 func (r Role) usesHealthListener() bool {
 	return r == RoleCoordinator || r == RoleOutbox || r == RoleWorkerEmbedding || r == RoleWorkerIngestion ||
-		r == RoleWorkerMetadata || r == RoleWorkerAttributes
+		r == RoleWorkerMetadata || r == RoleWorkerAttributes || r == RoleWorkerVision
 }
 
 // writesHeartbeat reports whether r records heartbeats (HealthConfig
@@ -715,6 +723,8 @@ func defaults() Config {
 		Metadata:   defaultMetadata(),
 		Security:   defaultSecurity(),
 		Attributes: defaultAttributes(),
+		Providers:  defaultProviders(),
+		Vision:     defaultVision(),
 		API: APIConfig{
 			ListenAddress: DefaultAPIListenAddress, MaxBodyBytes: 16 << 10,
 			ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 30 * time.Second,
@@ -818,6 +828,12 @@ func (c *Config) Validate() error {
 	}
 	if c.Role == RoleWorkerAttributes {
 		errs = append(errs, c.validateAttributes()...)
+	}
+	if c.Role.usesProviders() {
+		errs = append(errs, c.Providers.validate(c.Role == RoleWorkerVision)...)
+	}
+	if c.Role == RoleWorkerVision {
+		errs = append(errs, c.validateVision()...)
 	}
 	if c.Role == RoleWorkerEmbedding {
 		errs = append(errs, c.Worker.validate()...)

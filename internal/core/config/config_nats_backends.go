@@ -69,10 +69,14 @@ var natsAccountRe = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 
 // roleSteps lists the step subjects each worker role consumes; it decides
 // the role's backend. worker-ingestion also hosts verify_stored.
+// worker-attributes also hosts snapshot; worker-embedding also hosts
+// embed_image and index (integration C1).
 var roleSteps = map[Role][]string{
-	RoleWorkerEmbedding: {jobs.P0EmbeddingStep},
-	RoleWorkerIngestion: {jobs.P1IngestionStep, jobs.P2VerifyStoredStep},
-	RoleWorkerMetadata:  {jobs.P1MetadataStep},
+	RoleWorkerEmbedding:  {jobs.P0EmbeddingStep, jobs.P2EmbedImageStep, jobs.P2IndexStep},
+	RoleWorkerIngestion:  {jobs.P1IngestionStep, jobs.P2VerifyStoredStep},
+	RoleWorkerMetadata:   {jobs.P1MetadataStep},
+	RoleWorkerAttributes: {jobs.P2AttributesStep, jobs.P2SnapshotStep},
+	RoleWorkerVision:     {jobs.P2VisionStep},
 }
 
 // RoleSteps returns the step subjects role consumes (nil for non-workers).

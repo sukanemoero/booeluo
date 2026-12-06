@@ -13,7 +13,7 @@ const backendsYAML = validYAML + `nats_backends:
     user: ai-user
     password_file: /run/secrets/nats_ai_password
     route_revision: 2
-    steps: [embedding, vision]
+    steps: [embedding, embed_image, index, vision]
 `
 
 func backendFS(yaml string) fakeFS {
@@ -133,8 +133,8 @@ func TestNATSBackendsInvalid(t *testing.T) {
 	cases := []struct{ name, yaml, want string }{
 		{"default name", strings.Replace(backendsYAML, "  ai:\n", "  default:\n", 1), "must not be"},
 		{"bad name", strings.Replace(backendsYAML, "  ai:\n", "  AI:\n", 1), "name must match"},
-		{"no steps", strings.Replace(backendsYAML, "    steps: [embedding, vision]\n", "", 1), "at least one step"},
-		{"bad step", strings.Replace(backendsYAML, "[embedding, vision]", "[Vision]", 1), "not a valid step"},
+		{"no steps", strings.Replace(backendsYAML, "    steps: [embedding, embed_image, index, vision]\n", "", 1), "at least one step"},
+		{"bad step", strings.Replace(backendsYAML, "[embedding, embed_image, index, vision]", "[Vision]", 1), "not a valid step"},
 		{"duplicate step", backendsYAML + `  ai2:
     url: nats://nats-c:4222
     user: u
@@ -157,12 +157,27 @@ func TestNATSBackendsInvalid(t *testing.T) {
 		})
 	}
 	// Ingestion and verify_stored must share a backend.
-	split := strings.Replace(backendsYAML, "[embedding, vision]", "[verify_stored]", 1)
+	split := strings.Replace(backendsYAML, "[embedding, embed_image, index, vision]", "[verify_stored]", 1)
 	cfg := &Config{Role: RoleWorkerIngestion}
 	if err := decodeStrict([]byte(split), cfg); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := cfg.roleBackend(); err == nil || !strings.Contains(err.Error(), "two backends") {
 		t.Fatalf("split role = %v", err)
+	}
+}
+
+func TestNATSBackendsEmbeddingRoleStepsTogether(t *testing.T) {
+	// worker-embedding hosts embedding, embed_image and index: routing
+	// only one of them to a named backend splits the role.
+	split := strings.Replace(backendsYAML, "[embedding, embed_image, index, vision]", "[embed_image, vision]", 1)
+	if _, err := loadBackends(t, RoleWorkerEmbedding, split, nil); err == nil || !strings.Contains(err.Error(), "two backends") {
+		t.Fatalf("split worker-embedding = %v", err)
+	}
+	if got := RoleSteps(RoleWorkerAttributes); len(got) != 2 || got[1] != "snapshot" {
+		t.Fatalf("worker-attributes steps %v", got)
+	}
+	if got := RoleSteps(RoleWorkerVision); len(got) != 1 || got[0] != "vision" {
+		t.Fatalf("worker-vision steps %v", got)
 	}
 }
