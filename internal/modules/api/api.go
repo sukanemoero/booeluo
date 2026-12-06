@@ -35,6 +35,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sukanemoero/booeluo/internal/core/events"
 	"github.com/sukanemoero/booeluo/internal/core/health"
 	"github.com/sukanemoero/booeluo/internal/core/heartbeat"
 	"github.com/sukanemoero/booeluo/internal/core/jobs"
@@ -113,6 +114,9 @@ type Stores struct {
 	// snapshots and POST /v1/jobs/{id}/metadata/refresh. Optional; without
 	// it (or without Storage) plan p1-storage-v2 cannot be selected.
 	Metadata MetadataStore
+	// Streams serves GET /v1/streams/{stream}/events (runtime S2,
+	// non-job event streams). Optional; without it the route answers 404.
+	Streams events.Reader
 }
 
 // PrincipalConfig declares one API caller.
@@ -331,6 +335,9 @@ var routeTable = []routeSpec{
 	{http.MethodPost, "/v1/jobs/{id}/metadata/refresh", authClient, false, (*Server).refreshMetadata},
 	{http.MethodGet, "/v1/workers", authAdmin, false, (*Server).workers},
 	{http.MethodGet, "/v1/system/health", authAdmin, false, (*Server).systemHealth},
+	// Runtime S2 (runtime_views.go).
+	{http.MethodGet, "/v1/jobs/{id}/failures", authClient, false, (*Server).jobFailures},
+	{http.MethodGet, "/v1/streams/{stream}/events", authAdmin, true, (*Server).streamEvents},
 }
 
 // Routes returns the registered endpoints.

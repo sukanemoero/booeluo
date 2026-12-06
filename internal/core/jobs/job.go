@@ -226,7 +226,28 @@ type Step struct {
 	UpdatedAt       time.Time
 	StartedAt       *time.Time
 	FinishedAt      *time.Time
+
+	// Plan-extension identity (S2 runtime; migration 0010). Zero values
+	// are the original meaning: required, no optional dependencies, no
+	// fan-in, a static (non-child) step.
+	Optional          bool
+	OptionalDependsOn []string
+	// FanInOf names the static fan-out step whose children this step
+	// waits for ("" if none).
+	FanInOf string
+	// ParentStepID and BranchKey are set for a fan-out child (both or
+	// neither); BranchInputRef is the child's opaque input reference
+	// from the manifest.
+	ParentStepID   string
+	BranchKey      string
+	BranchInputRef string
+	// FailureClass is the typed class of the latest failure ("" when
+	// unclassified or none).
+	FailureClass FailureClass
 }
+
+// IsChild reports whether s is a fan-out child step.
+func (s Step) IsChild() bool { return s.ParentStepID != "" }
 
 // Lease is the proof of ownership a worker attempt presents for renewal,
 // completion and failure. All fields are checked against durable state.

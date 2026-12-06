@@ -30,9 +30,18 @@ type OutboxMessage struct {
 	Subject       string
 	SchemaVersion int
 	Payload       json.RawMessage
+	// Route binds the outbox row, at creation and for good, to the
+	// messaging backend and route revision it must be published with
+	// (migration 0014). The zero value is messaging.DefaultRoute().
+	Route messaging.Route
 }
 
 func (m OutboxMessage) validate() error {
+	if m.Route != (messaging.Route{}) {
+		if err := m.Route.Validate(); err != nil {
+			return fmt.Errorf("%w: outbox route: %v", jobs.ErrInvalidArgument, err)
+		}
+	}
 	if !subjectRe.MatchString(m.Subject) || len(m.Subject) > 255 {
 		return fmt.Errorf("%w: outbox subject %q", jobs.ErrInvalidArgument, m.Subject)
 	}
@@ -143,9 +152,7 @@ type queueResult struct {
 func queueLocked(ctx context.Context, tx pgx.Tx, job jobs.Job, st jobs.Step, build func(jobs.Dispatch) (OutboxMessage, error)) (queueResult, error) {
 	var eligible bool
 	err := tx.QueryRow(ctx, `
-		SELECT (s.state = 'pending' AND NOT EXISTS (
-		            SELECT 1 FROM job_steps d
-		            WHERE d.job_id = s.job_id AND d.name = ANY (s.depends_on) AND d.state <> 'succeeded'))
+		SELECT `+readyPredicate+`
 		    OR (s.state = 'retry_wait' AND s.due_at <= clock_timestamp())
 		FROM job_steps s WHERE s.id = $1`, st.ID).Scan(&eligible)
 	if err != nil {
@@ -240,14 +247,19 @@ func dispatchStep(ctx context.Context, tx pgx.Tx, job jobs.Job, st jobs.Step, bu
 	if gen != d.DispatchGeneration { // impossible under the step lock
 		return jobs.Dispatch{}, fmt.Errorf("postgres: dispatch generation moved concurrently (%d, expected %d)", gen, d.DispatchGeneration)
 	}
+	route := msg.Route
+	if route == (messaging.Route{}) {
+		route = messaging.DefaultRoute()
+	}
 	if _, err := tx.Exec(ctx, `
-		INSERT INTO outbox (message_id, subject, schema_version, payload, job_id, step_id)
-		VALUES ($1, $2, $3, $4, $5, $6)`,
-		d.MessageID, msg.Subject, msg.SchemaVersion, []byte(msg.Payload), d.JobID, d.StepID); err != nil {
+		INSERT INTO outbox (message_id, subject, schema_version, payload, job_id, step_id, backend, route_revision)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+		d.MessageID, msg.Subject, msg.SchemaVersion, []byte(msg.Payload), d.JobID, d.StepID, route.Backend, route.Revision); err != nil {
 		return jobs.Dispatch{}, mapErr(fmt.Errorf("postgres: insert outbox: %w", err))
 	}
 	event := EventStepQueued
-	payload := map[string]any{"step_id": st.ID, "step": st.Name, "dispatch_generation": d.DispatchGeneration}
+	payload := map[string]any{"step_id": st.ID, "step": st.Name, "dispatch_generation": d.DispatchGeneration,
+		"backend": route.Backend, "route_revision": route.Revision}
 	if reason != "" {
 		event = EventStepRedispatched
 		payload["reason"] = reason
@@ -307,14 +319,27 @@ func markTerminal(ctx context.Context, tx pgx.Tx, job jobs.Job, st jobs.Step, to
 	if !to.Terminal() {
 		return fmt.Errorf("%w: %s is not terminal", jobs.ErrInvalidArgument, to)
 	}
+	class := classOf(jobs.Failure{Category: cat, Code: code})
+	if to != jobs.StateFailed {
+		class = "" // settlements and supersession are outcomes, not failures
+	}
 	if _, err := tx.Exec(ctx, `
 		UPDATE job_steps SET state = $2, lease_owner = NULL, lease_expires_at = NULL, due_at = NULL,
-		       error_category = $3, error_code = $4, error_message = $5, finished_at = now(), updated_at = now()
-		WHERE id = $1`, st.ID, to, cat, code, message); err != nil {
+		       error_category = $3, error_code = $4, error_message = $5, failure_class = NULLIF($6, ''),
+		       finished_at = now(), updated_at = now()
+		WHERE id = $1`, st.ID, to, cat, code, message, string(class)); err != nil {
 		return mapErr(err)
+	}
+	if class != "" {
+		if err := recordFailure(ctx, tx, st, jobs.Failure{Category: cat, Code: code, Message: message, Class: class}, nil); err != nil {
+			return err
+		}
 	}
 	payload := map[string]any{"step_id": st.ID, "step": st.Name, "from": st.State, "state": to,
 		"attempt": st.Attempt, "error_category": cat, "error_code": code}
+	if class != "" {
+		payload["failure_class"] = class
+	}
 	for k, v := range extra {
 		payload[k] = v
 	}
@@ -738,18 +763,35 @@ func failStep(ctx context.Context, tx pgx.Tx, job jobs.Job, st jobs.Step, f jobs
 	if err := jobs.CheckTransition(st.State, next); err != nil {
 		return "", err
 	}
-	if _, err := tx.Exec(ctx, `
+	class := classOf(f)
+	var due *time.Time
+	if err := tx.QueryRow(ctx, `
 		UPDATE job_steps SET state = $2, lease_owner = NULL, lease_expires_at = NULL,
 		       due_at = CASE WHEN $2 = 'retry_wait' THEN clock_timestamp() + $3::interval END,
 		       finished_at = CASE WHEN $2 = 'failed' THEN now() END,
-		       error_category = $4, error_code = $5, error_message = $6, updated_at = now()
-		WHERE id = $1`, st.ID, next, delay, f.Category, f.Code, f.Message); err != nil {
+		       error_category = $4, error_code = $5, error_message = $6, failure_class = NULLIF($7, ''),
+		       updated_at = now()
+		WHERE id = $1
+		RETURNING due_at`, st.ID, next, delay, f.Category, f.Code, f.Message, string(class)).Scan(&due); err != nil {
 		return "", err
 	}
-	if _, err := appendEvent(ctx, tx, job.ID, event, map[string]any{
+	if class != "" {
+		f.Class = class
+		if err := recordFailure(ctx, tx, st, f, due); err != nil {
+			return "", err
+		}
+	}
+	ev := map[string]any{
 		"step_id": st.ID, "step": st.Name, "attempt": st.Attempt, "state": next,
 		"error_category": f.Category, "error_code": f.Code,
-	}); err != nil {
+	}
+	if class != "" {
+		ev["failure_class"] = class
+	}
+	if due != nil {
+		ev["next_retry_at"] = due.UTC().Format(time.RFC3339Nano)
+	}
+	if _, err := appendEvent(ctx, tx, job.ID, event, ev); err != nil {
 		return "", err
 	}
 	outcome := EventStepFailed
@@ -820,7 +862,9 @@ const stepSelect = `
 	SELECT id, job_id, name, depends_on, profile_id, state, attempt, max_attempts, lease_owner, lease_expires_at,
 	       fencing_token, dispatch_generation, dispatched_at, dispatch_message_id::text, redispatch_count,
 	       due_at, error_category, error_code, error_message,
-	       created_at, updated_at, started_at, finished_at
+	       created_at, updated_at, started_at, finished_at,
+	       optional, optional_depends_on, coalesce(fan_in_of, ''), coalesce(parent_step_id::text, ''),
+	       branch_key, branch_input_ref, coalesce(failure_class, '')
 	FROM job_steps`
 
 func scanStep(row pgx.Row) (jobs.Step, error) {
@@ -829,7 +873,8 @@ func scanStep(row pgx.Row) (jobs.Step, error) {
 	err := row.Scan(&s.ID, &s.JobID, &s.Name, &s.DependsOn, &profile, &s.State, &s.Attempt, &s.MaxAttempts,
 		&owner, &s.LeaseExpiresAt, &s.FencingToken, &s.DispatchGeneration, &s.DispatchedAt, &msgID, &s.RedispatchCount,
 		&s.DueAt, &cat, &code, &msg,
-		&s.CreatedAt, &s.UpdatedAt, &s.StartedAt, &s.FinishedAt)
+		&s.CreatedAt, &s.UpdatedAt, &s.StartedAt, &s.FinishedAt,
+		&s.Optional, &s.OptionalDependsOn, &s.FanInOf, &s.ParentStepID, &s.BranchKey, &s.BranchInputRef, &s.FailureClass)
 	if err != nil {
 		return jobs.Step{}, wrapNotFound(err, "step")
 	}
@@ -842,6 +887,9 @@ func scanStep(row pgx.Row) (jobs.Step, error) {
 	s.ProfileID, s.LeaseOwner, s.ErrorCode, s.ErrorMessage = deref(profile), deref(owner), deref(code), deref(msg)
 	s.DispatchMessageID = deref(msgID)
 	s.ErrorCategory = jobs.ErrorCategory(deref(cat))
+	if len(s.OptionalDependsOn) == 0 {
+		s.OptionalDependsOn = nil
+	}
 	return s, nil
 }
 

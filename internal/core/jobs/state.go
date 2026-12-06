@@ -173,3 +173,37 @@ func Aggregate(steps []State) State {
 	}
 	return StatePending
 }
+
+// StepOutcome is the aggregation input of one step: its state, whether
+// the plan marks it optional, and its error code.
+type StepOutcome struct {
+	State    State
+	Optional bool
+	Code     string
+}
+
+// optionalShortfall reports whether an optional step in state s with
+// error code code ended without success in a way that must not fail the
+// job: failed, or canceled because a dependency failed or was canceled.
+// A job cancel request (canceled without such a code) and supersession
+// keep their meaning.
+func optionalShortfall(s State, code string) bool {
+	return s == StateFailed || s == StateCanceled && (code == CodeDependencyFailed || code == CodeDependencyCanceled)
+}
+
+// AggregateOutcomes is Aggregate with optional steps (plan_branches.go):
+// an optional step that failed, or was canceled because a dependency
+// failed or was canceled, counts as finished for the job, so a job whose
+// only failures are optional ends succeeded with partial results
+// (MissingEvidence) instead of failed. Without optional steps it equals
+// Aggregate.
+func AggregateOutcomes(steps []StepOutcome) State {
+	states := make([]State, len(steps))
+	for i, s := range steps {
+		states[i] = s.State
+		if s.Optional && optionalShortfall(s.State, s.Code) {
+			states[i] = StateSucceeded
+		}
+	}
+	return Aggregate(states)
+}

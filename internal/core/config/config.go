@@ -261,6 +261,9 @@ type Config struct {
 	Postgres PostgresConfig `yaml:"postgres"`
 	NATS     NATSConfig     `yaml:"nats"`
 	Outbox   OutboxConfig   `yaml:"outbox"`
+	// NATSBackends are the optional named independent messaging backends
+	// and the single step route plan (config_nats_backends.go; S2).
+	NATSBackends map[string]NATSBackendConfig `yaml:"nats_backends"`
 
 	Coordinator CoordinatorConfig `yaml:"coordinator"`
 	Worker      WorkerConfig      `yaml:"worker"`
@@ -299,6 +302,12 @@ type Config struct {
 	// PostgresSources.
 	postgresSources PostgresSources
 	postgresModule  string
+
+	// natsBackend is the backend of the role's NATS connection and
+	// resolvedBackends the named backends whose connections the role
+	// resolved (config_nats_backends.go).
+	natsBackend      string
+	resolvedBackends []string
 }
 
 // Warnings returns non-fatal findings of Load, such as a secret configured
@@ -772,6 +781,7 @@ func (c *Config) Validate() error {
 	if c.Requires(DependencyNATS) {
 		errs = append(errs, c.NATS.validate()...)
 	}
+	errs = append(errs, c.validateNATSBackends()...)
 	if c.Role == RoleOutbox {
 		errs = append(errs, c.Outbox.validate()...)
 	}

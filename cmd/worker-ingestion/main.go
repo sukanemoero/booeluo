@@ -60,6 +60,7 @@ import (
 	"github.com/sukanemoero/booeluo/internal/infrastructure/natsjs"
 	"github.com/sukanemoero/booeluo/internal/infrastructure/postgres"
 	"github.com/sukanemoero/booeluo/internal/modules/ingestion"
+	"github.com/sukanemoero/booeluo/internal/modules/pipeline"
 	"github.com/sukanemoero/booeluo/internal/runtime/health"
 	"github.com/sukanemoero/booeluo/internal/runtime/heartbeat"
 	"github.com/sukanemoero/booeluo/internal/runtime/worker"
@@ -260,6 +261,16 @@ func serve(ctx context.Context, cfg *config.Config, log *slog.Logger) (err error
 		return err
 	}
 
+	// The configured backend must match the registered route this role
+	// consumes (same effective identity as the coordinator and outbox).
+	plan, err := cfg.RoutePlan()
+	if err != nil {
+		return err
+	}
+	if err := postgres.NewRouteStore(pool).Ensure(startCtx, plan); err != nil {
+		return fmt.Errorf("messaging routes: %w", err)
+	}
+	log.Info("messaging backend", "backend", cfg.NATSBackend())
 	conn, err := natsjs.Connect(startCtx, cfg.NATS, string(cfg.Role), log)
 	if err != nil {
 		return err
@@ -281,8 +292,23 @@ func serve(ctx context.Context, cfg *config.Config, log *slog.Logger) (err error
 	if err != nil {
 		return err
 	}
+	// verify_stored (p2-semantic-v1) is hosted by this role: it reads only
+	// the storage record this role's ingestion step commits.
+	vsrc, err := natsjs.NewPullConsumer(startCtx, conn.JetStream(), natsjs.JobsStream, natsjs.VerifyStoredConsumer)
+	if err != nil {
+		return err
+	}
+	vh, err := pipeline.NewVerifyStored(postgres.NewStepStore(pool))
+	if err != nil {
+		return err
+	}
+	vrt, err := worker.New(vsrc, postgres.NewStepStore(pool), postgres.NewJobStore(pool), vh, opts)
+	if err != nil {
+		return err
+	}
 	tasks := []lifecycle.Task{
 		{Name: "worker-runtime", Run: rt.Run},
+		{Name: "verify-stored-runtime", Run: vrt.Run},
 		{Name: "nats-connection", Run: conn.Wait},
 	}
 	schema, err := postgres.NewSchemaCheck(pool, cfg.Postgres.Schema)
@@ -298,7 +324,8 @@ func serve(ctx context.Context, cfg *config.Config, log *slog.Logger) (err error
 		{Checker: booruCheck(client), Required: false},
 	}
 	liveAgg, readyAgg, err := health.RoleAggregators(log,
-		[]corehealth.Checker{corehealth.Progress("worker_slots", rt.OldestSlotProgress, workerLiveness(w, cfg.Booru.HTTP.UploadTimeout), nil)}, ready)
+		[]corehealth.Checker{corehealth.Progress("worker_slots", rt.OldestSlotProgress, workerLiveness(w, cfg.Booru.HTTP.UploadTimeout), nil),
+			corehealth.Progress("verify_stored_slots", vrt.OldestSlotProgress, workerLiveness(w, cfg.Booru.HTTP.UploadTimeout), nil)}, ready)
 	if err != nil {
 		return err
 	}

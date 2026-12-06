@@ -977,6 +977,68 @@ paths:
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '500': {$ref: '#/components/responses/Internal'}
+  # --- runtime S2 (runtime team; additive) ---------------------------------
+  /v1/jobs/{id}/failures:
+    get:
+      tags: [jobs]
+      operationId: listJobFailures
+      summary: Safe failure history of a job's step attempts
+      description: |
+        The append-only history (`job_step_failures`) of typed attempt
+        failures of the job, oldest first: stable code, failure class and
+        its category, source step, retryability, attempt, next action and
+        next retry time, the job's trace ID and a safe message (never
+        upstream bodies, URLs, paths or credentials). Runtime-assigned
+        failures are included (lease expiry, exhausted redispatch,
+        inconsistent fan-out manifest). Visible to the job's principal and
+        administrators.
+      parameters:
+        - $ref: '#/components/parameters/JobId'
+        - {name: step_id, in: query, required: false, schema: {type: string, format: uuid}}
+        - {name: after, in: query, required: false, description: History cursor (exclusive)., schema: {type: integer, minimum: 0}}
+        - {name: limit, in: query, required: false, schema: {type: integer, minimum: 1, maximum: 200, default: 50}}
+      responses:
+        '200':
+          description: Failure history page.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/FailureList'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '500': {$ref: '#/components/responses/Internal'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /v1/streams/{stream}/events:
+    get:
+      tags: [events]
+      operationId: streamEvents
+      summary: Server-sent events of a non-job stream (admin)
+      description: |
+        Replays committed `stream_events` of a named stream (`system`,
+        `assets`, `backends`) from PostgreSQL after the cursor and follows
+        new ones by bounded polling; `id: <seq>` is a gapless per-stream
+        cursor assigned in commit order. Resume with `Last-Event-ID` or
+        `?after=<seq>` (the header wins). A `reset` event (`StreamResetPage`)
+        reports `invalid_cursor`, `cursor_ahead` or `events_expired`
+        (retention removed events after the cursor: resynchronize state
+        from the read APIs, then continue from `resume_from`). The stream
+        closes after the maximum SSE duration; reconnect with the last ID.
+      parameters:
+        - {name: stream, in: path, required: true, schema: {type: string, pattern: '^[a-z][a-z0-9_.-]{0,62}$'}}
+        - {name: after, in: query, required: false, schema: {type: integer, minimum: 0}}
+        - {name: Last-Event-ID, in: header, required: false, schema: {type: string}}
+      responses:
+        '200':
+          description: Event stream (`text/event-stream`); `data` is a `StreamEventData`.
+          content:
+            text/event-stream:
+              schema: {type: string}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '500': {$ref: '#/components/responses/Internal'}
+        '503': {$ref: '#/components/responses/Unavailable'}
 components:
   securitySchemes:
     bearerAuth:
@@ -1171,6 +1233,9 @@ components:
               properties:
                 category: {type: string, enum: [transient, permanent]}
                 code: {type: string}
+                class: {type: string, description: Typed failure class (runtime S2), when recorded.}
+      allOf:
+        - $ref: '#/components/schemas/StepRuntime'
     JobSnapshot:
       allOf:
         - $ref: '#/components/schemas/JobSummary'
@@ -1199,6 +1264,7 @@ components:
                         description: False when an earlier job's effective result for the same revision and profile was reused.
             storage: {$ref: '#/components/schemas/Storage'}
             metadata: {$ref: '#/components/schemas/Metadata'}
+        - $ref: '#/components/schemas/JobRuntime'
     Metadata:
       type: object
       description: |
@@ -1461,6 +1527,103 @@ components:
           description: Names of failing checks (fixed identifiers); omitted when none fail.
           type: array
           items: {type: string, enum: [postgres, schema, staging]}
+    # --- runtime S2 (runtime team; additive) -------------------------------
+    StepRuntime:
+      description: Runtime fields of a step (plan extension, dispatch counters, blocked reason).
+      type: object
+      properties:
+        id: {type: string, format: uuid}
+        optional: {type: boolean, description: The step's failure does not fail the job (missing evidence).}
+        optional_depends_on: {type: array, items: {type: string}}
+        fan_in_of: {type: [string, 'null'], description: Fan-out step whose children this step waits for.}
+        parent_step_id: {type: [string, 'null'], format: uuid, description: Set for a fan-out child.}
+        branch_key: {type: [string, 'null'], description: Key of a fan-out child within its manifest.}
+        dispatch_generation: {type: integer}
+        redispatch_count: {type: integer}
+        blocked:
+          oneOf:
+            - type: 'null'
+            - type: object
+              required: [reason]
+              properties:
+                reason:
+                  type: string
+                  enum: [waiting_for_dependency, waiting_for_optional_dependency, waiting_for_manifest,
+                         waiting_for_children, ready_to_queue, retry_scheduled, waiting_for_worker, cancel_requested]
+                steps: {type: array, items: {type: string}}
+    JobRuntime:
+      description: Runtime fields of a job snapshot (partial results, progress, fan-out manifests).
+      type: object
+      properties:
+        partial: {type: boolean}
+        missing_evidence: {type: array, items: {type: string}, description: Optional steps that ended without success.}
+        progress:
+          type: object
+          required: [completed, known, expansion_final]
+          properties:
+            completed: {type: integer}
+            known: {type: integer, description: Grows when a fan-out expands; no percentage is implied.}
+            expansion_final: {type: boolean}
+        branches:
+          type: array
+          items:
+            type: object
+            required: [step_id, step, outcome, child_count, children_optional]
+            properties:
+              step_id: {type: string, format: uuid}
+              step: {type: string}
+              outcome: {type: string, enum: [not_selected, empty, expanded]}
+              child_count: {type: integer}
+              children_optional: {type: boolean}
+        failures:
+          type: object
+          properties:
+            href: {type: string}
+    FailureList:
+      type: object
+      required: [items, next_after]
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+            required: [id, step_id, code, class, category, source, retryable, attempt, request_ref, occurred_at, next_action, next_retry_at, trace_id, message]
+            properties:
+              id: {type: integer}
+              step_id: {type: string, format: uuid}
+              code: {type: string}
+              class: {type: string, enum: [invalid_input, security_rejected, transient, blocked_auth_payment_config, unsupported_capability, data_integrity, resource_pressure, ambiguous_external_mutation]}
+              category: {type: string, enum: [transient, permanent]}
+              source: {type: string}
+              retryable: {type: boolean}
+              attempt: {type: integer}
+              request_ref: {type: [string, 'null']}
+              occurred_at: {$ref: '#/components/schemas/Timestamp'}
+              next_action: {type: string, enum: [none, retry_scheduled, reconcile, operator_action, rescan, review]}
+              next_retry_at: {oneOf: [{$ref: '#/components/schemas/Timestamp'}, {type: 'null'}]}
+              trace_id: {type: string}
+              message: {type: string}
+        next_after: {type: [integer, 'null']}
+    StreamEventData:
+      type: object
+      required: [stream, seq, type, subject_kind, created_at, data]
+      properties:
+        stream: {type: string}
+        seq: {type: integer}
+        type: {type: string}
+        subject_kind: {type: string, enum: [system, asset, job, backend, provider, snapshot]}
+        subject_id: {type: string}
+        job_id: {type: string, format: uuid}
+        created_at: {$ref: '#/components/schemas/Timestamp'}
+        data: {type: object}
+    StreamResetPage:
+      type: object
+      required: [reason, latest_seq, retained_from, resume_from]
+      properties:
+        reason: {type: string, enum: [invalid_cursor, cursor_ahead, events_expired]}
+        latest_seq: {type: integer}
+        retained_from: {type: integer}
+        resume_from: {type: integer}
   examples:
     JobSummaryPending:
       value:

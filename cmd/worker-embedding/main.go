@@ -221,6 +221,16 @@ func serve(ctx context.Context, cfg *config.Config, log *slog.Logger) (err error
 		return err
 	}
 
+	// The configured backend must match the registered route this role
+	// consumes (same effective identity as the coordinator and outbox).
+	plan, err := cfg.RoutePlan()
+	if err != nil {
+		return err
+	}
+	if err := postgres.NewRouteStore(pool).Ensure(startCtx, plan); err != nil {
+		return fmt.Errorf("messaging routes: %w", err)
+	}
+	log.Info("messaging backend", "backend", cfg.NATSBackend())
 	conn, err := natsjs.Connect(startCtx, cfg.NATS, string(cfg.Role), log)
 	if err != nil {
 		return err

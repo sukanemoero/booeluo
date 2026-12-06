@@ -43,42 +43,104 @@ type Settlement struct {
 //  2. otherwise a dependency superseded: superseded, CodeInputInvalidated;
 //  3. otherwise a dependency canceled: canceled, CodeDependencyCanceled.
 //
-// Steps whose dependencies are still in progress are left alone.
-func SettleDependents(steps []Step) []Settlement {
+// Only required dependencies (DependsOn, resolved among the static steps)
+// settle a step; optional dependencies never do (OptionalDependsOn). Steps
+// whose dependencies are still in progress are left alone. Fan-in
+// membership is not evaluated (see SettleJob).
+func SettleDependents(steps []Step) []Settlement { return settle(steps, nil, false) }
+
+// BranchState is the committed manifest summary of one fan-out step, keyed
+// by the fan-out (parent) step ID in SettleJob and FanInReady.
+type BranchState struct {
+	Outcome          BranchOutcome
+	ChildCount       int
+	ChildrenOptional bool
+}
+
+// CodeFanInInconsistent fails a fan-in step whose fan-out parent succeeded
+// without a manifest, or whose persisted children do not match the
+// manifest (FanInInconsistent): a data-integrity condition that must never
+// be treated as complete.
+const CodeFanInInconsistent = "fan_in_inconsistent"
+
+// SettleJob is SettleDependents plus fan-in settlement (plan_branches.go):
+// a pending step with FanInOf whose parent succeeded is
+//
+//   - failed with CodeFanInInconsistent when the parent has no manifest or
+//     the number of children differs from the manifest;
+//   - settled like a failed/superseded/canceled required dependency when a
+//     required (non-optional manifest) child ended in that state.
+//
+// A fan-in whose parent did not succeed is handled by the dependency
+// rules: a required parent settles it, an optional parent lets it run
+// without children (missing evidence). branches maps parent step IDs to
+// their committed manifests.
+func SettleJob(steps []Step, branches map[string]BranchState) []Settlement {
+	return settle(steps, branches, true)
+}
+
+func settle(steps []Step, branches map[string]BranchState, fanIn bool) []Settlement {
 	type eff struct {
 		state State
 		code  string
 	}
-	cur := make(map[string]eff, len(steps))
+	cur := make(map[string]eff, len(steps))       // by step ID
+	static := make(map[string]string, len(steps)) // static name -> ID
+	children := map[string][]string{}             // parent ID -> child IDs
 	for _, s := range steps {
-		cur[s.Name] = eff{s.State, s.ErrorCode}
+		cur[s.ID] = eff{s.State, s.ErrorCode}
+		if s.ParentStepID == "" {
+			static[s.Name] = s.ID
+		} else {
+			children[s.ParentStepID] = append(children[s.ParentStepID], s.ID)
+		}
+	}
+	classify := func(e eff) (failed, superseded, canceled bool) {
+		switch {
+		case e.state == StateFailed, e.state == StateCanceled && e.code == CodeDependencyFailed:
+			return true, false, false
+		case e.state == StateSuperseded:
+			return false, true, false
+		case e.state == StateCanceled:
+			return false, false, true
+		}
+		return
 	}
 	var out []Settlement
-	done := map[string]bool{}
 	for changed := true; changed; {
 		changed = false
 		for _, s := range steps {
-			if done[s.Name] || cur[s.Name].state != StatePending {
+			if cur[s.ID].state != StatePending {
 				continue
 			}
-			var failed, superseded, canceled bool
+			var failed, superseded, canceled, inconsistent bool
 			for _, d := range s.DependsOn {
-				e, ok := cur[d]
+				id, ok := static[d]
 				if !ok {
 					continue
 				}
-				switch {
-				case e.state == StateFailed, e.state == StateCanceled && e.code == CodeDependencyFailed:
-					failed = true
-				case e.state == StateSuperseded:
-					superseded = true
-				case e.state == StateCanceled:
-					canceled = true
+				f, sp, c := classify(cur[id])
+				failed, superseded, canceled = failed || f, superseded || sp, canceled || c
+			}
+			if fanIn && s.FanInOf != "" && !failed && !superseded && !canceled {
+				if pid, ok := static[s.FanInOf]; ok && cur[pid].state == StateSucceeded {
+					b, ok := branches[pid]
+					switch {
+					case !ok || len(children[pid]) != b.ChildCount:
+						inconsistent = true
+					case !b.ChildrenOptional:
+						for _, cid := range children[pid] {
+							f, sp, c := classify(cur[cid])
+							failed, superseded, canceled = failed || f, superseded || sp, canceled || c
+						}
+					}
 				}
 			}
 			var to State
 			var code string
 			switch {
+			case inconsistent:
+				to, code = StateFailed, CodeFanInInconsistent
 			case failed:
 				to, code = StateCanceled, CodeDependencyFailed
 			case superseded:
@@ -88,8 +150,7 @@ func SettleDependents(steps []Step) []Settlement {
 			default:
 				continue
 			}
-			cur[s.Name] = eff{to, code}
-			done[s.Name] = true
+			cur[s.ID] = eff{to, code}
 			changed = true
 			out = append(out, Settlement{StepID: s.ID, Step: s.Name, To: to, Code: code})
 		}
@@ -97,12 +158,15 @@ func SettleDependents(steps []Step) []Settlement {
 	return out
 }
 
-// DependenciesSucceeded reports whether every dependency of s is succeeded
-// in steps (the steps of the same job).
+// DependenciesSucceeded reports whether every required dependency of s is
+// succeeded in steps (the steps of the same job; dependencies name static
+// steps).
 func DependenciesSucceeded(s Step, steps []Step) bool {
 	state := make(map[string]State, len(steps))
 	for _, x := range steps {
-		state[x.Name] = x.State
+		if x.ParentStepID == "" {
+			state[x.Name] = x.State
+		}
 	}
 	for _, d := range s.DependsOn {
 		if state[d] != StateSucceeded {
@@ -110,6 +174,72 @@ func DependenciesSucceeded(s Step, steps []Step) bool {
 		}
 	}
 	return true
+}
+
+// Ready reports whether pending step s may be queued (the rule the
+// persistence adapter's SQL readiness predicate implements; kept here as
+// the single documented definition and for tests):
+//
+//   - every required dependency (static step) succeeded;
+//   - every optional dependency is terminal, whatever its outcome;
+//   - for a fan-in step whose parent succeeded: the parent's manifest
+//     exists, the children match it, every child is terminal and, unless
+//     the manifest's children are optional, every child succeeded. A
+//     fan-in whose (optional) parent ended without success is ready
+//     without children.
+func Ready(s Step, steps []Step, branches map[string]BranchState) bool {
+	if s.State != StatePending || !DependenciesSucceeded(s, steps) {
+		return false
+	}
+	static := make(map[string]Step, len(steps))
+	for _, x := range steps {
+		if x.ParentStepID == "" {
+			static[x.Name] = x
+		}
+	}
+	for _, d := range s.OptionalDependsOn {
+		if x, ok := static[d]; ok && !x.State.Terminal() {
+			return false
+		}
+	}
+	if s.FanInOf == "" {
+		return true
+	}
+	p, ok := static[s.FanInOf]
+	if !ok || !p.State.Terminal() {
+		return false
+	}
+	if p.State != StateSucceeded {
+		return true
+	}
+	b, ok := branches[p.ID]
+	if !ok {
+		return false
+	}
+	n := 0
+	for _, x := range steps {
+		if x.ParentStepID != p.ID {
+			continue
+		}
+		n++
+		if !x.State.Terminal() || (!b.ChildrenOptional && x.State != StateSucceeded) {
+			return false
+		}
+	}
+	return n == b.ChildCount
+}
+
+// MissingEvidence returns the names of optional steps that ended without
+// success (failed, or canceled because a dependency failed or was
+// canceled): their outputs are missing evidence, never an empty success.
+func MissingEvidence(steps []Step) []string {
+	var out []string
+	for _, s := range steps {
+		if s.Optional && optionalShortfall(s.State, s.ErrorCode) {
+			out = append(out, s.Name)
+		}
+	}
+	return out
 }
 
 // MaxJobRetries bounds explicit retries of one job (JobStore.Retry).
@@ -260,4 +390,13 @@ func (p RedispatchPolicy) Decide(d DispatchState, now time.Time) (DispatchAction
 		return DispatchExhausted, reason
 	}
 	return DispatchRedispatch, reason
+}
+
+// StepFailure is one row of a job's append-only safe failure history
+// (job_step_failures): the public SafeError of an attempt failure with its
+// history ID (a cursor) and step.
+type StepFailure struct {
+	ID     int64
+	StepID string
+	SafeError
 }

@@ -171,6 +171,23 @@ func TransientAfter(code, message string, after time.Duration, err error) error 
 		RetryAfter: max(after, 0)}
 }
 
+// Classified returns a Failure with a typed class (jobs.FailureClass);
+// its category is the class's category, so a transient or
+// resource_pressure class is retried with durable backoff (bounded by the
+// step's max attempts) and every other class fails the step. The class is
+// persisted with the step and its failure history (job_step_failures).
+func Classified(class jobs.FailureClass, code, message string, err error) error {
+	return &Failure{Failure: jobs.Failure{Category: class.Category(), Code: code, Message: message, Class: class}, Err: err}
+}
+
+// ClassifiedAfter is Classified with a minimum retry delay (see
+// TransientAfter; ignored for a permanent class), e.g. a provider's
+// supported Retry-After.
+func ClassifiedAfter(class jobs.FailureClass, code, message string, after time.Duration, err error) error {
+	return &Failure{Failure: jobs.Failure{Category: class.Category(), Code: code, Message: message, Class: class}, Err: err,
+		RetryAfter: max(after, 0)}
+}
+
 // Error codes recorded by the runtime itself.
 const (
 	CodeHandlerError    = "handler_error"
@@ -724,11 +741,11 @@ func (r *Runtime) settleCommit(ctx context.Context, lease jobs.Lease, err error,
 	case errors.Is(err, jobs.ErrInvalidVector):
 		log.Error("result rejected as invalid", "error", err)
 		return r.recordFailure(ctx, lease, jobs.Failure{Category: jobs.CategoryPermanent, Code: CodeInvalidResult,
-			Message: "result failed validation at commit"}, log)
+			Message: "result failed validation at commit", Class: jobs.ClassInvalidInput}, log)
 	case errors.Is(err, jobs.ErrInvalidArgument):
 		log.Error("commit rejected", "error", err)
 		return r.recordFailure(ctx, lease, jobs.Failure{Category: jobs.CategoryPermanent, Code: CodeCommitRejected,
-			Message: "result commit rejected by the store"}, log)
+			Message: "result commit rejected by the store", Class: jobs.ClassInvalidInput}, log)
 	}
 	return r.notDurable("commit", err, log)
 }

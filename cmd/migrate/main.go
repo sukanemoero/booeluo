@@ -168,9 +168,27 @@ func run(args []string) int {
 	return 0
 }
 
-// provision creates (or only verifies) the JetStream topology.
+// provision creates (or only verifies) the JetStream topology on the
+// default backend (top-level nats) and on every named backend
+// (nats_backends), each through its own connection and credentials.
 func provision(ctx context.Context, cfg *config.Config, log *slog.Logger, verifyOnly bool) error {
-	conn, err := natsjs.Connect(ctx, cfg.NATS, string(cfg.Role), log)
+	if err := provisionBackend(ctx, cfg.NATS, string(cfg.Role), log.With("backend", "default"), verifyOnly); err != nil {
+		return err
+	}
+	for _, name := range cfg.ResolvedBackends() {
+		nc, err := cfg.RequireNamedBackend(name)
+		if err != nil {
+			return err
+		}
+		if err := provisionBackend(ctx, nc, string(cfg.Role)+"-"+name, log.With("backend", name), verifyOnly); err != nil {
+			return fmt.Errorf("backend %s: %w", name, err)
+		}
+	}
+	return nil
+}
+
+func provisionBackend(ctx context.Context, nc config.NATSConfig, name string, log *slog.Logger, verifyOnly bool) error {
+	conn, err := natsjs.Connect(ctx, nc, name, log)
 	if err != nil {
 		return err
 	}

@@ -143,8 +143,15 @@ func TestIntegrationMigration0003Upgrade(t *testing.T) {
 	if err := testMigrator(t, pool, ms[:3]).Verify(ctx); err != nil {
 		t.Fatal(err)
 	}
-	st, err := NewStepStore(pool).Get(ctx, stepID)
-	if err != nil {
+	// Read the 0003 columns directly: the current StepStore selects columns
+	// of later migrations.
+	var st struct {
+		DispatchedAt      *time.Time
+		DispatchMessageID string
+		RedispatchCount   int
+	}
+	if err := pool.QueryRow(ctx, `SELECT dispatched_at, dispatch_message_id::text, redispatch_count FROM job_steps WHERE id = $1`,
+		stepID).Scan(&st.DispatchedAt, &st.DispatchMessageID, &st.RedispatchCount); err != nil {
 		t.Fatal(err)
 	}
 	if st.DispatchedAt == nil || st.DispatchMessageID != msgID || st.RedispatchCount != 0 {

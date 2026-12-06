@@ -156,7 +156,7 @@ type Topology struct {
 // provisioned before the ingestion or metadata consumer existed must run
 // `migrate -provision-nats` again (it only adds the missing consumers).
 func DefaultTopology() Topology {
-	return Topology{
+	t := Topology{
 		Streams: []jetstream.StreamConfig{JobsStreamConfig(), EventsStreamConfig()},
 		Consumers: []ConsumerSpec{
 			{Stream: JobsStream, Config: EmbeddingConsumerConfig()},
@@ -164,6 +164,10 @@ func DefaultTopology() Topology {
 			{Stream: JobsStream, Config: MetadataConsumerConfig()},
 		},
 	}
+	// p2-semantic-v1 role subjects (topology_steps.go): a deployment
+	// provisioned before them must run `migrate -provision-nats` again.
+	t.Consumers = append(t.Consumers, p2Consumers()...)
+	return t
 }
 
 // StreamForSubject returns the topology stream that captures subject.

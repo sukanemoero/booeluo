@@ -83,9 +83,40 @@ func validateOutboxOwner(owner string) error {
 	return nil
 }
 
-// Claim claims up to limit due rows for owner for ttl. Rows are returned in
-// id order.
+// Claim claims up to limit due rows for owner for ttl, on every route.
+// Rows are returned in id order. Publishers use ForRoute so a row is only
+// ever published on the backend it was bound to.
 func (s *OutboxStore) Claim(ctx context.Context, owner string, limit int, ttl time.Duration) ([]messaging.OutboxRecord, error) {
+	return s.claim(ctx, owner, limit, ttl, nil)
+}
+
+// RouteOutbox is an OutboxStore restricted to the rows of one route: its
+// Claim only takes rows bound to that backend and route revision (the
+// per-backend publisher's store; rows of other routes are never claimed,
+// so a failed backend's rows wait for that backend and nothing is
+// re-targeted). The other operations address rows by ID and claimant.
+type RouteOutbox struct {
+	*OutboxStore
+	route messaging.Route
+}
+
+// ForRoute returns the store of one route.
+func (s *OutboxStore) ForRoute(r messaging.Route) (*RouteOutbox, error) {
+	if err := r.Validate(); err != nil {
+		return nil, fmt.Errorf("%w: %v", jobs.ErrInvalidArgument, err)
+	}
+	return &RouteOutbox{OutboxStore: s, route: r}, nil
+}
+
+// Route returns the store's route.
+func (s *RouteOutbox) Route() messaging.Route { return s.route }
+
+// Claim claims due rows of the store's route only.
+func (s *RouteOutbox) Claim(ctx context.Context, owner string, limit int, ttl time.Duration) ([]messaging.OutboxRecord, error) {
+	return s.claim(ctx, owner, limit, ttl, &s.route)
+}
+
+func (s *OutboxStore) claim(ctx context.Context, owner string, limit int, ttl time.Duration, route *messaging.Route) ([]messaging.OutboxRecord, error) {
 	if err := validateOutboxOwner(owner); err != nil {
 		return nil, err
 	}
@@ -95,11 +126,17 @@ func (s *OutboxStore) Claim(ctx context.Context, owner string, limit int, ttl ti
 	if ttl <= 0 || ttl > MaxOutboxClaimTTL {
 		return nil, fmt.Errorf("%w: claim ttl must be within (0, %s]", jobs.ErrInvalidArgument, MaxOutboxClaimTTL)
 	}
+	var backend *string
+	var revision int
+	if route != nil {
+		backend, revision = &route.Backend, route.Revision
+	}
 	rows, err := s.pool.Query(ctx, `
 		WITH due AS (
 			SELECT id FROM outbox
 			WHERE status = 'pending' AND next_attempt_at <= clock_timestamp()
 			  AND (claimed_by IS NULL OR claim_expires_at <= clock_timestamp())
+			  AND ($4::text IS NULL OR (backend = $4 AND route_revision = $5))
 			ORDER BY next_attempt_at, id
 			LIMIT $1
 			FOR UPDATE SKIP LOCKED)
@@ -109,7 +146,7 @@ func (s *OutboxStore) Claim(ctx context.Context, owner string, limit int, ttl ti
 		RETURNING o.id, o.message_id::text, o.subject, o.schema_version, o.payload::text,
 		          coalesce(o.job_id::text, ''), coalesce(o.step_id::text, ''), o.attempts, o.claim_expires_at,
 		          o.backend, o.route_revision`,
-		limit, owner, ttl)
+		limit, owner, ttl, backend, revision)
 	if err != nil {
 		return nil, mapErr(err)
 	}

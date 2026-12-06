@@ -84,6 +84,7 @@ func Load(opts LoadOptions) (*Config, error) {
 	if err := applyEnv(&cfg, opts.LookupEnv); err != nil {
 		return nil, fmt.Errorf("config: %w", err)
 	}
+	applyBackendDefaults(&cfg)
 	explicit, err := explicitPostgres(raw, opts.LookupEnv)
 	if err != nil {
 		return nil, fmt.Errorf("config: parse %s: %w", opts.Path, err)
@@ -127,6 +128,7 @@ func Load(opts LoadOptions) (*Config, error) {
 	if !cfg.Requires(DependencyNATS) {
 		cfg.NATS = NATSConfig{}
 	}
+	dropUnresolvedBackends(&cfg)
 	if cfg.Role != RoleOutbox {
 		cfg.Outbox = OutboxConfig{}
 	}
@@ -450,6 +452,22 @@ func resolveSecrets(cfg *Config, r *secrets.Resolver, explicit postgresExplicit,
 		}
 	}
 	if cfg.Requires(DependencyNATS) {
+		if err := resolveNATSBackends(cfg, r, func() error { return resolveDefaultNATS(cfg, r) }); err != nil {
+			return err
+		}
+	}
+	if cfg.Role == RoleAPI {
+		if err := resolveAPITokens(cfg, r); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// resolveDefaultNATS resolves the top-level nats section (backend
+// "default").
+func resolveDefaultNATS(cfg *Config, r *secrets.Resolver) error {
+	{
 		n := &cfg.NATS
 		pw, err := r.Resolve(secrets.Source{Name: "nats.password", Value: n.Password, Env: EnvPrefix + envNATSPassword,
 			File: n.PasswordFile}, secrets.ModeLine)
@@ -466,11 +484,6 @@ func resolveSecrets(cfg *Config, r *secrets.Resolver, explicit postgresExplicit,
 			return err
 		}
 		t.Material = m
-	}
-	if cfg.Role == RoleAPI {
-		if err := resolveAPITokens(cfg, r); err != nil {
-			return err
-		}
 	}
 	return nil
 }

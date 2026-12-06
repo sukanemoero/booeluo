@@ -267,6 +267,8 @@ func serve(ctx context.Context, cfg *config.Config, log *slog.Logger) (err error
 		Status:   postgres.NewStatusStore(pool),
 		Storage:  storageStore{StorageStore: postgres.NewStorageStore(pool), jobs: jobStore},
 		Metadata: metadataStore{MetadataStore: postgres.NewMetadataStore(pool), jobs: jobStore},
+		// Runtime S2: non-job event streams (GET /v1/streams/{stream}/events).
+		Streams: postgres.NewStreamEventStore(pool),
 	}
 	tasks := []lifecycle.Task{}
 	if up := cfg.API.Uploads; up.Enabled {

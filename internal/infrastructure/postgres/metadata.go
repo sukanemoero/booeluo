@@ -570,7 +570,7 @@ func activeMetadataJob(ctx context.Context, tx pgx.Tx, assetID string, revision 
 		  AND s.state NOT IN ('succeeded', 'failed', 'canceled', 'superseded')
 		ORDER BY j.created_at, j.id LIMIT 1`,
 		assetID, revision, exceptJobID,
-		[]string{jobs.P1StorageMetadataPlanVersion, jobs.P1MetadataRefreshPlanVersion}, jobs.P1MetadataStep).Scan(&id)
+		jobs.MetadataPlanVersions(), jobs.P1MetadataStep).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", nil
 	}

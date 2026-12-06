@@ -152,10 +152,15 @@ func insertJob(ctx context.Context, tx pgx.Tx, nj jobs.NewJob, gen int64) (job j
 		if deps == nil {
 			deps = []string{}
 		}
+		optDeps := st.OptionalDependsOn
+		if optDeps == nil {
+			optDeps = []string{}
+		}
 		if _, err := tx.Exec(ctx, `
-			INSERT INTO job_steps (job_id, name, depends_on, profile_id, max_attempts)
-			VALUES ($1, $2, $3, NULLIF($4, ''), $5)`,
-			id, st.Name, deps, st.ProfileID, st.MaxAttempts); err != nil {
+			INSERT INTO job_steps (job_id, name, depends_on, profile_id, max_attempts,
+			                       optional, optional_depends_on, fan_in_of)
+			VALUES ($1, $2, $3, NULLIF($4, ''), $5, $6, $7, NULLIF($8, ''))`,
+			id, st.Name, deps, st.ProfileID, st.MaxAttempts, st.Optional, optDeps, st.FanIn); err != nil {
 			return jobs.Job{}, false, mapErr(fmt.Errorf("postgres: insert step %q: %w", st.Name, err))
 		}
 	}
@@ -499,18 +504,24 @@ func appendEvent(ctx context.Context, tx pgx.Tx, jobID, typ string, payload any)
 // a job.state_changed event when it changed. prev is the state read under
 // the job lock at the start of the transaction.
 func refreshJobState(ctx context.Context, tx pgx.Tx, jobID string, prev jobs.State) (jobs.State, error) {
-	rows, err := tx.Query(ctx, `SELECT state FROM job_steps WHERE job_id = $1`, jobID)
+	rows, err := tx.Query(ctx, `SELECT state, optional, coalesce(error_code, '') FROM job_steps WHERE job_id = $1`, jobID)
 	if err != nil {
 		return "", err
 	}
-	states, err := pgx.CollectRows(rows, pgx.RowTo[jobs.State])
+	outcomes, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (jobs.StepOutcome, error) {
+		var o jobs.StepOutcome
+		err := r.Scan(&o.State, &o.Optional, &o.Code)
+		return o, err
+	})
 	if err != nil {
 		return "", err
 	}
-	agg := jobs.Aggregate(states)
-	allTerminal := len(states) > 0
-	for _, s := range states {
-		if !s.Terminal() {
+	// Optional steps that ended without success do not fail the job
+	// (jobs.AggregateOutcomes); without optional steps this is Aggregate.
+	agg := jobs.AggregateOutcomes(outcomes)
+	allTerminal := len(outcomes) > 0
+	for _, o := range outcomes {
+		if !o.State.Terminal() {
 			allTerminal = false
 		}
 	}

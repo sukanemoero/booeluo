@@ -340,6 +340,47 @@ var foreignKeyErrors = map[string]error{
 	"asset_metadata_booru_post_id_fkey":                  jobs.ErrNotFound,
 	"asset_metadata_asset_id_asset_revision_fkey":        jobs.ErrNotFound,
 	"asset_metadata_booru_post_id_metadata_version_fkey": jobs.ErrNotFound,
+	// 0010/0014/0015 runtime (S2 runtime team): plan branches, failure
+	// history, step results, route binding and stream events.
+	"job_step_branches_step_id_job_id_fkey": jobs.ErrNotFound,
+	"job_step_failures_step_id_job_id_fkey": jobs.ErrNotFound,
+	"job_step_results_step_id_job_id_fkey":  jobs.ErrNotFound,
+	"job_steps_parent_branch_fkey":          jobs.ErrNotFound,
+	// An outbox row bound to an unregistered route revision is a
+	// configuration error, never a missing record.
+	"outbox_route_fkey":         jobs.ErrInvalidArgument,
+	"stream_events_job_id_fkey": jobs.ErrNotFound,
+	"stream_events_stream_fkey": jobs.ErrNotFound,
+	// 0011-0013 S1 contract tables (mapped by the runtime team so the
+	// foreign-key name check passes; owning teams may refine).
+	"artifacts_asset_id_asset_revision_source_sha256_fkey":          jobs.ErrNotFound,
+	"artifacts_job_id_fkey":                                         jobs.ErrNotFound,
+	"artifacts_preprocess_profile_id_fkey":                          jobs.ErrNotFound,
+	"artifacts_step_id_fkey":                                        jobs.ErrNotFound,
+	"embedding_vectors_artifact_id_asset_id_asset_revision_fkey":    jobs.ErrNotFound,
+	"embedding_vectors_asset_id_asset_revision_source_sha256_fkey":  jobs.ErrNotFound,
+	"embedding_vectors_job_id_fkey":                                 jobs.ErrNotFound,
+	"embedding_vectors_snapshot_fkey":                               jobs.ErrNotFound,
+	"embedding_vectors_space_id_dimension_fkey":                     jobs.ErrInvalidVector,
+	"embedding_vectors_space_id_profile_id_fkey":                    jobs.ErrNotFound,
+	"embedding_vectors_step_id_fkey":                                jobs.ErrNotFound,
+	"image_classifications_measurement_id_fkey":                     jobs.ErrNotFound,
+	"image_measurements_asset_id_asset_revision_source_sha256_fkey": jobs.ErrNotFound,
+	"image_measurements_job_id_fkey":                                jobs.ErrNotFound,
+	"image_measurements_step_id_fkey":                               jobs.ErrNotFound,
+	"observation_evidence_observation_id_fkey":                      jobs.ErrNotFound,
+	"observations_artifact_id_asset_id_asset_revision_fkey":         jobs.ErrNotFound,
+	"observations_asset_id_asset_revision_source_sha256_fkey":       jobs.ErrNotFound,
+	"observations_job_id_fkey":                                      jobs.ErrNotFound,
+	"observations_step_id_fkey":                                     jobs.ErrNotFound,
+	"semantic_snapshot_observations_observation_id_fkey":            jobs.ErrNotFound,
+	"semantic_snapshot_observations_snapshot_id_fkey":               jobs.ErrNotFound,
+	"semantic_snapshots_asset_id_asset_revision_source_sha256_fkey": jobs.ErrNotFound,
+	"semantic_snapshots_job_id_fkey":                                jobs.ErrNotFound,
+	"semantic_snapshots_previous_snapshot_id_fkey":                  jobs.ErrNotFound,
+	"semantic_snapshots_step_id_fkey":                               jobs.ErrNotFound,
+	"vector_space_members_profile_id_dimension_fkey":                jobs.ErrInvalidArgument,
+	"vector_space_members_space_id_dimension_fkey":                  jobs.ErrInvalidArgument,
 }
 
 // mapErr converts PostgreSQL errors into domain errors (wrapping the

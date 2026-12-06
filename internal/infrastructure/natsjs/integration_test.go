@@ -563,7 +563,7 @@ func TestIntegrationProvisionAddsMetadataConsumer(t *testing.T) {
 			old.Consumers = append(old.Consumers, c)
 		}
 	}
-	if len(old.Consumers) != 2 {
+	if len(old.Consumers) != len(natsjs.DefaultTopology().Consumers)-1 {
 		t.Fatalf("old topology consumers = %d", len(old.Consumers))
 	}
 	if err := p.Provision(ctx, old); err != nil {
