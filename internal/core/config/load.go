@@ -328,6 +328,8 @@ func applyEnv(cfg *Config, lookup func(string) (string, bool)) error {
 		{"API_UPLOADS_CLEANUP_RETENTION", duration(&cfg.API.Uploads.Cleanup.Retention)},
 		{"API_UPLOADS_CLEANUP_BATCH_SIZE", integer(&cfg.API.Uploads.Cleanup.BatchSize)},
 	}
+	// BOOELUO_INGESTION_* (worker-ingestion; config_ingestion.go).
+	bindings = append(bindings, ingestionEnvBindings(&cfg.Ingestion)...)
 	// Token file of each principal declared in the file (the principal
 	// list itself is configured in YAML only).
 	for i := range cfg.API.Principals {

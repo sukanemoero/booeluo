@@ -16,7 +16,7 @@ All booeluo binaries read one YAML file, given with `-config <file>` or the `BOO
 - Built-in defaults apply to keys the file leaves out; they are listed in the tables below. Connection settings (host, database, user, URL, passwords, API principals) have no defaults and must be configured.
 - Every key listed below can be overridden with an environment variable named `BOOELUO_` plus the upper-cased path, for example `BOOELUO_POSTGRES_HOST`, `BOOELUO_WORKER_CONCURRENCY` or `BOOELUO_API_SSE_MAX_DURATION`. Durations use Go syntax (`30s`, `5m`), lists are comma-separated (`BOOELUO_API_UPLOADS_ALLOWED_FORMATS=png,jpeg`). The API principal list itself is YAML only; each principal's token can be overridden with `BOOELUO_API_PRINCIPAL_<NAME>_TOKEN_FILE` or `BOOELUO_API_PRINCIPAL_<NAME>_TOKEN` (name upper-cased).
 - A variable that is set but empty is an error, so a typo cannot silently fall back to a default.
-- Each role resolves and validates only what it needs. `api`, `coordinator` and `migrate` use PostgreSQL; `outbox` and `worker-embedding` use PostgreSQL and NATS; `migrate -provision-nats` also loads NATS. Role sections (`outbox:`, `coordinator:`, `worker:`, `api:`, and `health:` for the three roles without an HTTP API) are validated only for the roles that use them, so one shared file can hold all of them.
+- Each role resolves and validates only what it needs. `api`, `coordinator` and `migrate` use PostgreSQL; `outbox` and `worker-embedding` use PostgreSQL and NATS; `worker-ingestion` uses PostgreSQL, NATS and the Booru HTTP client (`booru:`); `migrate -provision-nats` also loads NATS. Role sections (`outbox:`, `coordinator:`, `worker:`, `ingestion:`, `api:`, and `health:` for the roles without an HTTP API) are validated only for the roles that use them, so one shared file can hold all of them.
 - All validation errors are reported together at startup, and the process exits non-zero.
 
 ## Local Compose files
@@ -25,7 +25,7 @@ Three git-ignored files customize the Compose stack; each has a committed templa
 
 | File (template) | Holds | Not for |
 |---|---|---|
-| `deploy/.env` ([deploy/.env.example](../deploy/.env.example)) | Compose-level knobs only: `BOOELUO_CONFIG_FILE`, `BOOELUO_IMAGE_TAG`, `BOOELUO_API_HOST_PORT`, `BOOELUO_POSTGRES_HOST_PORT`, `BOOELUO_BOORU_POSTGRES_HOST_PORT`, `BOOELUO_NATS_HOST_PORT`, `BOOELUO_FIXTURE_DIR`, `BOOELUO_FIXTURE_REF`, `BOOELUO_TLS_DIR`, `COMPOSE_PROFILES`, `BOOELUO_MIGRATE_CREATE_SCHEMA`, `BOOELUO_POSTGRES_SCHEMA` | secrets, application settings |
+| `deploy/.env` ([deploy/.env.example](../deploy/.env.example)) | Compose-level knobs only: `BOOELUO_CONFIG_FILE`, `BOOELUO_IMAGE_TAG`, `BOOELUO_API_HOST_PORT`, `BOOELUO_POSTGRES_HOST_PORT`, `BOOELUO_BOORU_POSTGRES_HOST_PORT`, `BOOELUO_NATS_HOST_PORT`, `BOOELUO_FIXTURE_DIR`, `BOOELUO_FIXTURE_REF`, `BOOELUO_TLS_DIR`, `COMPOSE_PROFILES`, `BOOELUO_MIGRATE_CREATE_SCHEMA`, `BOOELUO_POSTGRES_SCHEMA`, `BOOELUO_INGESTION_HEALTH_ADDRESS` | secrets, application settings |
 | `deploy/config/booeluo.local.yaml` ([booeluo.local.example.yaml](../deploy/config/booeluo.local.example.yaml)) | application settings (the YAML file of this page), selected with `BOOELUO_CONFIG_FILE=./config/booeluo.local.yaml` in `deploy/.env` | secret values |
 | `deploy/compose.override.yaml` ([compose.override.example.yaml](../deploy/compose.override.example.yaml)) | structural Compose changes: extra mounts (a secret directory, a TLS directory), extra environment of a service | settings that fit the two files above |
 
@@ -177,6 +177,7 @@ The top-level `postgres` block is the shared Processing baseline and keeps its r
 | `coordinator.postgres` | `coordinator` | `BOOELUO_COORDINATOR_POSTGRES_*` |
 | `outbox.postgres` | `outbox` | `BOOELUO_OUTBOX_POSTGRES_*` |
 | `embedding.postgres` | `worker-embedding` | `BOOELUO_EMBEDDING_POSTGRES_*` |
+| `ingestion.postgres` | `worker-ingestion` | `BOOELUO_INGESTION_POSTGRES_*` |
 | `booru.postgres` | none (Moebooru's own database, deployment layer only) | `BOOELUO_BOORU_POSTGRES_*` (never read by a role) |
 
 `migrate` has no block: it always uses the top-level `postgres` settings, with its own fixed pool of 2 connections (`postgres.max_conns` sizes only the long-running roles' pools).
@@ -199,7 +200,7 @@ Rules:
 - **Groups are replaced whole.** When a block sets any credential (or TLS) setting, no baseline source of that group is resolved or read: not `postgres.password_file`, `BOOELUO_POSTGRES_PASSWORD`, `postgres.cnpg_secret_dir`, nor the baseline TLS files, inline PEM or directory. Secrets of different scopes are never mixed. If the baseline takes host, port, user or database only from `postgres.cnpg_secret_dir`, a block that replaces the credential group must set those itself (and `postgres.database` must then be set explicitly); the loader says so.
 - **Client certificates are bound to their target.** A block that changes host, port, database or user while inheriting the baseline client certificate and key is rejected; set the block's own TLS settings (a CA alone is enough when no client certificate is wanted). An inherited CA is fine.
 - **Same logical database.** Every Processing role and `migrate` use the same logical writable database and schema. A block's `database` (also from its secret directory) and `schema` must equal the baseline's, otherwise startup fails (`api.postgres.database "x" must equal postgres.database "y"`). A different host or port may be an alias or proxy of the same database; the loader cannot prove that two endpoints reach the same database, so keep them pointing at the same server. `BOOELUO_POSTGRES_SCHEMA` still applies to every role.
-- Validation runs on the role's effective settings: the worker rule `max_conns >= 2 x worker.concurrency + 1` uses the effective value and names `embedding.postgres.max_conns` when the block set it.
+- Validation runs on the role's effective settings: the worker rule `max_conns >= 2 x worker.concurrency + 1` uses the effective value and names `embedding.postgres.max_conns` when the block set it (for worker-ingestion: `ingestion.worker.concurrency` and `ingestion.postgres.max_conns`).
 - Warnings name the module setting (`api.postgres.password: file and direct value are both configured; using the file`).
 
 **`booru.postgres`** configures Moebooru's own database for the deployment/native-configuration layer; no Go role opens a pool with it. Every role only checks its shape (no empty values, well-formed literals) and never looks up its variables or reads its secret files or directories. It inherits only endpoint settings from the baseline: `host`, `port`, `sslmode`, and (unless it sets any TLS setting) the baseline's `sslrootcert` path and inline `sslrootcert_pem`. It never inherits `user`, `database`, `schema`, `max_conns`, the credential group, `tls_dir` or a client certificate/key; `database`, `user` and a password source are required. The resolver is `config.ResolveBooruPostgres`.
@@ -290,12 +291,44 @@ Additional rules for the worker role:
 - `shutdown.timeout` must exceed `drain_deadline` + 2 × `store_timeout`.
 - `postgres.max_conns` must be at least 2 × `concurrency` + 1.
 
+### `ingestion` (worker-ingestion role only)
+
+The storage ingestion worker (P1 B3, Compose service `worker-ingestion`, profile `ingestion`): it uploads storage-plan inputs to the Booru, reads them back and binds them ([booru.md](booru.md#storage-ingestion)). It also requires the [`booru`](#booru-roles-that-require-the-booru) client block, PostgreSQL and NATS; its own PostgreSQL refinement is `ingestion.postgres` ([Module overrides](#module-overrides-modulepostgres)). Every other role ignores the section, and worker-ingestion ignores the `worker` section.
+
+`ingestion.worker` has the keys, bounds and rules of [`worker`](#worker-worker-embedding-role-only) (same JetStream consumer contract), reported as `ingestion.worker.*`, with these differences: `staging_root` is **required** (the staging volume, read-only), `fixture_root` is unused (accepted and ignored), and `handler_timeout` defaults to `5m` because one attempt may upload (`booru.http.upload_timeout`, default 5m) and then read the original back.
+
+| Key | Environment | Default | Allowed |
+|---|---|---|---|
+| `worker.concurrency` | `BOOELUO_INGESTION_WORKER_CONCURRENCY` | `1` | 1 .. 64 |
+| `worker.lease_duration` | `BOOELUO_INGESTION_WORKER_LEASE_DURATION` | `30s` | 5s .. 10m |
+| `worker.renew_interval` | `BOOELUO_INGESTION_WORKER_RENEW_INTERVAL` | `10s` | 500ms .. 30s and at most `lease_duration` / 2 |
+| `worker.handler_timeout` | `BOOELUO_INGESTION_WORKER_HANDLER_TIMEOUT` | `5m` | 1s .. 10m |
+| `worker.store_timeout` | `BOOELUO_INGESTION_WORKER_STORE_TIMEOUT` | `5s` | 500ms .. 1m; at most `lease_duration` − `renew_interval` |
+| `worker.fetch_max_wait` | `BOOELUO_INGESTION_WORKER_FETCH_MAX_WAIT` | `10s` | 500ms .. 30s |
+| `worker.nak_delay` | `BOOELUO_INGESTION_WORKER_NAK_DELAY` | `5s` | 100ms .. 5m |
+| `worker.drain_deadline` | `BOOELUO_INGESTION_WORKER_DRAIN_DEADLINE` | `15s` | 1s .. 5m |
+| `worker.retry_backoff_base` | `BOOELUO_INGESTION_WORKER_RETRY_BACKOFF_BASE` | `2s` | 100ms .. 1h (full jitter) |
+| `worker.retry_backoff_max` | `BOOELUO_INGESTION_WORKER_RETRY_BACKOFF_MAX` | `5m` | `retry_backoff_base` .. 24h |
+| `worker.staging_root` | `BOOELUO_INGESTION_WORKER_STAGING_ROOT` | none | **required**; the api's `api.uploads.staging_root` volume, mounted read-only |
+| `worker.max_input_bytes` | `BOOELUO_INGESTION_WORKER_MAX_INPUT_BYTES` | `67108864` (64 MiB) | 1 .. 1 GiB per input read |
+| `visibility_window` | `BOOELUO_INGESTION_VISIBILITY_WINDOW` | `30s` | 1s .. 10m; after an uncertain send, only look the post up for this long before a tagless re-send of the identical bytes is allowed |
+| `max_sends` | `BOOELUO_INGESTION_MAX_SENDS` | `3` | 1 .. 10 sends of one upload operation across all attempts; then the storage becomes `unresolved` |
+
+Additional rules (reported for worker-ingestion):
+
+- `ingestion.worker.fetch_max_wait` + `renew_interval` + `store_timeout` must be below 60s (the consumer's AckWait).
+- `shutdown.timeout` must exceed `ingestion.worker.drain_deadline` + 2 × `ingestion.worker.store_timeout`.
+- `postgres.max_conns` (or `ingestion.postgres.max_conns`) must be at least 2 × `ingestion.worker.concurrency` + 1.
+- `booru.enabled` must be true (the role cannot run without the Booru).
+
+The Compose configuration sets the whole section explicitly. The worker's loopback readiness address is `health.listen_address` (Compose: `127.0.0.1:9104`, `BOOELUO_INGESTION_HEALTH_ADDRESS`).
+
 ### `health`
 
 | Key | Roles | Default | Allowed |
 |---|---|---|---|
-| `listen_address` | coordinator, outbox, worker-embedding | empty (disabled) | loopback `host:port` only: `127.0.0.0/8`, `::1` or `localhost`, port 1..65535 |
-| `heartbeat_interval` | api, coordinator, outbox, worker-embedding | `10s` | 1s .. 5m |
+| `listen_address` | coordinator, outbox, worker-embedding, worker-ingestion | empty (disabled) | loopback `host:port` only: `127.0.0.0/8`, `::1` or `localhost`, port 1..65535 |
+| `heartbeat_interval` | api, coordinator, outbox, worker-embedding, worker-ingestion | `10s` | 1s .. 5m |
 | `stale_after` | same | 3 × `heartbeat_interval` | 2 × `heartbeat_interval` .. 1h |
 | `retention` | same (applied by the coordinator) | `24h` | 10m .. 30d, at least 2 × `stale_after` |
 | `instance_label` | same | empty | `^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$` |
@@ -334,6 +367,7 @@ Staged uploads (`POST /v1/uploads`) and the staging cleanup loop. See [architect
 
 | Key | Default | Allowed |
 |---|---|---|
+| `default_plan` | `p0-embedding-v1` | plan of an upload without `?plan=`; the storage plan is selected explicitly with `?plan=p1-storage-v1` (see `api/openapi.yaml`) |
 | `enabled` | `false` | the Compose configuration enables it |
 | `staging_root` | empty | absolute, existing, writable directory; required when enabled |
 | `max_bytes` | `16777216` (16 MiB) | 64 B .. 256 MiB per upload |
@@ -344,12 +378,13 @@ Staged uploads (`POST /v1/uploads`) and the staging cleanup loop. See [architect
 | `cleanup.orphan_grace` | `1h` | 10m .. 7d before unregistered or stale temporary files are removed |
 | `cleanup.retention` | `24h` | 1m .. 90d after the last job activity before an unreferenced input is released |
 | `cleanup.batch_size` | `100` | 1 .. 1000 removals and releases per tick |
+| `cleanup.release_transformed` | `false` | release the staged original of a storage-plan upload that Moebooru stored transformed (e.g. a JPEG whose metadata it stripped); by default those originals are kept until a retention policy is approved ([booru.md](booru.md#staging-retention)) |
 
 The staging volume is not size-limited by Compose; keep `quota_bytes` below the free space of its file system.
 
 ### `booru` (roles that require the Booru)
 
-The Booru (Moebooru) HTTP client. Its settings are resolved and validated only for a role that requires the Booru dependency; no P0 role does, so for every current role the block is ignored: no `BOOELUO_BOORU_*` variable is looked up and no Booru secret file is read. `booru.postgres` and `booru.migration.postgres` are Moebooru's own database settings, used only by the deployment layer (`booru-config`, see [`postgres`](#postgres)); no role ever resolves them, whether or not it requires the Booru.
+The Booru (Moebooru) HTTP client. Its settings are resolved and validated only for a role that requires the Booru dependency: today only `worker-ingestion`. For every other role the block is ignored: no `BOOELUO_BOORU_*` variable is looked up and no Booru secret file is read. The Compose configuration carries the client block (`enabled`, `instance_id: local-moebooru`, `endpoint: http://moebooru:3000`, `auth.username: booeluo_service`, `auth.api_key_file: /run/secrets/moebooru_service_api_key`); Compose passes the client variables below and mounts the key only into `worker-ingestion`. `booru.postgres` and `booru.migration.postgres` are Moebooru's own database settings, used only by the deployment layer (`booru-config`, see [`postgres`](#postgres)); no role ever resolves them, whether or not it requires the Booru.
 
 | Key | Environment | Default | Allowed |
 |---|---|---|---|
@@ -382,6 +417,8 @@ Behavior of the client (verified against the pinned Moebooru revision):
 
 - `worker.max_input_bytes` must be at least `api.uploads.max_bytes`, or the worker could not read accepted uploads. When one file configures both (uploads enabled and `worker.staging_root` set, as the Compose configuration does), the loader rejects a violation for both the api and the worker role. With separate files per role, keep it by hand.
 - `worker.staging_root` must point at the same directory (volume) as `api.uploads.staging_root`; the worker mounts it read-only.
+- `ingestion.worker.max_input_bytes` must be at least `api.uploads.max_bytes` (uploads enabled and `ingestion.worker.staging_root` set); checked for the api and worker-ingestion roles when one file configures both, like the rule above. `ingestion.worker.staging_root` must point at the same volume as `api.uploads.staging_root`.
+- `booru.auth.username` must name the account the Moebooru setup task creates (`booru.auth.username` of the Moebooru containers' configuration, [booru.md](booru.md#configuration)).
 
 ## TLS
 
@@ -431,12 +468,13 @@ The bundled PostgreSQL and NATS containers are optional and selected with Compos
 | `bundled-nats` | only `nats` |
 | `bundled-postgres-booru` | `postgres-booru`, a second, independent PostgreSQL server for Booru (selected by `make bootstrap POSTGRES_INSTANCES=2`; see [operations](operations.md)) |
 | none | only `migrate` and the roles, which must reach external services |
+| `ingestion` (role profile, opt-in) | additionally `worker-ingestion` (storage ingestion into the Booru; `make ingestion-up` adds it together with the Booru overlay, see [operations](operations.md#storage-ingestion)) |
 
 The role containers mount [deploy/config/booeluo.compose.yaml](../deploy/config/booeluo.compose.yaml), which targets the bundled services. To use external ones, start without the corresponding profile and point the roles at them with environment variables. Compose passes each supported variable through only when it is set in the invoking shell; otherwise the value from the mounted file applies.
 
-Pass-through variables for every role container (`migrate` included): `BOOELUO_LOG_LEVEL`, `BOOELUO_LOG_FORMAT`, `BOOELUO_POSTGRES_HOST`, `BOOELUO_POSTGRES_PORT`, `BOOELUO_POSTGRES_DATABASE`, `BOOELUO_POSTGRES_USER`, `BOOELUO_POSTGRES_SCHEMA`, `BOOELUO_POSTGRES_SSLMODE`, `BOOELUO_POSTGRES_SSLROOTCERT`, `BOOELUO_POSTGRES_SSLCERT`, `BOOELUO_POSTGRES_SSLKEY`, `BOOELUO_POSTGRES_SSLROOTCERT_PEM`, `BOOELUO_POSTGRES_SSLCERT_PEM`, `BOOELUO_POSTGRES_SSLKEY_PEM`, `BOOELUO_POSTGRES_TLS_DIR`, `BOOELUO_POSTGRES_CNPG_SECRET_DIR`, `BOOELUO_NATS_URL`, `BOOELUO_NATS_USER`, `BOOELUO_NATS_TLS_CA_FILE`, `BOOELUO_NATS_TLS_CERT_FILE`, `BOOELUO_NATS_TLS_KEY_FILE`, `BOOELUO_NATS_TLS_CA`, `BOOELUO_NATS_TLS_CERT`, `BOOELUO_NATS_TLS_KEY`, `BOOELUO_NATS_TLS_DIR`, `BOOELUO_NATS_TLS_SERVER_NAME`, `BOOELUO_HEALTH_HEARTBEAT_INTERVAL`, `BOOELUO_HEALTH_STALE_AFTER`, `BOOELUO_HEALTH_RETENTION`, `BOOELUO_HEALTH_INSTANCE_LABEL`. Each role additionally receives only its own module override variables `BOOELUO_<MODULE>_POSTGRES_*` (`API` → `api`, `COORDINATOR` → `coordinator`, `OUTBOX` → `outbox`, `EMBEDDING` → `worker-embedding`; none for `migrate`), and no Processing role ever receives `BOOELUO_BOORU_*`. Passwords are not passed through: Compose sets `BOOELUO_*_PASSWORD_FILE` to its secrets, and a file wins over a direct value anyway. In addition, the `api` service passes the `BOOELUO_API_*` settings (including TLS, inline TLS and the TLS directory, and uploads, but not `BOOELUO_API_UPLOADS_STAGING_ROOT`), the `coordinator` the `BOOELUO_COORDINATOR_*` settings and `worker-embedding` the `BOOELUO_WORKER_*` timing and size settings (not the fixture or staging roots, which are fixed by the volume mounts). The outbox section can only be changed through the mounted file. `BOOELUO_HEALTH_LISTEN_ADDRESS` is set by Compose itself for `coordinator`, `outbox` and `worker-embedding` (see below).
+Pass-through variables for every role container (`migrate` included): `BOOELUO_LOG_LEVEL`, `BOOELUO_LOG_FORMAT`, `BOOELUO_POSTGRES_HOST`, `BOOELUO_POSTGRES_PORT`, `BOOELUO_POSTGRES_DATABASE`, `BOOELUO_POSTGRES_USER`, `BOOELUO_POSTGRES_SCHEMA`, `BOOELUO_POSTGRES_SSLMODE`, `BOOELUO_POSTGRES_SSLROOTCERT`, `BOOELUO_POSTGRES_SSLCERT`, `BOOELUO_POSTGRES_SSLKEY`, `BOOELUO_POSTGRES_SSLROOTCERT_PEM`, `BOOELUO_POSTGRES_SSLCERT_PEM`, `BOOELUO_POSTGRES_SSLKEY_PEM`, `BOOELUO_POSTGRES_TLS_DIR`, `BOOELUO_POSTGRES_CNPG_SECRET_DIR`, `BOOELUO_NATS_URL`, `BOOELUO_NATS_USER`, `BOOELUO_NATS_TLS_CA_FILE`, `BOOELUO_NATS_TLS_CERT_FILE`, `BOOELUO_NATS_TLS_KEY_FILE`, `BOOELUO_NATS_TLS_CA`, `BOOELUO_NATS_TLS_CERT`, `BOOELUO_NATS_TLS_KEY`, `BOOELUO_NATS_TLS_DIR`, `BOOELUO_NATS_TLS_SERVER_NAME`, `BOOELUO_HEALTH_HEARTBEAT_INTERVAL`, `BOOELUO_HEALTH_STALE_AFTER`, `BOOELUO_HEALTH_RETENTION`, `BOOELUO_HEALTH_INSTANCE_LABEL`. Each role additionally receives only its own module override variables `BOOELUO_<MODULE>_POSTGRES_*` (`API` → `api`, `COORDINATOR` → `coordinator`, `OUTBOX` → `outbox`, `EMBEDDING` → `worker-embedding`, `INGESTION` → `worker-ingestion`; none for `migrate`), and no Processing role ever receives `BOOELUO_BOORU_POSTGRES_*` or `BOOELUO_BOORU_MIGRATION_*`; only `worker-ingestion` receives the Booru client variables of the [`booru`](#booru-roles-that-require-the-booru) table (not the direct `BOOELUO_BOORU_AUTH_API_KEY` or `BOOELUO_BOORU_TLS_CA`). Passwords are not passed through: Compose sets `BOOELUO_*_PASSWORD_FILE` to its secrets, and a file wins over a direct value anyway. In addition, the `api` service passes the `BOOELUO_API_*` settings (including TLS, inline TLS and the TLS directory, and uploads, but not `BOOELUO_API_UPLOADS_STAGING_ROOT`), the `coordinator` the `BOOELUO_COORDINATOR_*` settings `worker-embedding` the `BOOELUO_WORKER_*` timing and size settings (not the fixture or staging roots, which are fixed by the volume mounts) and `worker-ingestion` the `BOOELUO_INGESTION_*` settings (not the staging root). The outbox section can only be changed through the mounted file. `BOOELUO_HEALTH_LISTEN_ADDRESS` is set by Compose itself for `coordinator`, `outbox`, `worker-embedding` and `worker-ingestion` (see below).
 
-Compose-level variables (put them in `deploy/.env`, see [Local Compose files](#local-compose-files)): `BOOELUO_CONFIG_FILE` (host configuration file to mount instead of the default), `BOOELUO_IMAGE_TAG`, `BOOELUO_API_HOST_PORT`, `BOOELUO_POSTGRES_HOST_PORT`, `BOOELUO_BOORU_POSTGRES_HOST_PORT` (loopback port of `postgres-booru`, default 5433), `BOOELUO_NATS_HOST_PORT`, `BOOELUO_FIXTURE_DIR`, `BOOELUO_FIXTURE_REF`, `BOOELUO_TLS_DIR`, `BOOELUO_MIGRATE_CREATE_SCHEMA` (`true` makes the `migrate` service run with `-create-schema=true`; default `false`), and `BOOELUO_COORDINATOR_HEALTH_ADDRESS`, `BOOELUO_OUTBOX_HEALTH_ADDRESS`, `BOOELUO_WORKER_HEALTH_ADDRESS` (each role's loopback readiness listener, default `127.0.0.1:9101`, `:9102`, `:9103`; they must stay loopback addresses). `BOOELUO_SECRETS_DIR` (absolute path of the secret files, default `deploy/secrets`) is read by both make and Compose: export it in the shell, never set it in `deploy/.env`, which make does not read.
+Compose-level variables (put them in `deploy/.env`, see [Local Compose files](#local-compose-files)): `BOOELUO_CONFIG_FILE` (host configuration file to mount instead of the default), `BOOELUO_IMAGE_TAG`, `BOOELUO_API_HOST_PORT`, `BOOELUO_POSTGRES_HOST_PORT`, `BOOELUO_BOORU_POSTGRES_HOST_PORT` (loopback port of `postgres-booru`, default 5433), `BOOELUO_NATS_HOST_PORT`, `BOOELUO_FIXTURE_DIR`, `BOOELUO_FIXTURE_REF`, `BOOELUO_TLS_DIR`, `BOOELUO_MIGRATE_CREATE_SCHEMA` (`true` makes the `migrate` service run with `-create-schema=true`; default `false`), and `BOOELUO_COORDINATOR_HEALTH_ADDRESS`, `BOOELUO_OUTBOX_HEALTH_ADDRESS`, `BOOELUO_WORKER_HEALTH_ADDRESS`, `BOOELUO_INGESTION_HEALTH_ADDRESS` (each role's loopback readiness listener, default `127.0.0.1:9101`, `:9102`, `:9103`, `:9104`; they must stay loopback addresses). `BOOELUO_SECRETS_DIR` (absolute path of the secret files, default `deploy/secrets`) is read by both make and Compose: export it in the shell, never set it in `deploy/.env`, which make does not read.
 
 Because the variables are passed through, a variable you exported for a local `go run` (for example `BOOELUO_POSTGRES_HOST=127.0.0.1`) also reaches the containers, and so does one set in `deploy/.env`. Passwords for external services go into `deploy/secrets/postgres_password` and `deploy/secrets/nats_password` (or a mounted secret directory, see [Secret directories](#secret-directories)).
 

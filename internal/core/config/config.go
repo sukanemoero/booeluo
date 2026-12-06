@@ -307,16 +307,19 @@ func (c *Config) Warnings() []string { return append([]string(nil), c.warnings..
 //     uploads (api.uploads.enabled) and the worker reads staged inputs
 //     (worker.staging_root set); otherwise an accepted upload could never be
 //     read by the worker.
+//   - ingestion.worker.max_input_bytes >= api.uploads.max_bytes, the same
+//     rule for the ingestion worker (ingestionCrossRoleErrors).
 func crossRoleErrors(c *Config) []error {
+	errs := ingestionCrossRoleErrors(c)
 	if c.Role != RoleAPI && c.Role != RoleWorkerEmbedding {
-		return nil
+		return errs
 	}
 	u, w := c.API.Uploads, c.Worker
 	if u.Enabled && w.StagingRoot != "" && w.MaxInputBytes < u.MaxBytes {
-		return []error{fmt.Errorf("worker.max_input_bytes %d must be at least api.uploads.max_bytes %d: the worker could not read accepted uploads",
-			w.MaxInputBytes, u.MaxBytes)}
+		errs = append(errs, fmt.Errorf("worker.max_input_bytes %d must be at least api.uploads.max_bytes %d: the worker could not read accepted uploads",
+			w.MaxInputBytes, u.MaxBytes))
 	}
-	return nil
+	return errs
 }
 
 // Requires reports whether this configuration resolved and validated
@@ -677,6 +680,7 @@ func defaults() Config {
 			RetryBackoffBase: 2 * time.Second, RetryBackoffMax: 5 * time.Minute, MaxInputBytes: 64 << 20,
 			FixtureRoot: DefaultWorkerFixtureRoot,
 		},
+		Ingestion: defaultIngestion(),
 		API: APIConfig{
 			ListenAddress: DefaultAPIListenAddress, MaxBodyBytes: 16 << 10,
 			ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 30 * time.Second,
@@ -770,7 +774,7 @@ func (c *Config) Validate() error {
 		errs = append(errs, c.API.validate()...)
 	}
 	if c.Role == RoleWorkerIngestion {
-		errs = append(errs, c.Ingestion.validate()...)
+		errs = append(errs, c.validateIngestion()...)
 	}
 	if c.Role == RoleWorkerEmbedding {
 		errs = append(errs, c.Worker.validate()...)
