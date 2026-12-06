@@ -781,8 +781,9 @@ func TestIntegrationStorageRetryAndReconcile(t *testing.T) {
 	_, err = f.jobs.ReconcileStorage(ctx, j.ID, "admin")
 	wantErr(t, err, jobs.ErrInvalidTransition)
 
-	// A canceled storage job with an uncertain send is reconciled; the
-	// cancel request is cleared.
+	// A canceled storage job with an uncertain send is NOT reconciled: the
+	// user's cancellation is respected, nothing changes, the input stays
+	// retained.
 	jc, stc, inc := f.upload(t, "rec-cancel", "rec-cancel-bytes")
 	lc := f.lease(t, stc)
 	opc, _, _ := f.store.Open(ctx, lc, inc)
@@ -801,9 +802,13 @@ func TestIntegrationStorageRetryAndReconcile(t *testing.T) {
 	if rec, _ := f.store.ForJob(ctx, jc.ID); rec.State != storage.StateUnresolved {
 		t.Fatalf("canceled effective = %s", rec.State)
 	}
-	got, err = f.jobs.ReconcileStorage(ctx, jc.ID, "ops-admin")
-	if err != nil || got.CancelRequestedAt != nil || got.State != jobs.StatePending {
-		t.Fatalf("reconcile canceled = %+v %v", got, err)
+	_, err = f.jobs.ReconcileStorage(ctx, jc.ID, "ops-admin")
+	wantErr(t, err, jobs.ErrCanceled)
+	if got := f.job(t, jc.ID); got.State != jobs.StateCanceled || got.CancelRequestedAt == nil {
+		t.Fatalf("canceled job changed: %+v", got)
+	}
+	if rec, _ := f.store.ForJob(ctx, jc.ID); rec.State != storage.StateUnresolved || rec.StagingReleased {
+		t.Fatalf("canceled storage changed: %+v", rec)
 	}
 
 	// Retry stays available for a storage job that definitively failed

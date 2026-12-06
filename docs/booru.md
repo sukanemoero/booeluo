@@ -282,9 +282,9 @@ POST /v1/uploads?plan=p1-storage-v1  ->  staged original (staged_upload) + job
 The worker talks to Moebooru only through its HTTP API with the service
 account (`username` + `api_key`); it never touches Moebooru's database or
 image directory. The storage plan accepts PNG and JPEG (PPM is refused).
-**No tags are sent** in B3 (Moebooru assigns its default `tagme`); tags and
-metadata come with B4. Only an optional rating and an attribution `source`
-text are passed on, never a URL to download.
+**No tags, rating or source are sent** in B3 (verified live at the pinned
+revision: a post created this way has no tags at all); tags and metadata
+come with B4. The worker never sends a URL for Moebooru to download.
 
 ### One attempt
 
@@ -339,8 +339,11 @@ claim**. Instead an uncertain send is never repeated blindly:
 * after that, the worker re-sends the **identical bytes without
   tags**. Moebooru's unique index on the stored md5 and its deterministic
   transformation make this safe: it either creates the post once or answers
-  423 with the existing post id, and without tags it changes nothing on an
-  existing post. A stale attempt that was fenced out but still completed
+  423 with the existing post id. Without tags it leaves an existing post's
+  tags unchanged, with one upstream exception verified live: when the
+  existing post has **no tags at all** (for example a post an earlier
+  tagless upload created), Moebooru's duplicate handling assigns its default
+  `tagme` to it (recorded in its tag history under the service account). A stale attempt that was fenced out but still completed
   its HTTP upload is attached the same way;
 * sends are bounded by `ingestion.max_sends` (default 3) across all
   attempts of one operation. When they are exhausted, or the evidence

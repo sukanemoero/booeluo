@@ -29,8 +29,9 @@
 //     timeout), and then re-sends
 //     the identical bytes without tags. Moebooru's unique index on the
 //     stored MD5 makes that re-send identify the post: 200 (created now) or
-//     423 (it already exists), and a tagless duplicate changes nothing on
-//     the existing post. Sends are bounded by ingestion.max_sends
+//     423 (it already exists); a tagless duplicate leaves the existing
+//     post's tags unchanged, except that Moebooru assigns its default
+//     tagme to a post that has no tags at all. Sends are bounded by ingestion.max_sends
 //     (storage.ErrSendLimit: unresolved);
 //  5. a first send records MarkSending, then uploads with no tags, rating
 //     or source (B3 has no per-job metadata; Moebooru defaults apply);

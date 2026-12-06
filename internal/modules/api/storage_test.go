@@ -507,6 +507,7 @@ func TestReconcileStorage(t *testing.T) {
 		{jobs.ErrInvalidTransition, 409, "reconcile_not_applicable"},
 		{jobs.ErrInputInvalidated, 422, "input_invalidated"},
 		{jobs.ErrConflict, 409, "reconcile_not_applicable"},
+		{jobs.ErrCanceled, 409, "job_canceled"},
 		{errors.New("db down"), 500, "internal_error"},
 	} {
 		fst.reconcileFn = func(string, string) (jobs.Job, error) { return jobs.Job{}, fmt.Errorf("x: %w", c.err) }

@@ -199,6 +199,9 @@ func (s *Server) reconcileStorage(w http.ResponseWriter, r *http.Request, p *pri
 	case errors.Is(err, jobs.ErrInputInvalidated):
 		s.writeError(w, r, newError(http.StatusUnprocessableEntity, "input_invalidated",
 			"the job's bound asset revision is no longer active"))
+	case errors.Is(err, jobs.ErrCanceled):
+		s.writeError(w, r, newError(http.StatusConflict, "job_canceled",
+			"cancellation of this job was requested; reconcile does not revive it (its staged input stays retained)"))
 	case errors.Is(err, jobs.ErrInvalidTransition), errors.Is(err, jobs.ErrConflict):
 		s.writeError(w, r, errReconcileNotApplicable)
 	case err != nil:

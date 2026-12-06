@@ -1088,6 +1088,12 @@ func (s *JobStore) ReconcileStorage(ctx context.Context, jobID, actor string) (j
 		if prev == storage.StateStored {
 			return fmt.Errorf("%w: storage is already stored", jobs.ErrInvalidTransition)
 		}
+		// A user's cancellation is respected: reconcile never revives a
+		// canceled job. Its storage facts stay as recorded and its staged
+		// input stays retained (operators dispose of it deliberately).
+		if j.CancelRequestedAt != nil || j.State == jobs.StateCanceled {
+			return fmt.Errorf("%w: the job was canceled; reconcile does not revive it", jobs.ErrCanceled)
+		}
 		if !reconcileApplicable(prev, sends, postKnown) {
 			return fmt.Errorf("%w: storage is %s after %d recorded sends; nothing may hide a created post (use a plain retry)",
 				jobs.ErrInvalidTransition, EffectiveState(prev, sends, false), sends)
@@ -1121,14 +1127,7 @@ func (s *JobStore) ReconcileStorage(ctx context.Context, jobID, actor string) (j
 				return mapErr(err)
 			}
 		}
-		cancelCleared := j.CancelRequestedAt != nil
-		if cancelCleared {
-			if _, err := tx.Exec(ctx, `UPDATE jobs SET cancel_requested_at = NULL, updated_at = now() WHERE id = $1`, jobID); err != nil {
-				return err
-			}
-		}
-		payload := map[string]any{"actor": actor, "send_count": sends, "acknowledge_duplicate_risk": true,
-			"cancel_cleared": cancelCleared}
+		payload := map[string]any{"actor": actor, "send_count": sends, "acknowledge_duplicate_risk": true}
 		if prev != "" {
 			payload["previous_state"], payload["state"] = prev, next
 		}

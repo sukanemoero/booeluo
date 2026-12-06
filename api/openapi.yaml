@@ -529,7 +529,8 @@ paths:
         send. A `failed` or `pending` storage without any send, or a job
         whose ingestion never opened its storage, has nothing to reconcile
         (`409 reconcile_not_applicable`; use `POST /v1/jobs/{id}/retry`).
-        Only an applicable reconcile clears a pending cancel request. An
+        A canceled job is never revived (`409 job_canceled`; its storage
+        facts stay as recorded and its staged input stays retained). An
         upload whose post is already known (`verification_pending`) is
         only verified and bound, never sent again. Otherwise the step first
         looks the upload up in the Booru and binds an existing post; if it
@@ -562,7 +563,7 @@ paths:
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NotFound'}
         '409':
-          description: '`not_a_storage_job`, `storage_already_stored`, `reconcile_not_applicable` (the ingestion step is still active, the retry limit is reached, or the storage cannot hide a created post: failed or pending without any send — use a plain retry) or `storage_unavailable` (permanent storage not enabled).'
+          description: '`not_a_storage_job`, `storage_already_stored`, `reconcile_not_applicable` (the ingestion step is still active, the retry limit is reached, or the storage cannot hide a created post: failed or pending without any send — use a plain retry), `job_canceled` (the job was canceled; reconcile never revives it) or `storage_unavailable` (permanent storage not enabled).'
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Error'}
