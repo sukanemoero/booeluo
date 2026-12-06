@@ -180,9 +180,6 @@ func (p *prober) run(ctx context.Context, getenv func(string) string) error {
 		if !loopback && (o.ledgerScript != budget.DefaultLedgerScript) {
 			return usageError{errors.New("real endpoints always use the default campaign ledger script")}
 		}
-	} else {
-		// Dry run: never read the key.
-		cfg.Connection.APIKeyFile = ""
 	}
 
 	var img *provider.Image
@@ -197,7 +194,12 @@ func (p *prober) run(ctx context.Context, getenv func(string) string) error {
 				"sha256_prefix": fmt.Sprintf("%x", im.SHA256[:6]), "derived": o.derive}})
 	}
 
-	ad, err := providers.Build(cfg)
+	build := providers.Build
+	if !o.live {
+		// Dry run: never read the key, never send.
+		build = providers.BuildPlanOnly
+	}
+	ad, err := build(cfg)
 	if err != nil {
 		return err
 	}

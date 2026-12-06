@@ -36,13 +36,24 @@ type Client struct {
 	http *http.Client
 	key  secrets.Secret
 	now  func() time.Time
+	// planOnly clients never send (dry runs).
+	planOnly bool
 }
 
 // NewClient validates conn, reads its API key file and builds the pinned
 // HTTP client.
-func NewClient(conn Connection) (*Client, error) {
+func NewClient(conn Connection) (*Client, error) { return newClient(conn, false) }
+
+// NewPlanOnlyClient builds a client for dry runs and request plans: it
+// never reads the key file and refuses to send anything.
+func NewPlanOnlyClient(conn Connection) (*Client, error) {
+	conn.APIKeyFile = ""
+	return newClient(conn, true)
+}
+
+func newClient(conn Connection, planOnly bool) (*Client, error) {
 	conn = conn.withDefaults()
-	if err := conn.Validate(); err != nil {
+	if err := conn.validate(!planOnly); err != nil {
 		return nil, err
 	}
 	key, err := conn.readAPIKey()
@@ -53,7 +64,7 @@ func NewClient(conn Connection) (*Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Client{conn: conn, http: hc, key: key, now: time.Now}, nil
+	return &Client{conn: conn, http: hc, key: key, now: time.Now, planOnly: planOnly}, nil
 }
 
 // Connection returns the validated connection (no secret).
@@ -69,6 +80,10 @@ type response struct {
 // postJSON sends body to the relative path and returns the 200 body or a
 // classified *provider.Error.
 func (c *Client) postJSON(ctx context.Context, rel string, body any) (response, error) {
+	if c.planOnly {
+		return response{}, provider.NewError(jobs.ClassBlockedAuthPaymentConfig, "plan_only_client",
+			"this provider client only plans requests and never sends", provider.OutcomeNotSent, nil)
+	}
 	start := c.now()
 	payload, err := json.Marshal(body)
 	if err != nil {

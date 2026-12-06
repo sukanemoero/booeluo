@@ -179,8 +179,13 @@ func (c Connection) withDefaults() Connection {
 	return c
 }
 
-// Validate checks the connection (with defaults applied).
-func (c Connection) Validate() error {
+// Validate checks the connection (with defaults applied) for sending
+// requests: a non-loopback endpoint needs an api_key_file.
+func (c Connection) Validate() error { return c.validate(true) }
+
+// validate checks the connection; sending=false skips the credential
+// requirement (plan-only clients never send).
+func (c Connection) validate(sending bool) error {
 	c = c.withDefaults()
 	var errs []error
 	bad := func(format string, a ...any) { errs = append(errs, fmt.Errorf(format, a...)) }
@@ -202,8 +207,12 @@ func (c Connection) Validate() error {
 	if !oneOfStr(c.Target, Targets) {
 		bad("unknown target %q", c.Target)
 	}
-	if _, err := c.baseURL(); err != nil {
+	if u, err := c.baseURL(); err != nil {
 		errs = append(errs, err)
+	} else if sending && c.APIKeyFile == "" && !isLoopbackHost(u.Hostname()) {
+		// An unauthenticated request to a remote endpoint is never sent:
+		// it can only fail (401) after leaking the request body upstream.
+		bad("api_key_file is required for a non-loopback endpoint (only loopback endpoints may be unauthenticated)")
 	}
 	for name, p := range map[string]string{"chat": c.Paths.Chat, "embeddings": c.Paths.Embeddings, "rerank": c.Paths.Rerank} {
 		if err := validRelPath(p); err != nil {

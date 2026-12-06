@@ -42,7 +42,8 @@ const PriceSnapshot = "openrouter-2026-12-07"
 
 // OpenRouterDefaults is the reviewed OpenRouter configuration from the r1
 // provider capabilities report: one approved upstream per model, no
-// fallbacks, ZDR + data_collection deny for vision and embeddings,
+// fallbacks, ZDR + data_collection deny for vision, data_collection deny
+// (no ZDR, owner decision) for embeddings,
 // reasoning off, 768 output tokens, 1536 requested dimensions. The rerank
 // upstream (NVIDIA free) is not on the ZDR list, so only `only` and
 // `allow_fallbacks=false` are sent; its documents are text only.
@@ -60,8 +61,12 @@ func OpenRouterDefaults(apiKeyFile string) Config {
 			Prices: Prices{PromptPerM: "0.06", CompletionPerM: "0.36", Snapshot: PriceSnapshot},
 		},
 		Embedding: EmbeddingConfig{
-			Model:      "google/gemini-embedding-2",
-			Routing:    Routing{Only: []string{"google-vertex"}, DataCollection: "deny", ZDR: ptr(true)},
+			Model: "google/gemini-embedding-2",
+			// Owner decision 2026-12-07: google-vertex does not serve this
+			// model; approved fixtures may go to google-ai-studio with
+			// data_collection=deny. That upstream is not ZDR, so zdr is not
+			// required (requiring it would leave no endpoint).
+			Routing:    Routing{Only: []string{"google-ai-studio"}, DataCollection: "deny"},
 			Dimensions: 1536,
 			Prices:     Prices{PromptPerM: "0.20", ImagePerM: "0.45", Snapshot: PriceSnapshot},
 		},
@@ -87,6 +92,21 @@ func Build(c Config) (Adapters, error) {
 	if err != nil {
 		return Adapters{}, err
 	}
+	return buildAdapters(cl, c)
+}
+
+// BuildPlanOnly builds the adapters on a plan-only client (dry runs,
+// -print-plan): the key file is never read and nothing can be sent.
+func BuildPlanOnly(c Config) (Adapters, error) {
+	cl, err := NewPlanOnlyClient(c.Connection)
+	if err != nil {
+		return Adapters{}, err
+	}
+	return buildAdapters(cl, c)
+}
+
+func buildAdapters(cl *Client, c Config) (Adapters, error) {
+	var err error
 	a := Adapters{Client: cl}
 	var errs []error
 	if c.Vision.Model != "" {

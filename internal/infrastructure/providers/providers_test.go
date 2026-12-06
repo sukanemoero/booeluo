@@ -306,7 +306,7 @@ func TestTimeoutAfterSendIsUnknown(t *testing.T) {
 }
 
 func TestDialFailureIsNotSent(t *testing.T) {
-	c := OpenRouterDefaults("")
+	c := OpenRouterDefaults(keyFile(t))
 	c.Connection.BaseURL = "http://127.0.0.1:1/api/v1"
 	c.Connection.AllowLoopbackHTTP = true
 	_, err := build(t, c).Embedding.Embed(context.Background(), provider.EmbedRequest{Items: []provider.EmbedItem{{Text: "q"}}})
@@ -429,7 +429,7 @@ func TestEmbeddingShapesAndValidation(t *testing.T) {
 		t.Fatalf("body %v", body)
 	}
 	prov := body["provider"].(map[string]any)
-	if prov["only"].([]any)[0] != "google-vertex" || prov["allow_fallbacks"] != false || prov["zdr"] != true || prov["data_collection"] != "deny" {
+	if prov["only"].([]any)[0] != "google-ai-studio" || prov["allow_fallbacks"] != false || prov["zdr"] != nil || prov["data_collection"] != "deny" {
 		t.Fatalf("routing %v", prov)
 	}
 	if _, ok := prov["require_parameters"]; ok {
@@ -557,7 +557,7 @@ func TestRerankTextOnlyAndMapping(t *testing.T) {
 }
 
 func TestConnectionValidation(t *testing.T) {
-	base := OpenRouterDefaults("").Connection
+	base := OpenRouterDefaults("/run/secrets/openrouter_key").Connection
 	for name, mut := range map[string]func(*Connection){
 		"http remote":       func(c *Connection) { c.BaseURL = "http://openrouter.ai/api/v1" },
 		"http loopback off": func(c *Connection) { c.BaseURL = "http://127.0.0.1:9/v1" },
@@ -573,6 +573,10 @@ func TestConnectionValidation(t *testing.T) {
 		"bad dialect":       func(c *Connection) { c.Dialect = "anthropic" },
 		"openrouter compat": func(c *Connection) { c.Dialect = DialectOpenAICompatible },
 		"cert without key":  func(c *Connection) { c.TLS.CertFile = "x" },
+		"remote no key":     func(c *Connection) { c.APIKeyFile = "" },
+		"remote https no key proxy": func(c *Connection) {
+			c.APIKeyFile, c.ProxyURL = "", "http://127.0.0.1:3128"
+		},
 	} {
 		c := base
 		mut(&c)
@@ -594,8 +598,24 @@ func TestConnectionValidation(t *testing.T) {
 	if ep, err := base.withDefaults().endpoint("embeddings"); err != nil || ep != "https://openrouter.ai/api/v1/embeddings" {
 		t.Fatal(ep, err)
 	}
+	// Only a loopback endpoint may be unauthenticated.
+	lo := base
+	lo.APIKeyFile, lo.BaseURL, lo.AllowLoopbackHTTP = "", "http://127.0.0.1:9/api/v1", true
+	if err := lo.Validate(); err != nil {
+		t.Fatalf("loopback without key: %v", err)
+	}
+	// A plan-only client needs no key and never sends.
+	po, err := BuildPlanOnly(OpenRouterDefaults(""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := po.Embedding.Embed(context.Background(), provider.EmbedRequest{Items: []provider.EmbedItem{{Text: "q"}}}); err == nil {
+		t.Fatal("plan-only client sent a request")
+	} else {
+		wantClass(t, err, jobs.ClassBlockedAuthPaymentConfig, "plan_only_client")
+	}
 	// OpenRouter routing must be restricted.
-	c := OpenRouterDefaults("")
+	c := OpenRouterDefaults(keyFile(t))
 	c.Vision.Routing.Only = nil
 	if _, err := Build(c); err == nil {
 		t.Fatal("unrestricted openrouter routing accepted")

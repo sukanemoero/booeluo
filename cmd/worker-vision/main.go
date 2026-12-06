@@ -63,8 +63,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	if *printPlan {
-		cfg.Connection.APIKeyFile = ""
-		ad, err := providers.Build(cfg)
+		ad, err := providers.BuildPlanOnly(cfg)
 		if err != nil || ad.Vision == nil {
 			fmt.Fprintln(stderr, "worker-vision: invalid vision configuration:", err)
 			return 1

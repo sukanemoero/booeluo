@@ -50,8 +50,11 @@ func TestPrintPlanAndProfile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg.Connection.APIKeyFile = ""
-	ad, err := providers.Build(cfg)
+	if _, err := providers.Build(func() providers.Config { c := cfg; c.Connection.APIKeyFile = ""; return c }()); err == nil ||
+		!strings.Contains(err.Error(), "api_key_file is required") {
+		t.Fatalf("remote endpoint without api_key_file accepted: %v", err)
+	}
+	ad, err := providers.BuildPlanOnly(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}

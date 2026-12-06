@@ -171,7 +171,7 @@ vision:
 embedding:
   model: google/gemini-embedding-2
   dimensions: 1536
-  routing: {only: [google-vertex], data_collection: deny, zdr: true}
+  routing: {only: [google-ai-studio], data_collection: deny}
   prices: {prompt_per_m: "0.20", image_per_m: "0.45"}
 rerank:
   model: nvidia/nemotron-3.5-rerank-8b:free
