@@ -9,11 +9,13 @@ coverage.*
 /deploy/secrets/*
 !/deploy/secrets/*.example
 
-# Local environment and configuration overrides
+# Local environment and configuration overrides (templates: *.example*)
 .env
 .env.*
 !.env.example
 /configs/*.local.yaml
+/deploy/config/*.local.yaml
+/deploy/compose.override.yaml
 
 # Editors / OS
 .idea/

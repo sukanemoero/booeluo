@@ -1,6 +1,7 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"net"
 	"path/filepath"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/sukanemoero/booeluo/internal/core/media"
+	"github.com/sukanemoero/booeluo/internal/core/secrets"
 )
 
 // DefaultAPIListenAddress binds the API to the loopback interface. A
@@ -95,7 +97,7 @@ type APIConfig struct {
 	// ListenAddress is host:port (default 127.0.0.1:8080).
 	ListenAddress string `yaml:"listen_address"`
 	// Principals are the callers allowed to use the API. Each has a role
-	// and a bearer token read from TokenFile (never from YAML).
+	// and a bearer token (token_file recommended, or token).
 	Principals []APIPrincipal `yaml:"principals"`
 	// TLS optionally serves HTTPS directly (off by default; a TLS
 	// terminating reverse proxy is the alternative).
@@ -165,18 +167,30 @@ type APIPrincipal struct {
 	// TokenFile holds the bearer token (a single line). Override with
 	// BOOELUO_API_PRINCIPAL_<NAME>_TOKEN_FILE.
 	TokenFile string `yaml:"token_file"`
-	// Token is read from TokenFile.
-	Token Secret `yaml:"-"`
+	// Token is the bearer token given directly (YAML token or
+	// BOOELUO_API_PRINCIPAL_<NAME>_TOKEN). TokenFile wins when both are
+	// set. After Load it holds the resolved token.
+	Token Secret `yaml:"token"`
 }
 
-// APITLSConfig enables HTTPS on the listener; set both files or neither.
+// APITLSConfig enables HTTPS on the listener: a certificate (chain) and its
+// key, each from a file, an inline PEM value or the TLS directory Dir
+// (tls.crt, tls.key; a file wins over the directory key, which wins over the
+// inline value). Set both or neither.
 type APITLSConfig struct {
 	CertFile string `yaml:"cert_file"`
+	Cert     Secret `yaml:"cert"`
 	KeyFile  string `yaml:"key_file"`
+	Key      Secret `yaml:"key"`
+	Dir      string `yaml:"dir"`
+	// Material is the resolved certificate and key (filled by Load).
+	Material TLSMaterial `yaml:"-"`
 }
 
 // Enabled reports whether the listener serves TLS.
-func (t APITLSConfig) Enabled() bool { return t.CertFile != "" || t.KeyFile != "" }
+func (t APITLSConfig) Enabled() bool {
+	return t.CertFile != "" || t.KeyFile != "" || t.Dir != "" || !t.Cert.Empty() || !t.Key.Empty() || !t.Material.Empty()
+}
 
 // APISSEConfig bounds the server-sent event streams.
 type APISSEConfig struct {
@@ -197,7 +211,13 @@ type APISSEConfig struct {
 // principalEnvName returns the token file override variable (without the
 // BOOELUO_ prefix) of a principal.
 func principalEnvName(name string) string {
-	return "API_PRINCIPAL_" + strings.ToUpper(name) + "_TOKEN_FILE"
+	return principalTokenEnvName(name) + "_FILE"
+}
+
+// principalTokenEnvName returns the direct token variable (without the
+// BOOELUO_ prefix) of a principal.
+func principalTokenEnvName(name string) string {
+	return "API_PRINCIPAL_" + strings.ToUpper(name) + "_TOKEN"
 }
 
 func (a APIConfig) validate() []error {
@@ -232,11 +252,12 @@ func (a APIConfig) validate() []error {
 		if p.Role != APIRoleClient && p.Role != APIRoleAdmin {
 			add("api.principals[%d].role %q must be client or admin", i, p.Role)
 		}
-		if strings.TrimSpace(p.TokenFile) == "" || strings.ContainsAny(p.TokenFile, "\x00\n\r") {
+		if strings.ContainsAny(p.TokenFile, "\x00\n\r") {
 			add("api.principals[%d].token_file must be a single file path", i)
 		}
 		if p.Token.Empty() {
-			add("api.principals[%d] (%s) has no token (token_file or BOOELUO_%s)", i, p.Name, principalEnvName(p.Name))
+			add("api.principals[%d] (%s) has no token (token_file / BOOELUO_%s, or token / BOOELUO_%s)",
+				i, p.Name, principalEnvName(p.Name), principalTokenEnvName(p.Name))
 			continue
 		}
 		if prev, dup := tokens[p.Token.Reveal()]; dup {
@@ -245,13 +266,13 @@ func (a APIConfig) validate() []error {
 		tokens[p.Token.Reveal()] = p.Name
 	}
 	t := a.TLS
-	for _, f := range []struct{ key, val string }{{"cert_file", t.CertFile}, {"key_file", t.KeyFile}} {
+	for _, f := range []struct{ key, val string }{{"cert_file", t.CertFile}, {"key_file", t.KeyFile}, {"dir", t.Dir}} {
 		if strings.ContainsAny(f.val, "\x00\n\r") {
-			add("api.tls.%s must be a single file path", f.key)
+			add("api.tls.%s must be a single path", f.key)
 		}
 	}
-	if (t.CertFile == "") != (t.KeyFile == "") {
-		add("api.tls.cert_file and api.tls.key_file must be set together")
+	if !t.Material.paired() || t.Enabled() && t.Material.Empty() {
+		add("api.tls certificate and key must be set together (cert/cert_file/dir tls.crt and key/key_file/dir tls.key)")
 	}
 	if a.MaxBodyBytes < MinAPIMaxBodyBytes || a.MaxBodyBytes > MaxAPIMaxBodyBytes {
 		add("api.max_body_bytes %d must be between %d and %d", a.MaxBodyBytes, MinAPIMaxBodyBytes, MaxAPIMaxBodyBytes)
@@ -366,23 +387,48 @@ func validateListenAddress(addr string) error {
 	return nil
 }
 
-// resolveAPITokens reads every principal's bearer token from its token file
-// (never from YAML or a direct environment variable).
-func resolveAPITokens(cfg *Config, readFile func(string) ([]byte, error)) error {
+// resolveAPITokens resolves every principal's bearer token (token_file >
+// token; each overridable by its BOOELUO_API_PRINCIPAL_<NAME>_TOKEN[_FILE]
+// variable) and checks its format.
+func resolveAPITokens(cfg *Config, r *secrets.Resolver) error {
+	var errs []error
 	for i := range cfg.API.Principals {
 		p := &cfg.API.Principals[i]
-		if p.TokenFile == "" {
+		label := "api.principals[" + strconv.Itoa(i) + "] (" + strconv.Quote(p.Name) + ") token"
+		src := secrets.Source{Name: label, Value: p.Token, File: p.TokenFile}
+		if principalNameRe.MatchString(p.Name) {
+			src.Env = EnvPrefix + principalTokenEnvName(p.Name)
+		}
+		v, err := r.Resolve(src, secrets.ModeLine)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		if v.Empty() {
+			p.Token = Secret{}
 			continue // reported by validation
 		}
-		label := "api principal " + strconv.Quote(p.Name) + " token"
-		v, err := readSecretFile(label, p.TokenFile, readFile)
-		if err != nil {
-			return err
+		if s := v.Reveal(); len(s) < MinAPITokenLen || len(s) > MaxAPITokenLen || !tokenRe.MatchString(s) {
+			errs = append(errs, fmt.Errorf("%s must hold %d..%d printable ASCII characters without spaces", label, MinAPITokenLen, MaxAPITokenLen))
+			continue
 		}
-		if len(v) < MinAPITokenLen || len(v) > MaxAPITokenLen || !tokenRe.MatchString(v) {
-			return fmt.Errorf("%s file must hold %d..%d printable ASCII characters without spaces", label, MinAPITokenLen, MaxAPITokenLen)
-		}
-		p.Token = NewSecret(v)
+		p.Token = v
 	}
+	if err := errors.Join(errs...); err != nil {
+		return err
+	}
+	t := &cfg.API.TLS
+	m, err := resolveTLS(r, "api.tls", t.Dir, tlsItem{},
+		tlsItem{name: "api.tls.cert", file: t.CertFile, value: t.Cert, env: "API_TLS_CERT", dirKey: secrets.TLSKeyCert},
+		tlsItem{name: "api.tls.key", file: t.KeyFile, value: t.Key, env: "API_TLS_KEY", dirKey: secrets.TLSKeyKey})
+	if err != nil {
+		return err
+	}
+	if t.Enabled() && len(m.Cert) == 0 {
+		// e.g. a TLS directory with only ca.crt: the listener needs a
+		// certificate and key, a CA alone is never used.
+		return errors.New("api.tls is configured but yields no certificate and key: set cert_file/key_file, cert/key, or a dir containing tls.crt and tls.key (ca.crt is not used by the api)")
+	}
+	t.Material = m
 	return nil
 }

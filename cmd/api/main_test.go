@@ -211,7 +211,12 @@ func TestServeTLS(t *testing.T) {
 
 	addr := freeAddr(t)
 	cfg := validConfig(addr)
-	cfg.API.TLS = config.APITLSConfig{CertFile: certFile, KeyFile: keyFile}
+	// Material as config.Load resolves it (from files here; inline PEM and
+	// TLS directories produce the same).
+	certPEM, _ := os.ReadFile(certFile)
+	keyPEM, _ := os.ReadFile(keyFile)
+	cfg.API.TLS = config.APITLSConfig{CertFile: certFile, KeyFile: keyFile,
+		Material: config.TLSMaterial{Cert: certPEM, Key: config.NewSecret(string(keyPEM))}}
 	stop := startServe(t, cfg)
 	client := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool}}}
 	resp := waitGet(t, client, "https://"+addr+"/health/live", "")

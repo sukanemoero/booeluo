@@ -4,7 +4,12 @@
 
 GO               ?= go
 CONTAINER_ENGINE ?= podman
-COMPOSE          ?= $(CONTAINER_ENGINE) compose -f deploy/compose.yaml
+# deploy/compose.override.yaml (git-ignored; template
+# deploy/compose.override.example.yaml) is added when it exists. Compose
+# reads deploy/.env (template deploy/.env.example) itself: deploy/ is the
+# project directory.
+COMPOSE_OVERRIDE := $(wildcard deploy/compose.override.yaml)
+COMPOSE          ?= $(CONTAINER_ENGINE) compose -f deploy/compose.yaml $(if $(COMPOSE_OVERRIDE),-f $(COMPOSE_OVERRIDE))
 # Compose profiles for the bundled infrastructure (see deploy/compose.yaml).
 # Set COMPOSE_PROFILES= (empty) to use external PostgreSQL/NATS only.
 COMPOSE_PROFILES ?= bundled
@@ -61,8 +66,9 @@ migrate:
 
 # Validates the Compose file with and without the bundled infrastructure,
 # with a non-default PostgreSQL schema, with the TLS overlay plus TLS
-# settings, and with the acceptance overlays (placeholder paths and ports;
-# nothing is read or started).
+# settings, with the committed .env and override templates, and with the
+# acceptance overlays (placeholder paths and ports; nothing is read or
+# started). A local deploy/compose.override.yaml is included when present.
 compose-config:
 	COMPOSE_PROFILES= $(COMPOSE) config --quiet
 	COMPOSE_PROFILES=bundled $(COMPOSE) config --quiet
@@ -72,6 +78,8 @@ compose-config:
 	  BOOELUO_NATS_URL=tls://nats.internal:4222 BOOELUO_NATS_TLS_CA_FILE=/run/tls/nats-ca.pem \
 	  BOOELUO_API_TLS_CERT_FILE=/run/tls/api.pem BOOELUO_API_TLS_KEY_FILE=/run/tls/api.key \
 	  $(COMPOSE) -f deploy/compose.tls.yaml config --quiet
+	COMPOSE_PROFILES=bundled $(CONTAINER_ENGINE) compose --env-file deploy/.env.example -f deploy/compose.yaml \
+	  -f deploy/compose.override.example.yaml config --quiet
 	COMPOSE_PROFILES=bundled BOOELUO_ACC_SECRETS_DIR=/nonexistent/booeluo-acc BOOELUO_ACC_PG_PORT=55450 \
 	  BOOELUO_ACC_NATS_PORT=54240 BOOELUO_ACC_NATS_MON_PORT=54241 BOOELUO_ACC_API_PORT=18090 \
 	  $(COMPOSE) -f tests/acceptance/compose.acceptance.yaml -f tests/acceptance/compose.isolated.yaml config --quiet

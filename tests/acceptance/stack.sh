@@ -53,6 +53,12 @@ MODE=${BOOELUO_ACC_MODE:-normal}
 read -r -a COMPOSE <<<"${BOOELUO_ACC_COMPOSE:-podman compose}"
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 STATE=${BOOELUO_ACC_STATE_DIR:-${TMPDIR:-/tmp}/booeluo-acc/$PROJECT}
+# Create the state directory private (0700, also for missing parents) and
+# make it absolute: dc() runs compose after `cd "$ROOT"`, and the secrets
+# directory and env file below are derived from it.
+(umask 077 && mkdir -p -- "$STATE/secrets") || die "cannot create state directory $STATE"
+chmod 700 -- "$STATE" "$STATE/secrets"
+STATE=$(cd -- "$STATE" && pwd) || die "cannot resolve state directory $STATE"
 API_PORT=${BOOELUO_ACC_API_PORT:-18090}
 PG_PORT=${BOOELUO_ACC_PG_PORT:-55450}
 NATS_PORT=${BOOELUO_ACC_NATS_PORT:-54240}
@@ -82,7 +88,11 @@ else
   export BOOELUO_API_HOST_PORT="$API_PORT" BOOELUO_POSTGRES_HOST_PORT="$PG_PORT" BOOELUO_NATS_HOST_PORT="$NATS_PORT"
 fi
 
-dc() { (cd "$ROOT" && "${COMPOSE[@]}" -p "$PROJECT" "${FILES[@]}" "$@"); }
+# An empty env file replaces deploy/.env (the developer's Compose knobs,
+# which Compose would otherwise read from the project directory), so the
+# test project never picks up local settings.
+: >"$STATE/compose.env"
+dc() { (cd "$ROOT" && "${COMPOSE[@]}" --env-file "$STATE/compose.env" -p "$PROJECT" "${FILES[@]}" "$@"); }
 
 # wait_for <description> <seconds> <command...>
 wait_for() {
@@ -97,8 +107,8 @@ wait_for() {
 }
 
 make_secrets() {
-  mkdir -p "$BOOELUO_ACC_SECRETS_DIR"
-  chmod 700 "$BOOELUO_ACC_SECRETS_DIR"
+  (umask 077 && mkdir -p -- "$BOOELUO_ACC_SECRETS_DIR")
+  chmod 700 -- "$BOOELUO_ACC_SECRETS_DIR"
   for f in "${SECRETS[@]}"; do
     local p="$BOOELUO_ACC_SECRETS_DIR/$f"
     if [[ ! -e "$p" ]]; then
@@ -169,6 +179,7 @@ cmd_down() {
   log "removing project $PROJECT (containers, network, project volumes)"
   dc down -v --remove-orphans --timeout 60
   for f in "${SECRETS[@]}"; do rm -f -- "$BOOELUO_ACC_SECRETS_DIR/$f"; done
+  rm -f -- "$STATE/compose.env"
   rmdir -- "$BOOELUO_ACC_SECRETS_DIR" "$STATE" 2>/dev/null || true
 }
 

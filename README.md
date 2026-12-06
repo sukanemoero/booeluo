@@ -112,9 +112,9 @@ This keeps the database, broker and staging volumes. See [docs/operations.md](do
 
 ## Configuration
 
-All roles read one YAML file (`-config` flag or `BOOELUO_CONFIG`). Almost every setting can be overridden with a `BOOELUO_*` environment variable, for example `BOOELUO_LOG_LEVEL=debug`. Passwords and API tokens are never read from YAML; they come from secret files. TLS is off by default and can be enabled separately for PostgreSQL, NATS and the API listener. The bundled PostgreSQL and NATS containers are optional and selected with Compose profiles, so you can point the roles at existing services instead.
+All roles read one YAML file (`-config` flag or `BOOELUO_CONFIG`). Almost every setting can be overridden with a `BOOELUO_*` environment variable, for example `BOOELUO_LOG_LEVEL=debug`. Every secret (passwords, API tokens, TLS keys and certificates) can be given as a file or directly; files are recommended and win when both are set. A CloudNativePG-style secret directory and Kubernetes-style TLS directories can be mounted as well. TLS is off by default and can be enabled separately for PostgreSQL, NATS and the API listener. The bundled PostgreSQL and NATS containers are optional and selected with Compose profiles, so you can point the roles at existing services instead.
 
-[configs/booeluo.example.yaml](configs/booeluo.example.yaml) is a commented example for local runs, and [docs/configuration.md](docs/configuration.md) lists every section, its limits and the environment overrides.
+[configs/booeluo.example.yaml](configs/booeluo.example.yaml) is a commented example for local runs, and [docs/configuration.md](docs/configuration.md) lists every section, its limits and the environment overrides. For Compose, local changes go into three git-ignored files with committed templates: `deploy/.env` (Compose knobs), `deploy/config/booeluo.local.yaml` (application settings) and `deploy/compose.override.yaml` (extra mounts); see [Local Compose files](docs/configuration.md#local-compose-files).
 
 ## Development
 

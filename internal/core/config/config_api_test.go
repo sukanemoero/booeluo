@@ -3,6 +3,7 @@ package config
 import (
 	"fmt"
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -28,7 +29,7 @@ func TestAPIConfigDefaultsAndTokens(t *testing.T) {
 		t.Fatalf("principals = %+v", a.Principals)
 	}
 	// The API requires PostgreSQL only.
-	if cfg.Requires(DependencyNATS) || cfg.NATS != (NATSConfig{}) {
+	if cfg.Requires(DependencyNATS) || !reflect.DeepEqual(cfg.NATS, NATSConfig{}) {
 		t.Fatal("api must not require NATS")
 	}
 	// Tokens never appear in formatted output.
@@ -93,12 +94,18 @@ func TestAPIConfigRejectsInvalid(t *testing.T) {
 		{"bad name", strings.Replace(principals, "name: admin", "name: Admin-1", 1), nil, nil, "api.principals[0].name"},
 		{"duplicate name", principals + "    - name: admin\n      role: client\n      token_file: /run/secrets/api_client_token\n", nil, nil, "duplicated"},
 		{"shared token", principals + "    - name: other\n      role: client\n      token_file: /run/secrets/api_admin_token\n", nil, nil, "share a token"},
-		{"missing token file", strings.Replace(principals, "/run/secrets/api_admin_token", "/missing", 1), nil, nil, "read api principal \"admin\" token secret file"},
-		{"empty token file path", strings.Replace(principals, "      token_file: /run/secrets/api_admin_token\n", "", 1), nil, nil, "token_file must be a single file path"},
+		{"missing token file", strings.Replace(principals, "/run/secrets/api_admin_token", "/missing", 1), nil, nil, "api.principals[0] (\"admin\") token: read file"},
+		{"no token source", strings.Replace(principals, "      token_file: /run/secrets/api_admin_token\n", "", 1), nil, nil, "has no token"},
+		{"multi-line token file path", strings.Replace(principals, "token_file: /run/secrets/api_admin_token", "token_file: \"/a\\nb\"", 1), nil, nil, "read file"},
 		{"short token", principals, fakeFS{"/run/secrets/api_admin_token": "short"}, nil, "printable ASCII"},
 		{"token with space", principals, fakeFS{"/run/secrets/api_admin_token": strings.Repeat("a", 20) + " " + strings.Repeat("b", 20)}, nil, "printable ASCII"},
-		{"inline token rejected", principals + "      token: abc\n", nil, nil, "field token not found"},
-		{"tls half", principals + "  tls:\n    cert_file: /c.pem\n", nil, nil, "set together"},
+		{"short inline token", strings.Replace(principals, "      token_file: /run/secrets/api_admin_token\n", "      token: abc\n", 1), nil, nil, "printable ASCII"},
+		{"tls half", principals + "  tls:\n    cert_file: /run/tls/c.pem\n", nil, nil, "set together"},
+		{"tls key only inline", principals + "  tls:\n    key: |\n      -----BEGIN X-----\n      AAAA\n      -----END X-----\n", nil, nil, "set together"},
+		{"tls not pem", principals + "  tls:\n    cert: nope\n    key: nope\n", nil, nil, "api.tls.cert: value contains no PEM block"},
+		{"tls mismatched", principals + "  tls:\n    cert_file: /run/tls/c.pem\n    key_file: /run/tls/other.key\n",
+			fakeFS{"/run/tls/other.key": otherKey()}, nil, "api.tls: certificate/key pair"},
+		{"empty env token", principals, nil, fakeEnv{"BOOELUO_API_PRINCIPAL_ADMIN_TOKEN": ""}, "set but empty"},
 		{"body too small", principals + "  max_body_bytes: 10\n", nil, nil, "api.max_body_bytes"},
 		{"request timeout vs write", principals + "  request_timeout: 30s\n  write_timeout: 30s\n", nil, nil, "api.request_timeout"},
 		{"read header > read", principals + "  read_header_timeout: 20s\n  read_timeout: 10s\n", nil, nil, "api.read_header_timeout"},
@@ -149,8 +156,8 @@ func TestAPIComposeConfig(t *testing.T) {
 		"BOOELUO_API_PRINCIPAL_ADMIN_TOKEN_FILE":  write("admin", testAdminToken+"\n"),
 		"BOOELUO_API_PRINCIPAL_CLIENT_TOKEN_FILE": write("client", testClientToken+"\n"),
 		"BOOELUO_API_LISTEN_ADDRESS":              "0.0.0.0:8080",
-		"BOOELUO_API_TLS_CERT_FILE":               "/run/tls/api.pem",
-		"BOOELUO_API_TLS_KEY_FILE":                "/run/tls/api.key",
+		"BOOELUO_API_TLS_CERT_FILE":               write("api.pem", pemA().cert),
+		"BOOELUO_API_TLS_KEY_FILE":                write("api.key", pemA().key),
 	}
 	cfg, err := Load(LoadOptions{Role: RoleAPI, Path: "../../../deploy/config/booeluo.compose.yaml", LookupEnv: env.lookup})
 	if err != nil {
@@ -306,3 +313,6 @@ func TestComposeConfigUploadWorkerBound(t *testing.T) {
 		t.Errorf("uploads disabled: %v", err)
 	}
 }
+
+func pemA() testPEMPair { a, _ := testPEMs(); return a }
+func otherKey() string  { _, b := testPEMs(); return b.key }

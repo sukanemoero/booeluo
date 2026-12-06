@@ -1,6 +1,7 @@
 package config
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -19,7 +20,7 @@ func TestCoordinatorConfig(t *testing.T) {
 		t.Fatalf("coordinator defaults = %+v", cfg.Coordinator)
 	}
 	// The coordinator requires PostgreSQL only.
-	if cfg.Requires(DependencyNATS) || cfg.NATS != (NATSConfig{}) || !cfg.Requires(DependencyPostgres) {
+	if cfg.Requires(DependencyNATS) || !reflect.DeepEqual(cfg.NATS, NATSConfig{}) || !cfg.Requires(DependencyPostgres) {
 		t.Fatalf("coordinator dependencies: nats=%v postgres=%v", cfg.Requires(DependencyNATS), cfg.Requires(DependencyPostgres))
 	}
 

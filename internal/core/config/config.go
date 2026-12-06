@@ -2,9 +2,14 @@
 // booeluo processing roles.
 //
 // Configuration is read from a YAML file, then selectively overridden by
-// BOOELUO_* environment variables. Secrets (passwords) are never accepted from
-// YAML: they come from an environment variable or, preferably, from a mounted
-// secret file referenced by a *_FILE variable or a *_file YAML key.
+// BOOELUO_* environment variables. Every secret (passwords, API tokens, TLS
+// keys and certificates) accepts a direct value (YAML key or environment
+// variable) and a file (*_file YAML key or *_FILE variable); TLS material
+// also a TLS directory (tls.crt, tls.key, ca.crt) and the PostgreSQL
+// credentials a CloudNativePG-style secret directory. A configured file wins
+// over a direct value (a warning naming the setting is recorded, see
+// Config.Warnings); files are the recommended source. Resolution is done by
+// package secrets.
 //
 // The resulting Config is validated as a whole; any invalid value causes Load
 // to fail so that a process never starts with a partially valid configuration.
@@ -22,6 +27,7 @@ import (
 	"time"
 
 	"github.com/sukanemoero/booeluo/internal/core/jobs"
+	"github.com/sukanemoero/booeluo/internal/core/secrets"
 )
 
 // Role identifies the long-running or one-shot process a binary implements.
@@ -248,7 +254,15 @@ type Config struct {
 	// crossRole holds violations of rules spanning two roles' sections,
 	// found by Load before it drops the other roles' sections.
 	crossRole []error
+	// warnings are non-fatal findings of Load (e.g. a secret configured
+	// both as a file and directly).
+	warnings []string
 }
+
+// Warnings returns non-fatal findings of Load, such as a secret configured
+// both as a file and as a direct value (the file is used). They name
+// settings, never values; roles log them at startup.
+func (c *Config) Warnings() []string { return append([]string(nil), c.warnings...) }
 
 // crossRoleErrors checks rules that relate the sections of two roles. They
 // apply only when one file configures both (as the shared Compose file
@@ -341,6 +355,13 @@ type ShutdownConfig struct {
 
 // PostgresConfig describes how to reach the processing PostgreSQL database.
 // No connection is opened by this package.
+//
+// Credentials: Password (YAML password, BOOELUO_POSTGRES_PASSWORD) or
+// PasswordFile (password_file, BOOELUO_POSTGRES_PASSWORD_FILE; wins when
+// both are set). CNPGSecretDir names a CloudNativePG-style application
+// secret directory (username, password, host, port, dbname) that fills
+// host, port, database, user and password where they are not set
+// explicitly (YAML or environment).
 type PostgresConfig struct {
 	Host     string `yaml:"host"`
 	Port     int    `yaml:"port"`
@@ -356,16 +377,28 @@ type PostgresConfig struct {
 	// SSLMode follows libpq: disable (default), allow, prefer, require,
 	// verify-ca, verify-full. TLS is off unless configured.
 	SSLMode string `yaml:"sslmode"`
-	// SSLRootCert is a CA bundle file used to verify the server. Optional:
-	// without it, verify-ca/verify-full use the system trust store.
-	SSLRootCert string `yaml:"sslrootcert"`
+	// SSLRootCert is a CA bundle file used to verify the server
+	// (SSLRootCertPEM: the same inline). Optional: without a CA,
+	// verify-ca/verify-full use the system trust store.
+	SSLRootCert    string `yaml:"sslrootcert"`
+	SSLRootCertPEM Secret `yaml:"sslrootcert_pem"`
 	// SSLCert and SSLKey are a client certificate and its (unencrypted)
-	// private key file for certificate authentication; set both or neither.
-	SSLCert      string `yaml:"sslcert"`
-	SSLKey       string `yaml:"sslkey"`
-	MaxConns     int    `yaml:"max_conns"`
-	PasswordFile string `yaml:"password_file"`
-	Password     Secret `yaml:"-"`
+	// private key file for certificate authentication (SSLCertPEM and
+	// SSLKeyPEM: the same inline); set both or neither.
+	SSLCert    string `yaml:"sslcert"`
+	SSLCertPEM Secret `yaml:"sslcert_pem"`
+	SSLKey     string `yaml:"sslkey"`
+	SSLKeyPEM  Secret `yaml:"sslkey_pem"`
+	// TLSDir is a TLS directory (ca.crt -> sslrootcert, tls.crt -> sslcert,
+	// tls.key -> sslkey); each file setting wins over its key, each key
+	// over the inline value.
+	TLSDir        string `yaml:"tls_dir"`
+	MaxConns      int    `yaml:"max_conns"`
+	PasswordFile  string `yaml:"password_file"`
+	Password      Secret `yaml:"password"`
+	CNPGSecretDir string `yaml:"cnpg_secret_dir"`
+	// TLS is the resolved TLS material (filled by Load).
+	TLS TLSMaterial `yaml:"-"`
 }
 
 // NATSConfig describes how to reach NATS JetStream. No connection is opened by
@@ -378,10 +411,12 @@ type PostgresConfig struct {
 // TLS still upgrades a nats:// connection; the client then verifies it with
 // the system trust store.)
 type NATSConfig struct {
-	URL          string        `yaml:"url"`
-	User         string        `yaml:"user"`
+	URL  string `yaml:"url"`
+	User string `yaml:"user"`
+	// Password (YAML password, BOOELUO_NATS_PASSWORD) or PasswordFile
+	// (password_file, BOOELUO_NATS_PASSWORD_FILE; wins when both are set).
 	PasswordFile string        `yaml:"password_file"`
-	Password     Secret        `yaml:"-"`
+	Password     Secret        `yaml:"password"`
 	TLS          NATSTLSConfig `yaml:"tls"`
 	// ConnectTimeout bounds a single connection attempt.
 	ConnectTimeout time.Duration `yaml:"connect_timeout"`
@@ -394,23 +429,35 @@ type NATSConfig struct {
 	MaxReconnects int `yaml:"max_reconnects"`
 }
 
-// NATSTLSConfig holds optional TLS file paths. Files are read when the
-// connection is created; a missing or invalid file fails startup.
+// NATSTLSConfig holds optional TLS material: per item a file, an inline PEM
+// value or a key of the TLS directory Dir (ca.crt, tls.crt, tls.key). A
+// file wins over the directory key, which wins over the inline value.
+// Everything is read and checked by Load; a missing or invalid file fails
+// startup.
 type NATSTLSConfig struct {
-	// CAFile is a PEM CA bundle used to verify the server. Optional: the
-	// system trust store is used without it.
+	// CAFile / CA is a PEM CA bundle used to verify the server. Optional:
+	// the system trust store is used without it.
 	CAFile string `yaml:"ca_file"`
-	// CertFile and KeyFile are a client certificate and its unencrypted
-	// PEM private key for mutual TLS; set both or neither.
+	CA     Secret `yaml:"ca"`
+	// CertFile/Cert and KeyFile/Key are a client certificate and its
+	// unencrypted PEM private key for mutual TLS; set both or neither.
 	CertFile string `yaml:"cert_file"`
+	Cert     Secret `yaml:"cert"`
 	KeyFile  string `yaml:"key_file"`
+	Key      Secret `yaml:"key"`
+	Dir      string `yaml:"dir"`
 	// ServerName overrides the host name verified in the server
 	// certificate (default: the URL host).
 	ServerName string `yaml:"server_name"`
+	// Material is the resolved TLS material (filled by Load).
+	Material TLSMaterial `yaml:"-"`
 }
 
 // Configured reports whether any TLS setting is present.
-func (t NATSTLSConfig) Configured() bool { return t != (NATSTLSConfig{}) }
+func (t NATSTLSConfig) Configured() bool {
+	return t.CAFile != "" || t.CertFile != "" || t.KeyFile != "" || t.Dir != "" || t.ServerName != "" ||
+		!t.CA.Empty() || !t.Cert.Empty() || !t.Key.Empty() || !t.Material.Empty()
+}
 
 // TLSEnabled reports whether the connection uses TLS (tls:// URL).
 func (n NATSConfig) TLSEnabled() bool {
@@ -642,8 +689,8 @@ func (p PostgresConfig) validate() []error {
 	var errs []error
 	add := func(format string, args ...any) { errs = append(errs, fmt.Errorf(format, args...)) }
 
-	if strings.TrimSpace(p.Host) == "" || strings.ContainsAny(p.Host, " /?#@") {
-		add("postgres.host %q must be a non-empty host name or address", p.Host)
+	if !secrets.ValidHost(p.Host) {
+		add("postgres.host %q must be a single host name or address (no lists, spaces or URL delimiters)", p.Host)
 	}
 	if p.Port < 1 || p.Port > 65535 {
 		add("postgres.port %d must be between 1 and 65535", p.Port)
@@ -662,22 +709,23 @@ func (p PostgresConfig) validate() []error {
 	}
 	for _, f := range []struct{ key, val string }{
 		{"sslrootcert", p.SSLRootCert}, {"sslcert", p.SSLCert}, {"sslkey", p.SSLKey},
+		{"tls_dir", p.TLSDir}, {"cnpg_secret_dir", p.CNPGSecretDir}, {"password_file", p.PasswordFile},
 	} {
 		if strings.ContainsAny(f.val, "\x00\n\r") {
-			add("postgres.%s must be a single file path", f.key)
+			add("postgres.%s must be a single path", f.key)
 		}
 	}
-	if (p.SSLCert == "") != (p.SSLKey == "") {
-		add("postgres.sslcert and postgres.sslkey must be set together")
+	if !p.TLS.paired() {
+		add("postgres client certificate and key must be set together (sslcert/sslcert_pem/tls_dir tls.crt and sslkey/sslkey_pem/tls_dir tls.key)")
 	}
-	if p.SSLMode == "disable" && (p.SSLRootCert != "" || p.SSLCert != "" || p.SSLKey != "") {
-		add("postgres TLS files are configured but postgres.sslmode is disable; set require, verify-ca or verify-full")
+	if p.SSLMode == "disable" && !p.TLS.Empty() {
+		add("postgres TLS material is configured but postgres.sslmode is disable; set require, verify-ca or verify-full")
 	}
 	if p.MaxConns < MinPostgresMaxConns || p.MaxConns > MaxPostgresMaxConns {
 		add("postgres.max_conns %d must be between %d and %d", p.MaxConns, MinPostgresMaxConns, MaxPostgresMaxConns)
 	}
 	if p.Password.Empty() {
-		add("postgres password is required (BOOELUO_POSTGRES_PASSWORD_FILE, postgres.password_file or BOOELUO_POSTGRES_PASSWORD)")
+		add("postgres password is required (postgres.password_file / BOOELUO_POSTGRES_PASSWORD_FILE, postgres.cnpg_secret_dir, or postgres.password / BOOELUO_POSTGRES_PASSWORD)")
 	}
 
 	return errs
@@ -694,21 +742,22 @@ func (n NATSConfig) validate() []error {
 		add("nats.user %q must match %s", n.User, identRe)
 	}
 	if n.Password.Empty() {
-		add("nats password is required (BOOELUO_NATS_PASSWORD_FILE, nats.password_file or BOOELUO_NATS_PASSWORD)")
+		add("nats password is required (nats.password_file / BOOELUO_NATS_PASSWORD_FILE, or nats.password / BOOELUO_NATS_PASSWORD)")
 	}
 	t := n.TLS
 	for _, f := range []struct{ key, val string }{
-		{"ca_file", t.CAFile}, {"cert_file", t.CertFile}, {"key_file", t.KeyFile},
+		{"tls.ca_file", t.CAFile}, {"tls.cert_file", t.CertFile}, {"tls.key_file", t.KeyFile}, {"tls.dir", t.Dir},
+		{"password_file", n.PasswordFile},
 	} {
 		if strings.ContainsAny(f.val, "\x00\n\r") {
-			add("nats.tls.%s must be a single file path", f.key)
+			add("nats.%s must be a single path", f.key)
 		}
 	}
 	if t.ServerName != "" && (strings.ContainsAny(t.ServerName, " /?#@:\x00\n\r") || len(t.ServerName) > 253) {
 		add("nats.tls.server_name %q must be a host name", t.ServerName)
 	}
-	if (t.CertFile == "") != (t.KeyFile == "") {
-		add("nats.tls.cert_file and nats.tls.key_file must be set together")
+	if !t.Material.paired() {
+		add("nats.tls client certificate and key must be set together (cert/cert_file/dir tls.crt and key/key_file/dir tls.key)")
 	}
 	if t.Configured() && !n.TLSEnabled() {
 		add("nats TLS settings are configured but nats.url does not use the tls:// scheme; use tls://host:port to enable TLS")

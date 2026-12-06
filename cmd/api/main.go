@@ -104,6 +104,11 @@ func run(args []string) int {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
 	}
+	// Non-fatal configuration findings (e.g. a secret configured both as
+	// a file and directly; the file is used). They name settings only.
+	for _, w := range cfg.Warnings() {
+		log.Warn("configuration warning", "warning", w)
+	}
 	if err := serve(sigCtx, cfg, log); err != nil {
 		log.Error("api failed", "error", err)
 		return 1
@@ -172,9 +177,12 @@ func serve(ctx context.Context, cfg *config.Config, log *slog.Logger) (err error
 
 	var tlsConfig *tls.Config
 	if cfg.API.TLS.Enabled() {
-		cert, err := tls.LoadX509KeyPair(cfg.API.TLS.CertFile, cfg.API.TLS.KeyFile)
+		cert, ok, err := cfg.API.TLS.Material.KeyPair()
 		if err != nil {
 			return fmt.Errorf("load api TLS certificate: %w", err)
+		}
+		if !ok {
+			return errors.New("api TLS is enabled but no certificate is configured")
 		}
 		tlsConfig = &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{cert}}
 	}

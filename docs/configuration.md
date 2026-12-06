@@ -3,6 +3,7 @@
 All booeluo binaries read one YAML file, given with `-config <file>` or the `BOOELUO_CONFIG` environment variable. [configs/booeluo.example.yaml](../configs/booeluo.example.yaml) is a commented example for local runs, and [deploy/config/booeluo.compose.yaml](../deploy/config/booeluo.compose.yaml) is the file mounted into the Compose containers.
 
 - [How configuration is loaded](#how-configuration-is-loaded)
+- [Local Compose files](#local-compose-files)
 - [Secrets](#secrets)
 - [Sections](#sections)
 - [Cross-section rules](#cross-section-rules)
@@ -13,22 +14,92 @@ All booeluo binaries read one YAML file, given with `-config <file>` or the `BOO
 
 - The file is decoded strictly: unknown keys, multiple YAML documents and files over 1 MiB are rejected.
 - Built-in defaults apply to keys the file leaves out; they are listed in the tables below. Connection settings (host, database, user, URL, passwords, API principals) have no defaults and must be configured.
-- Every key listed below can be overridden with an environment variable named `BOOELUO_` plus the upper-cased path, for example `BOOELUO_POSTGRES_HOST`, `BOOELUO_WORKER_CONCURRENCY` or `BOOELUO_API_SSE_MAX_DURATION`. Durations use Go syntax (`30s`, `5m`), lists are comma-separated (`BOOELUO_API_UPLOADS_ALLOWED_FORMATS=png,jpeg`). The API principal list itself is YAML only; each principal's token file can be overridden with `BOOELUO_API_PRINCIPAL_<NAME>_TOKEN_FILE` (name upper-cased).
+- Every key listed below can be overridden with an environment variable named `BOOELUO_` plus the upper-cased path, for example `BOOELUO_POSTGRES_HOST`, `BOOELUO_WORKER_CONCURRENCY` or `BOOELUO_API_SSE_MAX_DURATION`. Durations use Go syntax (`30s`, `5m`), lists are comma-separated (`BOOELUO_API_UPLOADS_ALLOWED_FORMATS=png,jpeg`). The API principal list itself is YAML only; each principal's token can be overridden with `BOOELUO_API_PRINCIPAL_<NAME>_TOKEN_FILE` or `BOOELUO_API_PRINCIPAL_<NAME>_TOKEN` (name upper-cased).
 - A variable that is set but empty is an error, so a typo cannot silently fall back to a default.
 - Each role resolves and validates only what it needs. `api`, `coordinator` and `migrate` use PostgreSQL; `outbox` and `worker-embedding` use PostgreSQL and NATS; `migrate -provision-nats` also loads NATS. Role sections (`outbox:`, `coordinator:`, `worker:`, `api:`, and `health:` for the three roles without an HTTP API) are validated only for the roles that use them, so one shared file can hold all of them.
 - All validation errors are reported together at startup, and the process exits non-zero.
 
+## Local Compose files
+
+Three git-ignored files customize the Compose stack; each has a committed template:
+
+| File (template) | Holds | Not for |
+|---|---|---|
+| `deploy/.env` ([deploy/.env.example](../deploy/.env.example)) | Compose-level knobs only: `BOOELUO_CONFIG_FILE`, `BOOELUO_IMAGE_TAG`, `BOOELUO_API_HOST_PORT`, `BOOELUO_POSTGRES_HOST_PORT`, `BOOELUO_NATS_HOST_PORT`, `BOOELUO_FIXTURE_DIR`, `BOOELUO_FIXTURE_REF`, `BOOELUO_TLS_DIR`, `COMPOSE_PROFILES`, `BOOELUO_MIGRATE_CREATE_SCHEMA`, `BOOELUO_POSTGRES_SCHEMA` | secrets, application settings |
+| `deploy/config/booeluo.local.yaml` ([booeluo.local.example.yaml](../deploy/config/booeluo.local.example.yaml)) | application settings (the YAML file of this page), selected with `BOOELUO_CONFIG_FILE=./config/booeluo.local.yaml` in `deploy/.env` | secret values |
+| `deploy/compose.override.yaml` ([compose.override.example.yaml](../deploy/compose.override.example.yaml)) | structural Compose changes: extra mounts (a secret directory, a TLS directory), extra environment of a service | settings that fit the two files above |
+
+Compose reads `deploy/.env` by itself because `deploy/` is the project directory of `-f deploy/compose.yaml`; relative paths in it resolve against `deploy/`. The Makefile adds `-f deploy/compose.override.yaml` to every compose command when the file exists; direct `podman compose` / `docker compose` calls must pass it explicitly. The acceptance runner (`tests/acceptance/stack.sh`) ignores `deploy/.env`.
+
+Override merge rules ([Compose merge reference](https://docs.docker.com/reference/compose-file/merge/)): mappings such as `environment:` merge key by key; `volumes:` and `secrets:` entries merge by container target (same target replaces, others are appended) and `ports:` by host IP, published port, target and protocol; other lists are appended. To replace a whole list, tag it with `!override` (`!reset` removes it). Both tags need Docker Compose v2.24.4 or later as the provider (it bundles compose-go v2.0.0-rc.3, which introduced `!override`).
+
+Precedence, highest first:
+
+1. variables of the invoking shell (Compose interpolation and the `BOOELUO_*` pass-through variables),
+2. `deploy/.env`,
+3. the YAML configuration file,
+4. built-in defaults.
+
+Within one secret setting a file always wins over a direct value (see below). A Makefile variable given on the command line (`make compose-up COMPOSE_PROFILES=`) is an environment variable of the compose process and therefore beats `deploy/.env`; note that the Makefile sets `COMPOSE_PROFILES=bundled` by default.
+
 ## Secrets
 
-Passwords and API tokens are never read from YAML; a `password` key in the file is rejected.
+Every secret setting accepts both a **file** and a **direct value**:
 
-| Secret | Preferred | Alternatives |
-|---|---|---|
-| PostgreSQL password | `postgres.password_file` / `BOOELUO_POSTGRES_PASSWORD_FILE` | `BOOELUO_POSTGRES_PASSWORD` |
-| NATS password | `nats.password_file` / `BOOELUO_NATS_PASSWORD_FILE` | `BOOELUO_NATS_PASSWORD` |
-| API bearer tokens | `api.principals[].token_file` / `BOOELUO_API_PRINCIPAL_<NAME>_TOKEN_FILE` | none |
+| Secret | File (recommended) | Direct value | Directory |
+|---|---|---|---|
+| PostgreSQL password | `postgres.password_file` / `BOOELUO_POSTGRES_PASSWORD_FILE` | `postgres.password` / `BOOELUO_POSTGRES_PASSWORD` | `password` of `postgres.cnpg_secret_dir` (lowest, see below) |
+| NATS password | `nats.password_file` / `BOOELUO_NATS_PASSWORD_FILE` | `nats.password` / `BOOELUO_NATS_PASSWORD` | |
+| API bearer token | `api.principals[].token_file` / `BOOELUO_API_PRINCIPAL_<NAME>_TOKEN_FILE` | `api.principals[].token` / `BOOELUO_API_PRINCIPAL_<NAME>_TOKEN` | |
+| PostgreSQL CA, client certificate, client key | `postgres.sslrootcert`, `sslcert`, `sslkey` / `BOOELUO_POSTGRES_SSLROOTCERT`, `_SSLCERT`, `_SSLKEY` | `postgres.sslrootcert_pem`, `sslcert_pem`, `sslkey_pem` / `BOOELUO_POSTGRES_SSLROOTCERT_PEM`, `_SSLCERT_PEM`, `_SSLKEY_PEM` | `ca.crt`, `tls.crt`, `tls.key` of `postgres.tls_dir` / `BOOELUO_POSTGRES_TLS_DIR` |
+| NATS CA, client certificate, client key | `nats.tls.ca_file`, `cert_file`, `key_file` / `BOOELUO_NATS_TLS_CA_FILE`, `_CERT_FILE`, `_KEY_FILE` | `nats.tls.ca`, `cert`, `key` / `BOOELUO_NATS_TLS_CA`, `_CERT`, `_KEY` | `ca.crt`, `tls.crt`, `tls.key` of `nats.tls.dir` / `BOOELUO_NATS_TLS_DIR` |
+| API listener certificate and key | `api.tls.cert_file`, `key_file` / `BOOELUO_API_TLS_CERT_FILE`, `_KEY_FILE` | `api.tls.cert`, `key` / `BOOELUO_API_TLS_CERT`, `_KEY` | `tls.crt`, `tls.key` of `api.tls.dir` / `BOOELUO_API_TLS_DIR` |
 
-Setting both a password file and the direct variable is rejected as ambiguous. Secret files are limited to 4 KiB, and secret values never appear in errors or logs.
+Rules (implemented once, in `internal/core/secrets`, for every setting and for future integrations):
+
+- **File > directory key > direct value.** When more than one source is configured, the higher one is used and the role logs one warning at startup naming the setting and the sources (`postgres.password: file and direct value are both configured; using the file`), never a value. Within each kind, the environment variable replaces the YAML key.
+- **Recommended:** files (Compose secrets under `/run/secrets/`, mounted directories) or values injected into the environment by an external secret store. Direct values in YAML are accepted but should not hold real secrets; the examples in this repository never do.
+- **Environment values are not private.** A secret passed as an environment variable (direct passwords, tokens, inline PEM such as `BOOELUO_POSTGRES_SSLKEY_PEM`, `BOOELUO_NATS_TLS_KEY`, `BOOELUO_API_TLS_KEY`) is visible to anyone who can run `podman inspect` / `docker inspect` on the container, read `/proc/<pid>/environ` of the process (same user or root), or see the output of `compose config`, and it is inherited by child processes. Use files or secret directories for private keys and long-lived credentials; keep environment values for short-lived or low-impact settings.
+- Passwords and tokens are single-line values: one trailing newline (`\n` or `\r\n`) is removed, anything else multi-line, empty or containing NUL is rejected; at most 4 KiB. TLS material is PEM text (surrounding whitespace trimmed, at least one PEM block, at most 1 MiB); private keys must be unencrypted. CA bundles must parse and certificate and key must match, checked at startup.
+- Secret files and secret-directory keys must be regular files: they are opened non-blocking (`O_NONBLOCK`) and the opened descriptor is checked, so a FIFO, socket or device is rejected without blocking. The YAML configuration file is read the same way. A variable that is set but empty is an error.
+- Secret values never appear in errors, warnings, logs, `%v` output or JSON.
+- Everything is read once at startup (restart a role to pick up a rotated secret). Exception: when all PostgreSQL TLS material comes from plain files, the paths are handed to the PostgreSQL driver, which re-reads the client certificate for every new connection.
+
+### Secret directories
+
+A secret directory has one file per key. That is what a Compose bind mount of a directory provides, and it is also the layout of a mounted Kubernetes Secret, including the `..data` indirection (`password -> ..data/password`, `..data -> ..<timestamp>/`). Reads are confined to the directory (Go `os.Root`): symbolic links are followed only while they stay inside it, the final target must be a regular file, and keys are plain file names (no `/`, no leading dot, so `..data` itself can never be requested). A link that escapes the directory is an error.
+
+**CloudNativePG-style application secret** (`postgres.cnpg_secret_dir` / `BOOELUO_POSTGRES_CNPG_SECRET_DIR`). CloudNativePG writes these keys into its `<cluster>-app` secret (type `kubernetes.io/basic-auth`): `username`, `user`, `password`, `dbname`, `host`, `port`, `pgpass`, `uri`, `jdbc-uri`, `fqdn-uri`, `fqdn-jdbc-uri` (source: [CloudNativePG, Connecting from an application](https://cloudnative-pg.io/docs/current/applications) and `CreateSecret` in [pkg/specs/secrets.go](https://github.com/cloudnative-pg/cloudnative-pg/blob/main/pkg/specs/secrets.go)). booeluo reads `username` (or `user`), `password`, `host`, `port` and `dbname`; `username` and `password` are required, the others optional, other keys are ignored. They fill `postgres.user`, `password`, `host`, `port` and `database` **only where these are not set explicitly**:
+
+| Setting | Precedence (highest first) |
+|---|---|
+| host, port, database, user | `BOOELUO_POSTGRES_*` > YAML key > secret directory > default (port 5432) |
+| password | password file (env > YAML) > direct password (env > YAML) > secret directory |
+
+A key present in the YAML file counts as explicit even when it equals the default (`port: 5432`).
+
+> **Compose:** the default stack sets these settings explicitly, so mounting a directory alone does not change the connection. [deploy/config/booeluo.compose.yaml](../deploy/config/booeluo.compose.yaml) sets `postgres.host`, `port`, `database` and `user`, and `deploy/compose.yaml` sets `BOOELUO_POSTGRES_PASSWORD_FILE` to the Compose secret. To take the connection from the directory, (1) use a local configuration without those four keys (copy [booeluo.local.example.yaml](../deploy/config/booeluo.local.example.yaml) to `deploy/config/booeluo.local.yaml`, delete them, and select it with `BOOELUO_CONFIG_FILE=./config/booeluo.local.yaml` in `deploy/.env`) or set `BOOELUO_POSTGRES_HOST`/`_PORT`/`_DATABASE`/`_USER` to the directory's values, and (2) point `BOOELUO_POSTGRES_PASSWORD_FILE` at the directory's `password` file in the override, as [compose.override.example.yaml](../deploy/compose.override.example.yaml) does. Any `BOOELUO_POSTGRES_HOST`/`_PORT`/`_DATABASE`/`_USER` in your shell or `deploy/.env` is passed through and wins too.
+
+**TLS directory** (`postgres.tls_dir`, `nats.tls.dir`, `api.tls.dir`): the keys of a `kubernetes.io/tls` Secret, `tls.crt` and `tls.key` ([Kubernetes TLS Secrets](https://kubernetes.io/docs/concepts/configuration/secret/#tls-secrets)), plus `ca.crt` as used by cert-manager and CloudNativePG CA secrets. Each key is optional and is resolved per item: the directory must contain at least one key the setting uses, and certificate and key must be present together in the final result, so a directory with only `tls.crt` is fine when `key_file` (or the inline key) supplies the key. The api uses only `tls.crt` and `tls.key`; a directory with only `ca.crt` is rejected for the api with a clear error. Per item, the `*_file` setting wins over the directory key, which wins over inline PEM.
+
+Compose example (directories exported from such Secrets, or created by hand):
+
+```yaml
+# deploy/compose.override.yaml (excerpt; see compose.override.example.yaml)
+services:
+  api:
+    volumes:
+      - /srv/booeluo/postgres-app:/run/secrets/postgres-app:ro   # username, password, host, port, dbname
+      - /srv/booeluo/api-tls:/run/secrets/api-tls:ro             # tls.crt, tls.key
+    environment:
+      BOOELUO_POSTGRES_CNPG_SECRET_DIR: /run/secrets/postgres-app
+      BOOELUO_POSTGRES_PASSWORD_FILE: /run/secrets/postgres-app/password
+      BOOELUO_API_TLS_DIR: /run/secrets/api-tls
+```
+
+Single files can also be Compose secrets (`secrets:` with `file:`), mounted at `/run/secrets/<name>` and referenced by a `*_FILE` variable, as the passwords and tokens are by default. The directory layout matches what CloudNativePG/Kubernetes mount, but no Kubernetes manifests are provided: the supported deployment is Compose.
+
+### Local secret files
 
 `make secrets-init` creates `deploy/secrets/postgres_password`, `nats_password`, `api_admin_token` and `api_client_token` with random alphanumeric values (starting with a letter, as NATS variable resolution requires). It never overwrites an existing file. The directory is made private to your user, while the files are world-readable so the container users can read the bind-mounted secrets. Only the `*.example` templates in that directory are committed.
 
@@ -58,9 +129,11 @@ The ranges below are enforced at startup.
 | `database`, `user` | none | identifiers |
 | `schema` | `public` | schema holding the processing tables; `^[a-z_][a-z0-9_]{0,62}$`, not `pg_*` or `information_schema`; see [Database schema](#database-schema) |
 | `sslmode` | `disable` | see [TLS](#postgresql) |
-| `sslrootcert`, `sslcert`, `sslkey` | empty | see [TLS](#postgresql) |
+| `sslrootcert`, `sslcert`, `sslkey` | empty | files; see [TLS](#postgresql) |
+| `sslrootcert_pem`, `sslcert_pem`, `sslkey_pem`, `tls_dir` | empty | inline PEM / TLS directory; see [Secrets](#secrets) |
 | `max_conns` | `10` | 1 .. 100 |
-| `password_file` | none | see [Secrets](#secrets) |
+| `password_file`, `password` | none | see [Secrets](#secrets) |
+| `cnpg_secret_dir` | empty | CloudNativePG-style secret directory; see [Secret directories](#secret-directories) |
 
 #### Database schema
 
@@ -91,8 +164,9 @@ A failed `migrate -create-schema` run can leave the newly created schema empty (
 |---|---|---|
 | `url` | none | `nats://host:port` or `tls://host:port`; credentials in the URL are rejected |
 | `user` | none | identifier |
-| `password_file` | none | see [Secrets](#secrets) |
+| `password_file`, `password` | none | see [Secrets](#secrets) |
 | `tls.ca_file`, `tls.cert_file`, `tls.key_file`, `tls.server_name` | empty | see [TLS](#nats) |
+| `tls.ca`, `tls.cert`, `tls.key`, `tls.dir` | empty | inline PEM / TLS directory; see [Secrets](#secrets) |
 | `connect_timeout` | `5s` | 1s .. 1m per connection attempt |
 | `reconnect_wait` | `2s` | 100ms .. 1m, plus client jitter |
 | `max_reconnects` | `60` | 1 .. 10000 |
@@ -164,8 +238,9 @@ A small HTTP listener with `GET /health/live` (200 while the role's main loop ma
 | Key | Default | Allowed |
 |---|---|---|
 | `listen_address` | `127.0.0.1:8080` | Compose sets `0.0.0.0:8080` inside the container |
-| `principals` | none | 1 .. 32 entries of `name` (`^[a-z][a-z0-9_]{0,31}$`), `role` (`client` or `admin`), `token_file` |
+| `principals` | none | 1 .. 32 entries of `name` (`^[a-z][a-z0-9_]{0,31}$`), `role` (`client` or `admin`), `token_file` (recommended) or `token` |
 | `tls.cert_file`, `tls.key_file` | empty | see [TLS](#api-listener) |
+| `tls.cert`, `tls.key`, `tls.dir` | empty | inline PEM / TLS directory; see [Secrets](#secrets) |
 | `max_body_bytes` | `16384` | 1 KiB .. 1 MiB per JSON request body |
 | `read_header_timeout` | `5s` | 1s .. 1m, at most `read_timeout` |
 | `read_timeout` | `15s` | 1s .. 5m; also bounds upload bodies |
@@ -208,7 +283,7 @@ The staging volume is not size-limited by Compose; keep `quota_bytes` below the 
 
 ## TLS
 
-TLS is off by default for every connection and can be enabled independently. Certificate files are read when the connection or pool is created, so a missing or invalid file fails startup. Private keys must be unencrypted PEM. Server verification is never disabled.
+TLS is off by default for every connection and can be enabled independently. Each certificate, key and CA can come from a file, inline PEM or a TLS directory (see [Secrets](#secrets); file > directory > inline). All material is read and checked at startup, so a missing or invalid file fails startup. Private keys must be unencrypted PEM. Server verification is never disabled except where the sslmode asks for it (`allow`, `prefer`, `require` without a CA).
 
 ### PostgreSQL
 
@@ -217,8 +292,11 @@ TLS is off by default for every connection and can be enabled independently. Cer
 | `sslmode` / `BOOELUO_POSTGRES_SSLMODE` | `disable` (default), `allow`, `prefer`, `require`, `verify-ca`, `verify-full` |
 | `sslrootcert` / `BOOELUO_POSTGRES_SSLROOTCERT` | CA bundle used to verify the server; optional, `verify-*` otherwise uses the system trust store |
 | `sslcert` + `sslkey` / `BOOELUO_POSTGRES_SSLCERT` + `BOOELUO_POSTGRES_SSLKEY` | client certificate and key for certificate authentication; set both or neither |
+| `sslrootcert_pem`, `sslcert_pem`, `sslkey_pem`, `tls_dir` | the same as inline PEM or a TLS directory |
 
-Configuring TLS files while `sslmode` is `disable` is rejected, so TLS can never be silently skipped. Use `verify-full` for databases outside the private Compose network.
+Configuring TLS material while `sslmode` is `disable` is rejected, so TLS can never be silently skipped. Use `verify-full` for databases outside the private Compose network.
+
+When all material comes from files, the paths are handed to the PostgreSQL driver (pgx) with libpq semantics. With inline PEM or a TLS directory, booeluo builds the TLS configuration itself with the same semantics: `allow`/`prefer` encrypt without verification; `require` encrypts without verification, or verifies the chain like `verify-ca` when a CA is configured (as libpq does); `verify-ca` verifies the chain against the CA (system roots without one) but not the host name; `verify-full` verifies the chain and the host name. The SNI name is the host unless it is an IP address.
 
 ### NATS
 
@@ -230,12 +308,13 @@ TLS is enabled exactly by a `tls://` URL.
 | `tls.ca_file` / `BOOELUO_NATS_TLS_CA_FILE` | CA bundle used to verify the server; optional, the system trust store is used otherwise |
 | `tls.cert_file` + `tls.key_file` / `BOOELUO_NATS_TLS_CERT_FILE` + `BOOELUO_NATS_TLS_KEY_FILE` | client certificate and key for mutual TLS; set both or neither |
 | `tls.server_name` / `BOOELUO_NATS_TLS_SERVER_NAME` | host name verified in the server certificate (default: the URL host) |
+| `tls.ca`, `tls.cert`, `tls.key`, `tls.dir` | the same as inline PEM or a TLS directory |
 
 Any `tls.*` setting with a `nats://` URL is rejected. A server that itself requires TLS still upgrades a `nats://` connection, verified against the system trust store.
 
 ### API listener
 
-Set both `api.tls.cert_file` and `api.tls.key_file` (or `BOOELUO_API_TLS_CERT_FILE` and `BOOELUO_API_TLS_KEY_FILE`) to serve HTTPS directly (TLS 1.2 or later). Otherwise the API serves plain HTTP, and the usual alternative is a TLS-terminating reverse proxy in front of the loopback listener.
+Set a certificate and its key to serve HTTPS directly (TLS 1.2 or later): `api.tls.cert_file` and `api.tls.key_file` (`BOOELUO_API_TLS_CERT_FILE`, `BOOELUO_API_TLS_KEY_FILE`), inline `api.tls.cert` and `api.tls.key` (`BOOELUO_API_TLS_CERT`, `BOOELUO_API_TLS_KEY`), or a TLS directory `api.tls.dir` (`BOOELUO_API_TLS_DIR`). Otherwise the API serves plain HTTP, and the usual alternative is a TLS-terminating reverse proxy in front of the loopback listener.
 
 In Compose, certificate files are mounted with the overlay [deploy/compose.tls.yaml](../deploy/compose.tls.yaml); see [operations.md](operations.md#tls-in-compose).
 
@@ -252,11 +331,11 @@ The bundled PostgreSQL and NATS containers are optional and selected with Compos
 
 The role containers mount [deploy/config/booeluo.compose.yaml](../deploy/config/booeluo.compose.yaml), which targets the bundled services. To use external ones, start without the corresponding profile and point the roles at them with environment variables. Compose passes each supported variable through only when it is set in the invoking shell; otherwise the value from the mounted file applies.
 
-Pass-through variables for every role container (`migrate` included): `BOOELUO_LOG_LEVEL`, `BOOELUO_LOG_FORMAT`, `BOOELUO_POSTGRES_HOST`, `BOOELUO_POSTGRES_PORT`, `BOOELUO_POSTGRES_DATABASE`, `BOOELUO_POSTGRES_USER`, `BOOELUO_POSTGRES_SCHEMA`, `BOOELUO_POSTGRES_SSLMODE`, `BOOELUO_POSTGRES_SSLROOTCERT`, `BOOELUO_POSTGRES_SSLCERT`, `BOOELUO_POSTGRES_SSLKEY`, `BOOELUO_NATS_URL`, `BOOELUO_NATS_USER`, `BOOELUO_NATS_TLS_CA_FILE`, `BOOELUO_NATS_TLS_CERT_FILE`, `BOOELUO_NATS_TLS_KEY_FILE`, `BOOELUO_NATS_TLS_SERVER_NAME`. In addition, the `api` service passes the `BOOELUO_API_*` settings (including TLS and uploads, but not `BOOELUO_API_UPLOADS_STAGING_ROOT`), the `coordinator` the `BOOELUO_COORDINATOR_*` settings and `worker-embedding` the `BOOELUO_WORKER_*` timing and size settings (not the fixture or staging roots, which are fixed by the volume mounts). The outbox section can only be changed through the mounted file. `BOOELUO_HEALTH_LISTEN_ADDRESS` is set by Compose itself for `coordinator`, `outbox` and `worker-embedding` (see below).
+Pass-through variables for every role container (`migrate` included): `BOOELUO_LOG_LEVEL`, `BOOELUO_LOG_FORMAT`, `BOOELUO_POSTGRES_HOST`, `BOOELUO_POSTGRES_PORT`, `BOOELUO_POSTGRES_DATABASE`, `BOOELUO_POSTGRES_USER`, `BOOELUO_POSTGRES_SCHEMA`, `BOOELUO_POSTGRES_SSLMODE`, `BOOELUO_POSTGRES_SSLROOTCERT`, `BOOELUO_POSTGRES_SSLCERT`, `BOOELUO_POSTGRES_SSLKEY`, `BOOELUO_POSTGRES_SSLROOTCERT_PEM`, `BOOELUO_POSTGRES_SSLCERT_PEM`, `BOOELUO_POSTGRES_SSLKEY_PEM`, `BOOELUO_POSTGRES_TLS_DIR`, `BOOELUO_POSTGRES_CNPG_SECRET_DIR`, `BOOELUO_NATS_URL`, `BOOELUO_NATS_USER`, `BOOELUO_NATS_TLS_CA_FILE`, `BOOELUO_NATS_TLS_CERT_FILE`, `BOOELUO_NATS_TLS_KEY_FILE`, `BOOELUO_NATS_TLS_CA`, `BOOELUO_NATS_TLS_CERT`, `BOOELUO_NATS_TLS_KEY`, `BOOELUO_NATS_TLS_DIR`, `BOOELUO_NATS_TLS_SERVER_NAME`. Passwords are not passed through: Compose sets `BOOELUO_*_PASSWORD_FILE` to its secrets, and a file wins over a direct value anyway. In addition, the `api` service passes the `BOOELUO_API_*` settings (including TLS, inline TLS and the TLS directory, and uploads, but not `BOOELUO_API_UPLOADS_STAGING_ROOT`), the `coordinator` the `BOOELUO_COORDINATOR_*` settings and `worker-embedding` the `BOOELUO_WORKER_*` timing and size settings (not the fixture or staging roots, which are fixed by the volume mounts). The outbox section can only be changed through the mounted file. `BOOELUO_HEALTH_LISTEN_ADDRESS` is set by Compose itself for `coordinator`, `outbox` and `worker-embedding` (see below).
 
-Compose-level variables: `BOOELUO_CONFIG_FILE` (host configuration file to mount instead of the default), `BOOELUO_IMAGE_TAG`, `BOOELUO_API_HOST_PORT`, `BOOELUO_POSTGRES_HOST_PORT`, `BOOELUO_NATS_HOST_PORT`, `BOOELUO_FIXTURE_DIR`, `BOOELUO_FIXTURE_REF`, `BOOELUO_TLS_DIR`, `BOOELUO_MIGRATE_CREATE_SCHEMA` (`true` makes the `migrate` service run with `-create-schema=true`; default `false`), and `BOOELUO_COORDINATOR_HEALTH_ADDRESS`, `BOOELUO_OUTBOX_HEALTH_ADDRESS`, `BOOELUO_WORKER_HEALTH_ADDRESS` (each role's loopback readiness listener, default `127.0.0.1:9101`, `:9102`, `:9103`; they must stay loopback addresses).
+Compose-level variables (put them in `deploy/.env`, see [Local Compose files](#local-compose-files)): `BOOELUO_CONFIG_FILE` (host configuration file to mount instead of the default), `BOOELUO_IMAGE_TAG`, `BOOELUO_API_HOST_PORT`, `BOOELUO_POSTGRES_HOST_PORT`, `BOOELUO_NATS_HOST_PORT`, `BOOELUO_FIXTURE_DIR`, `BOOELUO_FIXTURE_REF`, `BOOELUO_TLS_DIR`, `BOOELUO_MIGRATE_CREATE_SCHEMA` (`true` makes the `migrate` service run with `-create-schema=true`; default `false`), and `BOOELUO_COORDINATOR_HEALTH_ADDRESS`, `BOOELUO_OUTBOX_HEALTH_ADDRESS`, `BOOELUO_WORKER_HEALTH_ADDRESS` (each role's loopback readiness listener, default `127.0.0.1:9101`, `:9102`, `:9103`; they must stay loopback addresses).
 
-Because the variables are passed through, a variable you exported for a local `go run` (for example `BOOELUO_POSTGRES_HOST=127.0.0.1`) also reaches the containers. Passwords for external services go into `deploy/secrets/postgres_password` and `deploy/secrets/nats_password`.
+Because the variables are passed through, a variable you exported for a local `go run` (for example `BOOELUO_POSTGRES_HOST=127.0.0.1`) also reaches the containers, and so does one set in `deploy/.env`. Passwords for external services go into `deploy/secrets/postgres_password` and `deploy/secrets/nats_password` (or a mounted secret directory, see [Secret directories](#secret-directories)).
 
 ```bash
 # External PostgreSQL, bundled NATS
