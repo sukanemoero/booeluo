@@ -197,7 +197,8 @@ func TestAPIUploadsConfig(t *testing.T) {
 	u := cfg.API.Uploads
 	if u.Enabled || u.StagingRoot != "" || u.MaxBytes != 16<<20 || u.MaxPixels != 4096*4096 || u.QuotaBytes != 1<<30 ||
 		strings.Join(u.AllowedFormats, ",") != "png,jpeg,ppm" ||
-		u.Cleanup != (APIStagingCleanupConfig{Interval: time.Minute, OrphanGrace: time.Hour, Retention: 24 * time.Hour, BatchSize: 100}) {
+		u.Cleanup != (APIStagingCleanupConfig{Interval: time.Minute, OrphanGrace: time.Hour, Retention: 24 * time.Hour,
+			FailedUnsentRetention: 168 * time.Hour, BatchSize: 100}) {
 		t.Fatalf("upload defaults = %+v", u)
 	}
 	if f, err := u.Formats(); err != nil || len(f) != 3 {
@@ -215,6 +216,8 @@ func TestAPIUploadsConfig(t *testing.T) {
 		"BOOELUO_API_UPLOADS_CLEANUP_ORPHAN_GRACE": "15m",
 		"BOOELUO_API_UPLOADS_CLEANUP_RETENTION":    "2h",
 		"BOOELUO_API_UPLOADS_CLEANUP_BATCH_SIZE":   "10",
+
+		"BOOELUO_API_UPLOADS_CLEANUP_FAILED_UNSENT_RETENTION": "720h",
 	}
 	cfg, err = loadRole(t, RoleAPI, validYAML, env)
 	if err != nil {
@@ -223,7 +226,8 @@ func TestAPIUploadsConfig(t *testing.T) {
 	u = cfg.API.Uploads
 	if !u.Enabled || u.StagingRoot != "/var/lib/booeluo/staging" || u.MaxBytes != 1<<20 || u.MaxPixels != 1e6 ||
 		strings.Join(u.AllowedFormats, ",") != "png,ppm" || u.QuotaBytes != 10<<20 ||
-		u.Cleanup != (APIStagingCleanupConfig{Interval: 30 * time.Second, OrphanGrace: 15 * time.Minute, Retention: 2 * time.Hour, BatchSize: 10}) {
+		u.Cleanup != (APIStagingCleanupConfig{Interval: 30 * time.Second, OrphanGrace: 15 * time.Minute, Retention: 2 * time.Hour,
+			FailedUnsentRetention: 720 * time.Hour, BatchSize: 10}) {
 		t.Fatalf("env overrides = %+v", u)
 	}
 
@@ -231,6 +235,8 @@ func TestAPIUploadsConfig(t *testing.T) {
 		"BOOELUO_API_UPLOADS_ENABLED":              "yes please",
 		"BOOELUO_API_UPLOADS_ALLOWED_FORMATS":      "png,,ppm",
 		"BOOELUO_API_UPLOADS_CLEANUP_ORPHAN_GRACE": "soon",
+
+		"BOOELUO_API_UPLOADS_CLEANUP_FAILED_UNSENT_RETENTION": "a week",
 	}
 	for k, v := range bad {
 		if _, err := loadRole(t, RoleAPI, validYAML, fakeEnv{k: v}); err == nil || !strings.Contains(err.Error(), k) {
@@ -255,10 +261,25 @@ func TestAPIUploadsConfig(t *testing.T) {
 		{fakeEnv{"BOOELUO_API_UPLOADS_CLEANUP_ORPHAN_GRACE": "5m"}, "api.uploads.cleanup.orphan_grace"},
 		{fakeEnv{"BOOELUO_API_UPLOADS_CLEANUP_RETENTION": "1s"}, "api.uploads.cleanup.retention"},
 		{fakeEnv{"BOOELUO_API_UPLOADS_CLEANUP_BATCH_SIZE": "1001"}, "api.uploads.cleanup.batch_size"},
+		// failed_unsent_retention: never 0, at least retention, at most 8760h.
+		{fakeEnv{"BOOELUO_API_UPLOADS_CLEANUP_FAILED_UNSENT_RETENTION": "0"}, "api.uploads.cleanup.failed_unsent_retention"},
+		{fakeEnv{"BOOELUO_API_UPLOADS_CLEANUP_FAILED_UNSENT_RETENTION": "23h59m"}, "api.uploads.cleanup.failed_unsent_retention"},
+		{fakeEnv{"BOOELUO_API_UPLOADS_CLEANUP_FAILED_UNSENT_RETENTION": "8761h"}, "api.uploads.cleanup.failed_unsent_retention"},
+		{fakeEnv{"BOOELUO_API_UPLOADS_CLEANUP_RETENTION": "200h"}, "api.uploads.cleanup.failed_unsent_retention"},
 	}
 	for _, c := range invalid {
 		if _, err := loadRole(t, RoleAPI, validYAML, c.env); err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%v: err = %v, want %s", c.env, err, c.want)
+		}
+	}
+	// The bounds of failed_unsent_retention are inclusive.
+	for _, c := range []fakeEnv{
+		{"BOOELUO_API_UPLOADS_CLEANUP_FAILED_UNSENT_RETENTION": "24h"},
+		{"BOOELUO_API_UPLOADS_CLEANUP_FAILED_UNSENT_RETENTION": "8760h"},
+		{"BOOELUO_API_UPLOADS_CLEANUP_RETENTION": "200h", "BOOELUO_API_UPLOADS_CLEANUP_FAILED_UNSENT_RETENTION": "200h"},
+	} {
+		if _, err := loadRole(t, RoleAPI, validYAML, c); err != nil {
+			t.Errorf("%v: %v", c, err)
 		}
 	}
 	// The grace period outlasts the longest possible upload.
@@ -316,3 +337,49 @@ func TestComposeConfigUploadWorkerBound(t *testing.T) {
 
 func pemA() testPEMPair { a, _ := testPEMs(); return a }
 func otherKey() string  { _, b := testPEMs(); return b.key }
+
+// Per-principal staging bounds and the metadata refresh cooldown: derived
+// defaults, environment bindings and bounds.
+func TestAPIPrincipalQuotaAndRefreshCooldown(t *testing.T) {
+	cfg, err := loadRole(t, RoleAPI, validYAML, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u := cfg.API.Uploads
+	if u.MaxBytesPerPrincipal != 0 || u.PrincipalMaxBytes() != (1<<30)/4 || u.MaxFilesPerPrincipal != 0 ||
+		u.PrincipalMaxFiles() != DefaultAPIUploadMaxFilesPerPrincipal || cfg.API.MetadataRefreshMinInterval != time.Minute {
+		t.Fatalf("defaults = %+v, refresh %s", u, cfg.API.MetadataRefreshMinInterval)
+	}
+	// The derived share never drops below one upload.
+	if small := (APIUploadsConfig{MaxBytes: 1 << 20, QuotaBytes: 2 << 20}); small.PrincipalMaxBytes() != 1<<20 {
+		t.Fatalf("derived share = %d", small.PrincipalMaxBytes())
+	}
+	cfg, err = loadRole(t, RoleAPI, validYAML, fakeEnv{
+		"BOOELUO_API_UPLOADS_MAX_BYTES_PER_PRINCIPAL": "33554432",
+		"BOOELUO_API_UPLOADS_MAX_FILES_PER_PRINCIPAL": "50",
+		"BOOELUO_API_METADATA_REFRESH_MIN_INTERVAL":   "0s",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if u := cfg.API.Uploads; u.PrincipalMaxBytes() != 32<<20 || u.PrincipalMaxFiles() != 50 || cfg.API.MetadataRefreshMinInterval != 0 {
+		t.Fatalf("env = %+v, refresh %s", u, cfg.API.MetadataRefreshMinInterval)
+	}
+	for _, c := range []struct {
+		env  fakeEnv
+		want string
+	}{
+		{fakeEnv{"BOOELUO_API_UPLOADS_MAX_BYTES_PER_PRINCIPAL": "1024"}, "api.uploads.max_bytes_per_principal"},
+		{fakeEnv{"BOOELUO_API_UPLOADS_MAX_BYTES_PER_PRINCIPAL": "2147483648"}, "api.uploads.max_bytes_per_principal"},
+		{fakeEnv{"BOOELUO_API_UPLOADS_MAX_BYTES_PER_PRINCIPAL": "-1"}, "api.uploads.max_bytes_per_principal"},
+		{fakeEnv{"BOOELUO_API_UPLOADS_MAX_FILES_PER_PRINCIPAL": "-1"}, "api.uploads.max_files_per_principal"},
+		{fakeEnv{"BOOELUO_API_UPLOADS_MAX_FILES_PER_PRINCIPAL": "2000000"}, "api.uploads.max_files_per_principal"},
+		{fakeEnv{"BOOELUO_API_METADATA_REFRESH_MIN_INTERVAL": "25h"}, "api.metadata_refresh_min_interval"},
+		{fakeEnv{"BOOELUO_API_METADATA_REFRESH_MIN_INTERVAL": "-1s"}, "api.metadata_refresh_min_interval"},
+		{fakeEnv{"BOOELUO_API_METADATA_REFRESH_MIN_INTERVAL": "soon"}, "BOOELUO_API_METADATA_REFRESH_MIN_INTERVAL"},
+	} {
+		if _, err := loadRole(t, RoleAPI, validYAML, c.env); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%v: err = %v, want %s", c.env, err, c.want)
+		}
+	}
+}

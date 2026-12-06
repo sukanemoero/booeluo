@@ -1,0 +1,16 @@
+# Topology-test overlay for a separately deployed Moebooru (its own Compose
+# project, tests/topology/topology.sh): the moebooru service also joins the
+# runner's external network under the alias ext-moebooru, so the Processing
+# project's worker-ingestion reaches it with
+# BOOELUO_BOORU_ENDPOINT=http://ext-moebooru:3000. Never for normal use.
+services:
+  moebooru:
+    networks:
+      backend: {}
+      ext:
+        aliases: [ext-moebooru]
+
+networks:
+  ext:
+    external: true
+    name: ${TOPO_EXT_NETWORK:?set by tests/topology/topology.sh}

@@ -797,7 +797,10 @@ const recordSelect = `
 	       coalesce(p.external_post_id, CASE WHEN o.state = 'uploaded' THEN o.external_post_id END, 0),
 	       s.upload_sha256, s.upload_size, s.media_type, s.stored_sha256, s.stored_size, coalesce(s.booru_md5, ''),
 	       s.transformed, coalesce(s.provenance, CASE WHEN o.state = 'uploaded' THEN o.provenance END, ''),
-	       coalesce(s.unresolved_reason, ''), s.staging_released, s.verified_at, s.created_at, s.updated_at,
+	       coalesce(s.unresolved_reason, ''), s.staging_released,
+	       (SELECT ` + uploadDiscarded + ` FROM assets a JOIN asset_revisions r ON r.asset_id = a.id
+	        WHERE a.id = s.asset_id AND r.revision = s.asset_revision AND a.source_type = 'staged_upload'),
+	       s.verified_at, s.created_at, s.updated_at,
 	       coalesce(o.send_count, 0),
 	       EXISTS (SELECT 1 FROM jobs j JOIN job_steps st ON st.job_id = j.id
 	               WHERE j.asset_id = s.asset_id AND j.asset_revision = s.asset_revision
@@ -819,13 +822,15 @@ type recordRow struct {
 func scanRecord(row pgx.Row) (recordRow, error) {
 	var r recordRow
 	var up, stored []byte
+	var discarded *bool
 	err := row.Scan(&r.rec.AssetID, &r.rec.AssetRevision, &r.rec.State, &r.rec.Instance, &r.rec.PostID,
 		&up, &r.rec.UploadSize, &r.rec.MediaType, &stored, &r.rec.StoredSize, &r.rec.BooruMD5,
-		&r.rec.Transformed, &r.rec.Provenance, &r.rec.UnresolvedReason, &r.rec.StagingReleased, &r.rec.VerifiedAt,
+		&r.rec.Transformed, &r.rec.Provenance, &r.rec.UnresolvedReason, &r.rec.StagingReleased, &discarded, &r.rec.VerifiedAt,
 		&r.rec.CreatedAt, &r.rec.UpdatedAt, &r.sendCount, &r.jobActive)
 	if err != nil {
 		return recordRow{}, wrapNotFound(err, "storage record")
 	}
+	r.rec.StagingDiscarded = discarded != nil && *discarded
 	copy(r.rec.UploadSHA256[:], up)
 	if stored != nil {
 		var s [32]byte
@@ -879,6 +884,18 @@ func (s *StorageStore) ForRevision(ctx context.Context, assetID string, revision
 		return storage.Record{}, mapErr(err)
 	}
 	return r.effective(), nil
+}
+
+// StagingDiscarded reports whether the staged input of a staged_upload
+// revision was discarded without ever being sent (StagingStore.
+// ReleaseStaged of a canceled or failed upload; also for a revision without
+// a storage record). Unknown revisions are false.
+func (s *StorageStore) StagingDiscarded(ctx context.Context, assetID string, revision int) (bool, error) {
+	var discarded bool
+	err := s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM assets a JOIN asset_revisions r ON r.asset_id = a.id
+		WHERE a.id = $1 AND r.revision = $2 AND a.source_type = 'staged_upload' AND `+uploadDiscarded+`)`,
+		assetID, revision).Scan(&discarded)
+	return discarded, mapErr(err)
 }
 
 // ForJob returns the storage record (ForRevision) of the asset revision a

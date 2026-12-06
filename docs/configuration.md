@@ -296,7 +296,7 @@ Additional rules for the worker role:
 
 The storage ingestion worker (P1 B3, Compose service `worker-ingestion`, profile `ingestion`): it uploads storage-plan inputs to the Booru, reads them back and binds them ([booru.md](booru.md#storage-ingestion)). It also requires the [`booru`](#booru-roles-that-require-the-booru) client block, PostgreSQL and NATS; its own PostgreSQL refinement is `ingestion.postgres` ([Module overrides](#module-overrides-modulepostgres)). Every other role ignores the section, and worker-ingestion ignores the `worker` section.
 
-`ingestion.worker` has the keys, bounds and rules of [`worker`](#worker-worker-embedding-role-only) (same JetStream consumer contract), reported as `ingestion.worker.*`, with these differences: `staging_root` is **required** (the staging volume, read-only), `fixture_root` is unused (accepted and ignored), `handler_timeout` defaults to `6m` because one attempt may upload (`booru.http.upload_timeout`, default 5m) and then read the post and its original back (`booru.http.request_timeout`, default 30s), and `retry_backoff_base` defaults to `30s` because an uncertain upload may be re-sent only after `booru.http.upload_timeout` + `visibility_window`: the attempts that wait for it (`booru_reconcile_wait`) must not use up the step's 8 attempts first.
+`ingestion.worker` has the keys, bounds and rules of [`worker`](#worker-worker-embedding-role-only) (same JetStream consumer contract), reported as `ingestion.worker.*`, with these differences: `staging_root` is **required** (the staging volume, read-only), `fixture_root` is unused (accepted and ignored), `handler_timeout` defaults to `6m` because one attempt may upload (`booru.http.upload_timeout`, default 5m) and then read the post and its original back (`booru.http.request_timeout`, default 30s), and `retry_backoff_base` defaults to `30s` to space out transient Booru failures. An uncertain upload may be re-sent only after `booru.http.upload_timeout` + `visibility_window`; the attempt that finds it not yet allowed (`booru_reconcile_wait`) asks the runtime to retry no earlier than that (the retry delay is max(backoff, remaining wait + 1s), capped at 24h), so `retry_backoff_*` no longer has to be sized to that wait. Attempt budget: each send costs at most three of the step's 8 attempts (send, one wait, re-send), so `max_sends` above 3 can end with `attempts_exhausted` (unresolved) instead of the send limit; the wait itself adds up to `upload_timeout` + `visibility_window` of latency per uncertain send, independent of `max_attempts`.
 
 | Key | Environment | Default | Allowed |
 |---|---|---|---|
@@ -382,6 +382,7 @@ The other keys configure the heartbeat every long-running role records in Postgr
 | `write_timeout` | `30s` | 1s .. 5m; lifted for SSE streams |
 | `idle_timeout` | `1m` | 1s .. 10m |
 | `metadata_stale_after` | `720h` (30 days) | 1m .. 87600h; source metadata whose last successful observation is older is reported as `stale` in job snapshots (derived when read; nothing refreshes automatically — use `POST /v1/jobs/{id}/metadata/refresh`). Environment `BOOELUO_API_METADATA_STALE_AFTER`; Go duration syntax only (`720h`, not `30d`) |
+| `metadata_refresh_min_interval` | `1m` | 0 .. 24h; per asset revision cooldown of a non-admin's `POST /v1/jobs/{id}/metadata/refresh`: a new refresh while the revision's last metadata attempt or refresh request is younger is `429 metadata_refresh_too_soon` with `Retry-After` (a key replay and an in-progress refresh are still returned). `0` disables it; admins are exempt. Environment `BOOELUO_API_METADATA_REFRESH_MIN_INTERVAL` |
 | `request_timeout` | `10s` | 1s .. 2m, below `write_timeout` |
 | `default_page_size` | `20` | 1 .. `max_page_size` |
 | `max_page_size` | `100` | 1 .. 500 |
@@ -406,13 +407,18 @@ Staged uploads (`POST /v1/uploads`) and the staging cleanup loop. See [architect
 | `max_pixels` | `16777216` (4096²) | 1 .. 268435456 (2²⁸) |
 | `allowed_formats` | `[png, jpeg, ppm]` | subset of `png`, `jpeg`, `ppm` |
 | `quota_bytes` | `1073741824` (1 GiB) | `max_bytes` .. 1 TiB; finalized files plus uploads in progress |
+| `max_bytes_per_principal` | `0` (derived: `max(max_bytes, quota_bytes / 4)`) | `0` or `max_bytes` .. `quota_bytes`; staged bytes one non-admin principal may hold (its retained inputs plus its uploads in progress), so one client cannot fill the global quota; beyond it `507 staging_principal_quota_exceeded`. Admins are bound by `quota_bytes` only. Environment `BOOELUO_API_UPLOADS_MAX_BYTES_PER_PRINCIPAL` |
+| `max_files_per_principal` | `0` (derived: `10000`) | `0` or 1 .. 1048576 staged inputs per non-admin principal, counted like `max_bytes_per_principal`. Environment `BOOELUO_API_UPLOADS_MAX_FILES_PER_PRINCIPAL` |
 | `cleanup.interval` | `1m` | 1s .. 1h between cleanup ticks |
 | `cleanup.orphan_grace` | `1h` | 10m .. 7d before unregistered or stale temporary files are removed |
 | `cleanup.retention` | `24h` | 1m .. 90d after the last job activity before an unreferenced input is released |
+| `cleanup.failed_unsent_retention` | `168h` | `cleanup.retention` .. 8760h (0 is refused) after the last job activity before a storage-plan upload that never sent anything to the Booru but has a `failed` job is discarded (one whose jobs were all canceled uses `cleanup.retention`), so the operator can fix the cause (Booru credentials or endpoint, a missing ingestion worker) and retry first ([booru.md](booru.md#staging-retention)). Raising `cleanup.retention` above it requires raising this key too. Environment `BOOELUO_API_UPLOADS_CLEANUP_FAILED_UNSENT_RETENTION` |
 | `cleanup.batch_size` | `100` | 1 .. 1000 removals and releases per tick |
 | `cleanup.release_transformed` | `false` | release the staged original of a storage-plan upload that Moebooru stored transformed (e.g. a JPEG whose metadata it stripped); by default those originals are kept until a retention policy is approved ([booru.md](booru.md#staging-retention)) |
 
 The staging volume is not size-limited by Compose; keep `quota_bytes` below the free space of its file system.
+
+The per-principal bounds count a principal's staged inputs whose files are retained (P0 inputs until released; storage-plan inputs until released after verified storage or discarded) plus its uploads in progress in the api process. The upload is checked before anything is written (against the database and the in-progress uploads, under one lock) and again in the transaction that accepts it (serialized per principal), so concurrent uploads of one principal cannot exceed the bound together. A storage-plan upload that never sent anything to the Booru is discarded, and stops counting, after `cleanup.retention` when all its jobs were canceled or after `cleanup.failed_unsent_retention` when one failed ([booru.md](booru.md#staging-retention)); an uncertain or unresolved one keeps counting until an operator resolves it.
 
 ### `booru` (roles that require the Booru)
 

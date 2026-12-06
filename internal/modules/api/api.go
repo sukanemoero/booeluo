@@ -79,7 +79,7 @@ type HeartbeatStore interface {
 	// Overview returns per-role counts and at most perRole instances of
 	// each role.
 	Overview(ctx context.Context, perRole int) (heartbeat.Overview, error)
-	// Workers returns at most limit worker-embedding instances with their
+	// Workers returns at most limit worker instances with their
 	// step leases, and lease owners without a recorded instance.
 	Workers(ctx context.Context, limit int) ([]heartbeat.Worker, []jobs.WorkerLease, error)
 }
@@ -162,6 +162,10 @@ type Options struct {
 	// (api.metadata_stale_after, default 30 days; 0: never stale). Stale
 	// is informational: nothing is refreshed automatically.
 	MetadataStaleAfter time.Duration
+	// MetadataRefreshMinInterval is the per-revision cooldown of a
+	// non-admin's metadata refresh request (api.metadata_refresh_min_interval;
+	// 0: none). Admins are exempt.
+	MetadataRefreshMinInterval time.Duration
 	// ExtraMetrics are appended to GET /metrics (e.g. staging cleanup
 	// counters); each writes complete Prometheus text-format families.
 	ExtraMetrics []func(io.Writer) error
@@ -207,6 +211,9 @@ func (o Options) Validate() error {
 	if o.MetadataStaleAfter < 0 {
 		add("api: metadata stale-after must not be negative")
 	}
+	if o.MetadataRefreshMinInterval < 0 {
+		add("api: metadata refresh min interval must not be negative")
+	}
 	errs = append(errs, o.Uploads.validate()...)
 	return errors.Join(errs...)
 }
@@ -224,6 +231,11 @@ type Server struct {
 
 	sseMu     sync.Mutex
 	sseActive int
+
+	// upMu guards upInFlight: per principal, the uploads in progress
+	// admitted against its staging quota (reserveForPrincipal).
+	upMu       sync.Mutex
+	upInFlight map[string]jobs.StagingUsage
 
 	streamsCtx   context.Context
 	closeStreams context.CancelFunc

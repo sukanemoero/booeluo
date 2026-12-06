@@ -28,7 +28,10 @@
 //     the attempt waits (transient booru_reconcile_wait) until the upload
 //     timeout plus the visibility window after the last send have passed
 //     (the earlier send may still be in flight for up to the upload
-//     timeout), and then re-sends
+//     timeout): the failure carries the remaining wait plus
+//     reconcileWaitSlack as worker.Failure.RetryAfter, so the next attempt
+//     is not due before the window has passed and waiting spends one
+//     attempt per send, not the backoff's many. Then it re-sends
 //     the identical bytes without tags. Moebooru's unique index on the
 //     stored MD5 makes that re-send identify the post: 200 (created now) or
 //     423 (it already exists); a tagless duplicate leaves the existing
@@ -139,6 +142,11 @@ const (
 	CodeContentMismatch = "booru_content_mismatch"
 	CodeOriginalInvalid = "booru_original_unverifiable"
 	CodeAttemptsSpent   = "attempts_exhausted"
+
+	// reconcileWaitSlack is added to the remaining reconcile wait so the
+	// next attempt is due just after the window rather than just before it
+	// (clock granularity and the store's own clock_timestamp()).
+	reconcileWaitSlack = time.Second
 
 	// CodeUnresolved is the step error code of an unresolved storage.
 	CodeUnresolved = "upload_unresolved"
@@ -345,8 +353,9 @@ func (a *attempt) reconcile(ctx context.Context) (worker.Commit, error) {
 		// timeout, and a post it creates becomes visible only after that:
 		// no re-send before last_send_at + upload_timeout + visibility_window.
 		if wait := a.h.opts.UploadTimeout + a.h.opts.VisibilityWindow - a.h.opts.Now().Sub(*ls); wait > 0 {
+			wait += reconcileWaitSlack
 			a.log.Info("earlier send not visible yet; waiting before any re-send", "retry_after", wait)
-			return nil, a.retry(ctx, CodeReconcileWait, "waiting for an earlier send to become visible", nil)
+			return nil, a.retryAfter(ctx, CodeReconcileWait, "waiting for an earlier send to become visible", wait, nil)
 		}
 	}
 	return a.send(ctx, true)
@@ -548,10 +557,16 @@ func (a *attempt) booruReadErr(ctx context.Context, op string, err error) error 
 // retry returns a transient failure, or on the last attempt — when a send
 // may have happened — marks the storage unresolved.
 func (a *attempt) retry(ctx context.Context, code, msg string, err error) error {
+	return a.retryAfter(ctx, code, msg, 0, err)
+}
+
+// retryAfter is retry with a minimum delay before the next attempt
+// (worker.TransientAfter); after <= 0 means the runtime's backoff alone.
+func (a *attempt) retryAfter(ctx context.Context, code, msg string, after time.Duration, err error) error {
 	if a.last && a.mayHaveSent() {
 		return a.unresolved(ctx, CodeAttemptsSpent, "attempts exhausted while "+code, err)
 	}
-	return worker.Transient(code, msg, err)
+	return worker.TransientAfter(code, msg, after, err)
 }
 
 // mayHaveSent reports whether the operation's state leaves a possibly

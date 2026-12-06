@@ -1,6 +1,10 @@
 # Acceptance status
 
-This page records what the first milestone of booeluo processing (the "P0" milestone: the fixture-backed embedding pipeline plus staged mock uploads, as a single-host Compose stack) has actually been verified to do, how, and where. It is a record of test runs, not a production-readiness claim. The security posture, threat model and known gaps are in [security.md](security.md). Nothing here covers real Booru integration, real AI models, a graph UI, Kubernetes, multiple replicas or high availability; all of that is outside this milestone.
+This page records what booeluo processing has actually been verified to do, how, and where, for two milestones: **P0** (the fixture-backed embedding pipeline plus staged mock uploads, as a single-host Compose stack) and **P1 Storage First** (B1 infrastructure and least-privilege database logins, B2 the pinned Moebooru and its client, B3 storage ingestion, B4 source metadata, B5 storage acceptance and the security review). It is a record of test runs, not a production-readiness claim. The security posture, threat model and known gaps are in [security.md](security.md). Nothing here covers real AI models, a graph UI, Kubernetes, multiple replicas or high availability; all of that is outside both milestones.
+
+The P0 sections come first and are unchanged records of the P0 runs; the P1 sections follow. The P1 results are from the final runs on 2febcd9 (full suites) and 4dc23a3 (backup drill, upgrade), with the two quota assertions rerun after their test fix.
+
+P0:
 
 - [Environments](#environments)
 - [Progress](#progress)
@@ -11,12 +15,25 @@ This page records what the first milestone of booeluo processing (the "P0" miles
 - [Known limits](#known-limits)
 - [Still to verify](#still-to-verify)
 
+P1 Storage First:
+
+- [P1 environments](#p1-environments)
+- [P1 checklist](#p1-checklist)
+- [P1 storage fault matrix](#p1-storage-fault-matrix)
+- [P1 topology matrix](#p1-topology-matrix)
+- [P1 TLS and authentication failure paths](#p1-tls-and-authentication-failure-paths)
+- [P1 backup and restore drill](#p1-backup-and-restore-drill)
+- [P1 upgrade from P0](#p1-upgrade-from-p0)
+- [P1 security review](#p1-security-review)
+- [P1 final run](#p1-final-run)
+- [P1 unmet, deferred and out of scope](#p1-unmet-deferred-and-out-of-scope)
+
 ## Environments
 
 Two environments are distinguished throughout:
 
 - **Isolated** — where the verification so far ran: rootless Podman 6.2.1 with all state in a private temporary directory, no systemd user session, therefore no container DNS (`aardvark-dns`) and no health check timers. Containers ran with host networking on loopback ports (the acceptance runner's isolated mode, [tests/acceptance/compose.isolated.yaml](../tests/acceptance/compose.isolated.yaml)); health checks were run by the scripts with the same commands Compose would run. Images: PostgreSQL 18 with pgvector 0.8.7 and NATS 2.15.3, pinned by digest; Go 1.27.4.
-- **Normal** — the owner's environment: `podman compose` (or Docker Compose) with service-name DNS and engine-run health checks, i.e. `make compose-up` and `make acceptance`. **Not yet run.**
+- **Normal** — the owner's environment: `podman compose` (or Docker Compose) with service-name DNS and engine-run health checks, i.e. `make compose-up` and `make acceptance`. Not run during P0; P1 exercised `make compose-up` with `up --wait`, engine health checks and service DNS through the topology matrix and the backup drill ([P1 environments](#p1-environments)).
 
 ## Progress
 
@@ -142,3 +159,187 @@ make compose-down
 ```
 
 `make acceptance` exercises what the isolated runs could not: `up --wait` gated on engine-run health checks, `depends_on` conditions with real health states, and service-name DNS on the Compose network. Also still open: running against external PostgreSQL and NATS through the Compose profiles end to end (only validated with `make compose-config`), a real full file system for staging, broker-side MaxDeliver/stream loss on a real broker, and a process-level stalled-worker (SIGSTOP) scenario.
+
+## P1 environments
+
+All P1 container runs used **rootless Podman 6.2.1 on Linux** with the Docker Compose provider (5.8.1) and normal Compose networking (service DNS, engine-run health checks, `up --wait`); Docker was not used. Images: PostgreSQL 18 with pgvector 0.8.7 and NATS 2.15.3, pinned by digest; Moebooru built with `make booru-image` from upstream commit `fc5b4e28` on a digest-pinned base ([booru.md](booru.md#image-and-pins)); Go from `go.mod` (1.27.4).
+
+- **Storage fault matrix** (`make test-storage-acceptance`): role binaries as host processes on loopback ports, PostgreSQL, NATS and Moebooru (with its own `postgres-booru`) in Podman containers, Booru faults injected by an in-test HTTP proxy, a real tmpfs for the full-filesystem case ([testing.md](testing.md#storage-acceptance-p1)).
+- **Topology matrix, backup drill, P0 upgrade**: the role images in Compose projects with normal networking.
+- **TLS/auth runner**: `migrate` and `outbox` as host processes against disposable TLS/non-TLS containers.
+
+Earlier recorded runs ([tests/acceptance/STORAGE.md](../tests/acceptance/STORAGE.md#results-of-the-preparation-run)): the preparation run on `dev` 486b723 (B1–B3; 26 storage tests passed, the metadata scenario was not written yet), and the B5-QA2 run on 65748e2 (B1–B4 plus backup tooling; the metadata, Booru auth/TLS, topology and TLS/auth runners). Both predate the B5 fixes (reconcile wait, never-sent discard, per-principal quota, refresh cooldown, actor redaction, restore hardening), so the release status is the [final run](#p1-final-run).
+
+## P1 checklist
+
+Status: **verified** (exercised by an automated test or a recorded run against real services), **partial** (some of the requirement exercised, the rest named), **unmet** (not achieved), **deferred** (intentionally postponed beyond P1), **out of scope**. Every "verified" item still needs its evidence to pass in the [final run](#p1-final-run).
+
+| Step | Requirement | Status | Evidence |
+|---|---|---|---|
+| B1 | Per-module PostgreSQL overrides (`api`/`coordinator`/`outbox`/`embedding`/`ingestion`/`metadata.postgres`) with redacted provenance, one logical Processing database, `booru.postgres` never resolved by a Processing role | verified | `internal/core/config` (`config_module_postgres_test.go`, `-print-config`); `TestProcessingEnvPassThrough` |
+| B1 | Least-privilege logins: `booeluo_processing` (admin, provisioning only), `booeluo_migrator` (owner, `migrate`), `booeluo_app` (DML; every long-running role incl. worker-ingestion and worker-metadata); `PUBLIC` revoked on the Processing database | verified | `tests/dbprivileges` (`TestRoleAttributes`, `TestPublicCannotConnect`, `TestOwnership`, `TestRuntimeRole`, `TestMigrationRole`, `TestCreateSchemaAndDefaultPrivileges`, `TestLiveRolesUseRuntimeRole`) run by `stack.sh` and `adopt.sh`; `TestProcessingCredentialSeparation` |
+| B1 | Adoption of an existing (P0-shaped) installation; refusal without it; legacy superuser mode only explicit | verified | `tests/dbprivileges/adopt.sh`; `TestLegacySuperuserOverlay`; the [P0 upgrade exercise](#p1-upgrade-from-p0) |
+| B1 | `make bootstrap` for `POSTGRES_INSTANCES` 0/1/2 × `NATS_INSTANCES` 0/1: plan, add-only secrets, recorded topology, refused count changes, no bundled fallback | verified | `tests/bootstrap` (`TestPlanAllTopologies`, `TestApplyIsIdempotent`, `TestCountChangeRefused`, `TestStateDriftRefused`, …), `TestBootstrapLive`, [topology matrix](#p1-topology-matrix) |
+| B1 | External PostgreSQL and NATS end to end (roles provisioned on the external server) | verified | topology cases `0:0`, `0:1`, `1:0` |
+| B2 | Moebooru pinned to `fc5b4e28` on a digest-pinned base with a fixed Debian snapshot; sign-ups disabled (config + controller guard); own database roles; service account without daily limit | verified | `tests/booru` render (`TestContainerfilePins`, `TestNativeConfigDisablesSignups`, `TestOverlayIsOptIn`, `TestBooruSecretScoping`) and live (`TestLiveSignupGuard`, `TestLiveServiceAccountHasNoDailyLimit`, `TestLiveRuntimeRoleCannotDDL`, `TestLiveProcessingContainersHaveNoBooru`) |
+| B2 | Booru HTTP client: bounded upload with typed outcomes (uncertain after the body may have been sent), md5/id lookup, original read-back from the endpoint origin only, tags split on ASCII whitespace only | verified | `internal/infrastructure/moebooru` contract suite against a fake upstream and `TestLive` against Moebooru; `TestSplitTagsASCIIWhitespaceOnly` |
+| B2 | Moebooru reached only over HTTP; no Processing role holds a Moebooru database or admin secret | verified | `TestProcessingRolesGetNoBooruSecretsOrEnv`, `TestProcessingCredentialSeparation`, `TestLiveProcessingContainersHaveNoBooru` |
+| B3 | `p1-storage-v1`: stage, upload, read the stored original back, bind the post, record upload and stored hashes and `transformed`; PNG byte-identical, transformed JPEG kept separately | verified | `TestAccStorageHappyPathAndRelease`, `TestAccStorageTransformedJPEGRetention`; ingestion and postgres storage tests ([testing.md](testing.md#what-is-covered)) |
+| B3 | No blind duplicate upload: uncertain sends reconciled by md5 lookup, tagless re-send only after `upload_timeout` + `visibility_window`, bounded by `max_sends`; otherwise `unresolved` and an admin reconcile | verified | `TestAccStorageAcceptedButResponseLost`, `TestAccStorageWorkerCrashDuringUpload`, `TestAccStorageStalledWorkerRecovery`, `TestAccStorageCancelRace`; `TestReconcileWaitsDoNotExhaustAttempts` |
+| B3 | Fencing: a stale attempt cannot change the binding; crash, PostgreSQL, NATS, broker redelivery, MaxDeliver and stream-loss recovery | verified | storage fault matrix rows below |
+| B3 | Staged original retained until verified storage + retention (transformed only with `release_transformed`); a full staging area refuses (507) and never evicts | verified | `TestAccStorageCleanupRaces`, `TestAccStorageStagingQuotaExhausted`, `TestAccStorageStagingFilesystemFull` |
+| B3 | Ownership: no post/provenance oracle for another principal's identical bytes; cross-principal 404 | verified | `TestAccStorageTwoPrincipalsIdenticalBytes`, `TestAccStorageConcurrentUploads`, `TestStorageEventsHideDuplicatePost` |
+| B3 | Content replacement on the Booru (a stored post's file replaced upstream) | deferred | detected and reported as `content_conflict` by B4; not handled ([below](#p1-unmet-deferred-and-out-of-scope)) |
+| B4 | `p1-storage-v2`: storage then source metadata (tags, reported tag types, source, rating, status, dimensions, MD5, upstream times) into versioned snapshots; a new version only when the digest changes (A → B → A = three versions) | verified | `TestAccStorageV2HappyPath`; `TestChangesAndRepeats`, `TestABAHasThreeVersions`, `TestIntegrationMetadataVersions` |
+| B4 | States `not_acquired`, `available`, `stale` (derived on read from `api.metadata_stale_after`), `failed`, `content_conflict`; a metadata failure never changes storage | verified (`stale`: unit only) | `TestAccStorageMetadataFailureKeepsStorage` (`booru-unavailable`, `content-conflict`); `TestMetadataState`, `TestIntegrationMetadataConflictAndFailure`. `stale` is not exercised against real services |
+| B4 | Refresh endpoint `POST /v1/jobs/{id}/metadata/refresh` (owner/admin, one in progress per revision, idempotent) | verified | `TestAccStorageV2HappyPath` (idempotent refresh → `metadata.unchanged`), `TestAccStorageMetadataFailureKeepsStorage` (refresh after recovery); `TestRefreshMetadata`, `TestIntegrationMetadataRefreshJobs` |
+| B4 | Stale observations ordered by database read start time (`fetch_started_at`), independent of worker clocks and commit order | verified (unit/integration) | `TestStaleObservationSuperseded`, `TestFetchedAtFromTargetReadAt`, `TestConcurrentReadsOrderedByReadAt`, `TestIntegrationMetadataSupersededObservations`; not injected against real services |
+| B4 | Per-revision view: snapshot content only for the principal whose upload created the post; shared posts withheld (`snapshot_withheld`) | verified | `TestJobMetadataView`, `TestIntegrationMetadataSharedPost`, `TestMetadataEventsStreamDuplicateBinding` |
+| B4 | worker-metadata crash and lease-expiry faults against real services | partial | runtime/fencing covered by `TestStaleAttempt`, `TestIntegrationMetadataFencing`; no process-level metadata crash scenario in the storage matrix |
+| B4 | Read-only Booru credential for worker-metadata | deferred | uses the upload service key; Moebooru has no read-only API role ([security.md](security.md#accepted-risks-and-known-gaps)) |
+| B5 | Storage fault matrix (sections 10/11) as repeatable process-level tests | verified (final run) | [P1 storage fault matrix](#p1-storage-fault-matrix) |
+| B5 | Topology matrix and TLS/authentication failure paths | verified (final run) | [P1 topology matrix](#p1-topology-matrix), [P1 TLS and authentication failure paths](#p1-tls-and-authentication-failure-paths) |
+| B5 | Coordinated backup and restore into a new project, with Moebooru and metadata | verified (final run) | [P1 backup and restore drill](#p1-backup-and-restore-drill) |
+| B5 | In-place upgrade from P0 with rollback | verified (manual exercise) | [P1 upgrade from P0](#p1-upgrade-from-p0) |
+| B5 | Security review and fixes | verified (final run) | [P1 security review](#p1-security-review) |
+| B5 | Reconcile wait does not spend the attempt budget (`RetryAfter` honoured by the worker runtime) | verified (unit; `TestAccStorageAcceptedButResponseLost` passes in the final run) | `TestReconcileWaitCarriesRetryAfter`, `TestReconcileWaitsDoNotExhaustAttempts`, `TestRetryDelayCombinesBackoffAndMinimum` |
+
+## P1 storage fault matrix
+
+Source: [tests/acceptance/STORAGE.md](../tests/acceptance/STORAGE.md#scenario-map) (what each scenario injects and asserts). Runner: `make test-storage-acceptance` ([testing.md](testing.md#storage-acceptance-p1)). "Real" = real process/container/filesystem fault, "proxy" = injected at the Booru HTTP boundary. "Earlier" is the last recorded result before the final run (prep = preparation run on 486b723, QA2 = 65748e2).
+
+| Scenario | Test | Fault | Earlier | Final run |
+|---|---|---|---|---|
+| Happy path and staging release | `TestAccStorageHappyPathAndRelease` | — | pass (prep, QA2) | pass (67.8 s) |
+| API crash before acceptance | `TestAccStorageAPICrashBeforeAcceptance` | real (SIGKILL at a gate) | pass (prep) | pass (7.4 s) |
+| API crash after acceptance | `TestAccStorageAPICrashAfterAcceptance` | real (response dropped, SIGKILL) | pass (prep) | pass (6.7 s) |
+| Duplicate submission | `TestAccStorageDuplicateSubmission` | — | pass (prep) | pass (6.6 s) |
+| Conflicting idempotency key | `TestAccStorageConflictingIdempotencyKey` | — | pass (prep) | pass (6.3 s) |
+| Concurrent uploads, two principals, two workers | `TestAccStorageConcurrentUploads` | — | pass (prep) | pass (6.6 s) |
+| NATS unavailable | `TestAccStorageNATSUnavailable` | real (container stopped) | pass (prep) | pass (9.3 s) |
+| Duplicate JetStream delivery | `TestAccStorageDuplicateJetStreamDelivery` | real (ACK lost, SIGKILL, redelivery) | pass (prep) | pass (65.9 s) |
+| MaxDeliver exhaustion | `TestAccStorageMaxDeliverExhaustion` | real (PostgreSQL refused → NAK × 10) | pass (prep) | pass (36.2 s) |
+| Stream loss (`purged`, `deleted`) | `TestAccStorageStreamLossRecovery` | real (broker stream purged/deleted) | pass (prep) | pass (68.9 s) |
+| Stalled worker | `TestAccStorageStalledWorkerRecovery` | real (SIGSTOP) + proxy hold | pass (prep) | pass (24.2 s) |
+| Moebooru unavailable before upload (`503`, `container-stopped`) | `TestAccStorageBooruUnavailableBeforeUpload` | proxy 503; real container stop | pass (prep) | pass (29.2 s) |
+| Accepted but response lost (`lookup-reconciles`, `unresolved-then-reconcile`) | `TestAccStorageAcceptedButResponseLost` | proxy (response dropped) | pass (prep; JPEG ended `attempts_exhausted` after 2 of 3 sends, fixed since by c8ec02c) | pass (35.1 s) |
+| Worker crash during upload (`after-remote-processing`, `before-remote`) | `TestAccStorageWorkerCrashDuringUpload` | real (SIGKILL) + proxy hold | pass (prep) | pass (27.5 s) |
+| Worker crash after remote success | `TestAccStorageWorkerCrashAfterRemoteSuccess` | real (SIGKILL in the commit) | pass (prep) | pass (16.4 s) |
+| PostgreSQL fails during result commit | `TestAccStoragePostgresFailureDuringCommit` | real (container stopped) | pass (prep) | pass (17.4 s) |
+| Lease expiry during the external operation | `TestAccStorageLeaseExpiryDuringExternalOp` | real (PostgreSQL black-holed) | pass (prep) | pass (26.4 s) |
+| Cancel races the upload (`response-delivered`, `response-lost`) | `TestAccStorageCancelRace` | proxy hold + cancel | pass (prep) | pass (6.8 s) |
+| Transformed JPEG and retention | `TestAccStorageTransformedJPEGRetention` | — (Moebooru strips COM/EXIF) | pass (prep) | pass (69.3 s) |
+| Missing or corrupted staged input | `TestAccStorageMissingOrCorruptedStagedInput` | real (file changed/removed) | pass (prep) | pass (22.2 s) |
+| Staging quota exhausted | `TestAccStorageStagingQuotaExhausted` | `api.uploads.quota_bytes` | pass (prep) | pass (assertion fixed after 2febcd9 to accept `staging_principal_quota_exceeded`; race rerun 69.8 s) |
+| Staging filesystem full | `TestAccStorageStagingFilesystemFull` | real (192 KiB tmpfs) | pass (prep) | pass (8.2 s) |
+| Missing remote post or original (`original-404`, `post-missing`) | `TestAccStorageMissingRemotePostOrOriginal` | proxy 404 / `[]` | pass (prep) | pass (7.3 s) |
+| Two principals, identical bytes | `TestAccStorageTwoPrincipalsIdenticalBytes` | — | pass (prep) | pass (6.5 s) |
+| Restart persistence | `TestAccStorageRestartPersistence` | real (roles SIGTERM, containers stopped) | pass (prep) | pass (19.0 s) |
+| Cleanup races, never-sent discard (section 11) | `TestAccStorageCleanupRaces` | proxy holds, failed/unresolved inputs | pass (prep, before the discard rule) | pass (309.7 s) |
+| `p1-storage-v2` happy path and idempotent refresh | `TestAccStorageV2HappyPath` | — | pass (QA2) | pass (8.3 s) |
+| Metadata failure keeps storage (`booru-unavailable`, `content-conflict`) | `TestAccStorageMetadataFailureKeepsStorage` | proxy 503 / rewritten `md5` | pass (QA2) | pass (75.2 s) |
+| Booru auth and TLS failures (`invalid-api-key`, `untrusted-tls`) | `TestAccStorageBooruAuthAndTLSFailure` | real wrong key; real TLS with an untrusted CA | pass (QA2) | pass (31.3 s) |
+
+Total in the final run (2febcd9, race-instrumented role binaries): 29 scenarios, 28 passed and 1 failed (`TestAccStorageStagingQuotaExhausted`, a test assertion; passes after the fix), 0 skipped, 0 data races, 1033 s.
+
+## P1 topology matrix
+
+Runner: `make acceptance-topology` ([testing.md](testing.md#topology-matrix)). Each case runs in its own Compose project with normal networking; storage and metadata smokes in `TOPO_STORAGE_CASES` (default `2:1 0:0`).
+
+| Case (PostgreSQL:NATS) | Meaning | Earlier | Final run |
+|---|---|---|---|
+| `0:0` | external PostgreSQL and NATS, separately deployed Moebooru; storage + metadata smoke | pass (prep, 14 checks; QA2, 15 checks with metadata) | pass (15 checks) |
+| `0:1` | external PostgreSQL, bundled NATS | pass (prep, 13 checks) | pass (13 checks) |
+| `1:0` | bundled PostgreSQL, external NATS | pass (prep, 12 checks) | pass (12 checks) |
+| `1:1` | default | pass (prep, 9 checks) | pass (9 checks) |
+| `2:0` | bundled PostgreSQL + `postgres-booru`, external NATS | pass (prep, 12 checks) | pass (12 checks) |
+| `2:1` | bundled PostgreSQL + `postgres-booru`, bundled NATS; storage + metadata smoke | pass (prep, 13 checks; QA2, 11 checks with metadata) | pass (11 checks) |
+
+## P1 TLS and authentication failure paths
+
+Runner: `make acceptance-tlsauth` for PostgreSQL and NATS ([testing.md](testing.md#tls-and-authentication-failure-paths)); Booru cases are storage scenarios. Expected errors per case: [STORAGE.md](../tests/acceptance/STORAGE.md#tls-and-authentication-failure-paths).
+
+| Case | Expected | Earlier | Final run |
+|---|---|---|---|
+| `control` | TLS 1.3 sessions on PostgreSQL (`pg_stat_ssl`), TLS NATS connection | pass (QA2) | pass |
+| `pg-wrong-password` | refused, SQLSTATE 28P01 | pass (QA2) | pass |
+| `pg-untrusted-ca` | x509 unknown authority | pass (QA2) | pass |
+| `pg-wrong-host` | certificate host mismatch | pass (QA2) | pass |
+| `pg-tls-to-plain` | refused, no plaintext fallback | pass (QA2) | pass |
+| `pg-disable-with-ca` | configuration rejected at load | pass (QA2) | pass |
+| `pg-plain-to-tls` | refused by the server (SQLSTATE 28000) | pass (QA2) | pass |
+| `nats-wrong-password` | Authorization Violation | pass (QA2) | pass |
+| `nats-untrusted-ca` | x509 unknown authority | pass (QA2) | pass |
+| `nats-tls-to-plain` | refused, no plaintext fallback | pass (QA2) | pass |
+| `nats-tls-on-plain-url` | configuration rejected at load | pass (QA2) | pass |
+| Booru invalid API key | `booru_unauthorized` / `metadata_booru_unauthorized`, permanent; key never logged | pass (QA2, `TestAccStorageBooruAuthAndTLSFailure`) | pass (final storage matrix) |
+| Booru untrusted TLS certificate | handshake refused, no plaintext request, `booru_unavailable` | pass (QA2, same test) | pass (final storage matrix) |
+
+Not exercised: mTLS (client certificates) against real servers, the API listener TLS (`api.tls`), the Compose TLS overlay with the role containers (only rendered by `make compose-config`), and a full upload over Booru HTTPS with the right CA (only the probe through the TLS front). A degraded Booru check is visible only in the role log; `/health/ready` reports no check details.
+
+## P1 backup and restore drill
+
+Runner: [tests/backup/drill.sh](../tests/backup/drill.sh) ([testing.md](testing.md#backup-and-restore-drill)); procedure in [operations.md](operations.md#backup-and-restore). Source collection: stored, transformed, unresolved and pending uploads and a `p1-storage-v2` job with metadata version 2 (tag edit + refresh). Checks after restoring into a new project: tables, metadata versions and digests, `asset_metadata` states, `current_metadata_version`, storage/job/step/event state, posts, md5s and original sha256; refusals of tampered backups and bundles; restore ignores local `deploy/.env` and `compose.override.yaml` (`DRILL_POISON_LOCAL_CONFIG=1`); refresh to version 3 and new uploads on the restored stack.
+
+| Variant | Earlier | Final run |
+|---|---|---|
+| `DRILL_POSTGRES_INSTANCES=2` (Moebooru on `postgres-booru`) | pass (B5 development runs, recorded in [operations.md](operations.md#restoring-into-a-new-project-only)) | pass (4dc23a3) |
+| `DRILL_POSTGRES_INSTANCES=1` (Moebooru database on the shared server) | pass (same) | pass (4dc23a3) |
+
+Not verified: external PostgreSQL, broker or Moebooru; a non-`public` Processing schema; restoring onto another host, engine or PostgreSQL major version.
+
+## P1 upgrade from P0
+
+Procedure: [operations.md](operations.md#upgrading-from-p0). Exercised by hand (no script) on a disposable copy of a P0 installation (images `0.1.0-p0`, migrations 0001–0006, roles as the superuser) with fixture and upload jobs: backup with the new tools, adoption (`processing-db-provision ADOPT_OWNER=booeluo_processing`), `make compose-up` applying 0007–0009, P0 data unchanged, P0 jobs and idempotency replays working, opt-in Booru and workers, a `p1-storage-v2` upload stored with its metadata. Rollback verified both before the migrations (P0 images on the adopted, unmigrated database) and after them (restore of the pre-upgrade backup into a new project started from the P0 checkout).
+
+| Item | Status |
+|---|---|
+| Upgrade in place, P0 data and replays preserved | verified (manual exercise) |
+| Rollback before and after the point of no return | verified (manual exercise) |
+| Repeat on the release commit | pass (4dc23a3, documented order; see the command table) |
+| Topology change during the upgrade (`POSTGRES_INSTANCES=2`) | not exercised |
+
+## P1 security review
+
+Findings of the P1 B5 review, all fixed with tests ([security.md](security.md#recent-fixes)):
+
+| Finding | Fix | Evidence | Final run |
+|---|---|---|---|
+| Staging quota pinning by never-sent storage uploads | discarded after `api.uploads.cleanup.retention` (`staging: discarded`, later retry `422 input_invalidated`) | `TestIntegrationStorageDiscardNeverSent`, `TestIntegrationStorageDiscardKeepsSent`, `TestIntegrationStorageDiscardRacesRetry`, `TestJobStorageViewDiscarded`, `TestAccStorageCleanupRaces` | pass (unit/integration on 2febcd9; live: 507 `staging_principal_quota_exceeded`, 429 with `Retry-After`, no `actor` in the client stream, never-sent discard in `TestAccStorageCleanupRaces`) |
+| One client filling the global staging quota | per-principal share (`api.uploads.max_bytes_per_principal`, `max_files_per_principal`, migration 0009), `507 staging_principal_quota_exceeded` | `TestUploadPrincipalQuota`, `TestUploadPrincipalQuotaRefusedAtCommit`, `TestReserveForPrincipal`, `TestIntegrationCreateStagedPrincipalQuota` | pass (unit/integration on 2febcd9; live: 507 `staging_principal_quota_exceeded`, 429 with `Retry-After`, no `actor` in the client stream, never-sent discard in `TestAccStorageCleanupRaces`) |
+| Back-to-back metadata refreshes | per-revision cooldown for non-admins (`api.metadata_refresh_min_interval`, `429 metadata_refresh_too_soon` with `Retry-After`) | `TestRefreshMetadataCooldown`, `TestIntegrationMetadataRefreshCooldown` (the storage matrix runs with the cooldown off) | pass (unit/integration on 2febcd9; live: 507 `staging_principal_quota_exceeded`, 429 with `Retry-After`, no `actor` in the client stream, never-sent discard in `TestAccStorageCleanupRaces`) |
+| Admin name (`actor`) in a client's event stream | `actor` streamed to admins only | `TestStorageEventsHideActor` | pass (unit/integration on 2febcd9; live: 507 `staging_principal_quota_exceeded`, 429 with `Retry-After`, no `actor` in the client stream, never-sent discard in `TestAccStorageCleanupRaces`) |
+| Vulnerable indirect dependencies | `klauspost/compress` v1.20.2, `golang.org/x/crypto` v0.60.0 | `govulncheck` v1.10.0: no vulnerabilities (2026-12-06) | pass (rerun on 2febcd9) |
+| Restore trusting the backup directory and local Compose context | manifest/bundle validation, `BACKUP_EXPECT_SHA256`, local overrides ignored | backup drill (tampering refusals, `DRILL_POISON_LOCAL_CONFIG=1`) | pass (4dc23a3 drill) |
+
+Accepted residual risks (write-capable Booru key in worker-metadata, existence oracle for identical images, plain HTTP to Moebooru on the backend network, unencrypted backups, no authentication rate limiting) are listed in [security.md](security.md#accepted-risks-and-known-gaps).
+
+## P1 final run
+
+To be filled in from the final run on the release commit (the Lead's run).
+
+| Command | Result |
+|---|---|
+| `gofmt -l .`, `go vet ./...`, `go build ./...` | pass (2febcd9: no gofmt output, vet and build clean) |
+| `go test ./...`, `go test -race ./...` | pass (2febcd9: `make test-race`, 38 packages) |
+| `make test-integration` (fresh PostgreSQL/NATS, `-race`) | pass (2febcd9: 9 packages, 0 skips) |
+| `make test-e2e` | pass (2febcd9) |
+| `make test-acceptance` (P0 fault scenarios) | pass: 13/14 on 2febcd9, `TestAccStagingAndInputFaults` failed on an assertion that did not know `staging_principal_quota_exceeded`; after the test fix it passes |
+| `make acceptance` (normal mode) | pass (2febcd9: stack E2E before and after restart, dbprivileges 7/7 twice) |
+| `make test-storage-acceptance` (with `BOOELUO_ACC_RACE=1`) | pass: 28/29 on 2febcd9 with race-instrumented roles (0 data races, 1033 s); `TestAccStorageStagingQuotaExhausted` failed on the same assertion and passes after the test fix (race-instrumented rerun) |
+| `make acceptance-topology` (all six cases) | pass (2febcd9: 6/6 cases, 72 checks) |
+| `make acceptance-tlsauth` (all eleven cases) | pass (2febcd9: 11/11) |
+| `tests/backup/drill.sh all` (`DRILL_POSTGRES_INSTANCES=2` and `1`) | pass (4dc23a3: PG=2 261 s, PG=1 251 s, `ALL CHECKS PASSED`, tampering refusals, local config not inherited). On 2febcd9 both failed with `429 metadata_refresh_too_soon` (drill not adapted to the cooldown), fixed in 4dc23a3 |
+| P0 → P1 upgrade exercise | pass (4dc23a3, the documented order: P0 roles healthy with RestartCount 0 through the backup, migrations 0007–0009, P0 data identical, `p1-storage-v2` stored with metadata, restore-based rollback verified on 2febcd9). On 2febcd9 the earlier order left the P0 roles crash-looping (fixed in 4dc23a3) |
+| `make compose-config`, `make check` | pass (2febcd9 and 4dc23a3) |
+| `govulncheck ./...` | pass (2febcd9, govulncheck v1.10.0: no vulnerabilities found) |
+
+## P1 unmet, deferred and out of scope
+
+- **Content replacement on the Booru — deferred.** A post whose file was replaced in Moebooru is detected (reported MD5 ≠ verified stored MD5) and recorded as `content_conflict` with the reported MD5; storage is untouched and nothing is re-verified or re-derived. Only simulated at the HTTP proxy (`TestAccStorageMetadataFailureKeepsStorage`, `content-conflict`), never by a real replacement inside Moebooru.
+- **Read-only Booru credential for worker-metadata — deferred.** It uses the upload service account's key; Moebooru has no read-only API role.
+- **Transport not exercised end to end:** mTLS to PostgreSQL/NATS, the API listener TLS (`api.tls`), the role containers with the Compose TLS overlay, and Booru HTTPS with the right CA through a full upload. PostgreSQL/NATS TLS failure paths and the Booru untrusted-certificate path are verified.
+- **Docker engine not exercised:** every P1 container run used Podman (with the Docker Compose provider); `CONTAINER_ENGINE=docker` is supported but untested.
+- **External Moebooru:** upgrading or backing up an externally managed Moebooru is not covered (the topology `0:0` case only reads and writes a separately deployed one); upgrades between Moebooru revisions are not verified.
+- **Partial:** the `stale` metadata state and stale-observation ordering are covered by unit/integration tests only; no process-level worker-metadata crash scenario; a refused TCP connection to Moebooru is seen only through the proxy (as 502).
+- **Out of scope for P1:** high availability and multiple replicas, Kubernetes, S3 or other object storage, real AI models and recognition workers, a frontend, Caddy or another reverse proxy, a watchdog or automatic metadata polling, Prometheus-based monitoring.

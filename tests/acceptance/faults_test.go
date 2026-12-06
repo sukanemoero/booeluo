@@ -618,7 +618,12 @@ func TestAccStagingAndInputFaults(t *testing.T) {
 		case 202:
 			accepted++
 		case 507:
-			if !strings.Contains(string(r.body), "staging_quota_exceeded") {
+			// One client fills the staging quota; with max_bytes_per_principal
+			// equal to quota_bytes (the harness) its own share is reached at
+			// the same point and checked first, so either code is the
+			// expected refusal.
+			if b := string(r.body); !strings.Contains(b, `"staging_quota_exceeded"`) &&
+				!strings.Contains(b, `"staging_principal_quota_exceeded"`) {
 				t.Fatalf("507 body %s", r.body)
 			}
 			rejected++

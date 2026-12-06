@@ -43,6 +43,7 @@ type fakeStore struct {
 
 	createErr error
 	stagedErr error
+	usageErr  error
 	findErr   error
 	getHook   func(ctx context.Context, id string) error
 	eventsErr error

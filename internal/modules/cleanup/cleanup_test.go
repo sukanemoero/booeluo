@@ -120,6 +120,9 @@ type fakeStore struct {
 	transformed map[string]bool
 	// policies records the releaseTransformed argument of every call.
 	policies []bool
+	// windows records the (retention, failedUnsentRetention) arguments of
+	// every call.
+	windows [][2]time.Duration
 }
 
 // releasable applies the release rules (caller holds mu).
@@ -143,10 +146,11 @@ func (s *fakeStore) LookupStaged(_ context.Context, refs []string) (map[string]j
 	return out, nil
 }
 
-func (s *fakeStore) ListReleasable(_ context.Context, _ time.Duration, releaseTransformed bool, after *jobs.StagedCursor, limit int) ([]jobs.StagedRevision, error) {
+func (s *fakeStore) ListReleasable(_ context.Context, retention, failedUnsent time.Duration, releaseTransformed bool, after *jobs.StagedCursor, limit int) ([]jobs.StagedRevision, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.listCalls++
+	s.windows = append(s.windows, [2]time.Duration{retention, failedUnsent})
 	s.policies = append(s.policies, releaseTransformed)
 	if s.listErr != nil {
 		return nil, s.listErr
@@ -178,9 +182,10 @@ func (s *fakeStore) ListReleasable(_ context.Context, _ time.Duration, releaseTr
 	return out, nil
 }
 
-func (s *fakeStore) ReleaseStaged(_ context.Context, assetID string, _ int, _ time.Duration, releaseTransformed bool) (bool, error) {
+func (s *fakeStore) ReleaseStaged(_ context.Context, assetID string, _ int, retention, failedUnsent time.Duration, releaseTransformed bool) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.windows = append(s.windows, [2]time.Duration{retention, failedUnsent})
 	s.policies = append(s.policies, releaseTransformed)
 	if s.releaseErr != nil {
 		return false, s.releaseErr
@@ -202,9 +207,12 @@ func (s *fakeStore) ReleaseStaged(_ context.Context, assetID string, _ int, _ ti
 	return false, jobs.ErrNotFound
 }
 
+// failedUnsent is the failed-unsent retention of newRec.
+const failedUnsent = 7 * 24 * time.Hour
+
 func newRec(t *testing.T, files *fakeFiles, store *fakeStore, batch int) *Reconciler {
 	t.Helper()
-	r, err := New(files, store, Options{Interval: time.Minute, OrphanGrace: grace, Retention: 24 * time.Hour,
+	r, err := New(files, store, Options{Interval: time.Minute, OrphanGrace: grace, Retention: 24 * time.Hour, FailedUnsentRetention: failedUnsent,
 		BatchSize: batch, Now: func() time.Time { return t0 }})
 	if err != nil {
 		t.Fatal(err)
@@ -273,6 +281,15 @@ func TestTickPolicy(t *testing.T) {
 			if ref == "aa/orphan-young" {
 				t.Error("young file looked up")
 			}
+		}
+	}
+	// Both retentions reach the store unchanged.
+	if len(store.windows) == 0 {
+		t.Fatal("store not called")
+	}
+	for _, w := range store.windows {
+		if w != [2]time.Duration{24 * time.Hour, failedUnsent} {
+			t.Fatalf("store got retentions %v", w)
 		}
 	}
 	// A second tick finds nothing more to do.
@@ -352,7 +369,7 @@ func TestTickBudgetAndErrors(t *testing.T) {
 }
 
 func TestOptions(t *testing.T) {
-	good := Options{Interval: time.Second, OrphanGrace: time.Second, Retention: time.Second, BatchSize: MaxBatchSize}
+	good := Options{Interval: time.Second, OrphanGrace: time.Second, Retention: time.Second, FailedUnsentRetention: time.Second, BatchSize: MaxBatchSize}
 	if err := good.Validate(); err != nil {
 		t.Fatal(err)
 	}
@@ -360,6 +377,8 @@ func TestOptions(t *testing.T) {
 		func(o *Options) { o.Interval = 0 },
 		func(o *Options) { o.OrphanGrace = 0 },
 		func(o *Options) { o.Retention = 0 },
+		func(o *Options) { o.FailedUnsentRetention = 0 },
+		func(o *Options) { o.FailedUnsentRetention = o.Retention - time.Nanosecond },
 		func(o *Options) { o.BatchSize = 0 },
 		func(o *Options) { o.BatchSize = MaxBatchSize + 1 },
 	} {

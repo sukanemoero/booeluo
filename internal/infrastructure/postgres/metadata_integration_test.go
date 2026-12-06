@@ -928,7 +928,7 @@ func TestIntegrationMetadataV2StorageGates(t *testing.T) {
 		t.Fatal("not stored")
 	}
 	f.ageAll(t, sj.AssetID)
-	if ok, _ := f.staging.ReleaseStaged(ctx, sj.AssetID, 1, time.Hour, false); ok {
+	if ok, _ := f.staging.ReleaseStaged(ctx, sj.AssetID, 1, time.Hour, time.Hour, false); ok {
 		t.Fatal("released while the metadata step is pending")
 	}
 	ml := f.metaLease(t, ms)
@@ -943,10 +943,10 @@ func TestIntegrationMetadataV2StorageGates(t *testing.T) {
 		t.Fatal("metadata failure changed storage")
 	}
 	f.ageAll(t, sj.AssetID)
-	if l, _ := f.staging.ListReleasable(ctx, time.Hour, false, nil, 100); !releasable(l, sj.AssetID) {
+	if l, _ := f.staging.ListReleasable(ctx, time.Hour, time.Hour, false, nil, 100); !releasable(l, sj.AssetID) {
 		t.Fatal("not listed after the v2 job failed in metadata")
 	}
-	if ok, err := f.staging.ReleaseStaged(ctx, sj.AssetID, 1, time.Hour, false); err != nil || !ok {
+	if ok, err := f.staging.ReleaseStaged(ctx, sj.AssetID, 1, time.Hour, time.Hour, false); err != nil || !ok {
 		t.Fatalf("release = %v %v", ok, err)
 	}
 	// Metadata-only retry after release is allowed (no staged bytes read).
@@ -968,7 +968,7 @@ func TestIntegrationMetadataV2StorageGates(t *testing.T) {
 	// A p1-storage-v1 retry after release stays refused.
 	v1, _ := f.storeInput(t, "v1rel", "v1rel-bytes", "v1rel-bytes", 53)
 	f.ageAll(t, v1.AssetID)
-	if ok, _ := f.staging.ReleaseStaged(ctx, v1.AssetID, 1, time.Hour, false); !ok {
+	if ok, _ := f.staging.ReleaseStaged(ctx, v1.AssetID, 1, time.Hour, time.Hour, false); !ok {
 		t.Fatal("v1 not released")
 	}
 	nj, _ := jobs.P1StorageMetadataPlan().NewJob(jobs.Submission{Principal: "client", Scope: "POST/v1/jobs", IdempotencyKey: "v2-after",

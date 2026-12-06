@@ -300,7 +300,13 @@ Moebooru ([Source metadata](#source-metadata)). The worker never sends a URL for
 3. If an earlier send may have reached Moebooru (`uploading`/`uncertain`),
    **reconcile first** (below) instead of sending.
 4. Record the send (`sending`, send count, fencing token) in a committed,
-   lease-fenced write **before** the HTTP request, then upload:
+   lease-fenced write **before** the HTTP request, then upload. The
+   operation row (`booru_upload_operations`) keeps `send_count`,
+   `last_send_at` and `last_fencing_token` of the **last** send only:
+   earlier sends' tokens and times are overwritten, so the token identifies
+   the latest sending attempt, not every one. The per-send history is the
+   job's `storage.uploading` events (step, attempt, send number), not the
+   operation row:
 
    | Moebooru answer | Result |
    |---|---|
@@ -309,6 +315,14 @@ Moebooru ([Source metadata](#source-metadata)). The worker never sends a URL for
    | invalid input / unauthorized | `failed` (nothing was created; permanent step failure) |
    | unavailable / throttled before the body was sent | transient retry with backoff (`ingestion.worker.retry_backoff_*`) |
    | timeout or connection loss after the body was sent | `uncertain`: transient retry; reconciled (lookup) first, re-sent only after `booru.http.upload_timeout` + `ingestion.visibility_window` |
+   | any other status, including every 5xx (500, 502, 503, ...) after the body was sent | `uncertain`, like a timeout: a 5xx does not prove that Moebooru created nothing (a proxy or the application may fail after the post was committed) |
+
+   Treating a 5xx answer to an upload as possibly sent is deliberate: it
+   is never retried as "nothing happened". If the post never becomes
+   visible and the send budget runs out, the storage ends `unresolved` and
+   needs the administrator reconcile (below); that is the intended,
+   conservative outcome, not a bug. (A 5xx on a read — lookup, post or
+   original — is plain `unavailable`: reads create nothing.)
 
 5. **Verify:** read the post (md5, size, status, width, height), read the
    stored original back through the internal endpoint, compute its SHA-256
@@ -336,10 +350,19 @@ claim**. Instead an uncertain send is never repeated blindly:
   send, the attempt only looks up and retries later (transient
   `booru_reconcile_wait`): the earlier send may still be in flight for up
   to the upload timeout, and Moebooru commits an in-flight upload about a
-  second after it completes. The ingestion worker's
-  `ingestion.worker.retry_backoff_base` defaults to 30s (max 5m) so these
-  waiting attempts do not spend the step's 8 attempts before the re-send
-  is allowed;
+  second after it completes. The waiting attempt hands the remaining wait
+  (plus 1s of slack) to the worker runtime as a minimum retry delay
+  (`worker.TransientAfter`, `Failure.RetryAfter`): the step's `retry_wait`
+  due time is max(backoff, remaining wait), so the next attempt starts
+  only once a re-send is allowed. The waiting attempt still counts as an
+  attempt (the attempt counter and `max_attempts` are unchanged), but
+  each send now costs at most three attempts — the send, one wait, the
+  re-send's lookup — so the default `max_sends` 3 fits the step's 8
+  attempts: a send whose post never appears ends `unresolved` on the send
+  limit, not with `attempts_exhausted`. Before this, the wait used only the
+  full-jitter backoff, and the attempts could run out after two sends.
+  `ingestion.worker.retry_backoff_base` (default 30s, max 5m) still spaces
+  out the other transient failures;
 * after that, the worker re-sends the **identical bytes without
   tags**. Moebooru's unique index on the stored md5 and its deterministic
   transformation make this safe: it either creates the post once or answers
@@ -400,19 +423,47 @@ hold: storage is `stored` and verified, no job or reader still needs it,
 `api.uploads.cleanup.retention` has elapsed, and — for a **transformed**
 upload — `api.uploads.cleanup.release_transformed` is `true` (default
 **false**: the submitted bytes of transformed uploads are kept until a
-retention policy is approved). Failed, canceled, uncertain and unresolved
-inputs are never released automatically. Releasing the staged file does
-not delete the asset (it lives on as a Booru-backed asset). A full staging
-area answers 507/503 and never evicts a retained input; plan
-`api.uploads.quota_bytes` accordingly.
+retention policy is approved). Uncertain and unresolved inputs, and inputs
+whose upload sent anything to Moebooru, are never released automatically.
+Releasing the staged file does not delete the asset (it lives on as a
+Booru-backed asset). A full staging area answers 507/503 and never evicts
+a retained input; plan `api.uploads.quota_bytes` accordingly.
 
-**Unreleased inputs have no expiry.** Every `staged_upload` input that is
-not released — failed, canceled, uncertain or unresolved uploads, inputs
-whose ingestion never opened their storage, and transformed uploads while
-`release_transformed` is false — is retained indefinitely and counts
-against `api.uploads.quota_bytes`. Staging use therefore grows with them;
-operators remove such inputs deliberately (after deciding the upload is not
-needed), there is no automatic retention for them.
+**Never-sent uploads are discarded.** A canceled or failed upload that
+never sent anything — every job bound to it ended `canceled` or `failed`,
+no upload operation recorded a send (`send_count` 0, a withdrawn pre-send
+attempt included) or is `sending`, `uncertain`, `uploaded`, `verified` or
+`unresolved`, and its storage record is absent, `pending` or `failed` — is
+discarded once idle (no job change, database time) for a window that
+depends on how its jobs ended: `api.uploads.cleanup.retention` (default
+24h) when every bound job was `canceled`, and the longer
+`api.uploads.cleanup.failed_unsent_retention` (default 168h, never shorter
+than the retention) when any bound job `failed`, also next to canceled
+ones. A failure without a send usually has an operator-side cause
+(Booru credentials or endpoint misconfigured, no ingestion worker until
+the attempts ran out) and the staged file may be the user's only copy, so
+it stays retryable for that week. On discard the revision is invalidated,
+the asset deleted, `staging.discarded` is appended to its jobs, the job's
+`storage.staging` reads `discarded` and the file is removed. Within the
+window it can still be retried; afterwards a retry or reconcile is
+`422 input_invalidated`. The discard re-checks all of this, the window
+included, under the locks of the jobs, asset, revision, upload operations and
+storage record (the order of retry, reconcile and the fenced send
+checkpoint), so a retry that commits first keeps the input and nothing that
+may have reached Moebooru is ever discarded. This bounds what a client can
+pin by uploading with `?plan=p1-storage-v1`/`v2` and canceling at once
+(also while no ingestion worker runs: canceling a pending job ends it);
+the per-principal staging quota
+(`api.uploads.max_bytes_per_principal`, `max_files_per_principal`) bounds
+it in the meantime.
+
+**Other unreleased inputs have no expiry.** Uncertain or unresolved
+uploads, uploads that sent anything and then failed, and transformed
+uploads while `release_transformed` is false are retained indefinitely and
+count against `api.uploads.quota_bytes` (and their owner's per-principal
+share). Operators resolve or remove such inputs deliberately (after
+deciding the upload is not needed); there is no automatic retention for
+them.
 
 ### Access and exposure
 
@@ -437,8 +488,11 @@ needed), there is no automatic retention for them.
   the metadata read), not by a Moebooru permission: the key it holds could
   upload and edit. Its reads are GET requests (`post.json`), so the key
   travels in the query string: Moebooru filters it from its own log, but a
-  proxy between booeluo and Moebooru would not. A separate read-only
-  Booru account for `worker-metadata` is a deferred hardening item.
+  proxy between booeluo and Moebooru would not. A read-only path for
+  `worker-metadata` is a deferred hardening item: a second Moebooru account
+  would not give one (even a Member-level account can edit posts), so it
+  needs anonymous reads or a proxy that only forwards `GET post.json`
+  ([security.md](security.md#accepted-risks-and-known-gaps)).
 * Metadata snapshots follow the same rule as `post_id`: a non-admin sees
   the snapshot content (tags, tag types, source, rating, status,
   dimensions, MD5) only when its own upload created the post; otherwise
@@ -550,8 +604,8 @@ source change never invalidates the verified stored original or results
 derived from it.
 
 **Availability states** per asset revision: `not_acquired`, `available`,
-`stale` (available, last success older than the configured stale
-threshold; derived when read, nothing refreshes automatically), `failed`
+`stale` (available, last success older than
+`api.metadata_stale_after`, default 30 days; derived when read, nothing refreshes automatically), `failed`
 (last attempt failed; an earlier snapshot stays readable) and
 `content_conflict`.
 
@@ -652,9 +706,18 @@ Volume `moebooru-data` at `/var/lib/moebooru`: `data/` (= `public/data`:
 same file system because uploads are renamed from `work` into `data`). Post
 records live in the `moebooru` database. Back up both together (database
 dump + volume); restoring one without the other leaves missing originals or
-orphan files. Verified: posts and originals survive `restart`, container
-removal/recreation and database container recreation on the same volumes.
-Upgrades between Moebooru revisions and backup/restore are not verified.
+orphan files. `make backup` does exactly that, at one quiesced point together
+with the Processing database and the staging volume (worker-ingestion and
+worker-metadata are stopped before Moebooru, so both databases describe the
+same sends and snapshots), and `make restore` restores it into a new project
+only ([operations.md, *Backup and restore*](operations.md#backup-and-restore)).
+Verified: posts and originals survive `restart`, container
+removal/recreation and database container recreation on the same volumes;
+backup and restore into a new project with the Moebooru database on
+`postgres-booru` and on the shared `postgres` server (drill
+`tests/backup/drill.sh`: posts, md5s, original files and their sha256,
+accounts and the service API key, tag edits and metadata refreshes on the
+restored stack). Upgrades between Moebooru revisions are not verified.
 
 ## Tests
 
@@ -687,12 +750,16 @@ Upgrades between Moebooru revisions and backup/restore are not verified.
 ## Not verified
 
 The storage ingestion path end to end against the real service (upload,
-duplicate, lost response, crash and outage scenarios) is covered by the B3
-and B5 acceptance runs, and the metadata path (tag/rating/source changes,
-source-only edits, tag types, outages) by the B4 acceptance run, not by the
-tests above.
+duplicate, lost response, crash and outage scenarios) and the metadata path
+(v2 storage then metadata, outages, content conflict, invalid key,
+untrusted TLS) are covered by the P1 storage fault matrix
+(`make test-storage-acceptance`, [acceptance.md](acceptance.md#p1-storage-fault-matrix)),
+and tag/rating/source changes, source-only edits and tag types by the B4
+development runs and the live adapter tests, not by the tests above.
 TLS to PostgreSQL from the Moebooru containers (supported by `booru-config`
 via file paths, not exercised), an external PostgreSQL server, Docker as
 the engine (only Podman 6.2 with the docker-compose provider), multi-worker
-Puma, memcached, reverse proxies, Moebooru upgrades, backup/restore,
-bit-for-bit reproducible images.
+Puma, memcached, reverse proxies, Moebooru upgrades, backup/restore with an
+external Moebooru or an external PostgreSQL server (bundled servers only; see
+[operations.md](operations.md#backup-and-restore)), bit-for-bit reproducible
+images.

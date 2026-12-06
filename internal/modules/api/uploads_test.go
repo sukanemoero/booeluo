@@ -132,10 +132,51 @@ func (u *fakeUpload) Abort() {
 // CreateStaged mimics postgres.JobStore.CreateStaged: a new asset and the
 // job in one step, rolled back on replay, conflict or error.
 func (f *fakeStore) CreateStaged(ctx context.Context, c jobs.AssetContent, build func(string, int) (jobs.NewJob, error)) (jobs.Job, bool, error) {
+	return f.CreateStagedWithin(ctx, c, jobs.StagingQuota{}, build)
+}
+
+// stagedUsageLocked sums the active staged assets owned by principal.
+func (f *fakeStore) stagedUsageLocked(principal string) jobs.StagingUsage {
+	var u jobs.StagingUsage
+	for id, a := range f.assets {
+		if a.Content.SourceType.Staged() && a.Lifecycle == jobs.AssetActive && f.owners[id] == principal {
+			u.Bytes += a.Content.Size
+			u.Files++
+		}
+	}
+	return u
+}
+
+// StagedUsage mimics postgres.JobStore.StagedUsage.
+func (f *fakeStore) StagedUsage(_ context.Context, principal string) (jobs.StagingUsage, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.usageErr != nil {
+		return jobs.StagingUsage{}, f.usageErr
+	}
+	return f.stagedUsageLocked(principal), nil
+}
+
+// CreateStagedWithin mimics postgres.JobStore.CreateStagedWithin (the
+// quota is checked after the replay check).
+func (f *fakeStore) CreateStagedWithin(ctx context.Context, c jobs.AssetContent, q jobs.StagingQuota, build func(string, int) (jobs.NewJob, error)) (jobs.Job, bool, error) {
 	f.mu.Lock()
 	if f.stagedErr != nil {
 		f.mu.Unlock()
 		return jobs.Job{}, false, f.stagedErr
+	}
+	if !q.Unlimited() {
+		f.mu.Unlock()
+		nj, err := build("probe", 1)
+		if err != nil {
+			return jobs.Job{}, false, err
+		}
+		f.mu.Lock()
+		_, replay := f.keys[nj.Principal+"|"+nj.Scope+"|"+nj.IdempotencyKey]
+		if !replay && !q.Admits(f.stagedUsageLocked(nj.Principal), c.Size) {
+			f.mu.Unlock()
+			return jobs.Job{}, false, fmt.Errorf("%w: fake", jobs.ErrStagingPrincipalQuotaExceeded)
+		}
 	}
 	id := f.newID()
 	f.assets[id] = jobs.Asset{ID: id, Lifecycle: jobs.AssetActive, Generation: 1, Revision: 1,
@@ -427,7 +468,7 @@ func TestUploadConcurrentReplayRemovesLoserFile(t *testing.T) {
 					AssetID: id, AssetRevision: rev}, hash)
 			})
 		})
-		return orig.CreateStaged(ctx, c, build)
+		return orig.CreateStagedWithin(ctx, c, jobs.StagingQuota{}, build)
 	})
 	rec := h.upload(clientToken, "k", "image/png", img, false)
 	if rec.Code != 200 || rec.Header().Get("Idempotent-Replayed") != "true" {
@@ -443,8 +484,12 @@ func TestUploadConcurrentReplayRemovesLoserFile(t *testing.T) {
 
 type uploadStoreFunc func(context.Context, jobs.AssetContent, func(string, int) (jobs.NewJob, error)) (jobs.Job, bool, error)
 
-func (f uploadStoreFunc) CreateStaged(ctx context.Context, c jobs.AssetContent, b func(string, int) (jobs.NewJob, error)) (jobs.Job, bool, error) {
+func (f uploadStoreFunc) CreateStagedWithin(ctx context.Context, c jobs.AssetContent, _ jobs.StagingQuota, b func(string, int) (jobs.NewJob, error)) (jobs.Job, bool, error) {
 	return f(ctx, c, b)
+}
+
+func (f uploadStoreFunc) StagedUsage(context.Context, string) (jobs.StagingUsage, error) {
+	return jobs.StagingUsage{}, nil
 }
 
 func TestUploadOptionsValidation(t *testing.T) {
@@ -462,6 +507,15 @@ func TestUploadOptionsValidation(t *testing.T) {
 		func(o *Options) {
 			o.Uploads = UploadOptions{Enabled: true, MaxBytes: 1, MaxPixels: 1, AllowedFormats: []media.Format{"gif"}}
 		},
+		func(o *Options) {
+			o.Uploads = UploadOptions{Enabled: true, MaxBytes: 1, MaxPixels: 1, AllowedFormats: []media.Format{media.PNG},
+				MaxFilesPerPrincipal: -1}
+		},
+		func(o *Options) {
+			o.Uploads = UploadOptions{Enabled: true, MaxBytes: 10, MaxPixels: 1, AllowedFormats: []media.Format{media.PNG},
+				MaxBytesPerPrincipal: 9}
+		},
+		func(o *Options) { o.MetadataRefreshMinInterval = -time.Second },
 	} {
 		o := testOptions()
 		mut(&o)
@@ -568,7 +622,7 @@ func TestUploadDatabasePhaseGetsFullTimeout(t *testing.T) {
 	orig := h.srv.st.Uploads
 	h.srv.st.Uploads = uploadStoreFunc(func(ctx context.Context, c jobs.AssetContent, b func(string, int) (jobs.NewJob, error)) (jobs.Job, bool, error) {
 		deadline, hadDeadline = ctx.Deadline()
-		return orig.CreateStaged(ctx, c, b)
+		return orig.CreateStagedWithin(ctx, c, jobs.StagingQuota{}, b)
 	})
 	req := httptest.NewRequest("POST", "/v1/uploads", g)
 	req.ContentLength = int64(len(img))

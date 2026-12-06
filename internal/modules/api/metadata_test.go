@@ -30,7 +30,10 @@ type fakeMetadata struct {
 	recs       map[string]metadata.Record
 	readErr    error
 	refreshErr error
-	calls      []string // principal|admin|asset|rev|key
+	calls      []string // principal|admin|asset|rev|key|minInterval
+	// tooSoon, when positive, is the remaining cooldown a new refresh with
+	// a positive minInterval is refused with (after replay and in-progress).
+	tooSoon time.Duration
 }
 
 func newFakeMetadata(fs *fakeStore) *fakeMetadata {
@@ -57,10 +60,11 @@ func (f *fakeMetadata) ForRevision(_ context.Context, assetID string, rev int) (
 }
 
 func (f *fakeMetadata) CreateMetadataRefresh(ctx context.Context, principal string, admin bool, assetID string, revision int,
-	key, traceID string) (jobs.Job, bool, error) {
+	key, traceID string, minInterval time.Duration) (jobs.Job, bool, error) {
 	f.mu.Lock()
-	f.calls = append(f.calls, fmt.Sprintf("%s|%v|%s|%d|%s", principal, admin, assetID, revision, key))
+	f.calls = append(f.calls, fmt.Sprintf("%s|%v|%s|%d|%s|%s", principal, admin, assetID, revision, key, minInterval))
 	err := f.refreshErr
+	tooSoon := f.tooSoon
 	f.mu.Unlock()
 	if err != nil {
 		return jobs.Job{}, false, err
@@ -81,6 +85,10 @@ func (f *fakeMetadata) CreateMetadataRefresh(ctx context.Context, principal stri
 				fs.mu.Unlock()
 				return j, false, nil
 			}
+		}
+		if minInterval > 0 && tooSoon > 0 {
+			fs.mu.Unlock()
+			return jobs.Job{}, false, &metadata.RefreshTooSoonError{RetryAfter: tooSoon}
 		}
 	}
 	fs.mu.Unlock()
@@ -454,7 +462,7 @@ func TestRefreshMetadata(t *testing.T) {
 		rec.Header().Get("Location") != "/v1/jobs/"+rj.ID || rj.ID == j.ID {
 		t.Fatalf("refresh job = %+v %v", rj, rec.Header())
 	}
-	if fmd.calls[0] != "client|false|"+j.AssetID+"|1|a" {
+	if fmd.calls[0] != "client|false|"+j.AssetID+"|1|a|0s" {
 		t.Fatalf("store call = %v", fmd.calls)
 	}
 	// Replay: same key, same job.
@@ -493,7 +501,7 @@ func TestRefreshMetadata(t *testing.T) {
 	if rec.Code != http.StatusAccepted || aj.ID == rj.ID || h.store.jobs[aj.ID].Principal != "admin" {
 		t.Fatalf("admin refresh = %d %s", rec.Code, rec.Body)
 	}
-	if fmd.calls[len(fmd.calls)-1] != "admin|true|"+j.AssetID+"|1|adm" {
+	if fmd.calls[len(fmd.calls)-1] != "admin|true|"+j.AssetID+"|1|adm|0s" {
 		t.Fatalf("admin store call = %v", fmd.calls)
 	}
 	if rec := h.do("POST", path, clientToken, "", key("d")); rec.Code != http.StatusConflict || errCode(t, rec) != "metadata_refresh_in_progress" {

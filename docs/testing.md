@@ -1,13 +1,41 @@
 # Testing
 
-booeluo has four levels of tests: unit tests that need nothing, integration tests against a real PostgreSQL and NATS, an in-process end-to-end test of the whole pipeline, and acceptance tests that run the real binaries and containers, including fault injection.
+booeluo has four levels of tests: unit tests that need nothing, integration tests against a real PostgreSQL and NATS, an in-process end-to-end test of the whole pipeline, and acceptance tests that run the real binaries and containers, including fault injection. P1 (Storage First) adds a storage fault matrix against a real Moebooru, a deployment topology matrix, TLS/authentication failure paths and a backup/restore drill. Every suite that needs services is skipped by `go test ./...` unless its gate variable is set.
 
+- [Suites and gates at a glance](#suites-and-gates-at-a-glance)
 - [Unit tests](#unit-tests)
 - [Integration tests](#integration-tests)
 - [End-to-end test](#end-to-end-test)
+- [Bootstrap tests](#bootstrap-tests)
+- [Database privilege tests](#database-privilege-tests)
+- [Booru tests](#booru-tests)
 - [Acceptance tests](#acceptance-tests)
+- [Storage acceptance (P1)](#storage-acceptance-p1)
+- [Topology matrix](#topology-matrix)
+- [TLS and authentication failure paths](#tls-and-authentication-failure-paths)
+- [Backup and restore drill](#backup-and-restore-drill)
 - [Isolation rules](#isolation-rules)
 - [What is covered](#what-is-covered)
+
+## Suites and gates at a glance
+
+| Suite | Command | Gate (skipped without it) | Needs | Default loopback ports |
+|---|---|---|---|---|
+| Unit | `make test`, `make test-race`, `make check` | none | Go; `make check` also a compose provider (`compose config` only) | — |
+| Integration | `make test-integration` | `BOOELUO_TEST_POSTGRES_DSN` (NATS tests: `BOOELUO_TEST_NATS_URL`, `_USER`, `_PASSWORD`; TLS tests: `BOOELUO_TEST_POSTGRES_TLS_*`, `BOOELUO_TEST_NATS_TLS_*`) | disposable PostgreSQL 18 + pgvector, optionally NATS with JetStream | your choice (examples: 55432, 54222) |
+| In-process e2e | `make test-e2e` | `BOOELUO_TEST_E2E=1` (set by the target) + PostgreSQL and NATS variables | same services; never concurrently with `test-integration` on one broker | — |
+| Bootstrap render | `go test ./tests/bootstrap/` (part of `make test`) | none (skips without `podman compose`) | a compose provider | — |
+| Bootstrap live | `go test -run TestBootstrapLive ./tests/bootstrap/` | `BOOELUO_BOOTSTRAP_LIVE=1` | container engine; `BOOELUO_BOOTSTRAP_LIVE_PROJECT`, `_PORT_BASE`, `_DIR` | `BOOELUO_BOOTSTRAP_LIVE_PORT_BASE` |
+| Database privileges | `go test ./tests/dbprivileges/`, `tests/dbprivileges/adopt.sh` | `BOOELUO_DBPRIV_ADMIN_DSN`, `_MIGRATOR_DSN`, `_APP_DSN`; `adopt.sh`: `BOOELUO_DBPRIV_PROJECT=booeluo-<name>` | a provisioned database / container engine | 57540–57542 (`adopt.sh`) |
+| Booru render | `go test ./tests/booru/` (part of `make test`), `make booru-compose-config` | none | a compose provider (`BOOELUO_BOORU_TEST_ENGINE` selects it) | — |
+| Booru live | `go test -run TestLive ./tests/booru/` | `BOOELUO_BOORU_LIVE=1` | a disposable Moebooru project (`BOOELUO_BOORU_LIVE_PROJECT`, `_URL`) | that project's |
+| Moebooru adapter live | `go test -run TestLive ./internal/infrastructure/moebooru/` | `BOOELUO_TEST_MOEBOORU_URL`, `_USER`, `_API_KEY[_FILE]` | a disposable Moebooru | that instance's |
+| P0 fault scenarios | `make test-acceptance` | `BOOELUO_TEST_ACCEPTANCE=1` (set by `faults.sh`); `BOOELUO_ACC_PROJECT=booeluo-acc-<name>` | container engine | 55450 (PostgreSQL), 54240 (NATS) |
+| Compose stack | `make acceptance`, `make acceptance-isolated` | `BOOELUO_ACC_STACK=1` (set by `stack.sh`); `BOOELUO_ACC_PROJECT=booeluo-acc-<name>` | container engine + compose provider | 18090 (api), 55450, 54240 |
+| Storage fault matrix (P1) | `make test-storage-acceptance` | `BOOELUO_TEST_STORAGE_ACCEPTANCE=1` **and** `BOOELUO_TEST_ACCEPTANCE=1` (both set by `storage.sh`); `BOOELUO_ACC_PROJECT=booeluo-acc-<name>` | container engine, the Moebooru image (`make booru-image`), `unshare`/`nsenter` (util-linux) for the tmpfs scenario | 55460, 54250, 18310 (Moebooru), 55461 (`postgres-booru`), 18311 (Booru fault proxy) |
+| Topology matrix (P1) | `make acceptance-topology` | `TOPO_PREFIX=booeluo-[acc-]<name>` | container engine + compose provider, the Moebooru image | from 56500 (`TOPO_PORT_BASE`) |
+| TLS/auth failure paths (P1) | `make acceptance-tlsauth` | `TLSAUTH_PREFIX=booeluo-[acc-]<name>` | container engine, `openssl` | 56600–56604 (`TLSAUTH_PORT_BASE`) |
+| Backup/restore drill (P1) | `tests/backup/drill.sh all` | `DRILL_PREFIX`, `DRILL_DIR`, `DRILL_PORT_BASE`, `DRILL_IMAGE_TAG` (all required) | container engine + compose provider, the Moebooru image | 20 ports from `DRILL_PORT_BASE` |
 
 ## Unit tests
 
@@ -88,6 +116,12 @@ It bootstraps `<project>-pg1` (1/1) and `<project>-pg2` (2/1) to healthy, reruns
 
 `tests/dbprivileges` checks the Processing privilege model (docs/operations.md, Processing database roles) against a provisioned database: `booeluo_app` is denied DDL, TRUNCATE, trigger, schema, extension, role and administrative actions, and the live roles connect as `booeluo_app`. `tests/dbprivileges/adopt.sh` builds a P0-shaped installation owned by the old superuser, shows that the new wiring refuses it unchanged, adopts it with `make processing-db-provision ADOPT_OWNER=booeluo_processing` and runs the stack end to end. Both use their own disposable projects; see the script header for the required variables.
 
+## Booru tests
+
+- `go test ./tests/booru/` (render, part of `make test`) and `make booru-compose-config`: the opt-in Booru overlay, secret and variable scoping of every service (no Booru secret or `BOOELUO_BOORU_*` variable in a Processing role), exposure, hardening, add-only secrets, plan topology selection and the Containerfile pinning rules. Nothing is started.
+- `BOOELUO_BOORU_LIVE=1 BOOELUO_BOORU_LIVE_PROJECT=booeluo-<name> go test -count=1 -run TestLive ./tests/booru/` against a disposable Moebooru project started with the `make booru-*` targets: CSRF, the sign-up guard, login and API uploads, the service account without a daily limit, DDL refused for the runtime role, Processing containers without Booru secrets. See the header of [tests/booru/live_test.go](../tests/booru/live_test.go) and [booru.md](booru.md#tests).
+- The Moebooru adapter (`internal/infrastructure/moebooru`) runs its contract suite against a fake upstream in `go test ./...`; `TestLive` runs it against a real instance when `BOOELUO_TEST_MOEBOORU_URL`, `BOOELUO_TEST_MOEBOORU_USER` and `BOOELUO_TEST_MOEBOORU_API_KEY` (or `_API_KEY_FILE`) are set.
+
 ## Acceptance tests
 
 The acceptance tests live in [tests/acceptance/](../tests/acceptance) and are skipped by `go test ./...` unless their gate variable is set. How to run them, and how they keep away from real data, is described in [operations.md](operations.md#acceptance-test-stack); the checklist with the latest results is [acceptance.md](acceptance.md).
@@ -97,6 +131,9 @@ The acceptance tests live in [tests/acceptance/](../tests/acceptance) and are sk
 | `BOOELUO_ACC_PROJECT=booeluo-acc-<name> make test-acceptance` | `BOOELUO_TEST_ACCEPTANCE=1` (set by `faults.sh`) | `TestAcc*`: the five role binaries, built from the working tree, as real processes against a dedicated PostgreSQL and NATS container pair |
 | `BOOELUO_ACC_PROJECT=booeluo-acc-<name> make acceptance` | `BOOELUO_ACC_STACK=1` (set by `stack.sh`) | `TestStackEndToEnd` against the Compose stack in the normal environment, before and after a restart |
 | `BOOELUO_ACC_PROJECT=booeluo-acc-<name> make acceptance-isolated` | same | the same in isolated mode (host networking, script-run health checks) |
+| `BOOELUO_ACC_PROJECT=booeluo-acc-<name> make test-storage-acceptance` | `BOOELUO_TEST_STORAGE_ACCEPTANCE=1` and `BOOELUO_TEST_ACCEPTANCE=1` (set by `storage.sh`) | `TestAccStorage*`: the P1 storage fault matrix ([below](#storage-acceptance-p1)) |
+
+`make test-acceptance` runs `-run ^TestAcc`, which also matches `TestAccStorage*`; those skip there because `BOOELUO_TEST_STORAGE_ACCEPTANCE` is not set.
 
 The fault scenarios inject faults deterministically instead of relying on timing:
 
@@ -126,12 +163,64 @@ Assertions read durable state: rows in PostgreSQL (jobs, steps, attempts, events
 | `TestAccGracefulShutdownUnderLoad` | SIGTERM to the worker (two slots) while one attempt is held in its commit, six uploads published during its drain; then SIGTERM to the other roles | the free slot claims none of the jobs published during the drain; the worker exits 0 within its drain and store budget with only the in-flight attempt running; every role exits 0; all jobs survive a repeated `migrate` and restart and succeed with correct vectors |
 | `TestAccStagingAndInputFaults` | staging quota exhausted; fixture content changed; fixture file removed | 507 `staging_quota_exceeded` with no job, asset or file; mismatching input fails permanently at attempt 1 without an embedding; a missing input is retried and fails after 3 attempts |
 
+## Storage acceptance (P1)
+
+The storage fault matrix ([tests/acceptance/STORAGE.md](../tests/acceptance/STORAGE.md), scenarios in `storage_faults_test.go` and `storage_metadata_test.go`, harness in `storage_harness_test.go`) runs the five P0 role binaries plus `worker-ingestion` and `worker-metadata`, built from the working tree, as real processes against a dedicated PostgreSQL and NATS container pair and a disposable **real Moebooru** (the pinned image, Compose project `<project>` on its own `postgres-booru`). worker-metadata runs only in the scenarios that use `p1-storage-v2` or a metadata refresh. Booru-side faults are injected by an in-test HTTP fault proxy that both workers use as `booru.endpoint` (drop, hold, refuse, 503, not found, rewritten `md5`); process, PostgreSQL, NATS and Moebooru failures are real (`SIGKILL`, `SIGSTOP`, container stop). The staging-filesystem-full scenario mounts a 192 KiB tmpfs inside an unprivileged user+mount namespace (needs `unshare`/`nsenter` and unprivileged user namespaces; it skips otherwise).
+
+```bash
+make booru-image BOOELUO_MOEBOORU_IMAGE_TAG=<tag>                    # once; the runner never builds it
+BOOELUO_ACC_PROJECT=booeluo-acc-storage BOOELUO_ACC_MOEBOORU_IMAGE_TAG=<tag> make test-storage-acceptance
+BOOELUO_ACC_PROJECT=booeluo-acc-storage make test-storage-acceptance RUN='^TestAccStorageCancelRace$'
+# step by step against one Moebooru:
+BOOELUO_ACC_PROJECT=booeluo-acc-storage tests/acceptance/storage.sh up
+BOOELUO_ACC_PROJECT=booeluo-acc-storage tests/acceptance/storage.sh test '^TestAccStorageV2HappyPath$'
+BOOELUO_ACC_PROJECT=booeluo-acc-storage tests/acceptance/storage.sh down
+```
+
+`BOOELUO_ACC_MOEBOORU_IMAGE_TAG` defaults to the tag of `deploy/moebooru/booru.mk` (`fc5b4e28-b2`). Ports (all on 127.0.0.1, overridable): `BOOELUO_ACC_PG_PORT` 55460, `BOOELUO_ACC_NATS_PORT` 54250, `BOOELUO_ACC_BOORU_PORT` 18310, `BOOELUO_ACC_BOORU_PG_PORT` 55461, `BOOELUO_ACC_BOORU_PROXY_PORT` 18311. Test-only secrets live in `BOOELUO_ACC_STATE_DIR` (default `${TMPDIR:-/tmp}/booeluo-acc/<project>-storage`); `deploy/secrets/` is never read. `BOOELUO_ACC_RACE=1` builds race-instrumented binaries, `BOOELUO_ACC_KEEP=1` leaves everything up, `BOOELUO_ACC_TIMEOUT` sets the `go test` timeout (default 90m). A full run takes about 15 minutes (retention is at least 1m, AckWait 60s, `stale_dispatch_after` 30s). The scenario list and what each asserts is in [STORAGE.md](../tests/acceptance/STORAGE.md#scenario-map); the status per scenario is in [acceptance.md](acceptance.md#p1-storage-fault-matrix).
+
+## Topology matrix
+
+`make acceptance-topology` ([tests/topology/topology.sh](../tests/topology/topology.sh)) runs each `POSTGRES_INSTANCES` × `NATS_INSTANCES` case (`0:0 0:1 1:0 1:1 2:0 2:1`) in its own disposable Compose project with normal Compose networking: render, external PostgreSQL/NATS containers for count 0 (Processing roles provisioned there with `make processing-db-provision`), `make bootstrap`, `make compose-up` (`up --wait` on engine health checks), `/app -healthcheck` in every role, no fallback to a bundled server, a P0 fixture job, bootstrap repetition and refusal of a count change, and in `TOPO_STORAGE_CASES` (default `2:1 0:0`) a storage smoke (`p1-storage-v1`) and a metadata smoke (`make metadata-up`, `p1-storage-v2`); for `0:0` against a separately deployed Moebooru.
+
+```bash
+make booru-image BOOELUO_MOEBOORU_IMAGE_TAG=<tag>
+TOPO_PREFIX=booeluo-topo TOPO_MOEBOORU_IMAGE_TAG=<tag> make acceptance-topology
+TOPO_PREFIX=booeluo-topo TOPO_CASES='0:0 2:1' make acceptance-topology
+```
+
+`TOPO_PREFIX` must match `^booeluo-(acc-)?<name>` and is required by the make target. Further knobs (header of the script): `TOPO_PORT_BASE` (default 56500; case *i* uses base+10·*i* .. +4, the separate Moebooru base+90..), `TOPO_IMAGE_TAG` (default `0.1.0-p0-topo`, built by `compose-up`), `TOPO_STATE_DIR` (default `${TMPDIR:-/tmp}/booeluo-topo`), `TOPO_KEEP=1`. Every case ends with `down -v` of its projects.
+
+## TLS and authentication failure paths
+
+`make acceptance-tlsauth` ([tests/topology/tlsauth.sh](../tests/topology/tlsauth.sh)) runs the real `migrate -provision-nats` and `outbox` binaries on the host against four disposable containers (PostgreSQL TLS-only, PostgreSQL without TLS, NATS with TLS and password, NATS without TLS) with certificates, keys and passwords generated per run by `openssl`. Cases: `control`, `pg-wrong-password`, `pg-untrusted-ca`, `pg-wrong-host`, `pg-tls-to-plain`, `pg-disable-with-ca`, `pg-plain-to-tls`, `nats-wrong-password`, `nats-untrusted-ca`, `nats-tls-to-plain`, `nats-tls-on-plain-url`. A failing case must exit non-zero (not time out), never be ready, log the expected error and print none of the passwords.
+
+```bash
+TLSAUTH_PREFIX=booeluo-tlsauth make acceptance-tlsauth
+TLSAUTH_PREFIX=booeluo-tlsauth make acceptance-tlsauth CASES='pg-untrusted-ca nats-wrong-password'
+```
+
+`TLSAUTH_PORT_BASE` (default 56600; +0..+4), `TLSAUTH_STATE_DIR` (default `${TMPDIR:-/tmp}/booeluo-tlsauth`, removed afterwards unless `TLSAUTH_KEEP_STATE=1`), `TLSAUTH_TIMEOUT` (default 90s). Booru authentication and TLS failures need a Moebooru and are storage scenarios (`TestAccStorageBooruAuthAndTLSFailure`).
+
+## Backup and restore drill
+
+[tests/backup/drill.sh](../tests/backup/drill.sh) builds a disposable source stack (Processing, Moebooru, worker-ingestion, worker-metadata), stores content through the API (`p1-storage-v1` and `v2`, a second metadata version after a Booru tag edit and a refresh, plus transformed, unresolved and pending uploads), takes a quiesced backup and a separate secrets bundle, restores into a second new project, verifies it (`make restore-verify` and the drill's own comparison of tables, metadata versions, digests, storage, job and event state, posts and files) and stores and refreshes on the restored stack.
+
+```bash
+make booru-image BOOELUO_MOEBOORU_IMAGE_TAG=<tag>
+DRILL_PREFIX=booeluo-b5bk DRILL_DIR=/tmp/booeluo-drill DRILL_PORT_BASE=58000 DRILL_IMAGE_TAG=<tag> \
+  tests/backup/drill.sh all                       # or: up | content | backup | restore | verify | post | down
+DRILL_POSTGRES_INSTANCES=1 ... tests/backup/drill.sh all   # Moebooru database on the shared server (default 2)
+```
+
+All four `DRILL_*` variables are required (no default can reach a real installation); `DRILL_PREFIX` must start with `booeluo-`, `DRILL_DIR` must be absolute and outside the repository, and the drill uses 20 consecutive ports from `DRILL_PORT_BASE`. `DRILL_POISON_LOCAL_CONFIG=1` proves that a restore ignores a local `deploy/.env` and `deploy/compose.override.yaml`. `down` removes both projects and the drill directory. The P0 → P1 upgrade ([operations.md](operations.md#upgrading-from-p0)) has no script: it was exercised by hand on a disposable P0 install.
+
 ## Isolation rules
 
 - Use disposable services only. Never point the tests at a database or broker that holds real data.
-- The acceptance runners refuse project names that do not start with `booeluo-acc-`, use their own containers, secrets and image tag, and remove only what they created.
+- The acceptance runners refuse project names that do not start with `booeluo-acc-` (`faults.sh`, `stack.sh`, `storage.sh`) or `booeluo-` (`topology.sh`, `tlsauth.sh`: `booeluo-[acc-]<name>`; `drill.sh`, `adopt.sh`: `booeluo-<name>`), never accept the default project `booeluo`, use their own containers, secrets and image tag, and remove only what they created.
 - Each PostgreSQL test creates and drops its own schema, so PostgreSQL tests run in parallel and can share one database.
-- The NATS tests, the end-to-end test and the fault scenarios delete and recreate the `IMAGEGRAPH_*` streams. The NATS tests run serially within their package, `make test-integration` clears `BOOELUO_TEST_E2E` so the end-to-end test never shares the broker with them, and `make test-acceptance` starts its own NATS container.
+- The NATS tests, the end-to-end test, the fault scenarios and the storage scenarios delete and recreate the `IMAGEGRAPH_*` streams. The NATS tests run serially within their package, `make test-integration` clears `BOOELUO_TEST_E2E` so the end-to-end test never shares the broker with them, and `make test-acceptance` and `make test-storage-acceptance` start their own NATS container. Do not run `faults.sh` and `storage.sh` with the same project name or ports at the same time.
 
 ## What is covered
 
@@ -153,8 +242,10 @@ Assertions read durable state: rows in PostgreSQL (jobs, steps, attempts, events
 
 **Acceptance** (`tests/acceptance`): see [Acceptance tests](#acceptance-tests) and [acceptance.md](acceptance.md).
 
-**Storage ingestion** (P1 B3): the handler and its outcome classes against a mock Booru, the persistence of upload operations, post bindings and retention-aware staging release, and the API's plan selection, storage status and reconcile endpoint are tested next to their code (`internal/modules/ingestion`, `internal/infrastructure/postgres`, `internal/modules/api`, `internal/modules/cleanup`); the real-service scenarios (PNG byte-identical, transformed JPEG, duplicates across principals, lost response, crash before commit, PostgreSQL and Moebooru outages, stale lease, cancel during upload, unresolved and reconcile, restart, P0 regression) are the B3 acceptance matrix ([acceptance.md](acceptance.md)).
+**Storage ingestion** (P1 B3): the handler and its outcome classes against a mock Booru, the persistence of upload operations, post bindings and retention-aware staging release, and the API's plan selection, storage status and reconcile endpoint are tested next to their code (`internal/modules/ingestion`, `internal/infrastructure/postgres`, `internal/modules/api`, `internal/modules/cleanup`); the real-service scenarios (PNG byte-identical, transformed JPEG, duplicates across principals, lost response, crash before commit, PostgreSQL and Moebooru outages, stale lease, cancel during upload, unresolved and reconcile, restart, P0 regression) are scenarios of the P1 storage fault matrix ([Storage acceptance (P1)](#storage-acceptance-p1), status in [acceptance.md](acceptance.md#p1-storage-fault-matrix)). The ingestion handler tests also cover the reconcile wait carrying a minimum retry delay (`TestReconcileWaitCarriesRetryAfter`, `TestReconcileWaitsDoNotExhaustAttempts`), and the worker runtime combines it with the backoff (`TestRetryDelayCombinesBackoffAndMinimum`).
 
-**Source metadata** (P1 B4): the snapshot digest and states (`internal/core/metadata`), the adapter's tag-type read against the deterministic mock (`internal/infrastructure/moebooru`), the handler and its outcomes (`internal/modules/metadata`), fenced persistence of snapshots and per-revision availability (`internal/infrastructure/postgres`) and the API's `metadata` object, refresh endpoint and per-principal withholding (`internal/modules/api`) are tested next to their code; the real-service scenarios (acquisition after ingestion with all AI workers absent, empty-tag posts, tag/rating/source changes, source-only edits without a change-sequence increment, repeated identical snapshots, several assets on one post, content conflict, duplicate deliveries, stale attempts, PostgreSQL and Moebooru outages, worker restart, authorization isolation, storage staying `stored` when metadata fails) are the B4 acceptance matrix ([acceptance.md](acceptance.md)). Which of them have actually been run is recorded there, not here.
+**Source metadata** (P1 B4): the snapshot digest and states (`internal/core/metadata`), the adapter's tag-type read against the deterministic mock (`internal/infrastructure/moebooru`), the handler and its outcomes (`internal/modules/metadata`), fenced persistence of snapshots and per-revision availability (`internal/infrastructure/postgres`) and the API's `metadata` object, refresh endpoint and per-principal withholding (`internal/modules/api`) are tested next to their code; the real-service scenarios (acquisition after ingestion with all AI workers absent, empty-tag posts, tag/rating/source changes, source-only edits without a change-sequence increment, repeated identical snapshots, several assets on one post, content conflict, duplicate deliveries, stale attempts, PostgreSQL and Moebooru outages, worker restart, authorization isolation, storage staying `stored` when metadata fails) were exercised by the B4 development runs; the ones automated in the P1 storage fault matrix are `TestAccStorageV2HappyPath`, `TestAccStorageMetadataFailureKeepsStorage` and `TestAccStorageBooruAuthAndTLSFailure` (see [acceptance.md](acceptance.md#p1-storage-fault-matrix)). Stale-observation ordering by database read start time is covered by `TestStaleObservationSuperseded`, `TestFetchedAtFromTargetReadAt`, `TestConcurrentReadsOrderedByReadAt` and `TestIntegrationMetadataSupersededObservations`. Which scenarios have actually been run is recorded in acceptance.md, not here.
 
-Not covered yet: network partitions between hosts, running against external PostgreSQL and NATS end to end, and multi-host or high-availability operation (out of scope).
+**P1 B5 security fixes**: never-sent storage uploads discarded after the retention (`TestIntegrationStorageDiscardNeverSent`, `TestIntegrationStorageDiscardKeepsSent`, `TestIntegrationStorageDiscardRacesRetry`, `TestJobStorageViewDiscarded`, `TestStagedUploadReleaseRules`), the per-principal staging quota (`TestUploadPrincipalQuota`, `TestUploadPrincipalQuotaRefusedAtCommit`, `TestReserveForPrincipal`, `TestIntegrationCreateStagedPrincipalQuota`), the metadata refresh cooldown (`TestRefreshMetadataCooldown`, `TestIntegrationMetadataRefreshCooldown`) and the `actor` field withheld from non-admin event streams (`TestStorageEventsHideActor`).
+
+Not covered yet: network partitions between hosts, the role containers with TLS (`deploy/compose.tls.yaml` is only rendered), mTLS against real servers, Docker as the engine (every container run used Podman), and multi-host or high-availability operation (out of scope). External PostgreSQL and NATS are exercised by the topology matrix (cases with count 0).

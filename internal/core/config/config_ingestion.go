@@ -52,10 +52,11 @@ const (
 	// to start unless handler_timeout > upload_timeout + request_timeout.
 	DefaultIngestionHandlerTimeout = 6 * time.Minute
 	// DefaultIngestionRetryBackoffBase is larger than the embedding
-	// worker's (2s): an uncertain upload is re-sent only after
-	// booru.http.upload_timeout + ingestion.visibility_window, and the
-	// waiting attempts (booru_reconcile_wait) must not spend the step's
-	// attempts before that.
+	// worker's (2s) to space out transient Booru failures. The wait before
+	// re-sending an uncertain upload (booru.http.upload_timeout +
+	// ingestion.visibility_window) does not depend on it: the waiting
+	// attempt (booru_reconcile_wait) sets the retry delay to at least the
+	// remaining wait (worker.TransientAfter).
 	DefaultIngestionRetryBackoffBase = 30 * time.Second
 )
 

@@ -25,7 +25,8 @@ type fakeStorage struct {
 	recs        map[string]storage.Record // by asset/revision
 	readErr     error
 	reconcileFn func(jobID, actor string) (jobs.Job, error)
-	reconciles  []string // jobID|actor
+	reconciles  []string        // jobID|actor
+	discarded   map[string]bool // by asset/revision (StagingDiscarded)
 }
 
 func newFakeStorage() *fakeStorage { return &fakeStorage{recs: map[string]storage.Record{}} }
@@ -47,6 +48,15 @@ func (f *fakeStorage) ForRevision(_ context.Context, assetID string, rev int) (s
 		return storage.Record{}, fmt.Errorf("%w: storage", jobs.ErrNotFound)
 	}
 	return r, nil
+}
+
+func (f *fakeStorage) StagingDiscarded(_ context.Context, assetID string, rev int) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.readErr != nil {
+		return false, f.readErr
+	}
+	return f.discarded[fmt.Sprintf("%s/%d", assetID, rev)], nil
 }
 
 func (f *fakeStorage) ReconcileStorage(_ context.Context, jobID, actor string) (jobs.Job, error) {

@@ -167,8 +167,8 @@ type metadataStore struct {
 var _ api.MetadataStore = metadataStore{}
 
 func (m metadataStore) CreateMetadataRefresh(ctx context.Context, principal string, admin bool, assetID string,
-	revision int, key, traceID string) (jobs.Job, bool, error) {
-	return m.jobs.CreateMetadataRefresh(ctx, principal, admin, assetID, revision, key, traceID)
+	revision int, key, traceID string, minInterval time.Duration) (jobs.Job, bool, error) {
+	return m.jobs.CreateMetadataRefreshAfter(ctx, principal, admin, assetID, revision, key, traceID, minInterval)
 }
 
 // options maps the validated api section to module options.
@@ -180,13 +180,15 @@ func options(a config.APIConfig, log *slog.Logger) api.Options {
 	formats, _ := a.Uploads.Formats() // validated by config.Load
 	return api.Options{
 		Uploads: api.UploadOptions{Enabled: a.Uploads.Enabled, MaxBytes: a.Uploads.MaxBytes, MaxPixels: a.Uploads.MaxPixels,
-			AllowedFormats: formats, DefaultPlan: a.Uploads.Plan()},
+			AllowedFormats: formats, DefaultPlan: a.Uploads.Plan(),
+			MaxBytesPerPrincipal: a.Uploads.PrincipalMaxBytes(), MaxFilesPerPrincipal: a.Uploads.PrincipalMaxFiles()},
 		Principals: ps, MaxBodyBytes: a.MaxBodyBytes, RequestTimeout: a.RequestTimeout, WriteTimeout: a.WriteTimeout,
 		DefaultPageSize: a.DefaultPageSize, MaxPageSize: a.MaxPageSize,
 		SSE: api.SSEOptions{PollInterval: a.SSE.PollInterval, KeepaliveInterval: a.SSE.KeepaliveInterval,
 			MaxDuration: a.SSE.MaxDuration, MaxConnections: a.SSE.MaxConnections, BatchSize: a.SSE.BatchSize},
-		MetadataStaleAfter: a.MetadataStale(),
-		Logger:             log,
+		MetadataStaleAfter:         a.MetadataStale(),
+		MetadataRefreshMinInterval: a.MetadataRefreshMinInterval,
+		Logger:                     log,
 	}
 }
 
@@ -336,7 +338,7 @@ func serve(ctx context.Context, cfg *config.Config, log *slog.Logger) (err error
 // cleanupOptions maps the validated api.uploads.cleanup section.
 func cleanupOptions(c config.APIStagingCleanupConfig, log *slog.Logger) cleanup.Options {
 	return cleanup.Options{Interval: c.Interval, OrphanGrace: c.OrphanGrace, Retention: c.Retention,
-		BatchSize: c.BatchSize, ReleaseTransformed: c.ReleaseTransformed, Logger: log}
+		FailedUnsentRetention: c.FailedUnsentRetention, BatchSize: c.BatchSize, ReleaseTransformed: c.ReleaseTransformed, Logger: log}
 }
 
 // serveHTTP serves until ctx is canceled, then shuts down gracefully:

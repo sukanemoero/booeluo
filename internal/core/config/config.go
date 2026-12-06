@@ -695,13 +695,14 @@ func defaults() Config {
 			ListenAddress: DefaultAPIListenAddress, MaxBodyBytes: 16 << 10,
 			ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 30 * time.Second,
 			IdleTimeout: time.Minute, RequestTimeout: 10 * time.Second, DefaultPageSize: 20, MaxPageSize: 100,
+			MetadataRefreshMinInterval: DefaultAPIMetadataRefreshMinInterval,
 			SSE: APISSEConfig{PollInterval: time.Second, KeepaliveInterval: 15 * time.Second,
 				MaxDuration: 30 * time.Minute, MaxConnections: 64, BatchSize: 100},
 			Uploads: APIUploadsConfig{
 				MaxBytes: 16 << 20, MaxPixels: 4096 * 4096, AllowedFormats: []string{"png", "jpeg", "ppm"},
 				QuotaBytes: 1 << 30,
 				Cleanup: APIStagingCleanupConfig{Interval: time.Minute, OrphanGrace: time.Hour,
-					Retention: 24 * time.Hour, BatchSize: 100},
+					Retention: 24 * time.Hour, FailedUnsentRetention: DefaultAPICleanupFailedUnsentRetention, BatchSize: 100},
 			},
 		},
 	}

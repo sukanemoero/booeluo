@@ -41,9 +41,13 @@ type MetadataStore interface {
 	//   - metadata.ErrNotStored or jobs.ErrInvalidTransition: the revision
 	//     is not stored (verified);
 	//   - jobs.ErrInputInvalidated: the revision is no longer active;
-	//   - jobs.ErrNotFound: no such (visible) asset revision.
+	//   - jobs.ErrNotFound: no such (visible) asset revision;
+	//   - metadata.ErrRefreshTooSoon (a *metadata.RefreshTooSoonError):
+	//     minInterval > 0 and the revision's last metadata attempt or
+	//     refresh request is younger (checked after the replay and the
+	//     in-progress check; the API passes 0 for admins).
 	CreateMetadataRefresh(ctx context.Context, principal string, admin bool, assetID string, revision int,
-		key, traceID string) (jobs.Job, bool, error)
+		key, traceID string, minInterval time.Duration) (jobs.Job, bool, error)
 }
 
 // Reasons a metadata snapshot is withheld (snapshot null with a record
@@ -203,6 +207,10 @@ var (
 // whose storage is stored. It never uploads, deletes or resets storage. At
 // most one refresh per revision is active: an existing visible one is
 // returned (200), another principal's is 409 metadata_refresh_in_progress.
+// A non-admin's new refresh within api.metadata_refresh_min_interval of the
+// revision's last metadata attempt or refresh request is 429
+// metadata_refresh_too_soon with Retry-After (a key replay still returns
+// its job); admins are exempt.
 func (s *Server) refreshMetadata(w http.ResponseWriter, r *http.Request, p *principal) {
 	key, e := idempotencyKey(r)
 	if e == nil {
@@ -234,10 +242,20 @@ func (s *Server) refreshMetadata(w http.ResponseWriter, r *http.Request, p *prin
 		return
 	}
 	traceID := requestID(r.Context())
-	job, created, err := s.st.Metadata.CreateMetadataRefresh(r.Context(), p.name, p.admin, j.AssetID, j.AssetRevision, key, traceID)
+	minInterval := s.opts.MetadataRefreshMinInterval
+	if p.admin {
+		minInterval = 0
+	}
+	job, created, err := s.st.Metadata.CreateMetadataRefresh(r.Context(), p.name, p.admin, j.AssetID, j.AssetRevision, key, traceID, minInterval)
+	var tooSoon *metadata.RefreshTooSoonError
 	switch {
 	case errors.Is(err, jobs.ErrConflict):
 		s.conflict(w, r)
+	case errors.As(err, &tooSoon):
+		secs := int((tooSoon.RetryAfter + time.Second - 1) / time.Second)
+		s.writeError(w, r, &apiError{status: http.StatusTooManyRequests, code: "metadata_refresh_too_soon",
+			message:    "the metadata of this asset revision was read or a refresh was requested recently; retry later",
+			retryAfter: max(secs, 1)})
 	case errors.Is(err, metadata.ErrNotStored), errors.Is(err, jobs.ErrInvalidTransition):
 		s.writeError(w, r, errStorageNotStored)
 	case errors.Is(err, jobs.ErrInputInvalidated):
@@ -271,16 +289,17 @@ func (s *Server) refreshMetadata(w http.ResponseWriter, r *http.Request, p *prin
 // digests, states and codes only — never tags, tag types or source.
 var metadataEventFields = map[string]bool{
 	"asset_id": true, "asset_revision": true, "metadata_version": true, "version": true, "previous_version": true,
-	"digest": true, "new_version": true, "state": true, "code": true, "error_code": true, "actor": true,
+	"digest": true, "new_version": true, "state": true, "code": true, "error_code": true,
 	"refresh_job_id": true, "job_id": true, "step": true, "attempt": true, "reason": true,
 	"superseded_observation": true,
 }
 
 // metadataAdminFields are additionally streamed to administrators: the
 // post identity and the conflicting digest (a non-admin's post binding may
-// be a duplicate; see hideDuplicate).
+// be a duplicate; see hideDuplicate), and the requesting principal (actor;
+// never streamed to a non-admin, see redactActor).
 var metadataAdminFields = map[string]bool{
-	"booru_instance": true, "instance": true, "post_id": true, "reported_md5": true, "conflict_md5": true,
+	"actor": true, "booru_instance": true, "instance": true, "post_id": true, "reported_md5": true, "conflict_md5": true,
 	"booru_md5": true, "stored_md5": true,
 }
 

@@ -39,7 +39,7 @@ func stagedUploadFixture() (*fakeFiles, *fakeStore) {
 
 func newPolicyRec(t *testing.T, files *fakeFiles, store *fakeStore, releaseTransformed bool) *Reconciler {
 	t.Helper()
-	r, err := New(files, store, Options{Interval: time.Minute, OrphanGrace: grace, Retention: 24 * time.Hour,
+	r, err := New(files, store, Options{Interval: time.Minute, OrphanGrace: grace, Retention: 24 * time.Hour, FailedUnsentRetention: 24 * time.Hour,
 		BatchSize: 100, ReleaseTransformed: releaseTransformed, Now: func() time.Time { return t0 }})
 	if err != nil {
 		t.Fatal(err)

@@ -905,35 +905,35 @@ func TestIntegrationStorageStagingRelease(t *testing.T) {
 	trans, _ := f.storeInput(t, "trans", "trans-bytes", "trans-stripped", 2)
 
 	// Within retention: neither listed nor released.
-	if l, _ := f.staging.ListReleasable(ctx, time.Hour, false, nil, 100); releasable(l, plain.AssetID) {
+	if l, _ := f.staging.ListReleasable(ctx, time.Hour, time.Hour, false, nil, 100); releasable(l, plain.AssetID) {
 		t.Fatal("listed within retention")
 	}
-	if ok, err := f.staging.ReleaseStaged(ctx, plain.AssetID, 1, time.Hour, false); err != nil || ok {
+	if ok, err := f.staging.ReleaseStaged(ctx, plain.AssetID, 1, time.Hour, time.Hour, false); err != nil || ok {
 		t.Fatalf("released within retention: %v %v", ok, err)
 	}
 	f.ageAll(t, plain.AssetID)
 	f.ageAll(t, trans.AssetID)
 
 	// Transformed inputs only with ReleaseTransformed.
-	l, err := f.staging.ListReleasable(ctx, time.Hour, false, nil, 100)
+	l, err := f.staging.ListReleasable(ctx, time.Hour, time.Hour, false, nil, 100)
 	if err != nil || !releasable(l, plain.AssetID) || releasable(l, trans.AssetID) {
 		t.Fatalf("releasable = %+v %v", l, err)
 	}
-	if ok, _ := f.staging.ReleaseStaged(ctx, trans.AssetID, 1, time.Hour, false); ok {
+	if ok, _ := f.staging.ReleaseStaged(ctx, trans.AssetID, 1, time.Hour, time.Hour, false); ok {
 		t.Fatal("transformed input released by default")
 	}
-	if l, _ := f.staging.ListReleasable(ctx, time.Hour, true, nil, 100); !releasable(l, trans.AssetID) {
+	if l, _ := f.staging.ListReleasable(ctx, time.Hour, time.Hour, true, nil, 100); !releasable(l, trans.AssetID) {
 		t.Fatal("transformed input not listed with release_transformed")
 	}
 
 	before, _ := f.assets.Get(ctx, plain.AssetID)
-	if ok, err := f.staging.ReleaseStaged(ctx, plain.AssetID, 1, time.Hour, false); err != nil || !ok {
+	if ok, err := f.staging.ReleaseStaged(ctx, plain.AssetID, 1, time.Hour, time.Hour, false); err != nil || !ok {
 		t.Fatalf("release = %v %v", ok, err)
 	}
-	if ok, err := f.staging.ReleaseStaged(ctx, plain.AssetID, 1, time.Hour, false); err != nil || ok {
+	if ok, err := f.staging.ReleaseStaged(ctx, plain.AssetID, 1, time.Hour, time.Hour, false); err != nil || ok {
 		t.Fatalf("second release = %v %v", ok, err)
 	}
-	if ok, err := f.staging.ReleaseStaged(ctx, trans.AssetID, 1, time.Hour, true); err != nil || !ok {
+	if ok, err := f.staging.ReleaseStaged(ctx, trans.AssetID, 1, time.Hour, time.Hour, true); err != nil || !ok {
 		t.Fatalf("release transformed = %v %v", ok, err)
 	}
 	// The asset lives on (Booru-backed): not deleted, generation unchanged.
@@ -952,7 +952,7 @@ func TestIntegrationStorageStagingRelease(t *testing.T) {
 	if r, ok := m["up/plain.png"]; !ok || r.Active || r.Referenced {
 		t.Fatalf("lookup after release = %+v", m)
 	}
-	if l, _ := f.staging.ListReleasable(ctx, time.Hour, false, nil, 100); releasable(l, plain.AssetID) {
+	if l, _ := f.staging.ListReleasable(ctx, time.Hour, time.Hour, false, nil, 100); releasable(l, plain.AssetID) {
 		t.Fatal("released input listed again")
 	}
 	// No new job and no retry on the released input.
@@ -965,10 +965,10 @@ func TestIntegrationStorageStagingRelease(t *testing.T) {
 	busy, in := f.storeInput(t, "busy", "busy-bytes", "busy-bytes", 3)
 	f.secondJob(t, "busy-2", in)
 	f.ageAll(t, busy.AssetID)
-	if ok, _ := f.staging.ReleaseStaged(ctx, busy.AssetID, 1, time.Hour, false); ok {
+	if ok, _ := f.staging.ReleaseStaged(ctx, busy.AssetID, 1, time.Hour, time.Hour, false); ok {
 		t.Fatal("released while a job references it")
 	}
-	if l, _ := f.staging.ListReleasable(ctx, time.Hour, false, nil, 100); releasable(l, busy.AssetID) {
+	if l, _ := f.staging.ListReleasable(ctx, time.Hour, time.Hour, false, nil, 100); releasable(l, busy.AssetID) {
 		t.Fatal("listed while a job references it")
 	}
 }
@@ -1033,10 +1033,10 @@ func TestIntegrationStorageNeverReleasedUnlessStored(t *testing.T) {
 		}
 		f.ageAll(t, j.AssetID)
 		for _, rt := range []bool{false, true} {
-			if l, _ := f.staging.ListReleasable(ctx, time.Hour, rt, nil, 100); releasable(l, j.AssetID) {
+			if l, _ := f.staging.ListReleasable(ctx, time.Hour, time.Hour, rt, nil, 100); releasable(l, j.AssetID) {
 				t.Errorf("%s: listed", name)
 			}
-			if ok, err := f.staging.ReleaseStaged(ctx, j.AssetID, 1, time.Hour, rt); err != nil || ok {
+			if ok, err := f.staging.ReleaseStaged(ctx, j.AssetID, 1, time.Hour, time.Hour, rt); err != nil || ok {
 				t.Errorf("%s: release = %v %v", name, ok, err)
 			}
 		}
@@ -1153,7 +1153,7 @@ func TestIntegrationStorageReleaseRacesCreate(t *testing.T) {
 		var wg sync.WaitGroup
 		var released bool
 		var relErr, createErr error
-		wg.Go(func() { released, relErr = f.staging.ReleaseStaged(ctx, j.AssetID, 1, time.Hour, false) })
+		wg.Go(func() { released, relErr = f.staging.ReleaseStaged(ctx, j.AssetID, 1, time.Hour, time.Hour, false) })
 		wg.Go(func() { _, _, createErr = f.jobs.Create(ctx, nj) })
 		wg.Wait()
 		if relErr != nil {
