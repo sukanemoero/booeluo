@@ -9,11 +9,9 @@ package natsjs
 import (
 	"context"
 	"crypto/tls"
-	"crypto/x509"
 	"errors"
 	"fmt"
 	"log/slog"
-	"os"
 	"sync"
 	"time"
 
@@ -35,8 +33,9 @@ const (
 )
 
 // TLSConfig builds the client TLS configuration, or returns nil when TLS is
-// not enabled (nats:// URL). Files are read here, so a missing or invalid
-// file fails startup. TLS 1.2 is the minimum version.
+// not enabled (nats:// URL). It uses the material resolved by config.Load
+// (files, inline PEM or a TLS directory; cfg.TLS.Material). TLS 1.2 is the
+// minimum version.
 func TLSConfig(cfg config.NATSConfig) (*tls.Config, error) {
 	if !cfg.TLSEnabled() {
 		if cfg.TLS.Configured() {
@@ -44,27 +43,19 @@ func TLSConfig(cfg config.NATSConfig) (*tls.Config, error) {
 		}
 		return nil, nil
 	}
+	m := cfg.TLS.Material
 	tc := &tls.Config{MinVersion: tls.VersionTLS12, ServerName: cfg.TLS.ServerName}
-	if cfg.TLS.CAFile != "" {
-		pem, err := os.ReadFile(cfg.TLS.CAFile)
-		if err != nil {
-			return nil, fmt.Errorf("natsjs: read TLS CA file: %w", err)
-		}
-		pool := x509.NewCertPool()
-		if !pool.AppendCertsFromPEM(pem) {
-			return nil, fmt.Errorf("natsjs: TLS CA file %s contains no PEM certificate", cfg.TLS.CAFile)
-		}
-		tc.RootCAs = pool
+	pool, err := m.CertPool()
+	if err != nil {
+		return nil, fmt.Errorf("natsjs: TLS CA: %w", err)
 	}
-	if (cfg.TLS.CertFile == "") != (cfg.TLS.KeyFile == "") {
-		return nil, errors.New("natsjs: TLS cert_file and key_file must be set together")
+	tc.RootCAs = pool
+	cert, ok, err := m.KeyPair()
+	if err != nil {
+		// The error never includes key material.
+		return nil, fmt.Errorf("natsjs: TLS client certificate: %w", err)
 	}
-	if cfg.TLS.CertFile != "" {
-		cert, err := tls.LoadX509KeyPair(cfg.TLS.CertFile, cfg.TLS.KeyFile)
-		if err != nil {
-			// The error names the files, never key material.
-			return nil, fmt.Errorf("natsjs: load TLS client certificate: %w", err)
-		}
+	if ok {
 		tc.Certificates = []tls.Certificate{cert}
 	}
 	return tc, nil

@@ -73,6 +73,11 @@ func TestTLSConfig(t *testing.T) {
 	if _, err := TLSConfig(cfg); err == nil {
 		t.Fatal("TLS files with nats:// accepted")
 	}
+	cfg = baseConfig()
+	cfg.TLS.CA = config.NewSecret("inline")
+	if _, err := TLSConfig(cfg); err == nil {
+		t.Fatal("inline TLS material with nats:// accepted")
+	}
 
 	cfg = baseConfig()
 	cfg.URL = "tls://nats.example:4222"
@@ -81,8 +86,18 @@ func TestTLSConfig(t *testing.T) {
 		t.Fatalf("tls:// system trust: %+v %v", tc, err)
 	}
 
-	ca, cert, key := writeCertFiles(t)
-	cfg.TLS = config.NATSTLSConfig{CAFile: ca, CertFile: cert, KeyFile: key, ServerName: "nats.internal"}
+	// Material resolved by config.Load (files, inline PEM or a TLS
+	// directory all end up here).
+	caPath, certPath, keyPath := writeCertFiles(t)
+	read := func(p string) []byte {
+		b, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	m := config.TLSMaterial{CA: read(caPath), Cert: read(certPath), Key: config.NewSecret(string(read(keyPath)))}
+	cfg.TLS = config.NATSTLSConfig{ServerName: "nats.internal", Material: m}
 	tc, err = TLSConfig(cfg)
 	if err != nil {
 		t.Fatalf("full TLS: %v", err)
@@ -92,22 +107,17 @@ func TestTLSConfig(t *testing.T) {
 	}
 
 	bad := cfg
-	bad.TLS.CAFile = key // not a certificate
+	bad.TLS.Material.CA = read(keyPath) // not a certificate
 	if _, err := TLSConfig(bad); err == nil || !strings.Contains(err.Error(), "no PEM certificate") {
 		t.Fatalf("bad CA: %v", err)
 	}
 	bad = cfg
-	bad.TLS.CAFile = filepath.Join(t.TempDir(), "missing.pem")
-	if _, err := TLSConfig(bad); err == nil {
-		t.Fatal("missing CA accepted")
-	}
-	bad = cfg
-	bad.TLS.KeyFile = ""
+	bad.TLS.Material.Key = config.Secret{}
 	if _, err := TLSConfig(bad); err == nil {
 		t.Fatal("cert without key accepted")
 	}
 	bad = cfg
-	bad.TLS.KeyFile = cert // mismatched key file
+	bad.TLS.Material.Key = config.NewSecret(string(read(certPath))) // mismatched key
 	if _, err := TLSConfig(bad); err == nil || strings.Contains(err.Error(), "PRIVATE KEY") {
 		t.Fatalf("bad key: %v", err)
 	}

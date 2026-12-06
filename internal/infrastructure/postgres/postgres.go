@@ -25,6 +25,8 @@ package postgres
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"net"
@@ -42,6 +44,13 @@ import (
 // PoolConfig builds a bounded pgx pool configuration from validated
 // configuration. The password is set on the parsed config directly, so it
 // never appears in a connection string or error message.
+//
+// TLS material (cfg.TLS, resolved by config.Load): when every present part
+// came from its file setting, the paths are handed to pgx (libpq
+// semantics; pgx reloads the client certificate on each connection, so a
+// rotated file is picked up). Otherwise (inline PEM or a TLS directory)
+// the tls.Config is built here from the PEM content with the same sslmode
+// semantics (see tlsConfigFor).
 func PoolConfig(cfg config.PostgresConfig, applicationName string) (*pgxpool.Config, error) {
 	if cfg.MaxConns < config.MinPostgresMaxConns || cfg.MaxConns > config.MaxPostgresMaxConns {
 		return nil, fmt.Errorf("postgres: max_conns %d out of range", cfg.MaxConns)
@@ -53,15 +62,24 @@ func PoolConfig(cfg config.PostgresConfig, applicationName string) (*pgxpool.Con
 		Path:   "/" + cfg.Database,
 	}
 	q := url.Values{"sslmode": {cfg.SSLMode}}
-	for k, v := range map[string]string{"sslrootcert": cfg.SSLRootCert, "sslcert": cfg.SSLCert, "sslkey": cfg.SSLKey} {
-		if v != "" {
-			q.Set(k, v)
+	m := cfg.TLS
+	filesOnly := m.FilesOnly()
+	if filesOnly {
+		for k, v := range map[string]string{"sslrootcert": m.CAFile, "sslcert": m.CertFile, "sslkey": m.KeyFile} {
+			if v != "" {
+				q.Set(k, v)
+			}
 		}
 	}
 	u.RawQuery = q.Encode()
 	pc, err := pgxpool.ParseConfig(u.String())
 	if err != nil {
 		return nil, fmt.Errorf("postgres: invalid connection settings: %w", err)
+	}
+	if !m.Empty() && !filesOnly {
+		if err := applyTLS(&pc.ConnConfig.Config, cfg.SSLMode, cfg.Host, m); err != nil {
+			return nil, err
+		}
 	}
 	pc.ConnConfig.Password = cfg.Password.Reveal()
 	pc.MaxConns = int32(cfg.MaxConns)
@@ -76,6 +94,104 @@ func PoolConfig(cfg config.PostgresConfig, applicationName string) (*pgxpool.Con
 	}
 	pc.ConnConfig.RuntimeParams["search_path"] = sp
 	return pc, nil
+}
+
+// applyTLS replaces the TLS configurations pgx derived from sslmode (the
+// primary and the fallbacks of allow/prefer) with ones built from m.
+func applyTLS(cc *pgconn.Config, sslmode, host string, m config.TLSMaterial) error {
+	if cc.TLSConfig != nil {
+		tc, err := tlsConfigFor(sslmode, host, m)
+		if err != nil {
+			return err
+		}
+		cc.TLSConfig = tc
+	}
+	for _, fb := range cc.Fallbacks {
+		if fb.TLSConfig != nil {
+			tc, err := tlsConfigFor(sslmode, host, m)
+			if err != nil {
+				return err
+			}
+			fb.TLSConfig = tc
+		}
+	}
+	return nil
+}
+
+// tlsConfigFor builds a client tls.Config from PEM material with libpq's
+// sslmode semantics (https://www.postgresql.org/docs/current/libpq-ssl.html),
+// as pgx applies them to file paths:
+//
+//   - allow, prefer: encrypt without verifying the server;
+//   - require: without a CA, encrypt without verification; with a CA, as
+//     verify-ca (libpq: "if a root CA file exists, the behavior of
+//     sslmode=require will be the same as that of verify-ca");
+//   - verify-ca: verify the chain against the CA (system roots without
+//     one), not the host name;
+//   - verify-full: verify the chain and that the certificate matches the
+//     host (ServerName).
+//
+// The client certificate is attached when present. SNI carries the host
+// name unless it is an IP address. Errors never include key material.
+func tlsConfigFor(sslmode, host string, m config.TLSMaterial) (*tls.Config, error) {
+	pool, err := m.CertPool()
+	if err != nil {
+		return nil, fmt.Errorf("postgres: sslrootcert: %w", err)
+	}
+	tc := &tls.Config{}
+	if cert, ok, err := m.KeyPair(); err != nil {
+		return nil, fmt.Errorf("postgres: client certificate: %w", err)
+	} else if ok {
+		tc.Certificates = []tls.Certificate{cert}
+	}
+	if net.ParseIP(host) == nil {
+		tc.ServerName = host
+	}
+	switch sslmode {
+	case "allow", "prefer":
+		tc.InsecureSkipVerify = true
+	case "require":
+		if pool == nil {
+			tc.InsecureSkipVerify = true
+			break
+		}
+		verifyChainOnly(tc, pool)
+	case "verify-ca":
+		verifyChainOnly(tc, pool)
+	case "verify-full":
+		tc.RootCAs = pool
+		tc.ServerName = host
+	default:
+		return nil, fmt.Errorf("postgres: sslmode %q does not use TLS", sslmode)
+	}
+	return tc, nil
+}
+
+// verifyChainOnly verifies the server's certificate chain against roots
+// (system roots when nil) without checking the host name (libpq
+// verify-ca). crypto/tls cannot do this natively, so the default
+// verification is disabled and replaced by VerifyPeerCertificate.
+func verifyChainOnly(tc *tls.Config, roots *x509.CertPool) {
+	tc.InsecureSkipVerify = true
+	tc.VerifyPeerCertificate = func(rawCerts [][]byte, _ [][]*x509.Certificate) error {
+		if len(rawCerts) == 0 {
+			return errors.New("postgres: server sent no certificate")
+		}
+		certs := make([]*x509.Certificate, len(rawCerts))
+		for i, raw := range rawCerts {
+			c, err := x509.ParseCertificate(raw)
+			if err != nil {
+				return fmt.Errorf("postgres: parse server certificate: %w", err)
+			}
+			certs[i] = c
+		}
+		opts := x509.VerifyOptions{Roots: roots, Intermediates: x509.NewCertPool()}
+		for _, c := range certs[1:] {
+			opts.Intermediates.AddCert(c)
+		}
+		_, err := certs[0].Verify(opts)
+		return err
+	}
 }
 
 // SearchPath returns the search_path of a connection to the processing

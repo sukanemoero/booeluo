@@ -45,9 +45,11 @@ func TestNATSTLSRules(t *testing.T) {
 	if err != nil {
 		t.Fatalf("full TLS: %v", err)
 	}
-	want := NATSTLSConfig{CAFile: "/run/tls/ca.pem", CertFile: "/run/tls/c.pem", KeyFile: "/run/tls/c.key", ServerName: "nats.internal"}
-	if cfg.NATS.TLS != want {
-		t.Fatalf("TLS = %+v, want %+v", cfg.NATS.TLS, want)
+	got := cfg.NATS.TLS
+	if got.CAFile != "/run/tls/ca.pem" || got.CertFile != "/run/tls/c.pem" || got.KeyFile != "/run/tls/c.key" ||
+		got.ServerName != "nats.internal" || len(got.Material.CA) == 0 || len(got.Material.Cert) == 0 || got.Material.Key.Empty() ||
+		got.Material.CAFile != "/run/tls/ca.pem" || !got.Material.FilesOnly() {
+		t.Fatalf("TLS = %+v", got)
 	}
 
 	// Environment overrides, including switching the URL to tls://.
@@ -62,7 +64,8 @@ func TestNATSTLSRules(t *testing.T) {
 	if err != nil {
 		t.Fatalf("env TLS: %v", err)
 	}
-	if cfg.NATS.TLS != (NATSTLSConfig{CAFile: "/env/ca.pem", CertFile: "/env/c.pem", KeyFile: "/env/c.key", ServerName: "nats.example"}) || !cfg.NATS.TLSEnabled() {
+	if got := cfg.NATS.TLS; got.CAFile != "/env/ca.pem" || got.CertFile != "/env/c.pem" || got.KeyFile != "/env/c.key" ||
+		got.ServerName != "nats.example" || got.Material.Empty() || !cfg.NATS.TLSEnabled() {
 		t.Fatalf("env TLS not applied: %+v", cfg.NATS)
 	}
 
@@ -71,12 +74,12 @@ func TestNATSTLSRules(t *testing.T) {
 		env        fakeEnv
 		want       string
 	}{
-		{"ca with nats scheme", withBlock(validYAML, "    ca_file: /ca.pem\n"), nil, "does not use the tls:// scheme"},
+		{"ca with nats scheme", withBlock(validYAML, "    ca_file: /run/tls/ca.pem\n"), nil, "does not use the tls:// scheme"},
 		{"server name with nats scheme", withBlock(validYAML, "    server_name: x\n"), nil, "does not use the tls:// scheme"},
-		{"env file with nats scheme", validYAML, fakeEnv{"BOOELUO_NATS_TLS_CA_FILE": "/ca.pem"}, "does not use the tls:// scheme"},
-		{"cert without key", withBlock(tlsURL, "    cert_file: /c.pem\n"), nil, "must be set together"},
-		{"key without cert", withBlock(tlsURL, "    key_file: /c.key\n"), nil, "must be set together"},
-		{"multi-line path", withBlock(tlsURL, "    ca_file: \"/a\\n/b\"\n"), nil, "single file path"},
+		{"env file with nats scheme", validYAML, fakeEnv{"BOOELUO_NATS_TLS_CA_FILE": "/run/tls/ca.pem"}, "does not use the tls:// scheme"},
+		{"cert without key", withBlock(tlsURL, "    cert_file: /run/tls/c.pem\n"), nil, "must be set together"},
+		{"key without cert", withBlock(tlsURL, "    key_file: /run/tls/c.key\n"), nil, "must be set together"},
+		{"multi-line path", withBlock(tlsURL, "    ca_file: \"/a\\n/b\"\n"), nil, "nats.tls.ca"},
 		{"bad server name", withBlock(tlsURL, "    server_name: \"a b\"\n"), nil, "server_name"},
 		{"unknown tls key", withBlock(tlsURL, "    insecure: true\n"), nil, "field insecure not found"},
 		{"connect timeout", strings.Replace(validYAML, "  user: processing\n", "  user: processing\n  connect_timeout: 10ms\n", 1), nil, "nats.connect_timeout"},
@@ -201,15 +204,22 @@ func TestComposeConfig(t *testing.T) {
 	}
 
 	// TLS passed through the Compose role environment (deploy/compose.tls.yaml).
+	a, _ := testPEMs()
+	pgCA, natsCA := dir+"/pg-ca.pem", dir+"/nats-ca.pem"
+	for _, p := range []string{pgCA, natsCA} {
+		if err := os.WriteFile(p, []byte(a.cert), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	tlsEnv := fakeEnv{"BOOELUO_POSTGRES_PASSWORD_FILE": pg, "BOOELUO_NATS_PASSWORD_FILE": nats,
-		"BOOELUO_POSTGRES_SSLMODE": "verify-full", "BOOELUO_POSTGRES_SSLROOTCERT": "/run/tls/pg-ca.pem",
-		"BOOELUO_NATS_URL": "tls://nats.internal:4222", "BOOELUO_NATS_TLS_CA_FILE": "/run/tls/nats-ca.pem"}
+		"BOOELUO_POSTGRES_SSLMODE": "verify-full", "BOOELUO_POSTGRES_SSLROOTCERT": pgCA,
+		"BOOELUO_NATS_URL": "tls://nats.internal:4222", "BOOELUO_NATS_TLS_CA_FILE": natsCA}
 	cfg, err := Load(LoadOptions{Role: RoleOutbox, Path: "../../../deploy/config/booeluo.compose.yaml", LookupEnv: tlsEnv.lookup})
 	if err != nil || !cfg.NATS.TLSEnabled() || cfg.Postgres.SSLMode != "verify-full" {
 		t.Fatalf("compose config with TLS env: %v", err)
 	}
 	cfg, err = Load(LoadOptions{Role: RoleCoordinator, Path: "../../../deploy/config/booeluo.compose.yaml", LookupEnv: tlsEnv.lookup})
-	if err != nil || cfg.Postgres.SSLMode != "verify-full" || cfg.Postgres.SSLRootCert != "/run/tls/pg-ca.pem" {
+	if err != nil || cfg.Postgres.SSLMode != "verify-full" || cfg.Postgres.SSLRootCert != pgCA {
 		t.Fatalf("coordinator compose config with TLS env: %v", err)
 	}
 }

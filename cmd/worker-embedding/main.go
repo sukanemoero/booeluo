@@ -107,6 +107,11 @@ func run(args []string) int {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
 	}
+	// Non-fatal configuration findings (e.g. a secret configured both as
+	// a file and directly; the file is used). They name settings only.
+	for _, w := range cfg.Warnings() {
+		log.Warn("configuration warning", "warning", w)
+	}
 	if err := serve(sigCtx, cfg, log); err != nil {
 		log.Error("worker-embedding failed", "error", err)
 		return 1

@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"go.yaml.in/yaml/v3"
+
+	"github.com/sukanemoero/booeluo/internal/core/secrets"
 )
 
 // EnvPrefix is the prefix of every environment variable read by Load.
@@ -19,7 +21,7 @@ const EnvPrefix = "BOOELUO_"
 // Size limits for files read during loading.
 const (
 	maxConfigFileBytes = 1 << 20 // 1 MiB
-	maxSecretFileBytes = 4 << 10 // 4 KiB
+	maxSecretFileBytes = secrets.MaxLineBytes
 )
 
 // LoadOptions controls Load. Zero-valued function fields default to the
@@ -31,7 +33,10 @@ type LoadOptions struct {
 	Path string
 	// LookupEnv defaults to os.LookupEnv.
 	LookupEnv func(string) (string, bool)
-	// ReadFile defaults to os.ReadFile (with size limits enforced by Load).
+	// ReadFile reads the configuration file and the files named by *_file
+	// settings. Defaults to a reader of regular files with size limits
+	// enforced by Load. Secret and TLS directories are always read from the
+	// file system (confined, see secrets.ReadDirKey).
 	ReadFile func(string) ([]byte, error)
 	// AlsoRequire lists dependencies to resolve and validate in addition to
 	// the role's own, for an invocation that explicitly needs them (for
@@ -79,7 +84,14 @@ func Load(opts LoadOptions) (*Config, error) {
 	if err := applyEnv(&cfg, opts.LookupEnv); err != nil {
 		return nil, fmt.Errorf("config: %w", err)
 	}
-	if err := resolveSecrets(&cfg, opts.LookupEnv, opts.ReadFile); err != nil {
+	explicit, err := explicitPostgres(raw, opts.LookupEnv)
+	if err != nil {
+		return nil, fmt.Errorf("config: parse %s: %w", opts.Path, err)
+	}
+	res := &secrets.Resolver{ReadFile: opts.ReadFile, LookupEnv: opts.LookupEnv}
+	err = resolveSecrets(&cfg, res, explicit)
+	cfg.warnings = res.Warnings()
+	if err != nil {
 		return nil, fmt.Errorf("config: %w", err)
 	}
 	// Cross-role rules are checked while both sections are still present
@@ -210,6 +222,8 @@ func applyEnv(cfg *Config, lookup func(string) (string, bool)) error {
 		{"POSTGRES_SSLCERT", str(&cfg.Postgres.SSLCert)},
 		{"POSTGRES_SSLKEY", str(&cfg.Postgres.SSLKey)},
 		{"POSTGRES_MAX_CONNS", integer(&cfg.Postgres.MaxConns)},
+		{"POSTGRES_TLS_DIR", str(&cfg.Postgres.TLSDir)},
+		{"POSTGRES_CNPG_SECRET_DIR", str(&cfg.Postgres.CNPGSecretDir)},
 		{"POSTGRES_PASSWORD_FILE", str(&cfg.Postgres.PasswordFile)},
 		{"NATS_URL", str(&cfg.NATS.URL)},
 		{"NATS_USER", str(&cfg.NATS.User)},
@@ -217,6 +231,7 @@ func applyEnv(cfg *Config, lookup func(string) (string, bool)) error {
 		{"NATS_TLS_CA_FILE", str(&cfg.NATS.TLS.CAFile)},
 		{"NATS_TLS_CERT_FILE", str(&cfg.NATS.TLS.CertFile)},
 		{"NATS_TLS_KEY_FILE", str(&cfg.NATS.TLS.KeyFile)},
+		{"NATS_TLS_DIR", str(&cfg.NATS.TLS.Dir)},
 		{"NATS_TLS_SERVER_NAME", str(&cfg.NATS.TLS.ServerName)},
 		{"NATS_CONNECT_TIMEOUT", duration(&cfg.NATS.ConnectTimeout)},
 		{"NATS_RECONNECT_WAIT", duration(&cfg.NATS.ReconnectWait)},
@@ -251,6 +266,7 @@ func applyEnv(cfg *Config, lookup func(string) (string, bool)) error {
 		{"API_LISTEN_ADDRESS", str(&cfg.API.ListenAddress)},
 		{"API_TLS_CERT_FILE", str(&cfg.API.TLS.CertFile)},
 		{"API_TLS_KEY_FILE", str(&cfg.API.TLS.KeyFile)},
+		{"API_TLS_DIR", str(&cfg.API.TLS.Dir)},
 		{"API_MAX_BODY_BYTES", integer64(&cfg.API.MaxBodyBytes)},
 		{"API_READ_HEADER_TIMEOUT", duration(&cfg.API.ReadHeaderTimeout)},
 		{"API_READ_TIMEOUT", duration(&cfg.API.ReadTimeout)},
@@ -302,83 +318,124 @@ func applyEnv(cfg *Config, lookup func(string) (string, bool)) error {
 	return errors.Join(errs...)
 }
 
+// Environment variables of secret values given directly (without prefix).
+// File paths and directories are ordinary settings bound in applyEnv.
+const (
+	envPostgresPassword = "POSTGRES_PASSWORD"
+	envNATSPassword     = "NATS_PASSWORD"
+)
+
+// postgresExplicit records which connection settings the YAML file or the
+// environment set explicitly; a CloudNativePG secret directory fills only
+// the others.
+type postgresExplicit struct{ host, port, database, user bool }
+
+// explicitPostgres inspects the raw YAML (already validated by
+// decodeStrict) and the environment for explicitly configured PostgreSQL
+// connection settings.
+func explicitPostgres(raw []byte, lookup func(string) (string, bool)) (postgresExplicit, error) {
+	var probe struct {
+		Postgres map[string]any `yaml:"postgres"`
+	}
+	if err := yaml.Unmarshal(raw, &probe); err != nil {
+		return postgresExplicit{}, err
+	}
+	has := func(key, env string) bool {
+		if _, ok := probe.Postgres[key]; ok {
+			return true
+		}
+		_, ok := lookup(EnvPrefix + env)
+		return ok
+	}
+	return postgresExplicit{
+		host: has("host", "POSTGRES_HOST"), port: has("port", "POSTGRES_PORT"),
+		database: has("database", "POSTGRES_DATABASE"), user: has("user", "POSTGRES_USER"),
+	}, nil
+}
+
 // resolveSecrets resolves only the secrets of dependencies the role requires,
 // so a role never needs (or reads) credentials for services it does not use.
-func resolveSecrets(cfg *Config, lookup func(string) (string, bool), readFile func(string) ([]byte, error)) error {
+// Every secret is resolved by package secrets: file > directory key > direct
+// value, environment over YAML within each kind.
+func resolveSecrets(cfg *Config, r *secrets.Resolver, explicit postgresExplicit) error {
 	if cfg.Requires(DependencyPostgres) {
-		pg, err := resolveSecret("POSTGRES_PASSWORD", cfg.Postgres.PasswordFile, lookup, readFile)
-		if err != nil {
+		if err := resolvePostgres(&cfg.Postgres, r, explicit); err != nil {
 			return err
 		}
-		cfg.Postgres.Password = pg
 	}
 	if cfg.Requires(DependencyNATS) {
-		nats, err := resolveSecret("NATS_PASSWORD", cfg.NATS.PasswordFile, lookup, readFile)
+		n := &cfg.NATS
+		pw, err := r.Resolve(secrets.Source{Name: "nats.password", Value: n.Password, Env: EnvPrefix + envNATSPassword,
+			File: n.PasswordFile}, secrets.ModeLine)
 		if err != nil {
 			return err
 		}
-		cfg.NATS.Password = nats
+		n.Password = pw
+		t := &n.TLS
+		m, err := resolveTLS(r, "nats.tls", t.Dir,
+			tlsItem{name: "nats.tls.ca", file: t.CAFile, value: t.CA, env: "NATS_TLS_CA", dirKey: secrets.TLSKeyCA},
+			tlsItem{name: "nats.tls.cert", file: t.CertFile, value: t.Cert, env: "NATS_TLS_CERT", dirKey: secrets.TLSKeyCert},
+			tlsItem{name: "nats.tls.key", file: t.KeyFile, value: t.Key, env: "NATS_TLS_KEY", dirKey: secrets.TLSKeyKey})
+		if err != nil {
+			return err
+		}
+		t.Material = m
 	}
 	if cfg.Role == RoleAPI {
-		if err := resolveAPITokens(cfg, readFile); err != nil {
+		if err := resolveAPITokens(cfg, r); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// resolveSecret reads a secret from either a file or a direct environment
-// variable. Configuring both is rejected as ambiguous.
-func resolveSecret(name, file string, lookup func(string) (string, bool), readFile func(string) ([]byte, error)) (Secret, error) {
-	envName := EnvPrefix + name
-	direct, hasDirect := lookup(envName)
-	if hasDirect && direct == "" {
-		return Secret{}, fmt.Errorf("%s is set but empty", envName)
-	}
-	if hasDirect && file != "" {
-		return Secret{}, fmt.Errorf("%s and a password file are both configured; use only one", envName)
-	}
-	if hasDirect {
-		return NewSecret(direct), nil
-	}
-	if file == "" {
-		return Secret{}, nil
-	}
-	v, err := readSecretFile(strings.ToLower(name), file, readFile)
+// resolvePostgres resolves the password and TLS material and applies a
+// CloudNativePG-style secret directory. Precedence for each connection
+// setting: environment > YAML > secret directory > default; for the
+// password: password_file > password (environment over YAML in each) >
+// secret directory.
+func resolvePostgres(p *PostgresConfig, r *secrets.Resolver, explicit postgresExplicit) error {
+	pw, err := r.Resolve(secrets.Source{Name: "postgres.password", Value: p.Password, Env: EnvPrefix + envPostgresPassword,
+		File: p.PasswordFile}, secrets.ModeLine)
 	if err != nil {
-		return Secret{}, err
+		return err
 	}
-	return NewSecret(v), nil
+	p.Password = pw
+	if p.CNPGSecretDir != "" {
+		app, err := secrets.ReadCNPGAppSecret(p.CNPGSecretDir)
+		if err != nil {
+			return fmt.Errorf("postgres.cnpg_secret_dir: %w", err)
+		}
+		if !explicit.host && app.Host != "" {
+			p.Host = app.Host
+		}
+		if !explicit.port && app.Port != 0 {
+			p.Port = app.Port
+		}
+		if !explicit.database && app.DBName != "" {
+			p.Database = app.DBName
+		}
+		if !explicit.user {
+			p.User = app.Username
+		}
+		if p.Password.Empty() {
+			p.Password = app.Password
+		}
+	}
+	m, err := resolveTLS(r, "postgres TLS", p.TLSDir,
+		tlsItem{name: "postgres.sslrootcert", file: p.SSLRootCert, value: p.SSLRootCertPEM, env: "POSTGRES_SSLROOTCERT_PEM", dirKey: secrets.TLSKeyCA},
+		tlsItem{name: "postgres.sslcert", file: p.SSLCert, value: p.SSLCertPEM, env: "POSTGRES_SSLCERT_PEM", dirKey: secrets.TLSKeyCert},
+		tlsItem{name: "postgres.sslkey", file: p.SSLKey, value: p.SSLKeyPEM, env: "POSTGRES_SSLKEY_PEM", dirKey: secrets.TLSKeyKey})
+	if err != nil {
+		return err
+	}
+	p.TLS = m
+	return nil
 }
 
-// readSecretFile reads a single-line secret file. Errors name the label and
-// at most the path (from the OS error), never the content.
-func readSecretFile(label, file string, readFile func(string) ([]byte, error)) (string, error) {
-	raw, err := readFile(file)
-	if err != nil {
-		return "", fmt.Errorf("read %s secret file: %w", label, err)
-	}
-	if len(raw) > maxSecretFileBytes {
-		return "", fmt.Errorf("%s secret file exceeds %d bytes", label, maxSecretFileBytes)
-	}
-	v := strings.TrimSuffix(string(raw), "\n")
-	v = strings.TrimSuffix(v, "\r")
-	if v == "" {
-		return "", fmt.Errorf("%s secret file is empty", label)
-	}
-	if strings.ContainsAny(v, "\r\n\x00") {
-		return "", fmt.Errorf("%s secret file must contain a single line", label)
-	}
-	return v, nil
-}
-
-// readFileLimited reads at most one byte beyond the larger size limit so that
-// oversized files are detected without reading them fully into memory.
+// readFileLimited reads a regular file (never blocking on a FIFO or
+// device) of at most maxConfigFileBytes, the largest file Load reads (PEM
+// material is bounded by the same 1 MiB in package secrets).
 func readFileLimited(path string) ([]byte, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-	return io.ReadAll(io.LimitReader(f, maxConfigFileBytes+1))
+	return secrets.ReadFileLimited(path, maxConfigFileBytes)
 }

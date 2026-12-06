@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -61,13 +62,15 @@ func (e fakeEnv) lookup(k string) (string, bool) {
 }
 
 func baseFS(yaml string) fakeFS {
-	return fakeFS{
+	f := fakeFS{
 		"/etc/booeluo/config.yaml":       yaml,
 		"/run/secrets/postgres_password": "pg-secret-value\n",
 		"/run/secrets/nats_password":     "nats-secret-value",
 		"/run/secrets/api_admin_token":   testAdminToken + "\n",
 		"/run/secrets/api_client_token":  testClientToken,
 	}
+	addTestTLSFiles(f)
+	return f
 }
 
 const (
@@ -203,7 +206,6 @@ func TestLoadRejectsInvalid(t *testing.T) {
 		{name: "empty file", yaml: "  \n", wantErr: "file is empty"},
 		{name: "malformed yaml", yaml: "log: [", wantErr: "parse"},
 		{name: "unknown key", yaml: validYAML + "extra: 1\n", wantErr: "field extra not found"},
-		{name: "password in yaml", yaml: replace("  user: processing\n", "  user: processing\n  password: hunter2\n"), wantErr: "field password not found"},
 		{name: "multiple documents", yaml: validYAML + "---\nlog: {}\n", wantErr: "multiple YAML documents"},
 		{name: "bad log level", yaml: replace("level: debug", "level: verbose"), wantErr: "log.level"},
 		{name: "bad log format", yaml: replace("format: text", "format: xml"), wantErr: "log.format"},
@@ -212,6 +214,8 @@ func TestLoadRejectsInvalid(t *testing.T) {
 		{name: "shutdown not duration", yaml: replace("timeout: 15s", "timeout: soon"), wantErr: "parse"},
 		{name: "empty host", yaml: replace("host: postgres", `host: ""`), wantErr: "postgres.host"},
 		{name: "host with path", yaml: replace("host: postgres", "host: postgres/x"), wantErr: "postgres.host"},
+		{name: "host list", yaml: replace("host: postgres", "host: a,b"), wantErr: "postgres.host"},
+		{name: "host list env", yaml: validYAML, env: fakeEnv{"BOOELUO_POSTGRES_HOST": "db1:5432,db2"}, wantErr: "postgres.host"},
 		{name: "port zero", yaml: replace("port: 5432", "port: 0"), wantErr: "postgres.port"},
 		{name: "port too high", yaml: replace("port: 5432", "port: 70000"), wantErr: "postgres.port"},
 		{name: "bad database", yaml: replace("database: booeluo_processing", "database: 'x; drop'"), wantErr: "postgres.database"},
@@ -223,11 +227,11 @@ func TestLoadRejectsInvalid(t *testing.T) {
 		{name: "nats multiple urls", yaml: replace("url: nats://nats:4222", "url: nats://a:4222,nats://b:4222"), wantErr: "multiple server URLs"},
 		{name: "nats missing host", yaml: replace("url: nats://nats:4222", "url: nats://:4222"), wantErr: "must include a host"},
 		{name: "nats bad user", yaml: replace("user: processing", "user: ''"), wantErr: "nats.user"},
-		{name: "missing postgres secret file", yaml: validYAML, files: map[string]string{"/run/secrets/postgres_password": ""}, wantErr: "postgres_password secret file is empty"},
+		{name: "missing postgres secret file", yaml: validYAML, files: map[string]string{"/run/secrets/postgres_password": ""}, wantErr: "postgres.password: value is empty"},
 		{name: "multi-line secret", yaml: validYAML, files: map[string]string{"/run/secrets/nats_password": "a\nb\n"}, wantErr: "single line"},
 		{name: "oversized secret", yaml: validYAML, files: map[string]string{"/run/secrets/nats_password": strings.Repeat("x", maxSecretFileBytes+1)}, wantErr: "exceeds"},
 		{name: "no postgres password", yaml: replace("  password_file: /run/secrets/postgres_password\n", ""), wantErr: "postgres password is required"},
-		{name: "both password sources", yaml: validYAML, env: fakeEnv{"BOOELUO_NATS_PASSWORD": "x"}, wantErr: "both configured"},
+		{name: "empty direct password env", yaml: validYAML, env: fakeEnv{"BOOELUO_NATS_PASSWORD": ""}, wantErr: "BOOELUO_NATS_PASSWORD is set but empty"},
 		{name: "empty env override", yaml: validYAML, env: fakeEnv{"BOOELUO_POSTGRES_HOST": ""}, wantErr: "BOOELUO_POSTGRES_HOST is set but empty"},
 		{name: "non-integer env", yaml: validYAML, env: fakeEnv{"BOOELUO_POSTGRES_PORT": "abc"}, wantErr: "BOOELUO_POSTGRES_PORT: must be an integer"},
 		{name: "bad duration env", yaml: validYAML, env: fakeEnv{"BOOELUO_SHUTDOWN_TIMEOUT": "forever"}, wantErr: "BOOELUO_SHUTDOWN_TIMEOUT"},
@@ -413,7 +417,7 @@ func TestLoadSkipsUnrequiredNATS(t *testing.T) {
 			if cfg.Postgres.Password.Reveal() != "pg-secret-value" {
 				t.Error("postgres password not resolved")
 			}
-			if cfg.NATS != (NATSConfig{}) {
+			if !reflect.DeepEqual(cfg.NATS, NATSConfig{}) {
 				t.Errorf("NATS = %+v, want zero", cfg.NATS)
 			}
 		})
@@ -426,7 +430,7 @@ func TestLoadSkipsUnrequiredNATS(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Load: %v", err)
 			}
-			if cfg.NATS != (NATSConfig{}) {
+			if !reflect.DeepEqual(cfg.NATS, NATSConfig{}) {
 				t.Errorf("NATS = %+v, want zero", cfg.NATS)
 			}
 		})
@@ -495,10 +499,10 @@ func TestPostgresTLSDefaultsAndValidation(t *testing.T) {
 	}
 
 	bad := []struct{ name, yaml, want string }{
-		{"cert without key", strings.Replace(validYAML, "sslmode: disable", "sslmode: require\n  sslcert: /c.pem", 1), "must be set together"},
-		{"key without cert", strings.Replace(validYAML, "sslmode: disable", "sslmode: require\n  sslkey: /c.key", 1), "must be set together"},
-		{"files with disable", strings.Replace(validYAML, "sslmode: disable", "sslmode: disable\n  sslrootcert: /ca.pem", 1), "sslmode is disable"},
-		{"multi-line path", strings.Replace(validYAML, "sslmode: disable", "sslmode: require\n  sslrootcert: \"/a\\n/b\"", 1), "single file path"},
+		{"cert without key", strings.Replace(validYAML, "sslmode: disable", "sslmode: require\n  sslcert: /run/tls/c.pem", 1), "must be set together"},
+		{"key without cert", strings.Replace(validYAML, "sslmode: disable", "sslmode: require\n  sslkey: /run/tls/c.key", 1), "must be set together"},
+		{"files with disable", strings.Replace(validYAML, "sslmode: disable", "sslmode: disable\n  sslrootcert: /run/tls/ca.pem", 1), "sslmode is disable"},
+		{"multi-line path", strings.Replace(validYAML, "sslmode: disable", "sslmode: require\n  sslrootcert: \"/a\\n/b\"", 1), "postgres.sslrootcert"},
 	}
 	for _, tt := range bad {
 		_, err := Load(LoadOptions{Role: RoleMigrate, Path: "/etc/booeluo/config.yaml", LookupEnv: fakeEnv{}.lookup, ReadFile: baseFS(tt.yaml).read})

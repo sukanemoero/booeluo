@@ -1,9 +1,11 @@
 # Example shared configuration for booeluo processing roles (local development).
 #
-# This file contains no secrets. Passwords are supplied only through mounted
-# secret files (password_file / BOOELUO_*_PASSWORD_FILE) or, for ad-hoc local
-# runs, BOOELUO_*_PASSWORD environment variables. A "password" key here is
-# rejected.
+# This file contains no secrets. Every secret (passwords, API tokens, TLS
+# keys and certificates) accepts a file (*_file key or BOOELUO_*_FILE
+# variable; recommended) or a direct value (YAML key such as `password`, or
+# its BOOELUO_* variable, e.g. provided by the environment). When both are
+# set the file is used and a warning naming the setting is logged. Do not
+# write real secrets into YAML files; see docs/configuration.md "Secrets".
 #
 # Every key can be overridden with an environment variable, e.g.
 # BOOELUO_LOG_LEVEL=debug or BOOELUO_POSTGRES_HOST=postgres.
@@ -35,13 +37,24 @@ postgres:
   # (verify-* falls back to the system trust store); sslcert and sslkey enable
   # client-certificate authentication and must be set together. Unencrypted
   # PEM keys only. Env overrides: BOOELUO_POSTGRES_SSLMODE, _SSLROOTCERT,
-  # _SSLCERT, _SSLKEY.
+  # _SSLCERT, _SSLKEY. Each of the three also accepts inline PEM
+  # (sslrootcert_pem, sslcert_pem, sslkey_pem / BOOELUO_POSTGRES_SSL*_PEM)
+  # and a TLS directory with ca.crt, tls.crt, tls.key (tls_dir /
+  # BOOELUO_POSTGRES_TLS_DIR); file > directory > inline.
   sslmode: disable
   # sslrootcert: /run/secrets/postgres_ca.pem
   # sslcert: /run/secrets/postgres_client.pem
   # sslkey: /run/secrets/postgres_client.key
+  # tls_dir: /run/secrets/postgres-tls
   max_conns: 10 # 1 .. 100
+  # Password: password_file (BOOELUO_POSTGRES_PASSWORD_FILE) wins over a
+  # direct password (BOOELUO_POSTGRES_PASSWORD).
   password_file: deploy/secrets/postgres_password
+  # Optional CloudNativePG-style secret directory (one file per key:
+  # username, password, host, port, dbname). It fills host, port, database,
+  # user and password only where they are not set above or in the
+  # environment (env BOOELUO_POSTGRES_CNPG_SECRET_DIR).
+  # cnpg_secret_dir: /run/secrets/postgres-app
 
 nats:
   # TLS is off by default and enabled exactly by a tls:// URL. A tls:// URL
@@ -49,7 +62,11 @@ nats:
   # tls.* settings with a nats:// URL are rejected. cert_file and key_file
   # enable mutual TLS and must be set together (unencrypted PEM key).
   # Env overrides: BOOELUO_NATS_URL, BOOELUO_NATS_TLS_CA_FILE, _CERT_FILE,
-  # _KEY_FILE, _SERVER_NAME.
+  # _KEY_FILE, _SERVER_NAME, _DIR. Inline PEM: tls.ca / tls.cert / tls.key
+  # (BOOELUO_NATS_TLS_CA, _CERT, _KEY); a TLS directory: tls.dir (ca.crt,
+  # tls.crt, tls.key). File > directory > inline. Password:
+  # password_file (BOOELUO_NATS_PASSWORD_FILE) wins over
+  # BOOELUO_NATS_PASSWORD.
   url: nats://127.0.0.1:4222
   user: processing
   password_file: deploy/secrets/nats_password
@@ -58,6 +75,7 @@ nats:
   #   cert_file: /run/secrets/nats_client.pem
   #   key_file: /run/secrets/nats_client.key
   #   server_name: nats.internal
+  #   dir: /run/secrets/nats-tls
   connect_timeout: 5s # 1s .. 1m, per connection attempt
   reconnect_wait: 2s # 100ms .. 1m, plus client jitter
   max_reconnects: 60 # 1 .. 10000; then the role exits non-zero and is restarted
@@ -111,7 +129,7 @@ worker:
   max_input_bytes: 67108864 # 1 .. 1 GiB per input read
 
 # API role only (ignored by other roles). Callers authenticate with a bearer
-# token; tokens are read only from token files (never from this file). Each
+# token from token_file (recommended) or token (direct; the file wins). Each
 # principal is a client (submits and sees its own jobs) or an admin (all jobs,
 # /v1/workers, /metrics). `make secrets-init` creates the token files.
 # Env overrides: BOOELUO_API_LISTEN_ADDRESS, _TLS_CERT_FILE, _TLS_KEY_FILE,
@@ -119,7 +137,10 @@ worker:
 # _IDLE_TIMEOUT, _REQUEST_TIMEOUT, _DEFAULT_PAGE_SIZE, _MAX_PAGE_SIZE,
 # _SSE_POLL_INTERVAL, _SSE_KEEPALIVE_INTERVAL, _SSE_MAX_DURATION,
 # _SSE_MAX_CONNECTIONS, _SSE_BATCH_SIZE, and per principal
-# BOOELUO_API_PRINCIPAL_<NAME>_TOKEN_FILE (name upper-cased).
+# BOOELUO_API_PRINCIPAL_<NAME>_TOKEN_FILE / _TOKEN (name upper-cased).
+# TLS: cert_file/key_file (BOOELUO_API_TLS_CERT_FILE/_KEY_FILE), inline
+# cert/key (BOOELUO_API_TLS_CERT/_KEY) or a TLS directory dir
+# (BOOELUO_API_TLS_DIR: tls.crt, tls.key); file > directory > inline.
 api:
   listen_address: 127.0.0.1:8080 # loopback by default; containers use 0.0.0.0:8080 via env
   principals: # 1 .. 32; name ^[a-z][a-z0-9_]{0,31}$, token 32 .. 1024 printable ASCII chars
@@ -134,6 +155,7 @@ api:
   # tls:
   #   cert_file: /run/tls/api.pem
   #   key_file: /run/tls/api.key
+  #   # or: dir: /run/tls/api
   max_body_bytes: 16384 # 1 KiB .. 1 MiB per request body
   read_header_timeout: 5s # 1s .. 1m
   read_timeout: 15s # 1s .. 5m

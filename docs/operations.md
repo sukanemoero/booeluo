@@ -6,6 +6,7 @@ How to run the booeluo stack with Compose, what the one-shot `migrate` step does
 - [Rootless Podman](#rootless-podman)
 - [Images](#images)
 - [TLS in Compose](#tls-in-compose)
+- [Local customization](#local-customization)
 - [Database migrations](#database-migrations)
 - [JetStream provisioning](#jetstream-provisioning)
 - [Fixtures and provider profiles](#fixtures-and-provider-profiles)
@@ -46,7 +47,7 @@ The `compose-*` targets use Podman by default (`podman compose`, which delegates
 - Role containers run as one replica each with a read-only root file system, no capabilities, `no-new-privileges`, as a non-root user (UID/GID 65532), with memory limits and `restart: unless-stopped`. Every stop grace period exceeds the configured `shutdown.timeout` (30s): 40s for the four roles, `migrate` and NATS, 60s for PostgreSQL. Configuration is mounted at `/etc/booeluo/config.yaml` (`BOOELUO_CONFIG_FILE` selects another host file) and passwords and tokens as Compose secrets under `/run/secrets/`.
 - `make compose-down` stops and removes the containers with the same profiles and keeps the volumes. `podman compose -f deploy/compose.yaml down -v` deletes all data, including the database; use it only on purpose.
 - Use `podman compose -p <name> -f deploy/compose.yaml ...` for an isolated project. Volume and network names are project-scoped, so a test project never touches the default project's data. The acceptance runner does this for you (see [Acceptance test stack](#acceptance-test-stack)).
-- `make compose-config` validates the Compose file without profiles, with `bundled`, with the TLS overlay plus TLS variables, and with the acceptance overlays; it starts nothing.
+- `make compose-config` validates the Compose file without profiles, with `bundled`, with a non-default schema, with the TLS overlay plus TLS variables, with the committed `deploy/.env.example` and `deploy/compose.override.example.yaml`, and with the acceptance overlays (a local `deploy/compose.override.yaml` is included when present); it starts nothing.
 
 To use external PostgreSQL or NATS instead of the bundled containers, see [configuration.md](configuration.md#external-services-and-compose-profiles).
 
@@ -75,6 +76,17 @@ BOOELUO_NATS_URL=tls://nats.internal:4222 BOOELUO_NATS_TLS_CA_FILE=/run/tls/nats
 ```
 
 Add `BOOELUO_API_TLS_CERT_FILE=/run/tls/api.pem BOOELUO_API_TLS_KEY_FILE=/run/tls/api.key` to serve the API over HTTPS. The TLS settings themselves are described in [configuration.md](configuration.md#tls).
+
+Alternatives without the overlay:
+
+- **TLS directories** (`tls.crt`, `tls.key`, `ca.crt`; the layout of a `kubernetes.io/tls` Secret): mount each directory in `deploy/compose.override.yaml` and set `BOOELUO_POSTGRES_TLS_DIR`, `BOOELUO_NATS_TLS_DIR` or `BOOELUO_API_TLS_DIR` (see [compose.override.example.yaml](../deploy/compose.override.example.yaml)).
+- **Inline PEM** from the invoking environment (for example a CI secret store): `BOOELUO_POSTGRES_SSLROOTCERT_PEM`, `_SSLCERT_PEM`, `_SSLKEY_PEM`, `BOOELUO_NATS_TLS_CA`, `_CERT`, `_KEY`, `BOOELUO_API_TLS_CERT`, `_KEY` are passed through to the containers. Do not put them into `deploy/.env` or a committed file. Environment values are visible through `podman inspect` / `docker inspect`, `/proc/<pid>/environ` and the output of `compose config`; fine for CA certificates, but mount private keys as files or a TLS directory instead.
+
+A file setting always wins over a directory key, which wins over inline PEM; the role logs a warning naming the setting when more than one is configured.
+
+## Local customization
+
+Keep local changes out of the committed files: copy [deploy/.env.example](../deploy/.env.example) to `deploy/.env` (Compose knobs such as ports, image tag and `BOOELUO_CONFIG_FILE`), [deploy/config/booeluo.local.example.yaml](../deploy/config/booeluo.local.example.yaml) to `deploy/config/booeluo.local.yaml` (application settings; select it with `BOOELUO_CONFIG_FILE=./config/booeluo.local.yaml`) and, for extra mounts, [deploy/compose.override.example.yaml](../deploy/compose.override.example.yaml) to `deploy/compose.override.yaml`. All three copies are git-ignored; the Makefile picks up `deploy/compose.override.yaml` automatically. Precedence and merge rules: [configuration.md](configuration.md#local-compose-files).
 
 ## Database migrations
 

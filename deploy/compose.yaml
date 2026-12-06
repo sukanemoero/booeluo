@@ -32,6 +32,17 @@
 # TLS certificate files are mounted with the optional overlay
 # deploy/compose.tls.yaml (BOOELUO_TLS_DIR -> /run/tls, read-only).
 #
+# Local customization (all git-ignored; templates are committed):
+#   deploy/.env                       Compose-level knobs only
+#                                     (deploy/.env.example)
+#   deploy/config/booeluo.local.yaml  application settings, selected with
+#                                     BOOELUO_CONFIG_FILE
+#                                     (deploy/config/booeluo.local.example.yaml)
+#   deploy/compose.override.yaml      structural changes such as mounting a
+#                                     CloudNativePG-style secret directory or a
+#                                     TLS directory; added by the Makefile when
+#                                     present (deploy/compose.override.example.yaml)
+#
 # Start order (depends_on): postgres and nats (when their profile is
 # enabled; `required: false` lets the roles start without them, against
 # external services) must be healthy before migrate runs; api, coordinator,
@@ -63,7 +74,8 @@
 #
 # Credentials and API bearer tokens come from files under deploy/secrets/
 # (git-ignored). Create them with `make secrets-init` (or from the *.example
-# templates) before starting.
+# templates) before starting. Every secret setting also accepts a direct
+# value, but a configured file always wins (see docs/configuration.md).
 # Host ports are published on 127.0.0.1 only. NATS monitoring is not published.
 
 name: booeluo
@@ -106,11 +118,25 @@ x-role: &role
     BOOELUO_POSTGRES_SSLROOTCERT:
     BOOELUO_POSTGRES_SSLCERT:
     BOOELUO_POSTGRES_SSLKEY:
+    # Inline PEM (from the invoking environment, e.g. a CI secret store) and
+    # directories (mounted with deploy/compose.override.yaml). A file
+    # setting wins over a directory key, which wins over inline PEM.
+    # Environment values show up in `inspect`, /proc/<pid>/environ and
+    # `compose config`: prefer files or directories for private keys.
+    BOOELUO_POSTGRES_SSLROOTCERT_PEM:
+    BOOELUO_POSTGRES_SSLCERT_PEM:
+    BOOELUO_POSTGRES_SSLKEY_PEM:
+    BOOELUO_POSTGRES_TLS_DIR:
+    BOOELUO_POSTGRES_CNPG_SECRET_DIR:
     BOOELUO_NATS_URL:
     BOOELUO_NATS_USER:
     BOOELUO_NATS_TLS_CA_FILE:
     BOOELUO_NATS_TLS_CERT_FILE:
     BOOELUO_NATS_TLS_KEY_FILE:
+    BOOELUO_NATS_TLS_CA:
+    BOOELUO_NATS_TLS_CERT:
+    BOOELUO_NATS_TLS_KEY:
+    BOOELUO_NATS_TLS_DIR:
     BOOELUO_NATS_TLS_SERVER_NAME:
 
 services:
@@ -271,6 +297,9 @@ services:
       BOOELUO_API_LISTEN_ADDRESS: 0.0.0.0:8080
       BOOELUO_API_TLS_CERT_FILE:
       BOOELUO_API_TLS_KEY_FILE:
+      BOOELUO_API_TLS_CERT:
+      BOOELUO_API_TLS_KEY:
+      BOOELUO_API_TLS_DIR:
       BOOELUO_API_MAX_BODY_BYTES:
       BOOELUO_API_READ_HEADER_TIMEOUT:
       BOOELUO_API_READ_TIMEOUT:

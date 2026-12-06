@@ -26,6 +26,8 @@ make test-race  # go test -race ./...
 | `BOOELUO_TEST_POSTGRES_DSN` | all integration tests, e.g. `postgres://it:it@127.0.0.1:55432/it?sslmode=disable` |
 | `BOOELUO_TEST_NATS_URL`, `BOOELUO_TEST_NATS_USER`, `BOOELUO_TEST_NATS_PASSWORD` | NATS tests (`internal/infrastructure/natsjs`); skipped when the URL is unset |
 | `BOOELUO_TEST_E2E=1` | the end-to-end test only; set by `make test-e2e` and cleared by `make test-integration` |
+| `BOOELUO_TEST_POSTGRES_TLS_DSN`, `BOOELUO_TEST_POSTGRES_TLS_CA`, `BOOELUO_TEST_POSTGRES_TLS_OTHER_CA` | PostgreSQL TLS tests (`TestTLSIntegration*` in `internal/infrastructure/postgres`): a server with `ssl=on` whose certificate names a DNS host only (e.g. `localhost`) and that listens on 127.0.0.1; the DSN uses that host name (`postgres://u:p@localhost:port/db`), the CA files are the signing CA and an unrelated one. Covers CA files, inline PEM per sslmode (wrong CA and host mismatch rejected, verify-ca ignores the host), and a CloudNativePG-style secret directory with the `..data` layout. Skipped when unset |
+| `BOOELUO_TEST_NATS_TLS_URL`, `_USER`, `_PASSWORD`, `_CA`, `_OTHER_CA` | NATS TLS test with an inline CA (`tls://localhost:port`); skipped when unset |
 
 Start a disposable PostgreSQL 18 with pgvector (the same image as Compose) and run the tests:
 

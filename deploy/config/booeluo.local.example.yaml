@@ -1,0 +1,129 @@
+# Local application settings for the Compose stack (template).
+#
+#   cp deploy/config/booeluo.local.example.yaml deploy/config/booeluo.local.yaml
+#   echo 'BOOELUO_CONFIG_FILE=./config/booeluo.local.yaml' >> deploy/.env
+#
+# booeluo.local.yaml is git-ignored. It is mounted at /etc/booeluo/config.yaml
+# in every role container instead of booeluo.compose.yaml; start from this
+# copy of the default and change what you need. BOOELUO_* environment
+# variables passed through by deploy/compose.yaml still override it.
+#
+# Secrets: never write real passwords, tokens or keys into this file. Every
+# secret accepts a direct value (e.g. `password:`), but the recommended
+# sources are files: Compose secrets under /run/secrets/ (as below), a
+# CloudNativePG-style secret directory (postgres.cnpg_secret_dir) or a TLS
+# directory (tls_dir / tls.dir) mounted with deploy/compose.override.yaml.
+# When a file and a direct value are both set, the file is used and a
+# warning is logged. See docs/configuration.md "Secrets".
+
+log:
+  level: info
+  format: json
+
+shutdown:
+  timeout: 30s
+
+postgres:
+  host: postgres
+  port: 5432
+  database: booeluo_processing
+  user: booeluo_processing
+  # Override with BOOELUO_POSTGRES_SCHEMA (all roles); a new schema needs
+  # BOOELUO_MIGRATE_CREATE_SCHEMA=true once (see docs/configuration.md).
+  schema: public
+  sslmode: disable
+  max_conns: 4
+  password_file: /run/secrets/postgres_password
+  # Alternative: a CloudNativePG-style secret directory (username, password,
+  # host, port, dbname) mounted by compose.override.yaml. It fills only the
+  # settings not set here, so remove host/port/database/user above to take
+  # them from the directory.
+  # cnpg_secret_dir: /run/secrets/postgres-app
+  # TLS (sslmode require/verify-ca/verify-full): files under /run/tls
+  # (compose.tls.yaml) or a TLS directory with ca.crt, tls.crt, tls.key.
+  # sslrootcert: /run/tls/pg-ca.pem
+  # tls_dir: /run/secrets/postgres-tls
+
+nats:
+  url: nats://nats:4222
+  user: processing
+  password_file: /run/secrets/nats_password
+  # TLS needs url: tls://...; files or a TLS directory:
+  # tls:
+  #   ca_file: /run/tls/nats-ca.pem
+  #   dir: /run/secrets/nats-tls
+
+outbox:
+  batch_size: 16
+  poll_interval: 1s
+  publish_timeout: 5s
+  claim_ttl: 2m
+  max_attempts: 20
+  backoff_base: 1s
+  backoff_max: 5m
+
+coordinator:
+  poll_interval: 1s
+  batch_size: 64
+  reclaim_batch_size: 64
+  stale_dispatch_after: 15m
+  max_redispatches: 3
+  retry_backoff_base: 2s
+  retry_backoff_max: 5m
+
+worker:
+  concurrency: 1
+  lease_duration: 30s
+  renew_interval: 10s
+  handler_timeout: 2m
+  store_timeout: 5s
+  fetch_max_wait: 10s
+  nak_delay: 5s
+  drain_deadline: 15s
+  retry_backoff_base: 2s
+  retry_backoff_max: 5m
+  fixture_root: /var/lib/booeluo/fixtures
+  # The staging volume, mounted read-only (written by the api role).
+  staging_root: /var/lib/booeluo/staging
+  max_input_bytes: 67108864
+
+# API role. The container listens on 0.0.0.0:8080 (BOOELUO_API_LISTEN_ADDRESS
+# set by compose.yaml); the host publishes it on 127.0.0.1 only. Tokens are
+# Compose secrets (`make secrets-init` creates them).
+api:
+  listen_address: 127.0.0.1:8080
+  principals:
+    - name: admin
+      role: admin
+      token_file: /run/secrets/api_admin_token
+    - name: client
+      role: client
+      token_file: /run/secrets/api_client_token
+  max_body_bytes: 16384
+  read_header_timeout: 5s
+  read_timeout: 15s
+  write_timeout: 30s
+  idle_timeout: 1m
+  request_timeout: 10s
+  default_page_size: 20
+  max_page_size: 100
+  sse:
+    poll_interval: 1s
+    keepalive_interval: 15s
+    max_duration: 30m
+    max_connections: 64
+    batch_size: 100
+  # Staged mock uploads into the shared staging volume (read-write here,
+  # read-only in worker-embedding). Mock scratch storage, not permanent.
+  uploads:
+    enabled: true
+    staging_root: /var/lib/booeluo/staging
+    max_bytes: 16777216
+    max_pixels: 16777216
+    allowed_formats: [png, jpeg, ppm]
+    quota_bytes: 1073741824
+    cleanup:
+      interval: 1m
+      orphan_grace: 1h
+      retention: 24h
+      batch_size: 100
