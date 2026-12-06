@@ -113,6 +113,18 @@ type fakeStore struct {
 	releaseErr error
 	failIDs    map[string]bool // ReleaseStaged errors for these asset IDs
 	listCalls  int
+	// Release rules of staged_upload inputs, by reference: unstored are
+	// not (verifiably) stored and never releasable; transformed are
+	// releasable only with releaseTransformed.
+	unstored    map[string]bool
+	transformed map[string]bool
+	// policies records the releaseTransformed argument of every call.
+	policies []bool
+}
+
+// releasable applies the release rules (caller holds mu).
+func (s *fakeStore) releasable(ref string, v jobs.StagedRevision, releaseTransformed bool) bool {
+	return v.Active && !v.Referenced && s.idle[ref] && !s.unstored[ref] && (releaseTransformed || !s.transformed[ref])
 }
 
 func (s *fakeStore) LookupStaged(_ context.Context, refs []string) (map[string]jobs.StagedRevision, error) {
@@ -131,16 +143,17 @@ func (s *fakeStore) LookupStaged(_ context.Context, refs []string) (map[string]j
 	return out, nil
 }
 
-func (s *fakeStore) ListReleasable(_ context.Context, _ time.Duration, after *jobs.StagedCursor, limit int) ([]jobs.StagedRevision, error) {
+func (s *fakeStore) ListReleasable(_ context.Context, _ time.Duration, releaseTransformed bool, after *jobs.StagedCursor, limit int) ([]jobs.StagedRevision, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.listCalls++
+	s.policies = append(s.policies, releaseTransformed)
 	if s.listErr != nil {
 		return nil, s.listErr
 	}
 	var out []jobs.StagedRevision
 	for ref, v := range s.revs {
-		if v.Active && !v.Referenced && s.idle[ref] {
+		if s.releasable(ref, v, releaseTransformed) {
 			out = append(out, v)
 		}
 	}
@@ -165,9 +178,10 @@ func (s *fakeStore) ListReleasable(_ context.Context, _ time.Duration, after *jo
 	return out, nil
 }
 
-func (s *fakeStore) ReleaseStaged(_ context.Context, assetID string, _ int, _ time.Duration) (bool, error) {
+func (s *fakeStore) ReleaseStaged(_ context.Context, assetID string, _ int, _ time.Duration, releaseTransformed bool) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.policies = append(s.policies, releaseTransformed)
 	if s.releaseErr != nil {
 		return false, s.releaseErr
 	}
@@ -178,7 +192,7 @@ func (s *fakeStore) ReleaseStaged(_ context.Context, assetID string, _ int, _ ti
 		if v.AssetID != assetID {
 			continue
 		}
-		if s.raceRefs[ref] || !v.Active || v.Referenced || !s.idle[ref] {
+		if s.raceRefs[ref] || !s.releasable(ref, v, releaseTransformed) {
 			return false, nil
 		}
 		v.Active = false

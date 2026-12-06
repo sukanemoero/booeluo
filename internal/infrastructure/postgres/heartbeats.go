@@ -203,8 +203,12 @@ func (s *HeartbeatStore) Overview(ctx context.Context, perRole int) (heartbeat.O
 	return ov, nil
 }
 
-// Workers returns at most limit worker-embedding instances (not stopped
-// first, newest first; served by service_heartbeats_role_listing_idx) with the step leases each holds (attributed by
+// WorkerRoles are the worker roles listed by HeartbeatStore.Workers (every
+// role that holds step leases).
+var WorkerRoles = []string{"worker-embedding", "worker-ingestion"}
+
+// Workers returns at most limit worker instances of WorkerRoles (not
+// stopped first, newest first) with the step leases each holds (attributed by
 // heartbeat.LeaseOwner), and the lease owners holding active leases
 // without a recorded instance (at most limit, most active first), in one
 // read-only snapshot.
@@ -212,7 +216,7 @@ func (s *HeartbeatStore) Workers(ctx context.Context, limit int) ([]heartbeat.Wo
 	if limit < 1 || limit > MaxHeartbeatList {
 		return nil, nil, fmt.Errorf("%w: limit must be 1..%d", jobs.ErrInvalidArgument, MaxHeartbeatList)
 	}
-	const role = "worker-embedding"
+	roles := WorkerRoles
 	var workers []heartbeat.Worker
 	var orphans []jobs.WorkerLease
 	err := pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
@@ -221,10 +225,10 @@ func (s *HeartbeatStore) Workers(ctx context.Context, limit int) ([]heartbeat.Wo
 			    SELECT lease_owner, count(*) AS n, min(coalesce(started_at, updated_at)) AS oldest,
 			           max(lease_expires_at) AS expires
 			    FROM job_steps WHERE state IN ('running', 'cancel_requested') GROUP BY lease_owner)
-			SELECT `+heartbeatColumns+`, $1::text || '-' || h.instance_id::text, coalesce(l.n, 0), l.oldest, l.expires
-			FROM service_heartbeats h LEFT JOIN leases l ON l.lease_owner = $1::text || '-' || h.instance_id::text
-			WHERE h.role = $1
-			ORDER BY (h.status = 'stopped'), h.last_seen_at DESC, h.instance_id LIMIT $2`, role, limit)
+			SELECT `+heartbeatColumns+`, h.role || '-' || h.instance_id::text, coalesce(l.n, 0), l.oldest, l.expires
+			FROM service_heartbeats h LEFT JOIN leases l ON l.lease_owner = h.role || '-' || h.instance_id::text
+			WHERE h.role = ANY ($1::text[])
+			ORDER BY (h.status = 'stopped'), h.last_seen_at DESC, h.instance_id LIMIT $2`, roles, limit)
 		if err != nil {
 			return err
 		}
@@ -242,8 +246,8 @@ func (s *HeartbeatStore) Workers(ctx context.Context, limit int) ([]heartbeat.Wo
 			FROM job_steps s
 			WHERE s.state IN ('running', 'cancel_requested') AND NOT EXISTS (
 			    SELECT 1 FROM service_heartbeats h
-			    WHERE h.role = $1 AND $1::text || '-' || h.instance_id::text = s.lease_owner)
-			GROUP BY s.lease_owner ORDER BY count(*) DESC, s.lease_owner LIMIT $2`, role, limit)
+			    WHERE h.role = ANY ($1::text[]) AND h.role || '-' || h.instance_id::text = s.lease_owner)
+			GROUP BY s.lease_owner ORDER BY count(*) DESC, s.lease_owner LIMIT $2`, roles, limit)
 		if err != nil {
 			return err
 		}

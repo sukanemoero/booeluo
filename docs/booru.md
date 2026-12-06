@@ -1,10 +1,11 @@
 # Booru (Moebooru) deployment
 
-P1 B2. booeluo stores images in a self-hosted [Moebooru](https://github.com/moebooru/moebooru)
-instance. This document covers the local deployment: the image, its pins,
-configuration, database provisioning, accounts, exposure and operations.
-The Booru HTTP client of the Processing roles (adapter) is documented with
-the adapter.
+P1 B2/B3. booeluo stores images in a self-hosted [Moebooru](https://github.com/moebooru/moebooru)
+instance. This document covers the local deployment (B2): the image, its
+pins, configuration, database provisioning, accounts, exposure and
+operations, and how the storage ingestion worker (B3, `worker-ingestion`)
+uses it: [Storage ingestion](#storage-ingestion). The Booru HTTP client of
+the Processing roles (adapter) is documented with the adapter.
 
 Files:
 
@@ -32,6 +33,7 @@ make booru-secrets-init                 # add-only Moebooru secrets
 make booru-image                        # builds localhost/booeluo/moebooru:fc5b4e28-b2
 make booru-provision                    # explicit, one-shot: database + roles (server admin credential)
 make booru-up                           # moebooru-setup (migrations + accounts), then moebooru
+make ingestion-up                       # optional: worker-ingestion (profile ingestion), see below
 ```
 
 `booru.mk` is a fragment included by the top-level Makefile (standalone:
@@ -154,11 +156,22 @@ booru:
   `BOOELUO_BOORU_POSTGRES_{HOST,PORT,DATABASE,USER,SSLMODE,SSLROOTCERT,PASSWORD_FILE}`,
   `BOOELUO_BOORU_MIGRATION_POSTGRES_{USER,PASSWORD_FILE}`. TLS material
   must be files (mount them with a local override).
-* A Processing role that talks to Moebooru (adapter) needs only
+* A Processing role that talks to Moebooru (adapter; today only
+  `worker-ingestion`) needs only
   `booru.{enabled,adapter,instance_id,endpoint,auth,http,tls}` and the
   `moebooru_service_api_key` secret; it never resolves `booru.postgres`.
-  One file may hold both the Processing settings and this `booru:` block
-  (then set `BOOELUO_BOORU_CONFIG_FILE` to the same file).
+  The Processing Compose configuration (`deploy/config/booeluo.compose.yaml`)
+  carries exactly that client block (no `postgres`/`migration`); every other
+  role ignores it and never reads the key. One file may hold both the
+  Processing settings and the full `booru:` block (then set
+  `BOOELUO_BOORU_CONFIG_FILE` to the same file).
+* **Keep the service account name and instance identity in step:** the
+  setup task creates the account from `booru.auth.username` of the
+  *Moebooru* configuration, the worker authenticates with
+  `booru.auth.username` of the *Processing* configuration (both default
+  `booeluo_service`; `BOOELUO_BOORU_AUTH_USERNAME` overrides the worker's).
+  `booru.instance_id` (default `local-moebooru`) is recorded with every
+  post binding; never change it for an existing collection.
 * Native settings (`local_config.rb`, environment of the Moebooru
   containers): `MB_APP_NAME` (`BOOELUO_MOEBOORU_APP_NAME`, default
   `booeluo`), `MB_SERVER_HOST`/`MB_URL_BASE` (`BOOELUO_MOEBOORU_SERVER_HOST`,
@@ -173,7 +186,8 @@ booru:
 
 Created add-only by `make booru-secrets-init` in `BOOELUO_SECRETS_DIR`
 (default `deploy/secrets/`, git-ignored); an existing file is never
-overwritten. None of them is mounted into a Processing role.
+overwritten. None of them is mounted into a Processing role except
+`moebooru_service_api_key`, which only `worker-ingestion` receives.
 
 | Secret | Mounted into | Notes |
 |---|---|---|
@@ -182,7 +196,7 @@ overwritten. None of them is mounted into a Processing role.
 | `moebooru_app_password` | moebooru, moebooru-setup, moebooru-provision | runtime role |
 | `moebooru_owner_password` | moebooru-setup, moebooru-provision | owner role (migrations) |
 | `moebooru_admin_password` | moebooru-setup | initial administrator (creation only) |
-| `moebooru_service_api_key` | moebooru-setup | service account API key (creation only); also for the adapter role |
+| `moebooru_service_api_key` | moebooru-setup, worker-ingestion | service account API key (creation only in setup; authentication of the ingestion worker) |
 | `booru_db_admin_password` | moebooru-provision | file `${BOOELUO_BOORU_DB_ADMIN_SECRET}`: `booru_postgres_password` or `postgres_password` |
 
 ## Database provisioning and privileges
@@ -226,11 +240,195 @@ owner), and
 `CREATE`/`ALTER`/`DROP`/`TRUNCATE`/`CREATE FUNCTION`/`CREATE SCHEMA`/
 `CREATE INDEX`/`DISABLE TRIGGER` fail with SQLSTATE 42501.
 
-On the shared server the Processing role `booeluo_processing` is still the
-bundled superuser (see `docs/security.md`, temporary exception), so it can
-technically read the Moebooru database there; use `POSTGRES_INSTANCES=2`
-or an external server where that matters. Processing containers never get
-Moebooru credentials.
+On the shared server (`POSTGRES_INSTANCES=1`) the Processing containers log
+in with least-privilege roles ([operations.md](operations.md#processing-database-roles)):
+`migrate` as `booeluo_migrator`, the long-running roles (`worker-ingestion`
+included) as `booeluo_app`. Neither is a superuser, and both provisioning
+steps revoke `PUBLIC`'s `CONNECT`: the Processing logins cannot connect to
+`moebooru`, and `moebooru_owner`/`moebooru_app` cannot connect to the
+Processing database. The remaining exceptions, both explicit:
+
+* the server's administrator `booeluo_processing` (secret
+  `postgres_password`) is a superuser and can read every database. Only
+  `postgres`, `db-provision` and, on the shared server, `moebooru-provision`
+  use it;
+* the **legacy superuser mode** (`BOOELUO_LEGACY_SUPERUSER=1`, for an
+  installation that is not adopted yet; [security.md](security.md#accepted-risks-and-known-gaps))
+  makes `migrate` and the P0 roles log in as that superuser, which can then
+  technically read the Moebooru database. (`worker-ingestion` keeps
+  `booeluo_app` even then.)
+
+Use `POSTGRES_INSTANCES=2` or an external server where separation from the
+Processing administrator matters. Processing containers never get Moebooru
+database or administrator credentials; `worker-ingestion` gets only the
+service account's API key.
+
+## Storage ingestion
+
+P1 B3. Storing an image permanently is a job of the storage plan
+`p1-storage-v1` (one step, `ingestion`), executed by the opt-in role
+`worker-ingestion` (Compose profile `ingestion`, `make ingestion-up`;
+running it: [operations.md](operations.md#storage-ingestion)). Uploads
+without `?plan=` keep the P0 plan (`api.uploads.default_plan`, default
+`p0-embedding-v1`); old jobs are never reinterpreted.
+
+```text
+POST /v1/uploads?plan=p1-storage-v1  ->  staged original (staged_upload) + job
+  coordinator -> outbox -> JetStream (IMAGEGRAPH_INGESTION) -> worker-ingestion
+    -> Moebooru HTTP API (upload, post lookup, original readback)
+    -> post binding + verified stored content in the Processing database
+```
+
+The worker talks to Moebooru only through its HTTP API with the service
+account (`username` + `api_key`); it never touches Moebooru's database or
+image directory. The storage plan accepts PNG and JPEG (PPM is refused).
+**No tags, rating or source are sent** in B3 (verified live at the pinned
+revision: a post created this way has no tags at all); tags and metadata
+come with B4. The worker never sends a URL for Moebooru to download.
+
+### One attempt
+
+1. Verify the staged input (size and SHA-256 of the asset revision) before
+   anything else; a mismatch fails the step and keeps the file.
+2. Load or create the durable **upload operation** (one per asset revision
+   and Booru instance; it survives attempts, retries and restarts). Already
+   stored: commit the recorded result again (replay).
+3. If an earlier send may have reached Moebooru (`uploading`/`uncertain`),
+   **reconcile first** (below) instead of sending.
+4. Record the send (`sending`, send count, fencing token) in a committed,
+   lease-fenced write **before** the HTTP request, then upload:
+
+   | Moebooru answer | Result |
+   |---|---|
+   | 200 with a post id | new post (`created`) |
+   | 423 duplicate with the existing post id | existing post (`duplicate_existing`); with no tags sent, the existing post is not changed |
+   | invalid input / unauthorized | `failed` (nothing was created; permanent step failure) |
+   | unavailable / throttled before the body was sent | transient retry with backoff (`ingestion.worker.retry_backoff_*`) |
+   | timeout or connection loss after the body was sent | `uncertain`: transient retry; reconciled (lookup) first, re-sent only after `booru.http.upload_timeout` + `ingestion.visibility_window` |
+
+5. **Verify:** read the post (md5, size, status, width, height), read the
+   stored original back through the internal endpoint, compute its SHA-256
+   and md5, and require the md5 to equal the one Moebooru reports. The post
+   must also hold the submitted image, not merely some image (otherwise
+   `unresolved`, code `booru_content_mismatch`): a PNG must read back
+   byte-identical (`stored_sha256` = `upload_sha256`; Moebooru stores PNG
+   unchanged), and the post's width and height must equal those parsed from
+   the staged bytes — for a JPEG they may also be swapped (Moebooru reports
+   swapped dimensions for EXIF orientations 5-8). A post found by md5
+   lookup must have exactly the submitted md5.
+6. Commit in one fenced transaction: post binding, storage `stored`,
+   operation verified, job events (`storage.stored`, plus
+   `storage.transformed` when applicable). The job then completes.
+
+### Retries and reconciliation
+
+There is no idempotency key in the Moebooru API and **no exactly-once
+claim**. Instead an uncertain send is never repeated blindly:
+
+* the next attempt looks the post up by the md5 of the submitted bytes; a
+  hit is verified and bound (`reconciled`);
+* until `booru.http.upload_timeout` (default 5m) **plus**
+  `ingestion.visibility_window` (default 30s) have passed since the last
+  send, the attempt only looks up and retries later (transient
+  `booru_reconcile_wait`): the earlier send may still be in flight for up
+  to the upload timeout, and Moebooru commits an in-flight upload about a
+  second after it completes. The ingestion worker's
+  `ingestion.worker.retry_backoff_base` defaults to 30s (max 5m) so these
+  waiting attempts do not spend the step's 8 attempts before the re-send
+  is allowed;
+* after that, the worker re-sends the **identical bytes without
+  tags**. Moebooru's unique index on the stored md5 and its deterministic
+  transformation make this safe: it either creates the post once or answers
+  423 with the existing post id. Without tags it leaves an existing post's
+  tags unchanged, with one upstream exception verified live: when the
+  existing post has **no tags at all** (for example a post an earlier
+  tagless upload created), Moebooru's duplicate handling assigns its default
+  `tagme` to it (recorded in its tag history under the service account). A stale attempt that was fenced out but still completed
+  its HTTP upload is attached the same way;
+* sends are bounded by `ingestion.max_sends` (default 3) across all
+  attempts of one operation. When they are exhausted, or the evidence
+  contradicts itself (reported md5 differs from the readback, the post is
+  deleted, verification is refused), storage becomes **`unresolved`**: the
+  step fails permanently with `upload_unresolved`, the evidence (bounded,
+  no secrets) is kept and the staged original is retained.
+
+`POST /v1/jobs/<id>/retry` is refused while the storage is `uncertain` or
+`unresolved`; an administrator resolves it with
+`POST /v1/jobs/<id>/storage/reconcile` and `acknowledge_duplicate_risk`
+([operations.md](operations.md#storage-ingestion), `api/openapi.yaml`). The
+reconcile applies only when a send may have created a post (storage
+`uncertain`/`unresolved`, or not `stored`/`failed` after a recorded send);
+a `failed` or `pending` storage without any send answers `409
+reconcile_not_applicable` and is retried with the plain retry. An upload
+whose post is already known (`verification_pending`) keeps that post: the
+reconciled attempt only verifies and binds it. The reconcile is audited as
+a job event.
+
+**Deleted post (dead end).** Moebooru keeps the md5 of a deleted post in its
+unique index. If a post with the same stored content was deleted in
+Moebooru, a new upload of that image is answered with the deleted post, so
+verification ends `unresolved` (`booru_post_deleted`), and reconciling only
+reaches the same post again. booeluo never undeletes or edits posts: the
+operator either restores (undeletes) the post in Moebooru and then
+reconciles, or disposes of the input (the job stays failed and its staged
+original is retained until removed deliberately, see below). Cancellation never deletes a Moebooru
+post; a binding that was confirmed is still recorded when the job ends
+canceled.
+
+### Content transformation
+
+Moebooru strips JPEG comment, IPTC, XMP and thumbnail segments (`jhead`,
+deterministic), so a JPEG with such segments is stored with different
+bytes and a different md5; PNG is stored byte-identical (verified live at
+the pinned revision, `tests/booru/live_test.go`). booeluo never modifies
+the user's bytes. It records three values separately: `upload_sha256` (the
+submitted bytes = the asset revision), `stored_sha256` (the bytes read
+back) and `booru_md5` (reported by Moebooru), and reports
+`transformed = stored_sha256 ≠ upload_sha256` as a fact, not as
+corruption. `GET /v1/jobs/<id>` shows them in its `storage` object (owner
+and administrators only; no file paths, Booru URLs or credentials).
+
+### Staging retention
+
+The staged original is the only copy until Moebooru holds a verified one.
+The api's cleanup loop releases a storage-plan input only when all of these
+hold: storage is `stored` and verified, no job or reader still needs it,
+`api.uploads.cleanup.retention` has elapsed, and — for a **transformed**
+upload — `api.uploads.cleanup.release_transformed` is `true` (default
+**false**: the submitted bytes of transformed uploads are kept until a
+retention policy is approved). Failed, canceled, uncertain and unresolved
+inputs are never released automatically. Releasing the staged file does
+not delete the asset (it lives on as a Booru-backed asset). A full staging
+area answers 507/503 and never evicts a retained input; plan
+`api.uploads.quota_bytes` accordingly.
+
+**Unreleased inputs have no expiry.** Every `staged_upload` input that is
+not released — failed, canceled, uncertain or unresolved uploads, inputs
+whose ingestion never opened their storage, and transformed uploads while
+`release_transformed` is false — is retained indefinitely and counts
+against `api.uploads.quota_bytes`. Staging use therefore grows with them;
+operators remove such inputs deliberately (after deciding the upload is not
+needed), there is no automatic retention for them.
+
+### Access and exposure
+
+* Access to a stored image through booeluo is decided by the booeluo asset
+  and its owner, never by the post: the same bytes uploaded by two
+  principals bind two assets to one post, and neither sees the other's
+  asset.
+* A `duplicate_existing` binding (Moebooru answered 423) would tell the
+  uploader that someone uploaded the same image before. For non-admin
+  callers the API therefore omits `post_id` and `provenance` of such a
+  binding (job snapshot and event stream); the storage state is still
+  shown. Administrators see both.
+* **Moebooru itself has no such boundary.** Every stored original lies
+  under `/data/` at an md5-derived path that Moebooru serves to anyone who
+  can reach it ([Exposure](#exposure)), and posts are listed to anonymous
+  readers. Keep `moebooru` on the private backend network.
+* The service account is Privileged (30): with its API key one can upload
+  and edit posts in Moebooru. booeluo uses it only for upload, post
+  lookup/read and original readback; treat `moebooru_service_api_key` as a
+  write credential for the whole collection.
 
 ## Accounts
 
@@ -321,7 +519,14 @@ Upgrades between Moebooru revisions and backup/restore are not verified.
   readiness, add-only secrets, plan topology selection, refusals before any
   container command, Containerfile pinning rules.
 * `make booru-compose-config` — renders shared, `postgres-booru`, external
-  and published variants.
+  and published variants; `make compose-config` also renders the
+  `ingestion` profile with and without this overlay.
+* `go test ./tests/bootstrap/` — `worker-ingestion` is opt-in, hardened like
+  `worker-embedding`, mounts staging read-only and receives only
+  `moebooru_service_api_key` plus the Booru client variables (never
+  `BOOELUO_BOORU_POSTGRES_*`); no other Processing service receives either.
+* `go test ./internal/core/config/` — ingestion defaults, bounds, env
+  overrides and the shared Compose configuration for every role.
 * Live (`BOOELUO_BOORU_LIVE=1`, disposable project; see `tests/booru/live_test.go`):
   CSRF control, signup guard matrix + user count, login, API uploads (PNG
   byte-identical; EXIF+comment JPEG stored with a different md5 because
@@ -333,6 +538,9 @@ Upgrades between Moebooru revisions and backup/restore are not verified.
 
 ## Not verified
 
+The storage ingestion path end to end against the real service (upload,
+duplicate, lost response, crash and outage scenarios) is covered by the B3
+and B5 acceptance runs, not by the tests above.
 TLS to PostgreSQL from the Moebooru containers (supported by `booru-config`
 via file paths, not exercised), an external PostgreSQL server, Docker as
 the engine (only Podman 6.2 with the docker-compose provider), multi-worker

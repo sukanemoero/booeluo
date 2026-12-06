@@ -296,6 +296,8 @@ func (c *Config) roleModule() (path, env string, o PostgresOverride) {
 		return "outbox.postgres", "OUTBOX", c.Outbox.Postgres
 	case RoleWorkerEmbedding:
 		return "embedding.postgres", "EMBEDDING", c.Embedding.Postgres
+	case RoleWorkerIngestion:
+		return "ingestion.postgres", "INGESTION", c.Ingestion.Postgres
 	}
 	return "", "", PostgresOverride{}
 }

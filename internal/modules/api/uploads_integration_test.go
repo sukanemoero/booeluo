@@ -601,7 +601,7 @@ func TestIntegrationStagingCleanup(t *testing.T) {
 		t.Fatal("stale temporary file kept")
 	}
 	// The referenced input is never released, however old.
-	if released, err := postgres.NewStagingStore(e.pool).ReleaseStaged(ctx, pending.Asset.ID, 1, time.Minute); err != nil || released {
+	if released, err := postgres.NewStagingStore(e.pool).ReleaseStaged(ctx, pending.Asset.ID, 1, time.Minute, false); err != nil || released {
 		t.Fatalf("release of a referenced input = %v %v", released, err)
 	}
 	// Usage follows the removals (resynchronized by the scan).

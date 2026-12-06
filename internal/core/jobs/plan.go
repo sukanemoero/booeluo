@@ -23,6 +23,54 @@ const (
 	P0EmbeddingMaxAttempts = 3
 )
 
+// P1 storage plan: permanent storage of an uploaded image in the Booru,
+// without any AI step. A later plan version adds the metadata step (B4);
+// jobs accepted under p1-storage-v1 keep this one-step plan.
+const (
+	// P1StoragePlanVersion names the P1 storage plan.
+	P1StoragePlanVersion = "p1-storage-v1"
+	// P1IngestionStep uploads the staged input to the Booru, verifies the
+	// stored original and binds the asset revision to the post.
+	P1IngestionStep = "ingestion"
+	// P1IngestionMaxAttempts bounds worker attempts of the ingestion step
+	// (including attempts lost to lease expiry). External sends are bounded
+	// separately (ingestion.max_sends); an attempt that only reconciles
+	// does not send.
+	P1IngestionMaxAttempts = 8
+)
+
+// PlanAcceptsSource reports whether a job of plan version planVersion may
+// be bound to an input of source type t: p1-storage-v1 only to a
+// staged_upload input (the only input stored permanently), every other
+// plan (p0-embedding-v1) only to fixture and staged_mock inputs.
+func PlanAcceptsSource(planVersion string, t SourceType) bool {
+	if planVersion == P1StoragePlanVersion {
+		return t == SourceStagedUpload
+	}
+	return t == SourceFixture || t == SourceStagedMock
+}
+
+// P1StoragePlan returns the fixed P1 storage plan (one ingestion step, no
+// provider profile).
+func P1StoragePlan() Plan {
+	return Plan{
+		Version: P1StoragePlanVersion,
+		Steps:   []StepSpec{{Name: P1IngestionStep, MaxAttempts: P1IngestionMaxAttempts}},
+	}
+}
+
+// PlanByVersion returns the known plan with the given version: the plans a
+// client may select. It returns ErrNotFound for any other version.
+func PlanByVersion(v string) (Plan, error) {
+	switch v {
+	case P0PlanVersion:
+		return P0EmbeddingPlan(), nil
+	case P1StoragePlanVersion:
+		return P1StoragePlan(), nil
+	}
+	return Plan{}, fmt.Errorf("%w: unknown plan %q", ErrNotFound, v)
+}
+
 // Plan is a versioned execution plan: an ordered list of steps whose
 // dependencies name earlier steps (so the graph is acyclic).
 type Plan struct {

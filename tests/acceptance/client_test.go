@@ -456,10 +456,15 @@ func (c *apiClient) waitSystem(what string, timeout time.Duration, cond func(sys
 	}
 }
 
-// allReady reports whether every role has exactly one fresh ready instance
-// with no failing check.
+// allReady reports whether every role of the P0 stack has exactly one
+// fresh ready instance with no failing check. worker-ingestion is optional
+// (opt-in profile, not started by these scenarios): it is listed without
+// instances and must not have any.
 func (v systemView) allReady() bool {
-	if v.Status != "ok" || len(v.Roles) != 4 {
+	if v.Status != "ok" || len(v.Roles) != 5 {
+		return false
+	}
+	if r := v.role("worker-ingestion"); r.Ready != 0 || r.NotReady != 0 || len(r.Fresh) != 0 {
 		return false
 	}
 	for _, name := range []string{"api", "coordinator", "outbox", "worker-embedding"} {

@@ -37,7 +37,7 @@ BOOTSTRAP = COMPOSE='$(COMPOSE)' CONTAINER_ENGINE='$(CONTAINER_ENGINE)' \
   POSTGRES_INSTANCES_ORIGIN='$(origin POSTGRES_INSTANCES)' NATS_INSTANCES_ORIGIN='$(origin NATS_INSTANCES)' \
   deploy/bootstrap.sh
 
-.PHONY: all check fmt fmt-check vet test test-race test-integration test-e2e test-acceptance acceptance acceptance-isolated build migrate compose-config compose-up compose-down secrets-init bootstrap bootstrap-plan bootstrap-check
+.PHONY: all check fmt fmt-check vet test test-race test-integration test-e2e test-acceptance acceptance acceptance-isolated build migrate compose-config compose-up compose-down secrets-init bootstrap bootstrap-plan bootstrap-check ingestion-up ingestion-down
 
 all: check
 
@@ -90,7 +90,8 @@ migrate:
 # Validates the Compose file with and without the bundled infrastructure,
 # with a non-default PostgreSQL schema, with the TLS overlay plus TLS
 # settings, with the committed .env and override templates, and with the
-# acceptance overlays (placeholder paths and ports; nothing is read or
+# acceptance overlays, and with the opt-in ingestion profile (alone and with
+# the Booru overlay; placeholder paths and ports; nothing is read or
 # started). A local deploy/compose.override.yaml is included when present.
 # Then every bootstrap topology, POSTGRES_INSTANCES 0|1|2 x NATS_INSTANCES
 # 0|1 (profiles and checks of deploy/bootstrap.sh render; external
@@ -100,6 +101,12 @@ compose-config:
 	COMPOSE_PROFILES= $(COMPOSE) config --quiet
 	COMPOSE_PROFILES=bundled $(COMPOSE) config --quiet
 	COMPOSE_PROFILES=bundled BOOELUO_POSTGRES_SCHEMA=booeluo_dev BOOELUO_MIGRATE_CREATE_SCHEMA=true $(COMPOSE) config --quiet
+	COMPOSE_PROFILES=bundled,ingestion BOOELUO_SECRETS_DIR=/nonexistent/booeluo-secrets $(COMPOSE) config --quiet
+	COMPOSE_PROFILES=bundled,booru,ingestion BOOELUO_SECRETS_DIR=/nonexistent/booeluo-secrets \
+	  $(COMPOSE) -f deploy/compose.booru.yaml config --quiet
+	COMPOSE_PROFILES=ingestion BOOELUO_SECRETS_DIR=/nonexistent/booeluo-secrets BOOELUO_POSTGRES_HOST=db.example.invalid \
+	  BOOELUO_NATS_URL=nats://nats.example.invalid:4222 BOOELUO_BOORU_ENDPOINT=https://booru.example.invalid \
+	  BOOELUO_INGESTION_POSTGRES_USER=booeluo_ingestion $(COMPOSE) config --quiet
 	COMPOSE_PROFILES=bundled-nats BOOELUO_TLS_DIR=/nonexistent/booeluo-tls \
 	  BOOELUO_POSTGRES_SSLMODE=verify-full BOOELUO_POSTGRES_SSLROOTCERT=/run/tls/pg-ca.pem \
 	  BOOELUO_NATS_URL=tls://nats.internal:4222 BOOELUO_NATS_TLS_CA_FILE=/run/tls/nats-ca.pem \
@@ -115,6 +122,7 @@ compose-config:
 	  if [ $$n = 0 ]; then nh="BOOELUO_NATS_URL=nats://nats.example.invalid:4222"; else nh=; fi; \
 	  env -u BOOELUO_POSTGRES_HOST -u BOOELUO_NATS_URL -u BOOELUO_BOORU_POSTGRES_HOST -u BOOELUO_CONFIG_FILE \
 	    -u BOOELUO_API_POSTGRES_HOST -u BOOELUO_COORDINATOR_POSTGRES_HOST -u BOOELUO_OUTBOX_POSTGRES_HOST -u BOOELUO_EMBEDDING_POSTGRES_HOST \
+	    -u BOOELUO_INGESTION_POSTGRES_HOST \
 	    $$ph $$nh BOOELUO_SECRETS_DIR=/nonexistent/booeluo-secrets POSTGRES_INSTANCES=$$pg NATS_INSTANCES=$$n \
 	    $(BOOTSTRAP) render; \
 	done; done
@@ -176,6 +184,20 @@ bootstrap:
 bootstrap-check:
 	@$(BOOTSTRAP) check
 	@if [ '$(COMPOSE_PROFILES)' != '$(RECORDED_PROFILES)' ]; then echo "bootstrap: warning: explicit COMPOSE_PROFILES='$(COMPOSE_PROFILES)' differs from the recorded profiles '$(RECORDED_PROFILES)'"; fi
+
+# Storage ingestion worker (Compose profile `ingestion`, opt-in;
+# docs/operations.md#storage-ingestion). Starts worker-ingestion (and its
+# dependency migrate) next to the running stack, with the Booru overlay
+# deploy/compose.booru.yaml so the moebooru service and the
+# moebooru_service_api_key secret are defined: run `make booru-up` first
+# (docs/booru.md). Uses the recorded/explicit infrastructure profiles plus
+# booru,ingestion. ingestion-down stops and removes only worker-ingestion.
+ingestion-up:
+	@test -s '$(SECRETS_DIR)/moebooru_service_api_key' || { echo "ingestion: $(SECRETS_DIR)/moebooru_service_api_key is missing (make booru-secrets-init, docs/booru.md)"; exit 1; }
+	COMPOSE_PROFILES='$(call BOORU_PROFILES,booru$(comma)ingestion)' $(BOORU_COMPOSE) up -d --build --wait worker-ingestion
+
+ingestion-down:
+	COMPOSE_PROFILES='$(call BOORU_PROFILES,booru$(comma)ingestion)' $(BOORU_COMPOSE) rm -s -f worker-ingestion
 
 # Acceptance tests (tests/acceptance, docs/acceptance.md). Every target
 # requires an explicit test project name, BOOELUO_ACC_PROJECT=booeluo-acc-<name>

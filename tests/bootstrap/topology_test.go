@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -671,29 +673,50 @@ func TestComposeTargetsUseRecordedProfiles(t *testing.T) {
 }
 
 // Processing roles receive only their own BOOELUO_<MODULE>_POSTGRES_* and
-// never BOOELUO_BOORU_*; migrate gets no module override.
+// never BOOELUO_BOORU_POSTGRES_* / BOOELUO_BOORU_MIGRATION_*; migrate gets no
+// module override. worker-ingestion alone receives the Booru HTTP client
+// variables (never a direct API key).
 func TestProcessingEnvPassThrough(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
 	fields := []string{"HOST", "PORT", "DATABASE", "USER", "SCHEMA", "SSLMODE", "SSLROOTCERT", "SSLCERT", "SSLKEY",
 		"SSLROOTCERT_PEM", "SSLCERT_PEM", "SSLKEY_PEM", "TLS_DIR", "CNPG_SECRET_DIR", "PASSWORD_FILE", "MAX_CONNS"}
-	modules := map[string]string{"api": "API", "coordinator": "COORDINATOR", "outbox": "OUTBOX", "worker-embedding": "EMBEDDING"}
+	modules := map[string]string{"api": "API", "coordinator": "COORDINATOR", "outbox": "OUTBOX", "worker-embedding": "EMBEDDING",
+		"worker-ingestion": "INGESTION"}
+	all := []string{"API", "COORDINATOR", "OUTBOX", "EMBEDDING", "INGESTION"}
 	extra := map[string]string{}
-	for _, m := range []string{"API", "COORDINATOR", "OUTBOX", "EMBEDDING", "BOORU"} {
+	for _, m := range append(all, "BOORU", "BOORU_MIGRATION") {
 		for _, f := range fields {
 			extra["BOOELUO_"+m+"_POSTGRES_"+f] = "v-" + m + "-" + f
 		}
 	}
 	extra["BOOELUO_BOORU_POSTGRES_PASSWORD"] = "v-booru-password"
 	extra["BOOELUO_API_POSTGRES_PASSWORD"] = "v-api-password"
-	doc := renderJSON(t, e, "bundled-postgres,bundled-postgres-booru,bundled-nats", extra)
+	client := []string{"ENABLED", "ADAPTER", "INSTANCE_ID", "ENDPOINT", "PUBLIC_URL", "AUTH_USERNAME", "AUTH_API_KEY_FILE",
+		"HTTP_CONNECT_TIMEOUT", "HTTP_REQUEST_TIMEOUT", "HTTP_UPLOAD_TIMEOUT", "HTTP_MAX_UPLOAD_BYTES",
+		"HTTP_MAX_ORIGINAL_BYTES", "HTTP_MAX_RESPONSE_BYTES", "TLS_CA_FILE", "TLS_SERVER_NAME"}
+	for _, f := range client {
+		extra["BOOELUO_BOORU_"+f] = "c-" + f
+	}
+	extra["BOOELUO_BOORU_AUTH_API_KEY"] = "v-direct-api-key"
+	extra["BOOELUO_BOORU_TLS_CA"] = "v-direct-ca"
+	doc := renderJSON(t, e, "bundled-postgres,bundled-postgres-booru,bundled-nats,ingestion", extra)
+	if _, ok := doc["services"].(map[string]any)["worker-ingestion"]; !ok {
+		t.Fatal("worker-ingestion not rendered with the ingestion profile")
+	}
 	for _, svc := range services(doc) {
 		env := serviceEnv(doc, svc)
 		for k, v := range env {
 			if strings.HasPrefix(k, "BOOELUO_BOORU_") {
-				t.Errorf("%s receives %s", svc, k)
+				name := strings.TrimPrefix(k, "BOOELUO_BOORU_")
+				if svc != "worker-ingestion" || !slices.Contains(client, name) {
+					t.Errorf("%s receives %s", svc, k)
+				} else if v != "c-"+name {
+					t.Errorf("%s: %s = %v, want passed through", svc, k, v)
+				}
 			}
-			if s, ok := v.(string); ok && strings.Contains(s, "v-BOORU") || v == "v-booru-password" {
+			if s, ok := v.(string); ok && strings.Contains(s, "v-BOORU") || v == "v-booru-password" ||
+				v == "v-direct-api-key" || v == "v-direct-ca" {
 				t.Errorf("%s receives a Booru value in %s", svc, k)
 			}
 			if strings.HasSuffix(k, "_POSTGRES_PASSWORD") && k != "BOOELUO_POSTGRES_PASSWORD" {
@@ -701,7 +724,7 @@ func TestProcessingEnvPassThrough(t *testing.T) {
 			}
 		}
 		own := modules[svc]
-		for m := range map[string]bool{"API": true, "COORDINATOR": true, "OUTBOX": true, "EMBEDDING": true} {
+		for _, m := range all {
 			for _, f := range fields {
 				k := "BOOELUO_" + m + "_POSTGRES_" + f
 				v, ok := env[k]
@@ -715,19 +738,96 @@ func TestProcessingEnvPassThrough(t *testing.T) {
 			}
 		}
 	}
+	for _, f := range client {
+		if _, ok := serviceEnv(doc, "worker-ingestion")["BOOELUO_BOORU_"+f]; !ok {
+			t.Errorf("worker-ingestion lacks BOOELUO_BOORU_%s", f)
+		}
+	}
 	// Unset pass-through variables stay unset (null), so the loader sees no
 	// module override by default.
-	doc = renderJSON(t, e, "bundled", nil)
+	doc = renderJSON(t, e, "bundled,ingestion", nil)
 	for svc, m := range modules {
 		if v := serviceEnv(doc, svc)["BOOELUO_"+m+"_POSTGRES_HOST"]; v != nil {
 			t.Errorf("%s: default BOOELUO_%s_POSTGRES_HOST = %v, want unset", svc, m, v)
 		}
 	}
-	// Processing roles never mount the Booru secret.
+	// Processing roles never mount the Booru database secret.
 	for _, svc := range services(doc) {
 		b, _ := json.Marshal(doc["services"].(map[string]any)[svc])
 		if svc != "postgres-booru" && strings.Contains(string(b), "booru_postgres_password") {
 			t.Errorf("%s mounts booru_postgres_password", svc)
+		}
+	}
+}
+
+// worker-ingestion: opt-in profile, one replica, the worker hardening and
+// limits, staging read-only, runtime login, loopback readiness, and the
+// service API key as its only Booru secret. Without the Booru overlay and
+// with it, no other service of deploy/compose.yaml mounts a Moebooru secret,
+// and the Moebooru services never receive the Processing secrets.
+func TestIngestionWorkerService(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	if svcs := services(renderJSON(t, e, "bundled", nil)); slices.Contains(svcs, "worker-ingestion") {
+		t.Fatalf("worker-ingestion rendered without its profile: %v", svcs)
+	}
+	for _, files := range [][]string{{"deploy/compose.yaml"}, {"deploy/compose.yaml", "deploy/compose.booru.yaml"}} {
+		doc := renderFiles(t, e, "bundled,booru,booru-provision,ingestion", files...)
+		svc := doc["services"].(map[string]any)["worker-ingestion"].(map[string]any)
+		emb := doc["services"].(map[string]any)["worker-embedding"].(map[string]any)
+		if p := fmt.Sprint(svc["profiles"]); p != "[ingestion]" {
+			t.Errorf("%v: profiles = %s", files, p)
+		}
+		if img, _ := svc["image"].(string); !strings.HasPrefix(img, "localhost/booeluo/processing-worker-ingestion:") || strings.HasSuffix(img, ":latest") {
+			t.Errorf("%v: image = %s", files, img)
+		}
+		if b := svc["build"].(map[string]any); fmt.Sprint(b["args"]) != "map[SERVICE:worker-ingestion]" {
+			t.Errorf("%v: build args = %v", files, b["args"])
+		}
+		for _, k := range []string{"read_only", "cap_drop", "security_opt", "restart", "healthcheck", "deploy", "stop_grace_period", "networks"} {
+			if fmt.Sprint(svc[k]) != fmt.Sprint(emb[k]) {
+				t.Errorf("%v: %s = %v, worker-embedding has %v", files, k, svc[k], emb[k])
+			}
+		}
+		if r := svc["deploy"].(map[string]any)["replicas"]; r != nil && fmt.Sprint(r) != "1" {
+			t.Errorf("%v: replicas = %v", files, r)
+		}
+		var staging bool
+		for _, v := range svc["volumes"].([]any) {
+			m := v.(map[string]any)
+			if m["source"] == "staging" {
+				staging = m["target"] == "/var/lib/booeluo/staging" && m["read_only"] == true
+			}
+			if m["source"] == "staging" && m["read_only"] != true {
+				t.Errorf("%v: staging mounted writable", files)
+			}
+		}
+		if !staging {
+			t.Errorf("%v: staging volume not mounted read-only", files)
+		}
+		env := serviceEnv(doc, "worker-ingestion")
+		if env["BOOELUO_HEALTH_LISTEN_ADDRESS"] != "127.0.0.1:9104" || env["BOOELUO_POSTGRES_PASSWORD_FILE"] != "/run/secrets/postgres_password" ||
+			env["BOOELUO_POSTGRES_USER"] != nil {
+			t.Errorf("%v: env = %v", files, env)
+		}
+		if got := strings.Join(secretSources(doc, "worker-ingestion"), ","); got != "moebooru_service_api_key,nats_password,postgres_app_password" {
+			t.Errorf("%v: worker-ingestion mounts %s", files, got)
+		}
+		for name := range doc["services"].(map[string]any) {
+			for _, sec := range secretSources(doc, name) {
+				moebooru := strings.HasPrefix(name, "moebooru")
+				switch {
+				case name == "worker-ingestion":
+				case !moebooru && (strings.HasPrefix(sec, "moebooru_") || strings.HasPrefix(sec, "booru_")) && !(name == "postgres-booru" && sec == "booru_postgres_password"):
+					t.Errorf("%v: %s mounts %s", files, name, sec)
+				case moebooru && (sec == "postgres_app_password" || sec == "postgres_migrator_password" || sec == "nats_password" || strings.HasPrefix(sec, "api_")):
+					t.Errorf("%v: %s mounts %s", files, name, sec)
+				}
+			}
+		}
+		src := doc["secrets"].(map[string]any)["moebooru_service_api_key"].(map[string]any)["file"].(string)
+		if filepath.Base(src) != "moebooru_service_api_key" || !strings.HasPrefix(src, e.secrets) {
+			t.Errorf("%v: moebooru_service_api_key file = %s", files, src)
 		}
 	}
 }

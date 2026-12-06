@@ -90,7 +90,10 @@ type Task struct {
 	// step's attempt fields predate the claim; Lease is authoritative).
 	Job  jobs.Job
 	Step jobs.Step
-	// Lease is the attempt's proof of ownership at claim time.
+	// Lease is the attempt's proof of ownership at claim time. Fenced
+	// checkpoints may use it: renewals only extend the database expiry,
+	// which the store checks in database time, and keep owner, fencing
+	// token and dispatch generation unchanged.
 	Lease jobs.Lease
 	// Logger carries the attempt's correlation fields.
 	Logger *slog.Logger
@@ -104,7 +107,16 @@ type Commit func(ctx context.Context, lease jobs.Lease) error
 
 // Handler executes the step-specific part of an attempt. Handle must honor
 // ctx (canceled on lost lease, cancellation, timeout or shutdown), must not
-// write durable state itself and must not publish downstream work. It
+// write durable state itself except through fenced checkpoints, and must
+// not publish downstream work. A fenced checkpoint is a single transaction
+// of a step-specific store that first verifies the attempt's lease (owner,
+// fencing token, dispatch generation, unexpired) exactly like a Commit —
+// for example storage.Store, which records an external send before the
+// request and its observed outcome afterwards, because a side effect
+// outside the database cannot wait for the Commit. A checkpoint never
+// finishes the step; a fenced, stale or lost-lease checkpoint error must be
+// returned unchanged (not as a *Failure), so the runtime records nothing
+// for the stale attempt beyond what its own fenced calls allow. It
 // returns a Commit for its result, or an error: a *Failure to classify it,
 // an error wrapping jobs.ErrInputInvalidated when the bound input is no
 // longer active, or any other error (recorded as a transient handler_error

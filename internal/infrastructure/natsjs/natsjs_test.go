@@ -192,9 +192,11 @@ func TestTopologyBounds(t *testing.T) {
 			t.Errorf("stream %s is not bounded: %+v", s.Name, s)
 		}
 	}
-	c := EmbeddingConsumerConfig()
-	if c.AckPolicy != jetstream.AckExplicitPolicy || c.MaxDeliver < 1 || c.MaxAckPending < 1 || c.AckWait <= 0 || c.DeliverSubject != "" {
-		t.Errorf("consumer config not bounded explicit-ack pull: %+v", c)
+	for _, spec := range DefaultTopology().Consumers {
+		c := spec.Config
+		if c.AckPolicy != jetstream.AckExplicitPolicy || c.MaxDeliver < 1 || c.MaxAckPending < 1 || c.AckWait <= 0 || c.DeliverSubject != "" {
+			t.Errorf("consumer config not bounded explicit-ack pull: %+v", c)
+		}
 	}
 	if JobsStreamConfig().Retention != jetstream.WorkQueuePolicy || EventsStreamConfig().Retention != jetstream.LimitsPolicy {
 		t.Error("retention policies")

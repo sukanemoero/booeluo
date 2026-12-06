@@ -68,11 +68,12 @@ func renderFiles(t *testing.T, e *env, profiles string, files ...string) map[str
 
 // Each Processing PostgreSQL secret is mounted only where it is needed: the
 // administrator secret in postgres and db-provision, the migration secret in
-// migrate, the runtime secret in the four long-running roles.
+// migrate, the runtime secret in the long-running roles (worker-ingestion
+// included, which additionally gets only the Booru service API key).
 func TestProcessingCredentialSeparation(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
-	doc := renderFiles(t, e, "bundled,provision", "deploy/compose.yaml")
+	doc := renderFiles(t, e, "bundled,provision,ingestion", "deploy/compose.yaml")
 	want := map[string]string{
 		"postgres":         "postgres_password",
 		"db-provision":     "postgres_app_password,postgres_migrator_password,postgres_password",
@@ -81,6 +82,7 @@ func TestProcessingCredentialSeparation(t *testing.T) {
 		"coordinator":      "postgres_app_password",
 		"outbox":           "nats_password,postgres_app_password",
 		"worker-embedding": "nats_password,postgres_app_password",
+		"worker-ingestion": "moebooru_service_api_key,nats_password,postgres_app_password",
 	}
 	for svc, w := range want {
 		if got := strings.Join(secretSources(doc, svc), ","); got != w {
@@ -95,7 +97,7 @@ func TestProcessingCredentialSeparation(t *testing.T) {
 	// runtime role's in the roles (distinct sources, see above).
 	own := map[string]string{"postgres": "postgres_password", "migrate": "postgres_migrator_password",
 		"api": "postgres_app_password", "coordinator": "postgres_app_password", "outbox": "postgres_app_password",
-		"worker-embedding": "postgres_app_password"}
+		"worker-embedding": "postgres_app_password", "worker-ingestion": "postgres_app_password"}
 	for svc, src := range own {
 		if got := secretAt(doc, svc, "postgres_password"); got != src {
 			t.Errorf("%s: /run/secrets/postgres_password comes from %q, want %q", svc, got, src)
@@ -107,7 +109,7 @@ func TestProcessingCredentialSeparation(t *testing.T) {
 			t.Errorf("%s password file = %v", svc, f)
 		}
 	}
-	for _, svc := range []string{"api", "coordinator", "outbox", "worker-embedding"} {
+	for _, svc := range []string{"api", "coordinator", "outbox", "worker-embedding", "worker-ingestion"} {
 		env := serviceEnv(doc, svc)
 		// The user comes from the mounted config (booeluo_app) unless the
 		// operator passes BOOELUO_POSTGRES_USER.

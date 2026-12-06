@@ -60,6 +60,10 @@ var (
 	// either outcome (e.g. must not delete data the transaction would
 	// reference).
 	ErrCommitOutcomeUnknown = errors.New("commit outcome unknown")
+	// ErrPlanSourceMismatch: the plan cannot be bound to an input of this
+	// source type (PlanAcceptsSource). Returned together with
+	// ErrInvalidArgument.
+	ErrPlanSourceMismatch = errors.New("plan does not accept the input source type")
 )
 
 // ErrorCategory classifies an attempt failure for retry decisions.

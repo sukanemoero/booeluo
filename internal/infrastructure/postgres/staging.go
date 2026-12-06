@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sukanemoero/booeluo/internal/core/jobs"
+	"github.com/sukanemoero/booeluo/internal/core/storage"
 )
 
 // MaxStagedLookup bounds the storage references of one LookupStaged call
@@ -29,9 +30,15 @@ const idleSince = `greatest(r.created_at, coalesce((SELECT max(j.updated_at) FRO
 
 var errStagedReplay = errors.New("postgres: staged upload replay")
 
-// CreateStaged registers a staged mock input as a new asset (revision 1,
+// CreateStaged registers a staged input as a new asset (revision 1,
 // source key = storage reference, owned by the job's principal) and accepts the job built for it by build
 // in one transaction, so a job exists exactly when its input is registered.
+//
+// The source type must be staged_mock (P0 mock upload, any plan but
+// p1-storage-v1) or staged_upload (retained upload for permanent storage,
+// plan p1-storage-v1 only); a mismatch is jobs.ErrInvalidArgument. The
+// storage record of a staged_upload input is created by the ingestion
+// worker (StorageStore.Open).
 //
 // Idempotency follows Create: an existing job under the same (principal,
 // scope, key) is returned with created=false when its request hash equals
@@ -39,8 +46,9 @@ var errStagedReplay = errors.New("postgres: staged upload replay")
 // the same key creates exactly one job. In both cases the transaction is
 // rolled back, so the caller's file stays unregistered and can be removed.
 func (s *JobStore) CreateStaged(ctx context.Context, c jobs.AssetContent, build func(assetID string, revision int) (jobs.NewJob, error)) (job jobs.Job, created bool, err error) {
-	if c.SourceType != jobs.SourceStagedMock {
-		return jobs.Job{}, false, fmt.Errorf("%w: staged content must have source type %s", jobs.ErrInvalidArgument, jobs.SourceStagedMock)
+	if !c.SourceType.Staged() {
+		return jobs.Job{}, false, fmt.Errorf("%w: staged content must have source type %s or %s",
+			jobs.ErrInvalidArgument, jobs.SourceStagedMock, jobs.SourceStagedUpload)
 	}
 	if err := c.Validate(); err != nil {
 		return jobs.Job{}, false, err
@@ -65,6 +73,10 @@ func (s *JobStore) CreateStaged(ctx context.Context, c jobs.AssetContent, build 
 		}
 		if nj.AssetID != id || nj.AssetRevision != 1 {
 			return fmt.Errorf("%w: staged job must be bound to the new asset revision", jobs.ErrInvalidArgument)
+		}
+		if !jobs.PlanAcceptsSource(nj.PlanVersion, c.SourceType) {
+			return fmt.Errorf("%w: %w: plan %s cannot be bound to a %s input (staged_upload requires %s)",
+				jobs.ErrInvalidArgument, jobs.ErrPlanSourceMismatch, nj.PlanVersion, c.SourceType, jobs.P1StoragePlanVersion)
 		}
 		// The uploading principal owns the input: only it (or an admin)
 		// may bind it to further jobs (JobStore.Create).
@@ -99,7 +111,9 @@ func (s *JobStore) CreateStaged(ctx context.Context, c jobs.AssetContent, build 
 	return job, created, nil
 }
 
-// StagingStore reads and releases staged mock inputs for staging cleanup.
+// StagingStore reads and releases staged inputs for staging cleanup:
+// staged_mock inputs (P0, released after their jobs ended) and staged_upload
+// inputs (P1, released only after verified permanent storage).
 type StagingStore struct {
 	pool *pgxpool.Pool
 }
@@ -110,6 +124,12 @@ func NewStagingStore(pool *pgxpool.Pool) *StagingStore { return &StagingStore{po
 // LookupStaged returns the staged revisions registered under the given
 // storage references (at most MaxStagedLookup), keyed by reference.
 // References without a staged revision are absent from the map.
+//
+// For a staged_mock revision Active means the asset and revision are
+// active. A staged_upload revision may be the only copy of the user's
+// image, so it reports Active (retained) until its staged input was
+// released after verified storage, whatever its lifecycle: the orphan sweep
+// never removes a retained staged_upload file.
 func (s *StagingStore) LookupStaged(ctx context.Context, refs []string) (map[string]jobs.StagedRevision, error) {
 	if len(refs) > MaxStagedLookup {
 		return nil, fmt.Errorf("%w: at most %d references per lookup", jobs.ErrInvalidArgument, MaxStagedLookup)
@@ -120,9 +140,13 @@ func (s *StagingStore) LookupStaged(ctx context.Context, refs []string) (map[str
 	}
 	rows, err := s.pool.Query(ctx, `
 		SELECT a.id::text, r.revision, r.storage_ref,
-		       a.lifecycle = 'active' AND r.lifecycle = 'active', `+nonTerminalJob+`, r.created_at
+		       CASE WHEN a.source_type = 'staged_upload'
+		            THEN NOT coalesce((SELECT st.staging_released FROM asset_storage st
+		                               WHERE st.asset_id = a.id AND st.asset_revision = r.revision), false)
+		            ELSE a.lifecycle = 'active' AND r.lifecycle = 'active' END,
+		       `+nonTerminalJob+`, r.created_at
 		FROM assets a JOIN asset_revisions r ON r.asset_id = a.id
-		WHERE a.source_type = 'staged_mock' AND a.source_key = ANY ($1) AND r.storage_ref = a.source_key`, refs)
+		WHERE a.source_type IN ('staged_mock', 'staged_upload') AND a.source_key = ANY ($1) AND r.storage_ref = a.source_key`, refs)
 	if err != nil {
 		return nil, mapErr(err)
 	}
@@ -131,17 +155,37 @@ func (s *StagingStore) LookupStaged(ctx context.Context, refs []string) (map[str
 		return nil, mapErr(err)
 	}
 	for _, sr := range list {
+		// Should two inputs ever share a reference, the retaining one wins.
+		if prev, ok := out[sr.StorageRef]; ok && (prev.Active || prev.Referenced) {
+			continue
+		}
 		out[sr.StorageRef] = sr
 	}
 	return out, nil
 }
 
-// ListReleasable returns up to limit (<= MaxStagedLookup) active staged
-// revisions that no non-terminal job references and that were idle for at
-// least retention: no job bound to them changed, and they were not
-// created, within that time (database time). Ordered by (creation time,
-// asset ID), starting after the cursor when one is given.
-func (s *StagingStore) ListReleasable(ctx context.Context, retention time.Duration, after *jobs.StagedCursor, limit int) ([]jobs.StagedRevision, error) {
+// uploadReleasable is true for a staged_upload revision r of asset a whose
+// storage record s is stored and verified, not yet released, and (unless
+// releaseTransformed) not transformed. An unknown transformed flag counts
+// as transformed.
+const uploadReleasable = `(s.state = 'stored' AND s.verified_at IS NOT NULL AND NOT s.staging_released
+	AND (NOT coalesce(s.transformed, true) OR %s::boolean))`
+
+// ListReleasable returns up to limit (<= MaxStagedLookup) releasable staged
+// revisions, idle for at least retention (database time), ordered by
+// (creation time, asset ID), starting after the cursor when one is given:
+//
+//   - staged_mock: active, no non-terminal job references it, no job bound
+//     to it changed and it was not created within retention.
+//   - staged_upload: stored and verified in the Booru, not released, not
+//     transformed unless releaseTransformed (api.uploads.cleanup.
+//     release_transformed; default false keeps transformed inputs until a
+//     retention policy is approved), no non-terminal
+//     job references it, and neither a bound job nor the storage record
+//     changed within retention. Pending, uploading, uncertain,
+//     verification_pending, failed and unresolved inputs (and those
+//     without a storage record) are never listed.
+func (s *StagingStore) ListReleasable(ctx context.Context, retention time.Duration, releaseTransformed bool, after *jobs.StagedCursor, limit int) ([]jobs.StagedRevision, error) {
 	if limit < 1 || limit > MaxStagedLookup || retention <= 0 {
 		return nil, fmt.Errorf("%w: limit must be 1..%d and retention positive", jobs.ErrInvalidArgument, MaxStagedLookup)
 	}
@@ -153,12 +197,14 @@ func (s *StagingStore) ListReleasable(ctx context.Context, retention time.Durati
 	rows, err := s.pool.Query(ctx, `
 		SELECT a.id::text, r.revision, r.storage_ref, true, false, r.created_at
 		FROM assets a JOIN asset_revisions r ON r.asset_id = a.id
-		WHERE a.source_type = 'staged_mock' AND a.lifecycle = 'active' AND r.lifecycle = 'active'
+		LEFT JOIN asset_storage s ON s.asset_id = r.asset_id AND s.asset_revision = r.revision
+		WHERE ((a.source_type = 'staged_mock' AND a.lifecycle = 'active' AND r.lifecycle = 'active')
+		       OR (a.source_type = 'staged_upload' AND r.storage_ref = a.source_key AND `+fmt.Sprintf(uploadReleasable, "$5")+`))
 		  AND NOT `+nonTerminalJob+`
-		  AND `+idleSince+` <= now() - $1 * interval '1 microsecond'
+		  AND greatest(`+idleSince+`, coalesce(s.updated_at, r.created_at)) <= now() - $1 * interval '1 microsecond'
 		  AND ($3::timestamptz IS NULL OR (r.created_at, a.id) > ($3::timestamptz, $4::uuid))
 		ORDER BY r.created_at, a.id
-		LIMIT $2`, retention.Microseconds(), limit, afterTime, afterID)
+		LIMIT $2`, retention.Microseconds(), limit, afterTime, afterID, releaseTransformed)
 	if err != nil {
 		return nil, mapErr(err)
 	}
@@ -173,21 +219,44 @@ func scanStaged(r pgx.CollectableRow) (jobs.StagedRevision, error) {
 }
 
 // ReleaseStaged ends the retention of a staged revision so its file may be
-// deleted: under the asset and revision row locks it re-checks that the
-// asset is a staged_mock input, still active, not referenced by a
-// non-terminal job and idle for at least retention, then marks the revision
-// invalidated and the asset deleted (bumping the generation). From then on
-// no job can be created for it and a failed job bound to it can no longer
-// be retried (jobs.ErrInputInvalidated). released is false when any
-// condition does not hold (nothing changes).
+// deleted. released is false when any condition does not hold (nothing
+// changes). releaseTransformed applies to staged_upload inputs only (see
+// ListReleasable); staged_mock inputs ignore it.
 //
-// Lock order: assets row, then asset_revisions row (as InvalidateRevision,
-// Create and Retry), so it serializes with a concurrent Create or Retry: a
-// job that commits first is seen as referencing the revision; one that
-// commits later sees the inactive revision.
-func (s *StagingStore) ReleaseStaged(ctx context.Context, assetID string, revision int, retention time.Duration) (released bool, err error) {
+// staged_mock: under the asset and revision row locks it re-checks that the
+// asset is still active, not referenced by a non-terminal job and idle for
+// at least retention, then marks the revision invalidated and the asset
+// deleted (bumping the generation). From then on no job can be created for
+// it and a failed job bound to it can no longer be retried
+// (jobs.ErrInputInvalidated).
+//
+// staged_upload: under the locks of the job that stored it, the asset and
+// revision rows and the storage record it re-checks the ListReleasable
+// conditions (stored, verified, not released, transformed only with
+// releaseTransformed, no non-terminal job, idle for at least
+// retention), then sets asset_storage.staging_released and appends
+// staging.released to that job. The asset is not deleted and its generation
+// is unchanged (it lives on, Booru-backed); new jobs and retries on the
+// revision are refused (jobs.ErrInputInvalidated) because its staged bytes
+// are gone. Failed, canceled, uncertain, unresolved and pending inputs are
+// never released.
+//
+// Lock order: (job,) assets row, then asset_revisions row (as
+// InvalidateRevision, Create and Retry), then the storage record (as the
+// storage store), so it serializes with a concurrent Create, Retry,
+// CompleteStored or ReconcileStorage: a job that commits first is seen as
+// referencing the revision; one that commits later sees the released or
+// inactive revision.
+func (s *StagingStore) ReleaseStaged(ctx context.Context, assetID string, revision int, retention time.Duration, releaseTransformed bool) (released bool, err error) {
 	if retention <= 0 {
 		return false, fmt.Errorf("%w: retention must be positive", jobs.ErrInvalidArgument)
+	}
+	var st string
+	if err := s.pool.QueryRow(ctx, `SELECT source_type FROM assets WHERE id = $1`, assetID).Scan(&st); err != nil {
+		return false, mapErr(wrapNotFound(err, "asset"))
+	}
+	if st == string(jobs.SourceStagedUpload) {
+		return s.releaseUpload(ctx, assetID, revision, retention, releaseTransformed)
 	}
 	err = WithTx(ctx, s.pool, func(tx pgx.Tx) error {
 		var st string
@@ -223,6 +292,76 @@ func (s *StagingStore) ReleaseStaged(ctx context.Context, assetID string, revisi
 		}
 		if _, err := tx.Exec(ctx, `UPDATE assets SET lifecycle = 'deleted', generation = generation + 1, updated_at = now() WHERE id = $1`,
 			assetID); err != nil {
+			return err
+		}
+		released = true
+		return nil
+	})
+	if err != nil {
+		return false, mapErr(err)
+	}
+	return released, nil
+}
+
+// releaseUpload is ReleaseStaged for a staged_upload revision.
+func (s *StagingStore) releaseUpload(ctx context.Context, assetID string, revision int, retention time.Duration, releaseTransformed bool) (released bool, err error) {
+	err = WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		// The job that stored the revision is locked first (it receives the
+		// event), keeping the job -> asset -> storage lock order.
+		var jobID *string
+		err := tx.QueryRow(ctx, `SELECT job_id::text FROM asset_storage WHERE asset_id = $1 AND asset_revision = $2`,
+			assetID, revision).Scan(&jobID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil // never opened: nothing is stored
+		}
+		if err != nil {
+			return err
+		}
+		if jobID == nil {
+			return nil
+		}
+		if _, err := getJob(ctx, tx, *jobID, true); err != nil {
+			return err
+		}
+		var one int
+		if err := tx.QueryRow(ctx, `SELECT 1 FROM assets WHERE id = $1 FOR UPDATE`, assetID).Scan(&one); err != nil {
+			return wrapNotFound(err, "asset")
+		}
+		if err := tx.QueryRow(ctx, `SELECT 1 FROM asset_revisions WHERE asset_id = $1 AND revision = $2 FOR UPDATE`,
+			assetID, revision).Scan(&one); err != nil {
+			return wrapNotFound(err, "asset revision")
+		}
+		var lockedJob *string
+		if err := tx.QueryRow(ctx, `SELECT job_id::text FROM asset_storage WHERE asset_id = $1 AND asset_revision = $2 FOR UPDATE`,
+			assetID, revision).Scan(&lockedJob); err != nil {
+			return wrapNotFound(err, "storage record")
+		}
+		if lockedJob == nil || *lockedJob != *jobID {
+			return nil // changed concurrently: retried on a later tick
+		}
+		// A new statement after every lock is held (see the staged_mock path).
+		var ok, transformed bool
+		err = tx.QueryRow(ctx, `
+			SELECT r.storage_ref = a.source_key AND `+fmt.Sprintf(uploadReleasable, "$4")+` AND NOT `+nonTerminalJob+`
+			       AND greatest(`+idleSince+`, s.updated_at) <= now() - $3 * interval '1 microsecond',
+			       coalesce(s.transformed, true)
+			FROM assets a JOIN asset_revisions r ON r.asset_id = a.id
+			JOIN asset_storage s ON s.asset_id = r.asset_id AND s.asset_revision = r.revision
+			WHERE a.id = $1 AND r.revision = $2`, assetID, revision, retention.Microseconds(), releaseTransformed).
+			Scan(&ok, &transformed)
+		if err != nil {
+			return wrapNotFound(err, "storage record")
+		}
+		if !ok {
+			return nil
+		}
+		if _, err := tx.Exec(ctx, `UPDATE asset_storage SET staging_released = true, updated_at = now()
+			WHERE asset_id = $1 AND asset_revision = $2`, assetID, revision); err != nil {
+			return err
+		}
+		if _, err := appendEvent(ctx, tx, *jobID, storage.EventReleased, map[string]any{
+			"asset_id": assetID, "asset_revision": revision, "transformed": transformed,
+		}); err != nil {
 			return err
 		}
 		released = true

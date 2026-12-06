@@ -123,7 +123,7 @@ func TestIntegrationHeartbeatStaleAndRetention(t *testing.T) {
 		}
 	}
 	ov, err := hs.Overview(ctx, 10)
-	if err != nil || ov.Status() != "ok" || len(ov.Instances) != 4 || ov.Truncated || ov.At.IsZero() {
+	if err != nil || ov.Status() != "ok" || len(ov.Instances) != len(heartbeat.Roles) || ov.Truncated || ov.At.IsZero() {
 		t.Fatalf("all ready = %+v, %v", ov, err)
 	}
 	// The outbox instance stops refreshing: stale after its 30s.
@@ -182,7 +182,7 @@ func TestIntegrationHeartbeatStaleAndRetention(t *testing.T) {
 		t.Fatal(err)
 	}
 	ov, err = hs.Overview(ctx, 1)
-	if err != nil || len(ov.Instances) != 4 || !ov.Truncated || ov.Roles[0].Stopped != 1 || ov.Roles[0].Truncated ||
+	if err != nil || len(ov.Instances) != len(heartbeat.Roles) || !ov.Truncated || ov.Roles[0].Stopped != 1 || ov.Roles[0].Truncated ||
 		!ov.Roles[2].Truncated || !ov.Roles[3].Truncated || ov.Roles[3].Ready+ov.Roles[3].NotReady != 2 {
 		t.Fatalf("bounded = %+v, %v", ov, err)
 	}
@@ -212,8 +212,8 @@ func TestIntegrationHeartbeatStaleAndRetention(t *testing.T) {
 	if n, _ = hs.Cleanup(ctx, 2*time.Hour, 100); n != 0 {
 		t.Fatalf("repeated cleanup deleted %d", n)
 	}
-	if got := countRows(t, pool, `SELECT count(*) FROM service_heartbeats`); got != 4 {
-		t.Fatalf("rows after cleanup = %d, want 4", got)
+	if got := countRows(t, pool, `SELECT count(*) FROM service_heartbeats`); got != len(heartbeat.Roles) {
+		t.Fatalf("rows after cleanup = %d, want %d", got, len(heartbeat.Roles))
 	}
 	if _, err := hs.Cleanup(ctx, 0, 1); !errors.Is(err, jobs.ErrInvalidArgument) {
 		t.Fatalf("zero retention = %v", err)

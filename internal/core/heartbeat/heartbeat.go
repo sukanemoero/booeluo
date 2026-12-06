@@ -29,7 +29,27 @@ import (
 
 // Roles are the long-running roles that write heartbeats, in display
 // order. The one-shot migrate never does.
-var Roles = []string{"api", "coordinator", "outbox", "worker-embedding"}
+var Roles = []string{"api", "coordinator", "outbox", "worker-embedding", "worker-ingestion"}
+
+// OptionalRoles are the roles a deployment may leave out: only
+// worker-ingestion (the P1 storage plan, an opt-in Compose profile). A role
+// without any recorded instance is "not deployed" and does not make the
+// system failing; once an instance was recorded (ready, not ready, stale or
+// stopped) the normal rules apply. Stale rows are deleted after
+// health.retention, after which a long-dead optional worker reads as not
+// deployed again. worker-embedding stays required (P0 behavior): a stack
+// without it reports worker-embedding failing.
+var OptionalRoles = []string{"worker-ingestion"}
+
+// Optional reports whether role is in OptionalRoles.
+func Optional(role string) bool {
+	for _, r := range OptionalRoles {
+		if r == role {
+			return true
+		}
+	}
+	return false
+}
 
 // ValidRole reports whether role writes heartbeats.
 func ValidRole(role string) bool {
@@ -208,11 +228,17 @@ type RoleSummary struct {
 	Truncated bool
 }
 
+// Deployed reports whether any instance of the role was recorded.
+func (r RoleSummary) Deployed() bool { return r.Ready+r.NotReady+r.Stale+r.Stopped > 0 }
+
 // Status is the role's overall state: failing without a fresh ready
 // instance, degraded when a fresh instance is not ready, ok otherwise.
-// Stale and stopped instances alone do not change it.
+// Stale and stopped instances alone do not change it. An optional role
+// that was never deployed (no instance recorded) is ok.
 func (r RoleSummary) Status() health.Status {
 	switch {
+	case !r.Deployed() && Optional(r.Role):
+		return health.StatusOK
 	case r.Ready == 0:
 		return health.StatusFailing
 	case r.NotReady > 0:

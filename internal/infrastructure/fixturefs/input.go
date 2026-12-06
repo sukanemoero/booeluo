@@ -61,7 +61,9 @@ func OpenInputs(fixtureDir, stagingDir string, maxBytes int64) (*Inputs, error) 
 			_ = fr.Close()
 			return nil, err
 		}
+		// Both staged source types live in the one staging root.
 		in.roots[jobs.SourceStagedMock] = sr
+		in.roots[jobs.SourceStagedUpload] = sr
 	}
 	return in, nil
 }
@@ -69,7 +71,12 @@ func OpenInputs(fixtureDir, stagingDir string, maxBytes int64) (*Inputs, error) 
 // Close releases the roots.
 func (in *Inputs) Close() error {
 	var errs []error
+	closed := map[*Root]bool{} // the staging root serves two source types
 	for _, r := range in.roots {
+		if closed[r] {
+			continue
+		}
+		closed[r] = true
 		errs = append(errs, r.Close())
 	}
 	return errors.Join(errs...)

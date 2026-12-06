@@ -30,3 +30,6 @@ services:
   worker-embedding:
     volumes:
       - ${BOOELUO_TLS_DIR:?set BOOELUO_TLS_DIR to the host directory holding the TLS files}:/run/tls:ro
+  worker-ingestion:
+    volumes:
+      - ${BOOELUO_TLS_DIR:?set BOOELUO_TLS_DIR to the host directory holding the TLS files}:/run/tls:ro

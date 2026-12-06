@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sukanemoero/booeluo/internal/core/jobs"
 	"github.com/sukanemoero/booeluo/internal/core/media"
 	"github.com/sukanemoero/booeluo/internal/core/secrets"
 )
@@ -128,6 +129,9 @@ type APIConfig struct {
 // APIUploadsConfig configures staged mock uploads. Staging is bounded
 // scratch storage for mock inputs, never permanent image storage.
 type APIUploadsConfig struct {
+	// DefaultPlan is the plan of an upload that does not select one with
+	// ?plan= (default p0-embedding-v1, so existing clients are unchanged).
+	DefaultPlan string `yaml:"default_plan"`
 	// Enabled turns POST /v1/uploads and the cleanup loop on (default
 	// off).
 	Enabled bool `yaml:"enabled"`
@@ -149,6 +153,10 @@ type APIUploadsConfig struct {
 
 // APIStagingCleanupConfig configures the staging reconciliation loop.
 type APIStagingCleanupConfig struct {
+	// ReleaseTransformed allows releasing the staged original of a
+	// staged_upload whose stored bytes differ from the submitted bytes
+	// (default false: kept until a retention policy is approved).
+	ReleaseTransformed bool `yaml:"release_transformed"`
 	// Interval is the wait between cleanup ticks.
 	Interval time.Duration `yaml:"interval"`
 	// OrphanGrace is the minimum age of an unregistered file or a stale
@@ -334,8 +342,15 @@ func (u APIUploadsConfig) validate() []error {
 	if u.QuotaBytes < max(u.MaxBytes, MinAPIUploadMaxBytes) || u.QuotaBytes > MaxAPIUploadQuota {
 		add("api.uploads.quota_bytes %d must be between api.uploads.max_bytes and %d", u.QuotaBytes, int64(MaxAPIUploadQuota))
 	}
-	if _, err := u.Formats(); err != nil {
+	formats, err := u.Formats()
+	if err != nil {
 		add("api.uploads.allowed_formats: %v", err)
+	}
+	if _, perr := jobs.PlanByVersion(u.Plan()); perr != nil {
+		add("api.uploads.default_plan %q must be %s or %s", u.DefaultPlan, jobs.P0PlanVersion, jobs.P1StoragePlanVersion)
+	} else if err == nil && u.Plan() == jobs.P1StoragePlanVersion &&
+		!slices.Contains(formats, media.PNG) && !slices.Contains(formats, media.JPEG) {
+		add("api.uploads.default_plan %s accepts png and jpeg only; api.uploads.allowed_formats lists neither", jobs.P1StoragePlanVersion)
 	}
 	c := u.Cleanup
 	durationIn("interval", c.Interval, MinAPICleanupInterval, MaxAPICleanupInterval)
@@ -345,6 +360,45 @@ func (u APIUploadsConfig) validate() []error {
 		add("api.uploads.cleanup.batch_size %d must be between %d and %d", c.BatchSize, MinAPICleanupBatchSize, MaxAPICleanupBatchSize)
 	}
 	return errs
+}
+
+// DefaultUploadPlan is the default api.uploads.default_plan: the P0 plan,
+// so clients that do not select a plan keep the P0 behavior.
+const DefaultUploadPlan = jobs.P0PlanVersion
+
+// Plan returns the effective default upload plan: DefaultPlan, or
+// DefaultUploadPlan when it is unset.
+func (u APIUploadsConfig) Plan() string {
+	if u.DefaultPlan == "" {
+		return DefaultUploadPlan
+	}
+	return u.DefaultPlan
+}
+
+// uploadsStorageEnv returns the environment bindings of the storage
+// settings of api.uploads: BOOELUO_API_UPLOADS_DEFAULT_PLAN and
+// BOOELUO_API_UPLOADS_CLEANUP_RELEASE_TRANSFORMED.
+// TODO(B3 integration): applyEnv (load.go) appends these bindings and
+// defaults() (config.go) sets DefaultPlan to DefaultUploadPlan; both files
+// are outside the API work package.
+func uploadsStorageEnv(u *APIUploadsConfig) []envBinding {
+	return []envBinding{
+		{"API_UPLOADS_DEFAULT_PLAN", func(v string) error {
+			if _, err := jobs.PlanByVersion(v); err != nil {
+				return fmt.Errorf("must be %s or %s", jobs.P0PlanVersion, jobs.P1StoragePlanVersion)
+			}
+			u.DefaultPlan = v
+			return nil
+		}},
+		{"API_UPLOADS_CLEANUP_RELEASE_TRANSFORMED", func(v string) error {
+			b, err := strconv.ParseBool(v)
+			if err != nil {
+				return errors.New("must be true or false")
+			}
+			u.Cleanup.ReleaseTransformed = b
+			return nil
+		}},
+	}
 }
 
 // Formats returns the allowed formats: a non-empty list of distinct known

@@ -136,6 +136,11 @@ func Load(opts LoadOptions) (*Config, error) {
 	if cfg.Role != RoleWorkerEmbedding {
 		cfg.Worker = WorkerConfig{}
 	}
+	if cfg.Role != RoleWorkerIngestion {
+		cfg.Ingestion = IngestionConfig{}
+	} else {
+		cfg.Ingestion.Postgres = PostgresOverride{}
+	}
 	if cfg.Role != RoleAPI {
 		cfg.API = APIConfig{}
 	}
@@ -323,6 +328,11 @@ func applyEnv(cfg *Config, lookup func(string) (string, bool)) error {
 		{"API_UPLOADS_CLEANUP_RETENTION", duration(&cfg.API.Uploads.Cleanup.Retention)},
 		{"API_UPLOADS_CLEANUP_BATCH_SIZE", integer(&cfg.API.Uploads.Cleanup.BatchSize)},
 	}
+	// BOOELUO_INGESTION_* (worker-ingestion; config_ingestion.go).
+	bindings = append(bindings, ingestionEnvBindings(&cfg.Ingestion)...)
+	// BOOELUO_API_UPLOADS_DEFAULT_PLAN, _CLEANUP_RELEASE_TRANSFORMED
+	// (config_api.go).
+	bindings = append(bindings, uploadsStorageEnv(&cfg.API.Uploads)...)
 	// Token file of each principal declared in the file (the principal
 	// list itself is configured in YAML only).
 	for i := range cfg.API.Principals {
@@ -382,6 +392,7 @@ func explicitPostgres(raw []byte, lookup func(string) (string, bool)) (postgresE
 		Coordinator module         `yaml:"coordinator"`
 		Outbox      module         `yaml:"outbox"`
 		Embedding   module         `yaml:"embedding"`
+		Ingestion   module         `yaml:"ingestion"`
 		Booru       module         `yaml:"booru"`
 	}
 	if err := yaml.Unmarshal(raw, &probe); err != nil {
@@ -408,7 +419,8 @@ func explicitPostgres(raw []byte, lookup func(string) (string, bool)) (postgresE
 		modules: map[string]map[string]bool{
 			"api.postgres": keys(probe.API.Postgres), "coordinator.postgres": keys(probe.Coordinator.Postgres),
 			"outbox.postgres": keys(probe.Outbox.Postgres), "embedding.postgres": keys(probe.Embedding.Postgres),
-			booruPostgresPath: keys(probe.Booru.Postgres),
+			"ingestion.postgres": keys(probe.Ingestion.Postgres),
+			booruPostgresPath:    keys(probe.Booru.Postgres),
 		},
 	}, nil
 }

@@ -57,14 +57,23 @@ func NewJobStore(pool *pgxpool.Pool) *JobStore { return &JobStore{pool: pool} }
 // replay with the same request hash returns the existing job with
 // created=false (even if the asset was invalidated since); a different hash
 // returns jobs.ErrConflict. Concurrent identical requests create one job.
+// The plan must accept the input's source type (jobs.PlanAcceptsSource:
+// p0-embedding-v1 binds fixture and staged_mock inputs, p1-storage-v1 only
+// staged_upload); otherwise jobs.ErrPlanSourceMismatch (with
+// jobs.ErrInvalidArgument), checked after access so it reveals nothing
+// about another principal's input.
+//
 // A new job requires an active asset revision; otherwise
 // jobs.ErrInputInvalidated (or jobs.ErrNotFound) is returned.
 //
-// Asset access: a fixture asset may be bound by any principal; a
-// staged_mock input only by the principal that uploaded it
-// (assets.owner_principal) unless nj.AnyStagedOwner is set. Any other
-// asset is jobs.ErrNotFound, checked before its lifecycle, so the result
-// does not reveal whether another principal's input exists or is active.
+// Asset access: a fixture asset may be bound by any principal; a staged
+// input (staged_mock or staged_upload) only by the principal that uploaded
+// it (assets.owner_principal) unless nj.AnyStagedOwner is set (admin). Any
+// other asset is jobs.ErrNotFound, checked before its lifecycle, so the
+// result does not reveal whether another principal's input exists or is
+// active. A staged_upload revision whose staged input was released after
+// verified permanent storage (StagingStore.ReleaseStaged) is
+// jobs.ErrInputInvalidated: its bytes now live only in the Booru.
 func (s *JobStore) Create(ctx context.Context, nj jobs.NewJob) (job jobs.Job, created bool, err error) {
 	if err := nj.Validate(); err != nil {
 		return jobs.Job{}, false, err
@@ -78,17 +87,29 @@ func (s *JobStore) Create(ctx context.Context, nj jobs.NewJob) (job jobs.Job, cr
 
 		var gen int64
 		var assetLC, revLC string
+		var source jobs.SourceType
 		err = tx.QueryRow(ctx, `
-			SELECT a.generation, a.lifecycle, r.lifecycle
+			SELECT a.generation, a.lifecycle, r.lifecycle, a.source_type
 			FROM assets a JOIN asset_revisions r ON r.asset_id = a.id
 			WHERE a.id = $1 AND r.revision = $2
 			  AND (a.source_type = 'fixture' OR $3::boolean OR a.owner_principal = $4)
-			FOR SHARE OF a, r`, nj.AssetID, nj.AssetRevision, nj.AnyStagedOwner, nj.Principal).Scan(&gen, &assetLC, &revLC)
+			FOR SHARE OF a, r`, nj.AssetID, nj.AssetRevision, nj.AnyStagedOwner, nj.Principal).Scan(&gen, &assetLC, &revLC, &source)
 		if err != nil {
 			return mapErr(wrapNotFound(err, "asset revision"))
 		}
+		if !jobs.PlanAcceptsSource(nj.PlanVersion, source) {
+			return fmt.Errorf("%w: %w: plan %s cannot be bound to a %s input", jobs.ErrInvalidArgument,
+				jobs.ErrPlanSourceMismatch, nj.PlanVersion, source)
+		}
 		if assetLC != string(jobs.AssetActive) || revLC != string(jobs.RevisionActive) {
 			return fmt.Errorf("%w: asset revision is not active", jobs.ErrInputInvalidated)
+		}
+		released, err := stagingReleased(ctx, tx, nj.AssetID, nj.AssetRevision)
+		if err != nil {
+			return err
+		}
+		if released {
+			return fmt.Errorf("%w: the staged input was released after permanent storage", jobs.ErrInputInvalidated)
 		}
 
 		job, created, err = insertJob(ctx, tx, nj, gen)
@@ -243,8 +264,12 @@ func (s *JobStore) RequestCancel(ctx context.Context, jobID string) (jobs.Job, e
 //     is still in progress, nothing is retryable, or the job reached
 //     jobs.MaxJobRetries.
 //   - jobs.ErrInputInvalidated: the bound asset revision is no longer
-//     active, the asset generation moved, or a step was superseded; the job
-//     is never revived on invalidated input.
+//     active, the asset generation moved, a step was superseded, or the
+//     staged_upload input was released; the job is never revived on
+//     invalidated input.
+//   - storage.ErrReconcileRequired: a p1-storage-v1 job whose storage is
+//     unresolved, or not stored/failed after a recorded send (a post may
+//     exist); only JobStore.ReconcileStorage re-arms it.
 //
 // Authorization is the caller's (API) responsibility.
 func (s *JobStore) Retry(ctx context.Context, jobID string) (jobs.Job, error) {
@@ -285,6 +310,9 @@ func (s *JobStore) Retry(ctx context.Context, jobID string) (jobs.Job, error) {
 		if len(reset) == 0 {
 			return fmt.Errorf("%w: no step can be retried", jobs.ErrInvalidTransition)
 		}
+		if err := storageGate(ctx, tx, j); err != nil {
+			return err
+		}
 		active, err := inputActive(ctx, tx, j)
 		if err != nil {
 			return err
@@ -292,38 +320,14 @@ func (s *JobStore) Retry(ctx context.Context, jobID string) (jobs.Job, error) {
 		if !active {
 			return fmt.Errorf("%w: bound input revision is no longer active", jobs.ErrInputInvalidated)
 		}
-		ids := make([]string, len(reset))
-		names := make([]string, len(reset))
-		for i, st := range reset {
-			ids[i], names[i] = st.ID, st.Name
-		}
-		if _, err := tx.Exec(ctx, `
-			UPDATE job_steps
-			SET state = 'pending', attempt = 0, redispatch_count = 0, lease_owner = NULL, lease_expires_at = NULL,
-			    due_at = NULL, dispatched_at = NULL, dispatch_message_id = NULL,
-			    error_category = NULL, error_code = NULL, error_message = NULL, finished_at = NULL, updated_at = now()
-			WHERE id = ANY ($1)`, ids); err != nil {
-			return mapErr(err)
-		}
-		var count int
-		if err := tx.QueryRow(ctx, `UPDATE jobs SET retry_count = retry_count + 1, updated_at = now()
-			WHERE id = $1 RETURNING retry_count`, jobID).Scan(&count); err != nil {
-			return mapErr(err)
-		}
-		if _, err := appendEvent(ctx, tx, jobID, EventJobRetried, map[string]any{
-			"retry_count": count, "plan_version": j.PlanVersion, "steps": names,
-		}); err != nil {
+		released, err := stagingReleased(ctx, tx, j.AssetID, j.AssetRevision)
+		if err != nil {
 			return err
 		}
-		for _, st := range reset {
-			if _, err := appendEvent(ctx, tx, jobID, EventStepReset, map[string]any{
-				"step_id": st.ID, "step": st.Name, "previous_state": st.State,
-				"previous_attempt": st.Attempt, "previous_error_code": st.ErrorCode,
-			}); err != nil {
-				return err
-			}
+		if released {
+			return fmt.Errorf("%w: the staged input was released after permanent storage", jobs.ErrInputInvalidated)
 		}
-		if _, err := refreshJobState(ctx, tx, jobID, j.State); err != nil {
+		if err := resetSteps(ctx, tx, j, reset); err != nil {
 			return err
 		}
 		job, err = getJob(ctx, tx, jobID, false)
@@ -333,6 +337,47 @@ func (s *JobStore) Retry(ctx context.Context, jobID string) (jobs.Job, error) {
 		return jobs.Job{}, mapErr(err)
 	}
 	return job, nil
+}
+
+// resetSteps puts the given terminal steps of job j (locked) back to
+// pending with a fresh attempt and redispatch budget, increments
+// jobs.retry_count, appends job.retried and one step.reset per step, and
+// refreshes the job state (Retry, ReconcileStorage).
+func resetSteps(ctx context.Context, tx pgx.Tx, j jobs.Job, reset []jobs.Step) error {
+	jobID := j.ID
+	ids := make([]string, len(reset))
+	names := make([]string, len(reset))
+	for i, st := range reset {
+		ids[i], names[i] = st.ID, st.Name
+	}
+	if _, err := tx.Exec(ctx, `
+		UPDATE job_steps
+		SET state = 'pending', attempt = 0, redispatch_count = 0, lease_owner = NULL, lease_expires_at = NULL,
+		    due_at = NULL, dispatched_at = NULL, dispatch_message_id = NULL,
+		    error_category = NULL, error_code = NULL, error_message = NULL, finished_at = NULL, updated_at = now()
+		WHERE id = ANY ($1)`, ids); err != nil {
+		return mapErr(err)
+	}
+	var count int
+	if err := tx.QueryRow(ctx, `UPDATE jobs SET retry_count = retry_count + 1, updated_at = now()
+		WHERE id = $1 RETURNING retry_count`, jobID).Scan(&count); err != nil {
+		return mapErr(err)
+	}
+	if _, err := appendEvent(ctx, tx, jobID, EventJobRetried, map[string]any{
+		"retry_count": count, "plan_version": j.PlanVersion, "steps": names,
+	}); err != nil {
+		return err
+	}
+	for _, st := range reset {
+		if _, err := appendEvent(ctx, tx, jobID, EventStepReset, map[string]any{
+			"step_id": st.ID, "step": st.Name, "previous_state": st.State,
+			"previous_attempt": st.Attempt, "previous_error_code": st.ErrorCode,
+		}); err != nil {
+			return err
+		}
+	}
+	_, err := refreshJobState(ctx, tx, jobID, j.State)
+	return err
 }
 
 func transitionSteps(ctx context.Context, tx pgx.Tx, jobID, sql, event string) error {

@@ -103,6 +103,9 @@ func (f *fakeStore) Create(_ context.Context, nj jobs.NewJob) (jobs.Job, bool, e
 	if !ok || a.Revision != nj.AssetRevision {
 		return jobs.Job{}, false, fmt.Errorf("%w: asset revision", jobs.ErrNotFound)
 	}
+	if !jobs.PlanAcceptsSource(nj.PlanVersion, a.Content.SourceType) {
+		return jobs.Job{}, false, fmt.Errorf("%w: %w: plan/source", jobs.ErrInvalidArgument, jobs.ErrPlanSourceMismatch)
+	}
 	if a.Lifecycle != jobs.AssetActive || a.RevisionLifecycle != jobs.RevisionActive {
 		return jobs.Job{}, false, fmt.Errorf("%w: inactive", jobs.ErrInputInvalidated)
 	}

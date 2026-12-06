@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/sukanemoero/booeluo/internal/core/jobs"
+	"github.com/sukanemoero/booeluo/internal/core/storage"
 )
 
 // idempotencyKeyRe: 1..128 printable ASCII characters without spaces (the
@@ -111,7 +112,10 @@ type embeddingView struct {
 
 type resultView struct {
 	// Available is true when every step that produces a result succeeded
-	// and its effective result is stored.
+	// and its effective result is stored. A job without result-producing
+	// steps (plan p1-storage-v1: its ingestion step stores the input, it
+	// produces no embedding) is never available; its outcome is the
+	// storage object.
 	Available  bool            `json:"available"`
 	Embeddings []embeddingView `json:"embeddings"`
 }
@@ -120,6 +124,9 @@ type jobSnapshot struct {
 	jobSummary
 	Steps  []stepView `json:"steps"`
 	Result resultView `json:"result"`
+	// Storage is present only for a job whose asset revision has a
+	// permanent storage record, or whose plan stores its input.
+	Storage *storageView `json:"storage,omitempty"`
 }
 
 func viewStep(st jobs.Step) stepView {
@@ -247,6 +254,11 @@ func (s *Server) createJob(w http.ResponseWriter, r *http.Request, p *principal)
 	// event are committed (or the existing job for a replay).
 	job, created, err := s.st.Jobs.Create(r.Context(), nj)
 	switch {
+	case errors.Is(err, jobs.ErrPlanSourceMismatch):
+		// POST /v1/jobs creates p0-embedding-v1 jobs only; an input
+		// uploaded for permanent storage belongs to its storage job.
+		s.writeError(w, r, errPlanSourceMismatch)
+		return
 	case errors.Is(err, jobs.ErrConflict):
 		// A concurrent request with the same key and different content
 		// committed first.
@@ -273,6 +285,10 @@ func (s *Server) createJob(w http.ResponseWriter, r *http.Request, p *principal)
 	s.log.Info("job accepted", "request_id", traceID, "job_id", job.ID, "trace_id", job.TraceID, "principal", p.name)
 	s.writeJSON(w, r, http.StatusAccepted, summarize(job))
 }
+
+var errPlanSourceMismatch = newError(http.StatusUnprocessableEntity, "plan_source_mismatch",
+	"POST /v1/jobs creates "+jobs.P0PlanVersion+" jobs, which accept only fixture and staged_mock inputs; "+
+		"a staged_upload input is stored by the job created with its upload (POST /v1/uploads?plan="+jobs.P1StoragePlanVersion+")")
 
 func (s *Server) conflict(w http.ResponseWriter, r *http.Request) {
 	s.metrics.idempotencyConflicts.Add(1)
@@ -311,16 +327,22 @@ func (s *Server) sameRequest(r *http.Request, job jobs.Job, req createJobRequest
 		}
 		assetID, revision = job.AssetID, job.AssetRevision
 	}
-	h, err := requestHash(assetID, revision)
+	h, err := requestHash(job.PlanVersion, assetID, revision)
 	if err != nil {
 		return false, nil
 	}
 	return h == job.RequestHash, nil
 }
 
-// requestHash is the idempotency hash of a P0 job for an asset revision.
-func requestHash(assetID string, revision int) ([32]byte, error) {
-	plan := jobs.P0EmbeddingPlan()
+// requestHash is the idempotency hash of a job for an asset revision under
+// the job's own bound plan (a replay is compared with the plan the job was
+// accepted under, never with whatever plan is current). An unknown plan
+// version yields an error, which the caller treats as a different request.
+func requestHash(planVersion, assetID string, revision int) ([32]byte, error) {
+	plan, err := jobs.PlanByVersion(planVersion)
+	if err != nil {
+		return [32]byte{}, err
+	}
 	return jobs.JobRequest{AssetID: assetID, AssetRevision: revision, PlanVersion: plan.Version,
 		ProfileBindings: jobs.ProfileBindings(plan.Steps)}.Hash()
 }
@@ -381,6 +403,10 @@ func (s *Server) getJob(w http.ResponseWriter, r *http.Request, p *principal) {
 			ProfileID: e.ProfileID, Dimension: e.Dimension, CreatedAt: timestamp(e.CreatedAt), ProducedByThisJob: e.JobID == j.ID})
 	}
 	snap.Result.Available = producing > 0 && stored == producing
+	if snap.Storage, err = s.jobStorage(r.Context(), j, p); err != nil {
+		s.storeError(w, r, "get storage", err)
+		return
+	}
 	s.writeJSON(w, r, http.StatusOK, snap)
 }
 
@@ -514,6 +540,10 @@ func (s *Server) retryJob(w http.ResponseWriter, r *http.Request, p *principal) 
 	}
 	job, err := s.st.Jobs.Retry(r.Context(), j.ID)
 	switch {
+	case errors.Is(err, storage.ErrReconcileRequired):
+		// An uncertain or unresolved upload may already have created a
+		// post: a plain retry is refused; an admin reconciles instead.
+		s.writeError(w, r, errReconcileRequired)
 	case errors.Is(err, jobs.ErrNotFound):
 		s.writeError(w, r, errJobNotFound)
 	case errors.Is(err, jobs.ErrCanceled):

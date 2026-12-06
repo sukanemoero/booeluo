@@ -1,6 +1,7 @@
 // Package cleanup is the staging reconciliation loop of the api role: it
-// removes staged mock files nothing needs any more and never a file an
-// accepted job may still read.
+// removes staged files nothing needs any more and never a file an
+// accepted job may still read, nor the retained original of a permanent
+// upload that is not verifiably stored.
 //
 // The api role owns it because the api is the only writer of the staging
 // volume (mounted read-write there and read-only in the worker); the
@@ -14,16 +15,29 @@
 //  2. Release: active staged revisions that no non-terminal job references
 //     and that were idle (no job bound to them changed, and they were not
 //     created) for at least Retention, measured in database time. Each is
-//     released in a locked transaction that re-checks the conditions and
-//     marks the revision invalidated and the asset deleted (a failed job
-//     bound to it can no longer be retried: 422 input_invalidated), then
+//     released in a locked transaction that re-checks the conditions, then
 //     its file is removed. Terminal jobs keep their input for Retention so
 //     they can still be retried explicitly within that window.
+//     - staged_mock (P0): the revision is invalidated and the asset
+//     deleted (a failed job bound to it can no longer be retried: 422
+//     input_invalidated).
+//     - staged_upload (plan p1-storage-v1): released only when its
+//     storage record is stored with a recorded verification, and, when the
+//     stored bytes differ from the submitted ones (transformed), only if
+//     ReleaseTransformed is set. The record is marked staging_released;
+//     the asset stays active as a Booru-backed asset. A failed, canceled,
+//     uncertain, unresolved or not yet stored upload is never released.
+//     Store.ListReleasable and Store.ReleaseStaged apply these rules (the
+//     loop passes ReleaseTransformed through).
 //  3. Orphans: finalized files older than OrphanGrace with no staged
 //     revision in the database (the upload failed between finalizing the
 //     file and committing, or the process crashed there), and files of
 //     inactive revisions (released, or invalidated by an operator) that no
-//     non-terminal job references.
+//     non-terminal job references. Store.LookupStaged covers revisions of
+//     both staged source types, so a staged_upload file is never taken for
+//     an orphan, and it reports a staged_upload revision as Active until
+//     its staging was released (whatever the asset and job state), so its
+//     file is removed here only after a verified release.
 //
 // A file is never removed while a non-terminal job references its
 // revision, or while it is younger than OrphanGrace and unregistered (its
@@ -59,9 +73,17 @@ type Files interface {
 
 // Store is the durable staged-input state (postgres.StagingStore).
 type Store interface {
+	// LookupStaged returns the staged revision (staged_mock or
+	// staged_upload) registered under each reference. A staged_upload
+	// revision is reported Active until its staging was released.
 	LookupStaged(ctx context.Context, refs []string) (map[string]jobs.StagedRevision, error)
-	ListReleasable(ctx context.Context, retention time.Duration, after *jobs.StagedCursor, limit int) ([]jobs.StagedRevision, error)
-	ReleaseStaged(ctx context.Context, assetID string, revision int, retention time.Duration) (bool, error)
+	// ListReleasable lists revisions releasable under the retention and
+	// the release rules (staged_upload: stored and verified, and not
+	// transformed unless releaseTransformed).
+	ListReleasable(ctx context.Context, retention time.Duration, releaseTransformed bool, after *jobs.StagedCursor, limit int) ([]jobs.StagedRevision, error)
+	// ReleaseStaged re-checks the rules under locks and releases one
+	// revision; false means it was kept.
+	ReleaseStaged(ctx context.Context, assetID string, revision int, retention time.Duration, releaseTransformed bool) (bool, error)
 }
 
 // MaxBatchSize bounds BatchSize (one database lookup per chunk).
@@ -80,6 +102,10 @@ type Options struct {
 	// BatchSize bounds removals plus releases per tick (and database
 	// lookups per query).
 	BatchSize int
+	// ReleaseTransformed allows releasing the staged original of a
+	// staged_upload whose stored bytes differ from the submitted bytes
+	// (api.uploads.cleanup.release_transformed, default false: retained).
+	ReleaseTransformed bool
 	// Now defaults to time.Now (file ages are measured against it).
 	Now    func() time.Time
 	Logger *slog.Logger
@@ -240,7 +266,7 @@ func (c *Reconciler) tick(ctx context.Context) (Result, error) {
 	// 2. Release unreferenced, idle inputs.
 	if budget > 0 && ctx.Err() == nil {
 		limit := budget
-		cands, err := c.store.ListReleasable(ctx, c.opts.Retention, c.releaseCursor, limit)
+		cands, err := c.store.ListReleasable(ctx, c.opts.Retention, c.opts.ReleaseTransformed, c.releaseCursor, limit)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("list releasable staged inputs: %w", err))
 		}
@@ -257,7 +283,7 @@ func (c *Reconciler) tick(ctx context.Context) (Result, error) {
 				res.Backlog = true
 				break
 			}
-			ok, err := c.store.ReleaseStaged(ctx, sr.AssetID, sr.Revision, c.opts.Retention)
+			ok, err := c.store.ReleaseStaged(ctx, sr.AssetID, sr.Revision, c.opts.Retention, c.opts.ReleaseTransformed)
 			if err != nil {
 				errs = append(errs, fmt.Errorf("release staged input %s: %w", sr.AssetID, err))
 				continue
@@ -267,7 +293,8 @@ func (c *Reconciler) tick(ctx context.Context) (Result, error) {
 			}
 			budget--
 			res.Released++
-			c.log.Info("staged input released after retention", "asset_id", sr.AssetID, "revision", sr.Revision)
+			c.log.Info("staged input released after retention", "asset_id", sr.AssetID, "revision", sr.Revision,
+				"release_transformed", c.opts.ReleaseTransformed)
 			// A failure here leaves the file of an inactive revision;
 			// phase 3 removes it on a later tick.
 			removed, err := c.files.Remove(sr.StorageRef)
@@ -353,7 +380,7 @@ func sortOldest(fs []File) {
 // ticks are logged; the loop never spins faster than Interval.
 func (c *Reconciler) Run(ctx context.Context) error {
 	c.log.Info("staging cleanup started", "interval", c.opts.Interval, "orphan_grace", c.opts.OrphanGrace,
-		"retention", c.opts.Retention, "batch_size", c.opts.BatchSize)
+		"retention", c.opts.Retention, "batch_size", c.opts.BatchSize, "release_transformed", c.opts.ReleaseTransformed)
 	timer := time.NewTimer(0)
 	defer timer.Stop()
 	for {
@@ -400,10 +427,15 @@ func (c *Reconciler) WriteMetrics(w io.Writer) error {
 	emit("booeluo_staging_cleanup_runs_total", "counter", "Staging cleanup ticks.", s.Runs)
 	emit("booeluo_staging_cleanup_failed_runs_total", "counter", "Staging cleanup ticks with at least one error.", s.FailedRuns)
 	emit("booeluo_staging_cleanup_temps_removed_total", "counter", "Stale temporary upload files removed.", s.TempsRemoved)
-	emit("booeluo_staging_cleanup_released_total", "counter", "Staged inputs released after retention (revision invalidated, asset deleted).", s.Released)
+	emit("booeluo_staging_cleanup_released_total", "counter", "Staged inputs released after retention (staged_mock: revision invalidated, asset deleted; staged_upload: only after verified Booru storage, asset kept).", s.Released)
 	emit("booeluo_staging_cleanup_released_files_removed_total", "counter", "Files of released staged inputs removed.", s.ReleasedRemoved)
 	emit("booeluo_staging_cleanup_orphans_removed_total", "counter", "Orphan staging files (no registered revision) removed.", s.OrphansRemoved)
 	emit("booeluo_staging_cleanup_inactive_removed_total", "counter", "Staging files of inactive revisions removed.", s.InactiveRemoved)
+	releaseTransformed := int64(0)
+	if c.opts.ReleaseTransformed {
+		releaseTransformed = 1
+	}
+	emit("booeluo_staging_cleanup_release_transformed", "gauge", "1 if staged originals of transformed permanent uploads may be released (api.uploads.cleanup.release_transformed).", releaseTransformed)
 	emit("booeluo_staging_files", "gauge", "Finalized staging files at the last scan.", c.lastFiles.Load())
 	emit("booeluo_staging_temp_files", "gauge", "Temporary upload files at the last scan.", c.lastTemps.Load())
 	emit("booeluo_staging_unexpected_entries", "gauge", "Entries outside the generated staging layout at the last scan (never touched).", c.lastUnexpected.Load())
