@@ -36,3 +36,33 @@ func TestTransportSettings(t *testing.T) {
 		t.Error("redirects not disabled")
 	}
 }
+
+// Tags are split on ASCII whitespace only, like Moebooru: Unicode spaces
+// (NEL, NBSP) stay inside the tag (verified live: Moebooru accepts them).
+func TestSplitTagsASCIIWhitespaceOnly(t *testing.T) {
+	cases := []struct {
+		in   string
+		want []string
+	}{
+		{"", nil},
+		{"  a  b\tc\nd\re\vf\fg ", []string{"a", "b", "c", "d", "e", "f", "g"}},
+		{"nel\u0085x ok", []string{"nel\u0085x", "ok"}},
+		{"nb sp ok", []string{"nb sp", "ok"}},
+		{"ideo　space", []string{"ideo　space"}},
+	}
+	for _, c := range cases {
+		got := splitTags(c.in)
+		if len(got) != len(c.want) {
+			t.Fatalf("splitTags(%q) = %q, want %q", c.in, got, c.want)
+		}
+		for i := range got {
+			if got[i] != c.want[i] {
+				t.Fatalf("splitTags(%q) = %q, want %q", c.in, got, c.want)
+			}
+		}
+	}
+	p, err := apiPost{ID: 1, MD5: "0123456789abcdef0123456789abcdef", Tags: "nel\u0085x ok"}.post()
+	if err != nil || len(p.Tags) != 2 || p.Tags[0] != "nel\u0085x" {
+		t.Fatalf("post() tags = %q, %v", p.Tags, err)
+	}
+}
