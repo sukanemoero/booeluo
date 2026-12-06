@@ -101,6 +101,7 @@ x-role: &role
     BOOELUO_POSTGRES_PORT:
     BOOELUO_POSTGRES_DATABASE:
     BOOELUO_POSTGRES_USER:
+    BOOELUO_POSTGRES_SCHEMA:
     BOOELUO_POSTGRES_SSLMODE:
     BOOELUO_POSTGRES_SSLROOTCERT:
     BOOELUO_POSTGRES_SSLCERT:
@@ -191,7 +192,11 @@ services:
     # (mock-embedding-v1; idempotent, fails on a conflicting definition),
     # register the fixture (idempotent, fails on changed content), then
     # provision (create or verify) the JetStream streams and consumer. Fails
-    # on incompatible drift.
+    # on incompatible drift. Migrations go to postgres.schema
+    # (BOOELUO_POSTGRES_SCHEMA, default public); a missing schema fails
+    # unless BOOELUO_MIGRATE_CREATE_SCHEMA=true, which adds
+    # `-create-schema=true` (CREATE SCHEMA IF NOT EXISTS; needs the CREATE
+    # privilege on the database). Default false.
     image: localhost/booeluo/processing-migrate:${BOOELUO_IMAGE_TAG:-0.1.0-p0}
     build:
       context: ..
@@ -199,6 +204,7 @@ services:
       args:
         SERVICE: migrate
     command:
+      - -create-schema=${BOOELUO_MIGRATE_CREATE_SCHEMA:-false}
       - -provision-nats
       - -seed-profiles
       - -fixture-root

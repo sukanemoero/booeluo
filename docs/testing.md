@@ -52,7 +52,7 @@ BOOELUO_TEST_NATS_USER=it BOOELUO_TEST_NATS_PASSWORD=itpass \
 podman rm -f booeluo-it-nats
 ```
 
-`make test-integration` runs `go test -count=1 -race` over the PostgreSQL, NATS, coordinator, embedding, api, cleanup and staging packages.
+`make test-integration` runs `go test -count=1 -race` over the `migrate` command and the PostgreSQL, NATS, coordinator, embedding, api, cleanup and staging packages.
 
 ## End-to-end test
 
@@ -110,7 +110,7 @@ Assertions read durable state: rows in PostgreSQL (jobs, steps, attempts, events
 
 ## What is covered
 
-**Migrations and the PostgreSQL store** (`internal/infrastructure/postgres`): clean migration, no-op re-run, checksum tampering, unknown versions, concurrent runs, lock timeout, step identity immutability, the `0003` upgrade from `0002`; transaction rollback, request idempotency, uniqueness, competing claims, expired and fenced attempts, revision and cancel guards on results, effective-result uniqueness, vector validation, gapless event cursors under concurrent appends; outbox claims with expiry and fencing, backoff in database time, dead rows, release, concurrent publishers never claiming the same row; job retry semantics and refusals; staged-asset creation (replay and conflict roll back the new asset; eight concurrent same-key calls create one job and one asset), release conditions and release racing job creation.
+**Migrations and the PostgreSQL store** (`internal/infrastructure/postgres`, `cmd/migrate`): configurable schema (two schemas in one database migrated independently with `-create-schema`, data invisible across them, embeddings from a non-public schema, a missing schema failing `migrate` with exit status 1 without falling back to `public`, `schema_missing` and `schema_not_ready` from Verify, readiness and the health check), clean migration, no-op re-run, checksum tampering, unknown versions, concurrent runs, lock timeout, step identity immutability, the `0003` upgrade from `0002`; transaction rollback, request idempotency, uniqueness, competing claims, expired and fenced attempts, revision and cancel guards on results, effective-result uniqueness, vector validation, gapless event cursors under concurrent appends; outbox claims with expiry and fencing, backoff in database time, dead rows, release, concurrent publishers never claiming the same row; job retry semantics and refusals; staged-asset creation (replay and conflict roll back the new asset; eight concurrent same-key calls create one job and one asset), release conditions and release racing job creation.
 
 **Coordinator** (`internal/modules/coordinator` and the scheduler store): repeated ticks without duplicate work or outbox rows, atomic rollback of a failed scheduling transaction, dependency settlement, restart with due retries, expired lease reclaim, stale and dead dispatch redispatch with the old generation fenced, exhausted budgets failing with `redispatch_exhausted`, lagging outbox reporting, two concurrent coordinators, supersede at queue, claim, redispatch and in the worker, restart resuming from the database.
 

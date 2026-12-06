@@ -204,6 +204,7 @@ func applyEnv(cfg *Config, lookup func(string) (string, bool)) error {
 		{"POSTGRES_PORT", integer(&cfg.Postgres.Port)},
 		{"POSTGRES_DATABASE", str(&cfg.Postgres.Database)},
 		{"POSTGRES_USER", str(&cfg.Postgres.User)},
+		{"POSTGRES_SCHEMA", str(&cfg.Postgres.Schema)},
 		{"POSTGRES_SSLMODE", str(&cfg.Postgres.SSLMode)},
 		{"POSTGRES_SSLROOTCERT", str(&cfg.Postgres.SSLRootCert)},
 		{"POSTGRES_SSLCERT", str(&cfg.Postgres.SSLCert)},

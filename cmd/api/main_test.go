@@ -54,7 +54,7 @@ func validConfig(addr string) *config.Config {
 		Shutdown: config.ShutdownConfig{Timeout: 10 * time.Second},
 		// Port 1 on loopback: nothing listens, so the database is
 		// unreachable.
-		Postgres: config.PostgresConfig{Host: "127.0.0.1", Port: 1, Database: "x", User: "x", SSLMode: "disable",
+		Postgres: config.PostgresConfig{Host: "127.0.0.1", Port: 1, Database: "x", User: "x", Schema: "public", SSLMode: "disable",
 			MaxConns: 2, Password: config.NewSecret("x")},
 		API: config.APIConfig{
 			ListenAddress: addr,

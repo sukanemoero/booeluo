@@ -16,6 +16,9 @@ postgres:
   port: 5432
   database: booeluo_processing
   user: booeluo_processing
+  # Override with BOOELUO_POSTGRES_SCHEMA (all roles); a new schema needs
+  # BOOELUO_MIGRATE_CREATE_SCHEMA=true once (see docs/configuration.md).
+  schema: public
   sslmode: disable
   max_conns: 4
   password_file: /run/secrets/postgres_password

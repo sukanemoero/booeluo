@@ -12,7 +12,7 @@ import (
 func TestIntegrationHealthChecks(t *testing.T) {
 	pool := emptySchemaPool(t)
 	ctx := testCtx(t)
-	schema, err := NewSchemaCheck(pool)
+	schema, err := NewSchemaCheck(pool, testSchema(t, pool))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -23,7 +23,7 @@ func TestIntegrationHealthChecks(t *testing.T) {
 	if r := schema.Check(ctx); r.Status != health.StatusFailing || r.Code != health.CodeSchemaNotReady {
 		t.Fatalf("schema before migration: %+v", r)
 	}
-	m, err := NewMigrator(pool, nil)
+	m, err := NewMigrator(pool, testSchema(t, pool), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -61,7 +61,7 @@ func TestIntegrationHealthChecks(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer dead.Close()
-	deadSchema, _ := NewSchemaCheck(dead)
+	deadSchema, _ := NewSchemaCheck(dead, testSchema(t, pool))
 	for _, c := range []health.Checker{NewDatabaseCheck(dead), deadSchema, NewProfileCheck(NewProfileStore(dead), want)} {
 		if r := c.Check(ctx); r.Status != health.StatusFailing || r.Code != health.CodeDatabaseUnavailable {
 			t.Fatalf("%s on a dead database: %+v", c.Name(), r)

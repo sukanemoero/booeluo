@@ -203,9 +203,10 @@ type Readiness struct {
 	migrator *Migrator
 }
 
-// NewReadiness returns a readiness check for pool.
-func NewReadiness(pool *pgxpool.Pool) (*Readiness, error) {
-	m, err := NewMigrator(pool, nil)
+// NewReadiness returns a readiness check for pool whose search_path
+// selects schema, a valid postgres.schema (see NewMigrator).
+func NewReadiness(pool *pgxpool.Pool, schema string) (*Readiness, error) {
+	m, err := NewMigrator(pool, schema, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -213,7 +214,7 @@ func NewReadiness(pool *pgxpool.Pool) (*Readiness, error) {
 }
 
 // Ready pings the database and verifies the schema (Migrator.Verify). It
-// returns ErrSchemaNotMigrated or ErrSchemaIncompatible (wrapped) for
+// returns ErrSchemaMissing, ErrSchemaNotMigrated or ErrSchemaIncompatible (wrapped) for
 // schema problems and another error when the database is unreachable.
 func (r *Readiness) Ready(ctx context.Context) error {
 	if err := r.pool.Ping(ctx); err != nil {

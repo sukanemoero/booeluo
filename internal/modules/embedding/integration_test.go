@@ -81,7 +81,7 @@ func newEnv(t *testing.T) *env {
 		_ = admin.Close(context.Background())
 	})
 	e.pool = e.newPool()
-	m, err := postgres.NewMigrator(e.pool, nil)
+	m, err := postgres.NewMigrator(e.pool, e.schema, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

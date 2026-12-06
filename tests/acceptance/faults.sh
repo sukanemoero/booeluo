@@ -16,6 +16,8 @@
 #   BOOELUO_ACC_NATS_PORT loopback port for NATS (default 54240)
 #   BOOELUO_ACC_KEEP=1    keep the containers after the run (debugging)
 #   BOOELUO_ACC_RACE=1    build the role binaries with -race
+#   BOOELUO_POSTGRES_SCHEMA  optional: run the scenarios in this PostgreSQL schema
+#                         instead of public (roles inherit it; migrate creates it)
 #
 # The containers are never shared with `make test-integration` / `make test-e2e`:
 # all of them reset the IMAGEGRAPH_* streams.

@@ -56,7 +56,7 @@ func writeTestCert(t *testing.T, dir, name string) (certPath, keyPath string) {
 }
 
 func TestPoolConfigTLS(t *testing.T) {
-	base := config.PostgresConfig{Host: "db.example.test", Port: 5432, Database: "d", User: "u",
+	base := config.PostgresConfig{Host: "db.example.test", Port: 5432, Database: "d", User: "u", Schema: "public",
 		MaxConns: 2, Password: config.NewSecret("pw")}
 
 	// Default: TLS off.

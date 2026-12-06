@@ -70,7 +70,28 @@ func PoolConfig(cfg config.PostgresConfig, applicationName string) (*pgxpool.Con
 		pc.ConnConfig.RuntimeParams["application_name"] = applicationName
 	}
 	pc.ConnConfig.RuntimeParams["timezone"] = "UTC"
+	sp, err := SearchPath(cfg.Schema)
+	if err != nil {
+		return nil, err
+	}
+	pc.ConnConfig.RuntimeParams["search_path"] = sp
 	return pc, nil
+}
+
+// SearchPath returns the search_path of a connection to the processing
+// schema: the quoted schema followed by public, where the pgvector
+// extension lives ("public" alone for the default schema). The schema is
+// validated again (config.ValidPostgresSchema) and quoted with pgx's
+// identifier sanitizer, so the value can never carry SQL or a second list
+// element.
+func SearchPath(schema string) (string, error) {
+	if err := config.ValidPostgresSchema(schema); err != nil {
+		return "", fmt.Errorf("postgres: schema: %w", err)
+	}
+	if schema == config.DefaultPostgresSchema {
+		return "public", nil
+	}
+	return pgx.Identifier{schema}.Sanitize() + ", public", nil
 }
 
 // Connect opens a pool and verifies connectivity with a ping.

@@ -25,6 +25,11 @@ postgres:
   port: 5432
   database: booeluo_processing
   user: booeluo_processing
+  # Schema (namespace) of the processing tables; default public. Use one
+  # schema per environment to share a database (env BOOELUO_POSTGRES_SCHEMA).
+  # Lowercase letters, digits and _ only; create it beforehand or run
+  # `migrate -create-schema`.
+  schema: public
   # TLS is off by default (sslmode disable). For an external or managed
   # PostgreSQL use require / verify-ca / verify-full. sslrootcert is optional
   # (verify-* falls back to the system trust store); sslcert and sslkey enable

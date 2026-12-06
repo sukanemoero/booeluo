@@ -83,13 +83,16 @@ The schema is defined by versioned SQL files embedded in the binaries (`internal
 ```bash
 go run ./cmd/migrate -config configs/booeluo.example.yaml           # apply pending migrations
 go run ./cmd/migrate -config configs/booeluo.example.yaml -verify   # check only; non-zero exit if not up to date
+BOOELUO_POSTGRES_SCHEMA=booeluo_staging \
+  go run ./cmd/migrate -config configs/booeluo.example.yaml -create-schema   # create a missing schema, then migrate
 make migrate                                                        # build bin/migrate
 ```
 
 - Each migration runs in its own transaction together with its `schema_migrations` record (version, name, SHA-256 checksum). A database-wide advisory lock serializes concurrent runs; re-running is a no-op. A migrator waits at most `-lock-timeout` (default 60s) for a concurrent run and then fails without applying anything.
 - The migrator refuses to run (and `-verify` fails) when an applied migration's checksum differs from the embedded file, when the database records a migration the binary does not know, or when applied versions have a gap. Never edit an applied migration; add a new, higher-numbered file.
 - Long-running roles verify the schema at startup. The api reports not ready until it passes; the other roles refuse to start.
-- Migrations apply to the connection's current schema. `0001_init` creates the `vector` extension in `public`, so the migrating role must be allowed to create it (the Compose database owner is).
+- Migrations apply to the configured schema, `postgres.schema` (`BOOELUO_POSTGRES_SCHEMA`, default `public`; see [configuration.md](configuration.md#database-schema)), where `schema_migrations` lives as well. `0001_init` runs `CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public`, so the first run in a database must be allowed to create the extension in `public` (the Compose database owner is). A role without `CREATE` on `public` (the PostgreSQL 15+ default for non-owners) needs an administrator to create pgvector in `public` beforehand; see [configuration.md](configuration.md#database-schema).
+- A schema that does not exist makes `migrate` fail with exit status 1 without changing anything (also with `-verify`). `-create-schema` (default off) creates it first with `CREATE SCHEMA IF NOT EXISTS`, under the migration lock; this needs the `CREATE` privilege on the database, and an existing schema is used as is. If a later migration fails, the new schema stays behind empty; that is harmless, and a retry uses it and applies the migrations. `-create-schema` cannot be combined with `-verify` (exit status 2). In Compose, set `BOOELUO_MIGRATE_CREATE_SCHEMA=true` for the run that creates a new schema; the `migrate` service always passes `-create-schema=${BOOELUO_MIGRATE_CREATE_SCHEMA:-false}`.
 - `migrate -h` prints all flags.
 
 The tables are summarized in [architecture.md](architecture.md#database-schema).
@@ -163,7 +166,7 @@ The coordinator, outbox and worker have no API. When `health.listen_address` (`B
 |---|---|---|
 | `coordinator_loop`, `outbox_loop`, `worker_slots` | `internal/core/health` (progress) | main loop stalled (`loop_stalled`); also the liveness checks |
 | `postgres` | `internal/infrastructure/postgres` | no answer to a ping (`database_unavailable`) |
-| `schema` | `internal/infrastructure/postgres` | migrations missing or not matching (`schema_not_ready`), pgvector not installed (`pgvector_missing`), database unreachable |
+| `schema` | `internal/infrastructure/postgres` | configured `postgres.schema` missing (`schema_missing`), migrations in it missing or not matching (`schema_not_ready`), pgvector not installed (`pgvector_missing`), database unreachable (`database_unavailable`) |
 | `profile` | `internal/infrastructure/postgres` | pinned provider profile not registered (`profile_missing`) or different (`profile_mismatch`) |
 | `nats` | `internal/infrastructure/natsjs` | connection not established (`nats_disconnected`) |
 | `jetstream` | `internal/infrastructure/natsjs` | streams or the consumer missing (`stream_missing`), incompatible (`stream_drift`) or JetStream not answering (`jetstream_unavailable`) |
@@ -242,7 +245,7 @@ The end-to-end check waits 20s first (longer than the worker drain deadline), su
 DOCKER_HOST=unix:///path/to/podman.sock BOOELUO_ACC_COMPOSE=docker-compose BOOELUO_ACC_PROJECT=booeluo-acc-mine make acceptance-isolated
 ```
 
-**Fault injection** ([faults.sh](../tests/acceptance/faults.sh), `make test-acceptance`): builds the role binaries, starts a dedicated PostgreSQL and NATS container named `<name>-pg` and `<name>-nats` on loopback ports 55450 and 54240, and runs the scenarios of [faults_test.go](../tests/acceptance/faults_test.go) against real processes. Each scenario creates its own database and resets the JetStream streams; at the end exactly those two containers are removed with their anonymous volumes. They are never shared with `make test-integration` or `make test-e2e`. `RUN=<regexp>` selects scenarios, `BOOELUO_ACC_ENGINE` the container CLI (default `$(CONTAINER_ENGINE)`), `BOOELUO_ACC_KEEP=1` keeps the containers.
+**Fault injection** ([faults.sh](../tests/acceptance/faults.sh), `make test-acceptance`): builds the role binaries, starts a dedicated PostgreSQL and NATS container named `<name>-pg` and `<name>-nats` on loopback ports 55450 and 54240, and runs the scenarios of [faults_test.go](../tests/acceptance/faults_test.go) against real processes. Each scenario creates its own database and resets the JetStream streams; at the end exactly those two containers are removed with their anonymous volumes. They are never shared with `make test-integration` or `make test-e2e`. `RUN=<regexp>` selects scenarios, `BOOELUO_ACC_ENGINE` the container CLI (default `$(CONTAINER_ENGINE)`), `BOOELUO_ACC_KEEP=1` keeps the containers. With `BOOELUO_POSTGRES_SCHEMA=<schema>` every scenario runs in that schema instead of `public` (the roles inherit the variable, `migrate` runs with `-create-schema`, and the test reads the same schema).
 
 ```bash
 BOOELUO_ACC_PROJECT=booeluo-acc-faults make test-acceptance

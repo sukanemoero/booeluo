@@ -60,7 +60,7 @@ func testPool(t *testing.T) *pgxpool.Pool {
 		t.Fatal(err)
 	}
 	t.Cleanup(pool.Close)
-	m, err := postgres.NewMigrator(pool, nil)
+	m, err := postgres.NewMigrator(pool, schema, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

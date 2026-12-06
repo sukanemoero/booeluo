@@ -139,7 +139,7 @@ func TestIntegrationReadSide(t *testing.T) {
 func TestIntegrationReadiness(t *testing.T) {
 	pool := emptySchemaPool(t)
 	ctx := testCtx(t)
-	r, err := NewReadiness(pool)
+	r, err := NewReadiness(pool, testSchema(t, pool))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -147,13 +147,13 @@ func TestIntegrationReadiness(t *testing.T) {
 		t.Fatalf("before migration = %v", err)
 	}
 	ms, _ := Migrations()
-	if _, err := newMigrator(pool, ms[:2], nil).Apply(ctx); err != nil {
+	if _, err := testMigrator(t, pool, ms[:2]).Apply(ctx); err != nil {
 		t.Fatal(err)
 	}
 	if err := r.Ready(ctx); !errors.Is(err, ErrSchemaNotMigrated) {
 		t.Fatalf("partially migrated = %v", err)
 	}
-	m, _ := NewMigrator(pool, nil)
+	m, _ := NewMigrator(pool, testSchema(t, pool), nil)
 	if _, err := m.Apply(ctx); err != nil {
 		t.Fatal(err)
 	}

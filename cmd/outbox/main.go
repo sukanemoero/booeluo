@@ -146,7 +146,7 @@ func serve(ctx context.Context, cfg *config.Config, log *slog.Logger) (err error
 		return err
 	}
 	defer pool.Close()
-	m, err := postgres.NewMigrator(pool, log)
+	m, err := postgres.NewMigrator(pool, cfg.Postgres.Schema, log)
 	if err != nil {
 		return err
 	}
@@ -186,7 +186,7 @@ func serve(ctx context.Context, cfg *config.Config, log *slog.Logger) (err error
 	// verified schema, NATS is connected and the JetStream topology (also
 	// verified above, before the listener opened) is present and compatible.
 	if cfg.Health.ListenAddress != "" {
-		schema, err := postgres.NewSchemaCheck(pool)
+		schema, err := postgres.NewSchemaCheck(pool, cfg.Postgres.Schema)
 		if err != nil {
 			return err
 		}
