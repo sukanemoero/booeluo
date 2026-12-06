@@ -166,8 +166,19 @@ type tagValue struct {
 	Action    string `json:"action"`
 }
 
+// captionValue is a caption observation's value. Human and API captions
+// carry "text"; the vision step records {"caption", "untrusted_text"}
+// (internal/modules/vision): both are accepted, "text" first.
 type captionValue struct {
-	Text string `json:"text"`
+	Text    string `json:"text"`
+	Caption string `json:"caption"`
+}
+
+func (v captionValue) text() string {
+	if v.Text != "" {
+		return v.Text
+	}
+	return v.Caption
 }
 
 type entityValue struct {
@@ -270,10 +281,10 @@ func Fuse(obs []Obs, p Policy) Fused {
 			a.ev = append(a.ev, e)
 		case evidence.KindCaption:
 			var v captionValue
-			if json.Unmarshal(o.Value, &v) != nil || strings.TrimSpace(v.Text) == "" || len(v.Text) > 4096 {
+			if json.Unmarshal(o.Value, &v) != nil || strings.TrimSpace(v.text()) == "" || len(v.text()) > 4096 {
 				continue
 			}
-			c := &Caption{Text: v.Text, ObservationID: o.ID, SourceKind: string(o.SourceKind), SourceRef: o.SourceRef}
+			c := &Caption{Text: v.text(), ObservationID: o.ID, SourceKind: string(o.SourceKind), SourceRef: o.SourceRef}
 			switch {
 			case o.SourceKind == evidence.SourceHuman && humanCaption == nil:
 				humanCaption = c

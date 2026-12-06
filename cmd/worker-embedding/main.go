@@ -290,7 +290,9 @@ func serve(ctx context.Context, cfg *config.Config, log *slog.Logger) (err error
 	}
 	live := []corehealth.Checker{corehealth.Progress("worker_slots", rt.OldestSlotProgress, workerLiveness(cfg.Worker), nil)}
 	if p2 != nil {
-		ready = append(ready, corehealth.Registration{Checker: postgres.NewProfileCheck(profiles, p2.profile), Required: true})
+		// A second profile check needs its own name (check names are unique).
+		p2check := postgres.NewProfileCheck(profiles, p2.profile)
+		ready = append(ready, corehealth.Registration{Checker: corehealth.CheckFunc("p2_embedding_profile", p2check.Check), Required: true})
 		live = append(live, corehealth.Progress("embed_image_slots", p2.embed.OldestSlotProgress, workerLiveness(cfg.Worker), nil),
 			corehealth.Progress("index_slots", p2.index.OldestSlotProgress, workerLiveness(cfg.Worker), nil))
 	}

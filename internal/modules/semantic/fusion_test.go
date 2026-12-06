@@ -210,3 +210,14 @@ func TestPolicyValidate(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// The vision step's caption value ({"caption", "untrusted_text"}) is
+// adopted like a "text" caption (C1 smoke finding).
+func TestFuseVisionCaptionValue(t *testing.T) {
+	obs := []Obs{ob(evidence.KindCaption, evidence.SourceModel, "or-qwen4-vision-v1",
+		map[string]any{"caption": "a red square", "untrusted_text": true}, evidence.ScoreNone, nil)}
+	fu := Fuse(obs, policy())
+	if fu.Caption == nil || fu.Caption.Text != "a red square" {
+		t.Fatalf("caption %+v", fu.Caption)
+	}
+}

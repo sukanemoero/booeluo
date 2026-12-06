@@ -30,7 +30,10 @@
 // -verify it only checks them. Long-running roles never create streams.
 //
 // -seed-profiles is the explicit bootstrap of the built-in provider
-// profiles (P0: mock-embedding-v1 of the deterministic mock embedder). It is
+// profiles (P0: mock-embedding-v1 of the deterministic mock embedder; p2:
+// the pinned OpenRouter vision, whole-image embedding and text rerank
+// profiles, plus the visual vector space p2-visual-gemini2-1536-v1 and its
+// embedding member). It is
 // idempotent: an identical existing profile is accepted, a different
 // definition under the same ID fails (profiles are immutable). Workers only
 // verify the profile at startup; they never register it.
@@ -217,8 +220,8 @@ func provisionBackend(ctx context.Context, nc config.NATSConfig, name string, lo
 // settings.
 const migratePoolMaxConns = 2
 
-// builtinProfiles are the provider profiles registered by -seed-profiles.
-// builtinProfiles are the P0 mock profile and the pinned p2 profiles
+// builtinProfiles are the provider profiles registered by -seed-profiles:
+// the P0 mock profile and the pinned p2 profiles
 // (vision, whole-image embedding, text rerank; aiwire.PinnedProfiles).
 func builtinProfiles() ([]jobs.Profile, error) {
 	p2, err := aiwire.PinnedProfiles()
