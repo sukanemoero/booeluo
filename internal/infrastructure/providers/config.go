@@ -1,0 +1,108 @@
+package providers
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+
+	"go.yaml.in/yaml/v3"
+
+	"github.com/sukanemoero/booeluo/internal/core/secrets"
+)
+
+// Config is the provider configuration block (proposed to the lead as the
+// `ai:` section of the config root): one connection and the capability
+// adapters bound to it.
+type Config struct {
+	Connection Connection      `yaml:"connection"`
+	Vision     VisionConfig    `yaml:"vision"`
+	Embedding  EmbeddingConfig `yaml:"embedding"`
+	Rerank     RerankConfig    `yaml:"rerank"`
+}
+
+// LoadConfig reads a YAML provider config (strict: unknown fields fail).
+func LoadConfig(path string) (Config, error) {
+	raw, err := secrets.ReadFileLimited(path, 64<<10)
+	if err != nil {
+		return Config{}, fmt.Errorf("provider config: %w", err)
+	}
+	var c Config
+	dec := yaml.NewDecoder(bytes.NewReader(raw))
+	dec.KnownFields(true)
+	if err := dec.Decode(&c); err != nil {
+		return Config{}, fmt.Errorf("provider config: %w", err)
+	}
+	return c, nil
+}
+
+func ptr[T any](v T) *T { return &v }
+
+// PriceSnapshot names the price source of the defaults below.
+const PriceSnapshot = "openrouter-2026-12-07"
+
+// OpenRouterDefaults is the reviewed OpenRouter configuration from the r1
+// provider capabilities report: one approved upstream per model, no
+// fallbacks, ZDR + data_collection deny for vision and embeddings,
+// reasoning off, 768 output tokens, 1536 requested dimensions. The rerank
+// upstream (NVIDIA free) is not on the ZDR list, so only `only` and
+// `allow_fallbacks=false` are sent; its documents are text only.
+func OpenRouterDefaults(apiKeyFile string) Config {
+	return Config{
+		Connection: Connection{
+			Name: "openrouter", Dialect: DialectOpenRouter, Target: "openrouter",
+			BaseURL: "https://openrouter.ai/api/v1", APIKeyFile: apiKeyFile,
+			Capabilities: []Capability{CapVision, CapEmbeddingText, CapEmbeddingImage, CapEmbeddingMixed, CapRerankText},
+		},
+		Vision: VisionConfig{
+			Model:     "qwen/qwen4-35b-a3b",
+			Routing:   Routing{Only: []string{"featherless"}, RequireParameters: ptr(true), DataCollection: "deny", ZDR: ptr(true)},
+			MaxTokens: MaxVisionTokens, Temperature: 0.2, ReasoningEffort: "none",
+			Prices: Prices{PromptPerM: "0.06", CompletionPerM: "0.36", Snapshot: PriceSnapshot},
+		},
+		Embedding: EmbeddingConfig{
+			Model:      "google/gemini-embedding-2",
+			Routing:    Routing{Only: []string{"google-vertex"}, DataCollection: "deny", ZDR: ptr(true)},
+			Dimensions: 1536,
+			Prices:     Prices{PromptPerM: "0.20", ImagePerM: "0.45", Snapshot: PriceSnapshot},
+		},
+		Rerank: RerankConfig{
+			Model:   "nvidia/nemotron-3.5-rerank-8b:free",
+			Routing: Routing{Only: []string{"nvidia"}},
+		},
+	}
+}
+
+// Adapters is a built connection with its adapters.
+type Adapters struct {
+	Client    *Client
+	Vision    *Vision
+	Embedding *Embeddings
+	Rerank    *Rerank
+}
+
+// Build constructs the client (reading the key file) and the adapters
+// whose model is configured.
+func Build(c Config) (Adapters, error) {
+	cl, err := NewClient(c.Connection)
+	if err != nil {
+		return Adapters{}, err
+	}
+	a := Adapters{Client: cl}
+	var errs []error
+	if c.Vision.Model != "" {
+		a.Vision, err = NewVision(cl, c.Vision)
+		errs = append(errs, err)
+	}
+	if c.Embedding.Model != "" {
+		a.Embedding, err = NewEmbeddings(cl, c.Embedding)
+		errs = append(errs, err)
+	}
+	if c.Rerank.Model != "" {
+		a.Rerank, err = NewRerank(cl, c.Rerank)
+		errs = append(errs, err)
+	}
+	if err := errors.Join(errs...); err != nil {
+		return Adapters{}, err
+	}
+	return a, nil
+}

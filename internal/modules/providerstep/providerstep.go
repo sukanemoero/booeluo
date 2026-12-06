@@ -1,0 +1,169 @@
+// Package providerstep holds what provider-backed step handlers (vision,
+// real embedding, later rerank/comparison) share: the ports for verified
+// preprocessing derivatives, the budget-guarded call, and the mapping of
+// classified provider failures to worker failures.
+package providerstep
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/sukanemoero/booeluo/internal/core/content"
+	"github.com/sukanemoero/booeluo/internal/core/jobs"
+	"github.com/sukanemoero/booeluo/internal/core/provider"
+	"github.com/sukanemoero/booeluo/internal/infrastructure/budget"
+	"github.com/sukanemoero/booeluo/internal/runtime/worker"
+)
+
+// Derivative is a verified preprocessing artifact with its bytes.
+type Derivative struct {
+	Artifact content.Artifact
+	Data     []byte
+}
+
+// Image converts the derivative to a provider image after re-verifying
+// its digest and size against the artifact manifest.
+func (d Derivative) Image() (provider.Image, error) {
+	a := d.Artifact
+	if int64(len(d.Data)) != a.Size || sha256.Sum256(d.Data) != a.SHA256 {
+		return provider.Image{}, fmt.Errorf("%w: derivative bytes do not match the artifact manifest", jobs.ErrInputMismatch)
+	}
+	return provider.Image{MediaType: a.MediaType, Data: d.Data, SHA256: a.SHA256,
+		Width: a.Transform.OutputWidth, Height: a.Transform.OutputHeight}, nil
+}
+
+// DerivativeSource returns the remote-model whole-image derivative of a
+// verified stored revision (implemented by the upload security / image
+// preprocessing team: long side <= 1536, EXIF orientation applied, no
+// metadata). Errors: jobs.ErrNotFound when the derivative does not exist
+// (yet), jobs.ErrInputMismatch when stored bytes do not match their
+// digest, jobs.ErrInputInvalidated when the revision is no longer active.
+type DerivativeSource interface {
+	WholeImage(ctx context.Context, ref content.RevisionRef) (Derivative, error)
+}
+
+// Guard runs provider calls through the campaign budget gate and records
+// them.
+type Guard struct {
+	Gate       *budget.Gate
+	Recorder   budget.Recorder
+	Connection string
+	Dialect    string
+}
+
+// Validate checks the guard.
+func (g Guard) Validate() error {
+	if g.Gate == nil {
+		return errors.New("providerstep: budget gate is required")
+	}
+	if g.Connection == "" || g.Dialect == "" {
+		return errors.New("providerstep: connection and dialect are required")
+	}
+	return nil
+}
+
+// CallSpec describes one step attempt's provider call.
+type CallSpec struct {
+	Capability   jobs.Capability
+	RequestClass string
+	Profile      jobs.Profile
+	Routing      any
+	Upstream     string
+	EstimatedUSD string
+	InputDigest  [32]byte
+	InputSummary map[string]any
+	Purpose      string
+	Price        string
+	Bounds       string
+	Task         worker.Task
+}
+
+// Run executes call under the gate, bound to the task's job/step/lease.
+// The logical ID is derived from the job step, so the ledger's
+// per-logical-id cap bounds the attempts of one step across retries.
+func (g Guard) Run(ctx context.Context, s CallSpec, call budget.Call) (budget.Settlement, error) {
+	routing, _ := json.Marshal(s.Routing)
+	summary, _ := json.Marshal(s.InputSummary)
+	t := s.Task
+	rec := budget.RequestRecord{
+		Capability: s.Capability, RequestClass: s.RequestClass, Connection: g.Connection, Dialect: g.Dialect,
+		ProfileID: s.Profile.ID, Model: s.Profile.Model, Routing: routing,
+		LogicalID:    budget.LogicalID(string(s.Capability), t.Job.ID, t.Step.ID),
+		EstimatedUSD: s.EstimatedUSD, InputDigest: s.InputDigest, InputSummary: summary,
+		JobID: t.Job.ID, StepID: t.Step.ID, Attempt: t.Lease.Attempt, FencingToken: t.Lease.FencingToken,
+	}
+	return g.Gate.Execute(ctx, g.Recorder, budget.Spec{Record: rec, Upstream: s.Upstream, Purpose: s.Purpose,
+		PriceSnapshot: s.Price, Bounds: s.Bounds}, call)
+}
+
+// Failure maps an error of a guarded provider call to a worker failure
+// with its class. Transient failures honor the provider's Retry-After.
+// A canceled context is returned unchanged (the runtime classifies it).
+func Failure(ctx context.Context, err error) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	pe, ok := provider.AsError(err)
+	if !ok {
+		return worker.Transient("provider_error", "provider call failed", err)
+	}
+	f := &worker.Failure{Failure: jobs.Failure{Category: pe.Class.Category(), Code: pe.Code, Message: jobs.SafeMessage(pe.Message), Class: pe.Class}, Err: err}
+	if f.Category == jobs.CategoryTransient {
+		f.RetryAfter = max(pe.RetryAfter, 0)
+	}
+	if err := f.Failure.Validate(); err != nil {
+		return worker.Transient("provider_error", "provider call failed", pe)
+	}
+	return f
+}
+
+// DerivativeFailure maps derivative source errors.
+func DerivativeFailure(ctx context.Context, err error) error {
+	switch {
+	case ctx.Err() != nil:
+		return ctx.Err()
+	case errors.Is(err, jobs.ErrInputInvalidated):
+		return err
+	case errors.Is(err, jobs.ErrInputMismatch):
+		return classified(jobs.ClassDataIntegrity, "derivative_mismatch", "derivative bytes do not match their manifest", err)
+	case errors.Is(err, jobs.ErrNotFound):
+		return worker.TransientAfter("derivative_unavailable", "preprocessing derivative is not available yet", 30*time.Second, err)
+	case errors.Is(err, jobs.ErrInvalidArgument):
+		return classified(jobs.ClassInvalidInput, "derivative_invalid", "preprocessing derivative is invalid", err)
+	}
+	return worker.Transient("derivative_unavailable", "preprocessing derivative could not be read", err)
+}
+
+func classified(c jobs.FailureClass, code, msg string, err error) error {
+	return &worker.Failure{Failure: jobs.Failure{Category: c.Category(), Code: code, Message: msg, Class: c}, Err: err}
+}
+
+// Classified returns a worker failure of class c.
+func Classified(c jobs.FailureClass, code, msg string, err error) error {
+	return classified(c, code, msg, err)
+}
+
+// VerifyProfile checks that the registered profile has exactly the
+// pinned definition.
+func VerifyProfile(ctx context.Context, get func(context.Context, string) (jobs.Profile, error), want jobs.Profile) error {
+	got, err := get(ctx, want.ID)
+	if errors.Is(err, jobs.ErrNotFound) {
+		return classified(jobs.ClassBlockedAuthPaymentConfig, "profile_not_found", "bound provider profile is not registered", err)
+	}
+	if err != nil {
+		return worker.Transient("store_unavailable", "load profile failed", err)
+	}
+	if got.Fingerprint() != want.Fingerprint() {
+		return classified(jobs.ClassBlockedAuthPaymentConfig, "profile_mismatch", "registered profile differs from the worker's pinned profile", nil)
+	}
+	return nil
+}
+
+// InputDigest hashes identities (never content).
+func InputDigest(parts ...string) [32]byte {
+	return jobs.RequestHash(append([]string{"provider_input.v1"}, parts...)...)
+}
