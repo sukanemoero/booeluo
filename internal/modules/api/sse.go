@@ -393,7 +393,10 @@ func (st *stream) duplicateBinding(evs []jobs.Event) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return rec.Provenance != storage.ProvenanceCreated, nil
+	// An unbound record (no provenance yet) hides nothing by itself: the
+	// events before the binding carry their own provenance (judged in
+	// redact), and the events written with the binding are read after it.
+	return rec.Provenance != "" && rec.Provenance != storage.ProvenanceCreated, nil
 }
 
 // redact removes post_id and provenance from an event payload for a

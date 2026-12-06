@@ -700,6 +700,42 @@ func TestStorageEventsHideDuplicatePost(t *testing.T) {
 	}
 }
 
+// Before the binding is committed the record has no provenance: an event
+// recording created is shown to the owner (its own upload created the
+// post); one recording duplicate_existing stays hidden.
+func TestStorageEventsUnboundRecord(t *testing.T) {
+	fst := newFakeStorage()
+	h, _ := storageHarness(t, fst, nil)
+	j := storageJob(t, h, "evunbound")
+	payloads := []struct{ typ, data string }{
+		{"storage.uploaded", `{"post_id":7,"provenance":"created","send_count":1}`},
+		{"storage.uploaded", `{"post_id":8,"provenance":"duplicate_existing","send_count":2}`},
+	}
+	h.store.mu.Lock()
+	for _, p := range payloads {
+		x := h.store.jobs[j.ID]
+		x.LastEventSeq++
+		h.store.jobs[j.ID] = x
+		h.store.events[j.ID] = append(h.store.events[j.ID], jobs.Event{JobID: j.ID, Seq: x.LastEventSeq, Type: p.typ,
+			Payload: json.RawMessage(p.data), CreatedAt: h.store.base})
+	}
+	x := h.store.jobs[j.ID]
+	x.State = jobs.StateSucceeded
+	h.store.jobs[j.ID] = x
+	h.store.mu.Unlock()
+	fst.set(j.AssetID, j.AssetRevision, storage.Record{State: storage.StateVerificationPending, Instance: "main"})
+
+	c := h.openStream(h.server(nil), clientToken, "/v1/jobs/"+j.ID+"/events", nil)
+	c.next()
+	c.expectEvents(1)
+	if f := c.next(); !strings.Contains(f.data, `"post_id":7`) {
+		t.Fatalf("own created post hidden: %s", f.data)
+	}
+	if f := c.next(); strings.Contains(f.data, "post_id") || strings.Contains(f.data, "duplicate_existing") {
+		t.Fatalf("duplicate post leaked: %s", f.data)
+	}
+}
+
 // POST /v1/jobs creates P0 jobs only: binding an input uploaded for
 // permanent storage (staged_upload) is refused with a clear code.
 func TestCreateJobRefusesStagedUpload(t *testing.T) {

@@ -22,9 +22,10 @@ type StorageStore interface {
 	// ReconcileStorage re-queues the ingestion step of a storage job whose
 	// upload may have created a post (effective state uncertain or
 	// unresolved, or a send recorded without a confirmed outcome), with
-	// the duplicate-risk acknowledgement, clears a cancel request and
-	// records a storage.reconcile_requested job event naming actor. It
-	// returns the updated job, or jobs.ErrNotFound (no such job),
+	// the duplicate-risk acknowledgement, and records a
+	// storage.reconcile_requested job event naming actor. It never revives
+	// a canceled job (jobs.ErrCanceled). It returns the updated job, or
+	// jobs.ErrNotFound (no such job),
 	// jobs.ErrInvalidTransition or jobs.ErrConflict (not applicable:
 	// already stored, not a storage job, the step is still active, or a
 	// failed/pending storage without any send, which a plain retry

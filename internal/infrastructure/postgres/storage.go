@@ -972,13 +972,13 @@ func stagingReleased(ctx context.Context, tx pgx.Tx, assetID string, revision in
 }
 
 // ReconcileStorage is the operator's acknowledged reconcile of a
-// p1-storage-v1 job whose ingestion step ended failed or canceled before
-// its storage was stored (the caller has the admin role and the explicit
+// p1-storage-v1 job whose ingestion step ended failed before its storage
+// was stored; a canceled job is refused with jobs.ErrCanceled and never
+// revived (the caller has the admin role and the explicit
 // duplicate-risk acknowledgement; actor is the acknowledging principal and
 // is recorded). In one transaction it re-arms the step like Retry (pending,
 // fresh attempt and redispatch budget, job.retried and step.reset events,
-// retry_count+1 bounded by jobs.MaxJobRetries), clears a cancel request
-// (the reconcile supersedes it), grants a fresh send budget
+// retry_count+1 bounded by jobs.MaxJobRetries), grants a fresh send budget
 // (sends_since_reconcile = 0, reconcile_count+1; send_count stays
 // cumulative), sets the operation and storage record back to uncertain
 // when a send was ever recorded (the next attempt reconciles before any

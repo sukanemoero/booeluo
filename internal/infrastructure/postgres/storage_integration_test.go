@@ -1354,7 +1354,7 @@ func TestIntegrationStorageReconcileNotApplicable(t *testing.T) {
 	wantErr(t, err, jobs.ErrInvalidTransition)
 
 	// Canceled before the ingestion opened its storage (no record): refused
-	// and the cancel request stays.
+	// (a canceled job is never revived) and the cancel request stays.
 	jc, stc, _ := f.upload(t, "never", "never-bytes")
 	lc := f.lease(t, stc)
 	if _, err := f.jobs.RequestCancel(ctx, jc.ID); err != nil {
@@ -1365,7 +1365,7 @@ func TestIntegrationStorageReconcileNotApplicable(t *testing.T) {
 	}
 	before = f.snapshot(t, jc.ID)
 	_, err = f.jobs.ReconcileStorage(ctx, jc.ID, "admin")
-	wantErr(t, err, jobs.ErrInvalidTransition)
+	wantErr(t, err, jobs.ErrCanceled)
 	if f.snapshot(t, jc.ID) != before || f.job(t, jc.ID).CancelRequestedAt == nil {
 		t.Fatal("refused reconcile changed state or cleared the cancel request")
 	}
