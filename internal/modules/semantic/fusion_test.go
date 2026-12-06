@@ -221,3 +221,58 @@ func TestFuseVisionCaptionValue(t *testing.T) {
 		t.Fatalf("caption %+v", fu.Caption)
 	}
 }
+
+// TestFuseModelUnscoredForRetrievalOnly: unscored vision tags are labeled
+// model_unscored candidates (retrieval/rerank text) under a policy that
+// allows it, and are never adopted (writeback/identity) nor listed in
+// Adopted; computed technical tags are adopted.
+func TestFuseModelUnscoredForRetrievalOnly(t *testing.T) {
+	obs := []Obs{
+		ob(evidence.KindTag, evidence.SourceModel, "or-qwen4-vision-v1", map[string]string{"tag": "hill", "namespace": "general", "origin": "vision"}, evidence.ScoreNone, nil),
+		ob(evidence.KindTag, evidence.SourceModel, "tagger-b", map[string]string{"tag": "cat"}, evidence.ScoreTaggerProbability, f(0.1)),
+		ob(evidence.KindTechnicalTag, evidence.SourceComputed, "attributes-policy.v1", map[string]any{"tag": "tech_landscape", "namespace": "technical"}, evidence.ScoreNone, nil),
+		ob(evidence.KindTag, evidence.SourcePipelineReadback, "booru", map[string]string{"tag": "sea"}, evidence.ScoreNone, nil),
+		ob(evidence.KindTag, evidence.SourceModel, "or-qwen4-vision-v1", map[string]string{"tag": "sky"}, evidence.ScoreNone, nil),
+		ob(evidence.KindTag, evidence.SourceHuman, "alice", map[string]string{"tag": "sky", "action": "reject"}, evidence.ScoreNone, nil),
+	}
+	p := DefaultPolicy()
+	fu := Fuse(obs, p)
+	if s := tagState(t, fu, "general", "hill").State; s != StateModelUnscored || !RetrievalState(s) || adoptedState(s) {
+		t.Fatalf("hill state %s", s)
+	}
+	if tagState(t, fu, "general", "cat").State != StateCandidate {
+		t.Fatal("scored below-threshold model tag must stay a plain candidate")
+	}
+	if tagState(t, fu, "technical", "tech_landscape").State != StateAcceptedByPolicy {
+		t.Fatal("computed technical tag not adopted")
+	}
+	if tagState(t, fu, "general", "sea").State != StateReadbackOnly {
+		t.Fatal("readback-only tag must not become model_unscored")
+	}
+	if tagState(t, fu, "general", "sky").State != StateRejectedByHuman {
+		t.Fatal("human reject must win over model_unscored")
+	}
+	for _, id := range fu.Adopted {
+		if id == obs[0].ID || id == obs[4].ID {
+			t.Fatalf("unscored model tag adopted: %v", fu.Adopted)
+		}
+	}
+	c := BuildContent(fu, nil)
+	for _, x := range c.Tags {
+		if x.State == StateModelUnscored {
+			t.Fatal("model_unscored tag in adopted tags")
+		}
+	}
+	found := false
+	for _, x := range c.TagCandidates {
+		found = found || (x.Tag == "hill" && x.State == StateModelUnscored)
+	}
+	if !found {
+		t.Fatalf("hill missing from candidates: %+v", c.TagCandidates)
+	}
+	// Without the policy flag the same tag is a plain candidate.
+	p.RetrieveModelUnscored = false
+	if tagState(t, Fuse(obs, p), "general", "hill").State != StateCandidate {
+		t.Fatal("flag off")
+	}
+}

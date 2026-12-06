@@ -475,6 +475,42 @@ func tagNames(ts []semantic.Tag) []string {
 	return out
 }
 
+// TestRerankTextUsesTechnicalAndModelUnscoredTags (C1 findings 3+4): under
+// the default policy, computed technical tags are adopted and unscored
+// vision tags are model_unscored candidates; the rerank document carries
+// both, the latter labeled unverified, and neither of the vision tags is
+// adopted in the snapshot.
+func TestRerankTextUsesTechnicalAndModelUnscoredTags(t *testing.T) {
+	e := newEnv(t)
+	e.policy = semantic.DefaultPolicy()
+	e.rebuildFacade()
+	a := e.seedAsset("client")
+	e.vector("s4", "emb-both", a, vectors.ScopeFull, "", 1, 0, 0, 0)
+	e.observe(a, evidence.KindCaption, evidence.SourceModel, map[string]any{"caption": "a hill under the sky", "untrusted_text": true}, evidence.ScoreNone, nil)
+	vis := e.observe(a, evidence.KindTag, evidence.SourceModel, map[string]string{"tag": "hill", "namespace": "general", "origin": "vision"}, evidence.ScoreNone, nil)
+	e.observe(a, evidence.KindTechnicalTag, evidence.SourceComputed, map[string]any{"tag": "tech_landscape", "namespace": "technical",
+		"origin": "attributes", "basis": "measured", "proposal_only": true}, evidence.ScoreNone, nil)
+	r, err := e.facade.RebuildSnapshot(e.ctx, admin, a.AssetID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := contentOf(t, r.Snapshot)
+	if !slices.Equal(tagNames(c.Tags), []string{"technical:tech_landscape"}) || len(c.TagCandidates) != 1 ||
+		c.TagCandidates[0].State != semantic.StateModelUnscored || slices.Contains(r.Snapshot.ObservationIDs, vis) {
+		t.Fatalf("snapshot content %+v ids %v", c, r.Snapshot.ObservationIDs)
+	}
+	res, err := e.facade.SearchText(e.ctx, client, knowledge.TextSearch{Space: knowledge.SpaceRef{SpaceID: "s4", QueryProfileID: "emb-query"},
+		Text: "cat", TopK: 3, Rerank: &knowledge.RerankOptions{Strategy: knowledge.StrategyTextQuery, ProfileID: "rr-mock"}})
+	if err != nil || res.Rerank == nil || res.Rerank.Status != knowledge.RerankSucceeded {
+		t.Fatalf("search %+v %v", res.Rerank, err)
+	}
+	docs := e.rr.Requests[len(e.rr.Requests)-1].Documents
+	want := "a hill under the sky Tags: tech_landscape Unverified model tags: hill"
+	if len(docs) != 1 || docs[0].Text != want || docs[0].Image != nil {
+		t.Fatalf("rerank documents %+v", docs)
+	}
+}
+
 func TestSnapshotsInvalidateOnlyAffectedOutputs(t *testing.T) {
 	e := newEnv(t)
 	a1, a2 := e.seedAsset("client"), e.seedAsset("client")

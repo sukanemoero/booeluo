@@ -12,6 +12,7 @@ import (
 	coreattr "github.com/sukanemoero/booeluo/internal/core/attributes"
 	"github.com/sukanemoero/booeluo/internal/core/booru"
 	corecontent "github.com/sukanemoero/booeluo/internal/core/content"
+	"github.com/sukanemoero/booeluo/internal/core/evidence"
 	"github.com/sukanemoero/booeluo/internal/core/jobs"
 )
 
@@ -171,6 +172,10 @@ func (s *AttributesStore) Complete(ctx context.Context, l jobs.Lease, r coreattr
 			c.MeasurementID, c.PolicyVersion, string(c.Brightness), string(c.Orientation), append([]string{}, c.TechnicalTags...)); err != nil {
 			return StepResult{}, mapErr(err)
 		}
+		nobs, err := insertTechnicalTagObservations(ctx, tx, l, job, m, c)
+		if err != nil {
+			return StepResult{}, err
+		}
 		for _, p := range r.Profiles {
 			if err := putProfile(ctx, tx, p); err != nil {
 				return StepResult{}, err
@@ -184,11 +189,13 @@ func (s *AttributesStore) Complete(ctx context.Context, l jobs.Lease, r coreattr
 		if _, err := appendEvent(ctx, tx, job.ID, EventAttributesMeasured, map[string]any{
 			"step_id": st.ID, "measurement_id": out.MeasurementID, "policy_version": c.PolicyVersion,
 			"brightness": c.Brightness, "orientation": c.Orientation, "artifacts": len(r.Artifacts),
+			"technical_tag_observations": nobs,
 		}); err != nil {
 			return StepResult{}, err
 		}
 		res, err := json.Marshal(map[string]any{"measurement_id": out.MeasurementID, "policy_version": c.PolicyVersion,
-			"brightness": c.Brightness, "orientation": c.Orientation, "artifacts": len(r.Artifacts)})
+			"brightness": c.Brightness, "orientation": c.Orientation, "artifacts": len(r.Artifacts),
+			"technical_tag_observations": nobs})
 		if err != nil {
 			return StepResult{}, err
 		}
@@ -198,6 +205,57 @@ func (s *AttributesStore) Complete(ctx context.Context, l jobs.Lease, r coreattr
 		return coreattr.Committed{}, err
 	}
 	return out, nil
+}
+
+// insertTechnicalTagObservations records the classification's technical
+// tags as observations of the measured revision (kind technical_tag,
+// source computed, source ref = classification policy version, unscored),
+// so fusion adopts them into semantic snapshots and rerank text. They stay
+// proposals: the value is marked proposal_only and nothing here writes to
+// the Booru. Idempotent: a tag already observed (active) for the revision
+// under the same policy version is not recorded again. Returns the number
+// of observations written.
+func insertTechnicalTagObservations(ctx context.Context, tx pgx.Tx, l jobs.Lease, job jobs.Job, m coreattr.Measurement, c coreattr.Classification) (int, error) {
+	if len(c.TechnicalTags) == 0 {
+		return 0, nil
+	}
+	ref := m.Source
+	ref.Generation = job.AssetGeneration
+	if err := boundToJob(job, ref); err != nil {
+		return 0, err
+	}
+	if err := lockStoredRevision(ctx, tx, ref); err != nil {
+		return 0, err
+	}
+	n := 0
+	for _, tag := range c.TechnicalTags {
+		var exists bool
+		if err := tx.QueryRow(ctx, `
+			SELECT EXISTS (SELECT 1 FROM observations WHERE asset_id = $1 AND asset_revision = $2 AND kind = 'technical_tag'
+			    AND source_kind = 'computed' AND source_ref = $3 AND lifecycle = 'active' AND value ->> 'tag' = $4)`,
+			ref.AssetID, ref.Revision, c.PolicyVersion, tag).Scan(&exists); err != nil {
+			return 0, mapErr(err)
+		}
+		if exists {
+			continue
+		}
+		v, err := json.Marshal(map[string]any{"tag": tag, "namespace": "technical", "origin": "attributes",
+			"basis": coreattr.TechnicalTagBasis(tag), "policy_version": c.PolicyVersion,
+			"measurement_id": c.MeasurementID, "algorithm_version": m.AlgorithmVersion, "proposal_only": true})
+		if err != nil {
+			return 0, err
+		}
+		o := evidence.Observation{Subject: ref, Kind: evidence.KindTechnicalTag, SourceKind: evidence.SourceComputed,
+			SourceRef: c.PolicyVersion, Value: v, ScoreKind: evidence.ScoreNone}
+		if err := o.Validate(); err != nil {
+			return 0, err
+		}
+		if _, err := insertObservation(ctx, tx, &l, o, nil); err != nil {
+			return 0, mapErr(err)
+		}
+		n++
+	}
+	return n, nil
 }
 
 func insertMeasurement(ctx context.Context, tx pgx.Tx, st jobs.Step, m coreattr.Measurement) (string, bool, error) {

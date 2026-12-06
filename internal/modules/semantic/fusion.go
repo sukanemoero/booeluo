@@ -58,6 +58,12 @@ type Policy struct {
 	// AcceptComputedUnscored adopts unscored computed (objective,
 	// algorithmic) technical tags.
 	AcceptComputedUnscored bool
+	// RetrieveModelUnscored labels tags whose only support is unscored
+	// model evidence (e.g. vision tag candidates) StateModelUnscored: they
+	// may feed retrieval and rerank text, but they stay candidates: never
+	// adopted, never in Fused.Adopted, never written back to the Booru and
+	// never used for identity without human review.
+	RetrieveModelUnscored bool
 	// Labels maps "namespace:tag" to a canonical "namespace:tag" label.
 	Labels map[string]string
 }
@@ -89,13 +95,21 @@ const (
 	StateBooruSource      = "booru_source"
 	StateAcceptedByPolicy = "accepted_by_policy"
 	StateCandidate        = "candidate"
-	StateReadbackOnly     = "readback_only"
-	StateRejectedByHuman  = "rejected_by_human"
+	// StateModelUnscored is a candidate supported by unscored model
+	// evidence that the policy allows in retrieval/rerank text only.
+	StateModelUnscored   = "model_unscored"
+	StateReadbackOnly    = "readback_only"
+	StateRejectedByHuman = "rejected_by_human"
 )
 
 func adoptedState(s string) bool {
 	return s == StateHumanConfirmed || s == StateBooruSource || s == StateAcceptedByPolicy
 }
+
+// RetrievalState reports whether a tag in state s may be used in retrieval
+// and rerank text: adopted tags, and model_unscored candidates. It never
+// implies adoption (writeback and identity use adopted tags only).
+func RetrievalState(s string) bool { return adoptedState(s) || s == StateModelUnscored }
 
 // Evidence is one contribution to a fused entry.
 type Evidence struct {
@@ -362,6 +376,14 @@ func Fuse(obs []Obs, p Policy) Fused {
 					t.State = StateAcceptedByPolicy
 				case t.State == StateReadbackOnly:
 					t.State = StateCandidate
+				}
+			}
+			if t.State == StateCandidate && p.RetrieveModelUnscored {
+				for _, e := range a.ev {
+					if e.Independent && e.SourceKind == string(evidence.SourceModel) && e.RawScore == nil {
+						t.State = StateModelUnscored
+						break
+					}
 				}
 			}
 		}

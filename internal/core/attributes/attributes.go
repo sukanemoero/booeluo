@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"math"
 	"regexp"
+	"strings"
 
 	"github.com/sukanemoero/booeluo/internal/core/content"
 	"github.com/sukanemoero/booeluo/internal/core/jobs"
@@ -228,6 +229,25 @@ func (c Classification) Validate() error {
 		seen[t] = true
 	}
 	return nil
+}
+
+// Technical tag score bases recorded with technical tag observations.
+const (
+	// BasisMeasured: the tag restates a measured fact (orientation,
+	// aspect ratio).
+	BasisMeasured = "measured"
+	// BasisPolicy: the tag is a thresholded class of a measurement under
+	// the classification policy version (brightness, transparency).
+	BasisPolicy = "policy"
+)
+
+// TechnicalTagBasis returns the basis of a technical tag.
+func TechnicalTagBasis(tag string) string {
+	switch {
+	case tag == "tech_landscape", tag == "tech_portrait", tag == "tech_square", strings.HasPrefix(tag, "tech_aspect_"):
+		return BasisMeasured
+	}
+	return BasisPolicy
 }
 
 // Store persists measurements and classifications. Writes are fenced by

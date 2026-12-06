@@ -7,6 +7,9 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
+	coreattr "github.com/sukanemoero/booeluo/internal/core/attributes"
 	"github.com/sukanemoero/booeluo/internal/core/evidence"
 	"github.com/sukanemoero/booeluo/internal/core/jobs"
 	"github.com/sukanemoero/booeluo/internal/core/vectors"
@@ -69,7 +72,45 @@ func TestIntegrationP2V2Committers(t *testing.T) {
 	if got := r.queueDue(t); !slices.Equal(got, []string{jobs.P2AttributesStep}) {
 		t.Fatalf("v2 queue after verify = %v (vision/embed wait for attributes)", got)
 	}
-	r.complete(t, r.static(t, jobs.P2AttributesStep), StepResult{Output: json.RawMessage(`{"measurement_id":"m1"}`)})
+	// attributes: measurement + technical tag observations (C1 finding 3)
+	// + completion in one transaction.
+	al := r.claimQueued(t, r.static(t, jobs.P2AttributesStep))
+	m := coreattr.Measurement{Source: ref, AlgorithmVersion: "luma.v1", ExifOrientation: 1, OrientedWidth: 100, OrientedHeight: 300,
+		AspectNum: 1, AspectDen: 3, AspectRatio: 1.0 / 3.0, Orientation: coreattr.Portrait, AlphaMode: coreattr.AlphaOpaque,
+		OpaqueFraction: 1, Color: coreattr.ColorSRGB, Brightness: &coreattr.Brightness{Mean: 0.01, Median: 0.01, P05: 0, P95: 0.03, StdDev: 0.01}}
+	cls := coreattr.Classification{PolicyVersion: "attributes-policy.v1-provisional", Brightness: coreattr.Dark,
+		Orientation: coreattr.Portrait, TechnicalTags: []string{"tech_portrait", "tech_dark"}}
+	if _, err := NewAttributesStore(f.pool).Complete(ctx, al, coreattr.Result{Measurement: m, Classification: cls}); err != nil {
+		t.Fatal(err)
+	}
+	type techObs struct{ Tag, Basis, Policy, SourceKind, ScoreKind string }
+	rows, err := f.pool.Query(ctx, `SELECT value ->> 'tag', value ->> 'basis', source_ref, source_kind, score_kind
+		FROM observations WHERE asset_id = $1 AND kind = 'technical_tag' AND (value ->> 'proposal_only')::boolean ORDER BY value ->> 'tag'`, j.AssetID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var tobs []techObs
+	for rows.Next() {
+		var x techObs
+		if err := rows.Scan(&x.Tag, &x.Basis, &x.Policy, &x.SourceKind, &x.ScoreKind); err != nil {
+			t.Fatal(err)
+		}
+		tobs = append(tobs, x)
+	}
+	want := []techObs{{"tech_dark", "policy", cls.PolicyVersion, "computed", "none"}, {"tech_portrait", "measured", cls.PolicyVersion, "computed", "none"}}
+	if !slices.Equal(tobs, want) {
+		t.Fatalf("technical tag observations = %+v", tobs)
+	}
+	// Re-recording the same classification adds nothing (idempotent).
+	if err := WithTx(ctx, f.pool, func(tx pgx.Tx) error {
+		n, err := insertTechnicalTagObservations(ctx, tx, al, j, m, cls)
+		if err == nil && n != 0 {
+			t.Errorf("replay wrote %d observations", n)
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
 	if got := r.queueDue(t); !slices.Equal(got, []string{jobs.P2EmbedImageStep, jobs.P2VisionStep}) {
 		t.Fatalf("queue = %v", got)
 	}
@@ -97,7 +138,7 @@ func TestIntegrationP2V2Committers(t *testing.T) {
 	if err := sem.CompleteObservations(ctx, vl, append(in, foreign)); !errors.Is(err, jobs.ErrInvalidArgument) {
 		t.Fatalf("foreign subject = %v", err)
 	}
-	if n := countP2(t, f, `SELECT count(*) FROM observations WHERE asset_id = $1`, j.AssetID); n != 0 {
+	if n := countP2(t, f, `SELECT count(*) FROM observations WHERE asset_id = $1 AND kind <> 'technical_tag'`, j.AssetID); n != 0 {
 		t.Fatalf("rejected commits wrote %d observations", n)
 	}
 	if err := sem.CompleteObservations(ctx, vl, in); err != nil {
