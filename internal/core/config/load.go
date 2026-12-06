@@ -108,7 +108,9 @@ func Load(opts LoadOptions) (*Config, error) {
 	if cfg.Requires(DependencyBooru) {
 		booruClient = cfg.Booru
 		booruClient.Postgres, booruClient.Migration = PostgresOverride{}, BooruMigrationConfig{}
-		if err := resolveBooruClient(&booruClient, res, opts.LookupEnv); err != nil {
+		err := resolveBooruClient(&booruClient, res, opts.LookupEnv)
+		cfg.warnings = res.Warnings()
+		if err != nil {
 			return nil, fmt.Errorf("config: %w", err)
 		}
 	}
