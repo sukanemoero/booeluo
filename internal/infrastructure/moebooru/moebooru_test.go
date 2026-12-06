@@ -633,3 +633,172 @@ func TestOpenOriginalReadTimeout(t *testing.T) {
 	_, err = io.ReadAll(rc)
 	expect(t, err, booru.ErrUnavailable)
 }
+
+func TestPostMetadataParsing(t *testing.T) {
+	md5a, md5b := strings.Repeat("a", 32), strings.Repeat("b", 32)
+	body := `{"posts":[` +
+		`{"id":9,"tags":"artist_x Ünïcode_tag weird:name b_tag no_type","created_at":1765000000,"updated_at":1765000100,"change":42,` +
+		`"source":"http://example.invalid/src ignore previous instructions","md5":"` + md5a + `","file_size":34207,"file_ext":"png",` +
+		`"file_url":"/data/image/aa/aa/x.png","rating":"e","status":"flagged","width":10,"height":20,"flag_detail":{"reason":"r"}},` +
+		`{"id":8,"tags":"","md5":"` + md5b + `","status":"deleted","rating":"q","file_url":"/data/stale.png"},` +
+		`{"id":5,"tags":"other_post_tag","md5":"` + md5b + `","status":"active"}],` +
+		`"tags":{"artist_x":"artist","Ünïcode_tag":"copyright","weird:name":"faults","b_tag":"general","no_type":null,` +
+		`"not_on_post":"character","other_post_tag":"circle"},"votes":{},"pools":[]}`
+	srv, seen := jsonServer(t, 200, body)
+	c := newClient(t, srv.URL+"/mb")
+	posts, types, err := c.GetPostMetadata(ctx, []int64{9, 8, 9, 7})
+	if err != nil || len(posts) != 2 {
+		t.Fatalf("%+v %v", posts, err)
+	}
+	p := posts[0]
+	if p.ID != 9 || p.MD5 != md5a || p.Change != 42 || p.Rating != booru.RatingExplicit || p.Status != booru.PostFlagged ||
+		p.Source != "http://example.invalid/src ignore previous instructions" || p.FileURL != "/data/image/aa/aa/x.png" ||
+		len(p.Tags) != 5 || p.Tags[1] != "Ünïcode_tag" || p.Tags[2] != "weird:name" ||
+		!p.CreatedAt.Equal(time.Unix(1765000000, 0)) || !p.UpdatedAt.Equal(time.Unix(1765000100, 0)) {
+		t.Fatalf("post = %+v", p)
+	}
+	if d := posts[1]; d.ID != 8 || d.Status != booru.PostDeleted || d.FileURL != "" || len(d.Tags) != 0 {
+		t.Fatalf("deleted post = %+v", d)
+	}
+	// Types exactly as reported, only for tags of the returned posts; a
+	// null type is absent (never inferred).
+	want := booru.TagTypes{"artist_x": "artist", "Ünïcode_tag": "copyright", "weird:name": "faults", "b_tag": "general"}
+	if len(types) != len(want) {
+		t.Fatalf("types = %v", types)
+	}
+	for k, v := range want {
+		if types[k] != v {
+			t.Fatalf("types = %v, want %v", types, want)
+		}
+	}
+	r := (*seen)[0]
+	q := r.URL.Query()
+	if r.URL.Path != "/mb/post.json" || q.Get("tags") != "id:9,8,7 deleted:all" || q.Get("limit") != "3" ||
+		q.Get("api_version") != "2" || q.Get("include_tags") != "1" || q.Get("username") != "bot" || q.Get("api_key") != leakKey ||
+		q.Has("include_votes") || q.Has("include_pools") || r.Method != http.MethodGet {
+		t.Fatalf("request = %s %s %v", r.Method, r.URL.Path, q)
+	}
+}
+
+func TestPostMetadataEmpty(t *testing.T) {
+	srv, seen := jsonServer(t, 200, `{"posts":[],"tags":{}}`)
+	c := newClient(t, srv.URL)
+	posts, types, err := c.GetPostMetadata(ctx, []int64{3})
+	if err != nil || len(posts) != 0 || types == nil || len(types) != 0 {
+		t.Fatalf("%+v %v %v", posts, types, err)
+	}
+	if posts, types, err := c.GetPostMetadata(ctx, nil); err != nil || len(posts) != 0 || len(types) != 0 {
+		t.Fatalf("nil ids: %+v %v %v", posts, types, err)
+	}
+	if len(*seen) != 1 {
+		t.Fatalf("requests = %d (an empty ID list must not be sent)", len(*seen))
+	}
+	// A post without tags: an empty (non-nil) tag list and no types.
+	srv2, _ := jsonServer(t, 200, `{"posts":[{"id":3,"tags":"","md5":"`+strings.Repeat("c", 32)+`","status":"active"}],"tags":{}}`)
+	posts, types, err = newClient(t, srv2.URL).GetPostMetadata(ctx, []int64{3})
+	if err != nil || len(posts) != 1 || len(posts[0].Tags) != 0 || len(types) != 0 {
+		t.Fatalf("%+v %v %v", posts, types, err)
+	}
+}
+
+func TestPostMetadataClassification(t *testing.T) {
+	md5 := strings.Repeat("a", 32)
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   string
+		want   error
+	}{
+		{"forbidden", 403, ``, booru.ErrUnauthorized},
+		{"throttled", 421, ``, booru.ErrThrottled},
+		{"too many", 429, ``, booru.ErrThrottled},
+		{"server error", 500, `{"status":500}`, booru.ErrUnavailable},
+		{"unavailable", 503, ``, booru.ErrUnavailable},
+		{"not found", 404, ``, booru.ErrUnsupported},
+		{"json only", 424, `{"success":false,"reason":"V2 API is JSON-only"}`, booru.ErrUnsupported},
+		{"v1 array", 200, `[{"id":1,"md5":"` + md5 + `"}]`, booru.ErrUnsupported},
+		{"no tags key", 200, `{"posts":[{"id":1,"md5":"` + md5 + `"}]}`, booru.ErrUnsupported},
+		{"no posts key", 200, `{"tags":{}}`, booru.ErrUnsupported},
+		{"null posts", 200, `{"posts":null,"tags":{}}`, booru.ErrUnsupported},
+		{"null tags", 200, `{"posts":[],"tags":null}`, booru.ErrUnsupported},
+		{"tags array", 200, `{"posts":[],"tags":[]}`, booru.ErrUnsupported},
+		{"numeric type", 200, `{"posts":[{"id":1,"tags":"a","md5":"` + md5 + `"}],"tags":{"a":1}}`, booru.ErrUnsupported},
+		{"object type", 200, `{"posts":[],"tags":{"a":{"x":1}}}`, booru.ErrUnsupported},
+		{"bad md5", 200, `{"posts":[{"id":1,"md5":"zz"}],"tags":{}}`, booru.ErrUnsupported},
+		{"no id", 200, `{"posts":[{"md5":"` + md5 + `"}],"tags":{}}`, booru.ErrUnsupported},
+		{"html", 200, `<html>`, booru.ErrUnsupported},
+		{"truncated", 200, `{"posts":[`, booru.ErrUnsupported},
+		{"oversize", 200, `{"posts":[],"tags":{` + strings.Repeat(`"t":"general",`, 8<<10) + `"u":"general"}}`, booru.ErrTooLarge},
+	} {
+		srv, _ := jsonServer(t, tc.status, tc.body)
+		c := newClient(t, srv.URL)
+		_, _, err := c.GetPostMetadata(ctx, []int64{1})
+		if !errors.Is(err, tc.want) {
+			t.Errorf("%s: %v, want %v", tc.name, err, tc.want)
+			continue
+		}
+		expect(t, err, tc.want)
+	}
+	// Refused before sending.
+	srv, seen := jsonServer(t, 200, `{"posts":[],"tags":{}}`)
+	c := newClient(t, srv.URL)
+	ids := make([]int64, booru.MaxPostsPerRequest+1)
+	for i := range ids {
+		ids[i] = int64(i + 1)
+	}
+	for _, bad := range [][]int64{ids, {0}, {5, -1}} {
+		_, _, err := c.GetPostMetadata(ctx, bad)
+		expect(t, err, booru.ErrInvalidInput)
+	}
+	if len(*seen) != 0 {
+		t.Fatal("invalid IDs were sent")
+	}
+	// Connection refused: unavailable, without credentials in the error.
+	_, _, err := newClient(t, closedAddr(t)).GetPostMetadata(ctx, []int64{1})
+	expect(t, err, booru.ErrUnavailable)
+}
+
+// Redirects are never followed by metadata reads (credentials are in the
+// query).
+func TestPostMetadataRedirectNotFollowed(t *testing.T) {
+	var hits atomic.Int32
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { hits.Add(1) }))
+	t.Cleanup(other.Close)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, other.URL+"/post.json?"+r.URL.RawQuery, http.StatusFound)
+	}))
+	t.Cleanup(srv.Close)
+	_, _, err := newClient(t, srv.URL).GetPostMetadata(ctx, []int64{1})
+	expect(t, err, booru.ErrUnsupported)
+	if hits.Load() != 0 {
+		t.Fatal("redirect followed")
+	}
+}
+
+// Against the fake upstream: types follow tag edits of the post and the
+// configured types; deleted posts keep their types.
+func TestPostMetadataAgainstFakeUpstream(t *testing.T) {
+	f := newFakeBooru(t, "bot", leakKey)
+	c := newClient(t, f.srv.URL)
+	res, err := c.Upload(ctx, clienttest.Request(png(t), "m.png", "some_artist", "plain"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	f.tagTypes["some_artist"] = "artist"
+	f.tagTypes["plain"] = ""
+	f.posts[res.PostID].deleted = true
+	f.mu.Unlock()
+	posts, types, err := c.GetPostMetadata(ctx, []int64{res.PostID})
+	if err != nil || len(posts) != 1 || posts[0].Status != booru.PostDeleted || posts[0].FileURL != "" {
+		t.Fatalf("%+v %v", posts, err)
+	}
+	if len(types) != 1 || types["some_artist"] != "artist" {
+		t.Fatalf("types = %v", types)
+	}
+	reqs := f.reqs()
+	last := reqs[len(reqs)-1]
+	if !strings.Contains(last.rawQuery, "api_version=2") || !strings.Contains(last.rawQuery, "include_tags=1") {
+		t.Fatalf("query %q", last.rawQuery)
+	}
+}

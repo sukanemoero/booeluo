@@ -1,7 +1,8 @@
-// Package ingestion is the ingestion step feature module (P1 storage plan
-// p1-storage-v1): the worker runtime Handler that uploads the staged input
-// of a claimed ingestion step to the Booru, verifies the stored original and
-// binds the asset revision to the post.
+// Package ingestion is the ingestion step feature module (P1 storage plans
+// p1-storage-v1 and p1-storage-v2, jobs.StoresPermanently): the worker
+// runtime Handler that uploads the staged input of a claimed ingestion step
+// to the Booru, verifies the stored original and binds the asset revision to
+// the post.
 //
 // An external upload cannot be part of a database transaction and the Booru
 // has no idempotency key. The handler therefore records every send in the
@@ -11,7 +12,8 @@
 // only durable writes it makes before its Commit (storage.Store
 // CompleteStored). Per attempt it:
 //
-//  1. checks that the job runs plan p1-storage-v1 and the step is ingestion,
+//  1. checks that the job runs a storage plan (p1-storage-v1 or
+//     p1-storage-v2) and the step is ingestion,
 //     loads the bound asset revision (inactive: invalidated input, the
 //     runtime records superseded), requires a staged_upload input, reads it
 //     through the read-only Input port (size and SHA-256 verified before
@@ -198,8 +200,8 @@ func (h *Handler) Step() string { return jobs.P1IngestionStep }
 
 // Handle implements worker.Handler.
 func (h *Handler) Handle(ctx context.Context, t worker.Task) (worker.Commit, error) {
-	if t.Job.PlanVersion != jobs.P1StoragePlanVersion || t.Step.Name != jobs.P1IngestionStep {
-		return nil, worker.Permanent(CodePlanUnsupported, "step is not the ingestion step of plan "+jobs.P1StoragePlanVersion, nil)
+	if !jobs.StoresPermanently(t.Job.PlanVersion) || t.Step.Name != jobs.P1IngestionStep {
+		return nil, worker.Permanent(CodePlanUnsupported, "step is not the ingestion step of a storage plan", nil)
 	}
 	a, err := h.assets.GetRevision(ctx, t.Job.AssetID, t.Job.AssetRevision)
 	if errors.Is(err, jobs.ErrNotFound) {

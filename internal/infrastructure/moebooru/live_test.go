@@ -6,6 +6,9 @@ package moebooru_test
 // are set. The account needs level >= 30 (Privileged) so uploads become
 // active. They upload synthetic images only, with tags prefixed
 // booeluo_live_<random>; point them at a disposable instance.
+// TestLive/post_metadata_edits also edits its own post (post/update.json:
+// tags, rating, source) and the type of its own tags (tag/update.json,
+// member level), outside the adapter (which never edits posts).
 
 import (
 	"bytes"
@@ -16,7 +19,11 @@ import (
 	"image"
 	"image/jpeg"
 	"io"
+	"net/http"
+	"net/url"
 	"os"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -157,6 +164,10 @@ func TestLive(t *testing.T) {
 		}
 	})
 
+	t.Run("post_metadata_edits", func(t *testing.T) {
+		liveMetadataEdits(t, c, cfg, prefix)
+	})
+
 	t.Run("unauthorized", func(t *testing.T) {
 		for name, mutate := range map[string]func(*config.BooruConfig){
 			"bad key":      func(c *config.BooruConfig) { c.Auth.APIKey = config.NewSecret("x" + key) },
@@ -167,6 +178,8 @@ func TestLive(t *testing.T) {
 			bc := liveClient(t, bad)
 			liveExpect(t, bc.Probe(ctx), booru.ErrUnauthorized, key)
 			_, err := bc.FindByMD5(ctx, strings.Repeat("0", 32))
+			liveExpect(t, err, booru.ErrUnauthorized, key)
+			_, _, err = bc.GetPostMetadata(ctx, []int64{1})
 			liveExpect(t, err, booru.ErrUnauthorized, key)
 			data := clienttest.PNG(t, 8, 8)
 			_, err = bc.Upload(ctx, clienttest.Request(data, "u.png", prefix+"unauth"))
@@ -194,4 +207,113 @@ func TestLive(t *testing.T) {
 			t.Logf("uncertain upload became post %d", p[0].ID)
 		}
 	})
+}
+
+// liveEdit POSTs an authenticated form to a Moebooru JSON endpoint (test
+// edits only; the adapter never edits posts or tags).
+func liveEdit(t *testing.T, cfg config.BooruConfig, path string, form url.Values) {
+	t.Helper()
+	form.Set("username", cfg.Auth.Username)
+	form.Set("api_key", cfg.Auth.APIKey.Reveal())
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(cfg.Endpoint, "/")+path, strings.NewReader(form.Encode()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Accept", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("POST %s: %v", path, errors.Unwrap(err))
+	}
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("POST %s: %d %.200s", path, resp.StatusCode, body)
+	}
+}
+
+// liveMetadataEdits verifies against the real Moebooru what the metadata
+// worker relies on: tag types as reported (a type set with a type prefix
+// on upload and one changed with tag/update), a source-only edit that does
+// not advance the change sequence, and tag and rating edits that do.
+func liveMetadataEdits(t *testing.T, c *moebooru.Client, cfg config.BooruConfig, prefix string) {
+	ctx := context.Background()
+	plain, artist, char := prefix+"meta_plain", prefix+"meta_artist", prefix+"meta_char"
+	data := clienttest.PNG(t, 20, 10)
+	// "artist:<name>" on upload creates the tag with the artist type
+	// (Tag.find_or_create_by_name); the post's tag is the bare name.
+	res, err := c.Upload(ctx, clienttest.Request(data, "meta.png", plain, "artist:"+artist, char))
+	if err != nil || res.Duplicate {
+		t.Fatalf("%+v %v", res, err)
+	}
+	get := func() (booru.Post, booru.TagTypes) {
+		t.Helper()
+		ps, types, err := c.GetPostMetadata(ctx, []int64{res.PostID})
+		if err != nil || len(ps) != 1 || ps[0].ID != res.PostID {
+			t.Fatalf("GetPostMetadata = %+v, %v", ps, err)
+		}
+		return ps[0], types
+	}
+	p0, types := get()
+	if !slices.Contains(p0.Tags, artist) || slices.Contains(p0.Tags, "artist:"+artist) || types[artist] != "artist" ||
+		types[plain] != "general" || types[char] != "general" {
+		t.Fatalf("tags %q types %v", p0.Tags, types)
+	}
+	for name := range types {
+		if !slices.Contains(p0.Tags, name) {
+			t.Fatalf("type for %q, which is not a tag of the post", name)
+		}
+	}
+	t.Logf("initial: change=%d updated_at=%s types=%v", p0.Change, p0.UpdatedAt, types)
+
+	// A type changed with tag/update.json is reported (upstream writes its
+	// cache on save; a cache that missed the write may lag up to a day).
+	liveEdit(t, cfg, "/tag/update.json", url.Values{"tag[name]": {char}, "tag[tag_type]": {"4"}})
+	if _, types := get(); types[char] != "character" {
+		t.Errorf("type of %q after tag/update = %q, want character (types %v)", char, types[char], types)
+	}
+
+	// Source-only edit: the source changes, the change sequence does not.
+	// (A second passes first so an updated_at bump, at 1 s resolution,
+	// would be visible in the log.)
+	time.Sleep(1100 * time.Millisecond)
+	liveEdit(t, cfg, "/post/update.json", url.Values{"id": {strconv.FormatInt(res.PostID, 10)},
+		"post[source]": {"booeluo live source-only edit"}})
+	p1, _ := get()
+	if p1.Source != "booeluo live source-only edit" || p1.Change != p0.Change {
+		t.Fatalf("source-only edit: source %q change %d (before %d)", p1.Source, p1.Change, p0.Change)
+	}
+	t.Logf("source-only edit: change %d -> %d, updated_at %s -> %s", p0.Change, p1.Change, p0.UpdatedAt, p1.UpdatedAt)
+
+	// Tag edit: the change sequence advances.
+	time.Sleep(1100 * time.Millisecond)
+	liveEdit(t, cfg, "/post/update.json", url.Values{"id": {strconv.FormatInt(res.PostID, 10)},
+		"post[tags]": {strings.Join([]string{plain, artist, char, prefix + "meta_added"}, " ")}})
+	p2, types := get()
+	if !slices.Contains(p2.Tags, prefix+"meta_added") || p2.Change <= p1.Change || types[artist] != "artist" ||
+		types[prefix+"meta_added"] != "general" {
+		t.Fatalf("tag edit: tags %q change %d (before %d) types %v", p2.Tags, p2.Change, p1.Change, types)
+	}
+	t.Logf("tag edit: change %d -> %d, updated_at %s -> %s", p1.Change, p2.Change, p1.UpdatedAt, p2.UpdatedAt)
+
+	// Rating edit: the change sequence advances.
+	liveEdit(t, cfg, "/post/update.json", url.Values{"id": {strconv.FormatInt(res.PostID, 10)}, "post[rating]": {"q"}})
+	p3, _ := get()
+	if p3.Rating != booru.RatingQuestionable || p3.Change <= p2.Change {
+		t.Fatalf("rating edit: rating %q change %d (before %d)", p3.Rating, p3.Change, p2.Change)
+	}
+	t.Logf("rating edit: change %d -> %d, updated_at %s -> %s", p2.Change, p3.Change, p2.UpdatedAt, p3.UpdatedAt)
+
+	// Zero tags are not possible upstream (an empty tag list becomes
+	// tagme); a post's type map then only holds that tag.
+	liveEdit(t, cfg, "/post/update.json", url.Values{"id": {strconv.FormatInt(res.PostID, 10)}, "post[tags]": {""}})
+	p4, types := get()
+	t.Logf("empty tag edit: tags %q types %v change %d", p4.Tags, types, p4.Change)
+	for name := range types {
+		if !slices.Contains(p4.Tags, name) {
+			t.Fatalf("type for %q, which is not a tag of the post", name)
+		}
+	}
 }

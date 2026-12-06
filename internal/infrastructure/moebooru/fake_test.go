@@ -22,7 +22,8 @@ import (
 // fakeBooru emulates the verified upstream behavior of the endpoints the
 // adapter uses (pinned Moebooru fc5b4e28): create.json (200/423 with tag
 // merge, 403 on bad credentials), post.json (md5:/id:/deleted:all, 403
-// with an empty body on a bad key) and /data originals.
+// with an empty body on a bad key; api_version=2 with include_tags=1 wraps
+// the posts as {"posts":[…],"tags":{name: type}}) and /data originals.
 type fakeBooru struct {
 	t        *testing.T
 	user     string
@@ -34,6 +35,9 @@ type fakeBooru struct {
 	change   int64
 	requests []fakeRequest
 	srv      *httptest.Server
+	// tagTypes overrides the type reported for a tag (default general;
+	// "" is reported as null, like a type value upstream cannot name).
+	tagTypes map[string]string
 }
 
 type fakePost struct {
@@ -57,7 +61,8 @@ type fakeRequest struct {
 }
 
 func newFakeBooru(t *testing.T, user, key string) *fakeBooru {
-	f := &fakeBooru{t: t, user: user, key: key, posts: map[int64]*fakePost{}, byMD5: map[string]int64{}, next: 1}
+	f := &fakeBooru{t: t, user: user, key: key, posts: map[int64]*fakePost{}, byMD5: map[string]int64{}, next: 1,
+		tagTypes: map[string]string{}}
 	f.srv = httptest.NewServer(http.HandlerFunc(f.serve))
 	t.Cleanup(f.srv.Close)
 	return f
@@ -245,5 +250,27 @@ func (f *fakeBooru) index(w http.ResponseWriter, r *http.Request) {
 	if out == nil {
 		out = []map[string]any{}
 	}
-	_ = json.NewEncoder(w).Encode(out)
+	if r.FormValue("api_version") != "2" {
+		_ = json.NewEncoder(w).Encode(out)
+		return
+	}
+	doc := map[string]any{"posts": out}
+	if r.FormValue("include_tags") == "1" {
+		types := map[string]any{}
+		for _, m := range out {
+			for _, tg := range strings.Fields(m["tags"].(string)) {
+				ty, ok := f.tagTypes[tg]
+				switch {
+				case !ok:
+					types[tg] = "general"
+				case ty == "":
+					types[tg] = nil
+				default:
+					types[tg] = ty
+				}
+			}
+		}
+		doc["tags"] = types
+	}
+	_ = json.NewEncoder(w).Encode(doc)
 }

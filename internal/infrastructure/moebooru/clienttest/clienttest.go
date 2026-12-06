@@ -141,6 +141,46 @@ func Run(t *testing.T, h Harness) {
 		return
 	}
 
+	t.Run("post_metadata", func(t *testing.T) {
+		got, types, err := c.GetPostMetadata(ctx, []int64{post.ID, post.ID, 999999997})
+		if err != nil || len(got) != 1 {
+			t.Fatalf("GetPostMetadata = %+v, %v", got, err)
+		}
+		p := got[0]
+		if p.ID != post.ID || p.MD5 != post.MD5 || p.FileSize != post.FileSize || p.Width != post.Width || p.Height != post.Height ||
+			p.Rating != post.Rating || p.Source != post.Source || p.Status != post.Status || !slices.Equal(p.Tags, post.Tags) ||
+			p.Change != post.Change || !p.CreatedAt.Equal(post.CreatedAt) {
+			t.Fatalf("GetPostMetadata post = %+v, GetPosts/FindByMD5 post = %+v", p, post)
+		}
+		// Types only for the post's tags, as reported: a new tag is
+		// general (upstream's type of a tag created by an upload).
+		for name, ty := range types {
+			if !slices.Contains(p.Tags, name) || ty == "" {
+				t.Fatalf("type %q=%q is not a reported type of a post tag (%q)", name, ty, p.Tags)
+			}
+		}
+		for _, name := range []string{tag("first"), tag("second")} {
+			if types[name] != "general" {
+				t.Fatalf("type of %q = %q, want general (types %v)", name, types[name], types)
+			}
+		}
+		if got, types, err := c.GetPostMetadata(ctx, []int64{999999996}); err != nil || len(got) != 0 || len(types) != 0 {
+			t.Fatalf("GetPostMetadata(unknown) = %+v, %v, %v", got, types, err)
+		}
+		if got, types, err := c.GetPostMetadata(ctx, nil); err != nil || len(got) != 0 || len(types) != 0 {
+			t.Fatalf("GetPostMetadata(nil) = %+v, %v, %v", got, types, err)
+		}
+		ids := make([]int64, booru.MaxPostsPerRequest+1)
+		for i := range ids {
+			ids[i] = int64(i + 1)
+		}
+		for _, bad := range [][]int64{ids, {0}, {-1}} {
+			if _, _, err := c.GetPostMetadata(ctx, bad); !errors.Is(err, booru.ErrInvalidInput) {
+				t.Errorf("GetPostMetadata(%d ids): %v", len(bad), err)
+			}
+		}
+	})
+
 	t.Run("duplicate_without_tags", func(t *testing.T) {
 		res, err := c.Upload(ctx, Request(data, "again.png"))
 		if err != nil || !res.Duplicate || res.PostID != post.ID {

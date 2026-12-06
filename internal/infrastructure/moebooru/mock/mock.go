@@ -11,7 +11,17 @@
 //   - a new post may stay invisible to FindByMD5 for a number of lookups
 //     (VisibilityDelay), as after a timeout upstream;
 //   - injected faults (FailNext) include FaultUncertain, which creates the
-//     post but returns booru.ErrUncertain.
+//     post but returns booru.ErrUncertain;
+//   - GetPostMetadata reports a type for every tag of the returned posts,
+//     like upstream: the type set with SetTagType, "general" for a tag
+//     without one (upstream's default for a tag without a type row), and no
+//     type at all (upstream null) for a tag whose type was set to "";
+//   - edits follow the behavior verified live (B4, pinned revision): a
+//     tag edit (SetTags, a duplicate's tag merge) advances Change but not
+//     UpdatedAt; a source-only edit (SetSource) advances UpdatedAt but not
+//     Change; rating and status edits (SetRating, SetStatus, Delete) and
+//     ReplaceContent advance both. Remove makes a post disappear entirely
+//     (missing from every read), which upstream only does on expunge.
 //
 // Inputs are validated with the adapter's own rules (moebooru.ValidateUpload,
 // ValidMD5, ValidateIDs). Time is deterministic: post N is created at
@@ -53,6 +63,9 @@ const (
 	OpFindByMD5    Op = "find_by_md5"
 	OpGetPosts     Op = "get_posts"
 	OpOpenOriginal Op = "open_original"
+	// OpGetPostMetadata has its own fault queue (GetPosts faults do not
+	// apply to it).
+	OpGetPostMetadata Op = "get_post_metadata"
 )
 
 // Fault is an injected outcome.
@@ -114,10 +127,13 @@ type Mock struct {
 	byMD5     map[string]int64
 	nextID    int64
 	change    int64
+	edits     int64
 	faults    map[Op][]Fault
 	authOK    bool
 	calls     []Call
 	tagMerges []TagMerge
+	// tagTypes maps a tag to its type ("" reports no type).
+	tagTypes map[string]string
 }
 
 type entry struct {
@@ -140,7 +156,7 @@ func New(opts Options) *Mock {
 		opts.StartID = 1
 	}
 	return &Mock{opts: opts, posts: map[int64]*entry{}, byMD5: map[string]int64{}, nextID: opts.StartID,
-		faults: map[Op][]Fault{}, authOK: true}
+		faults: map[Op][]Fault{}, authOK: true, tagTypes: map[string]string{}}
 }
 
 // FailNext queues faults for the next calls of op (one fault per call).
@@ -191,8 +207,8 @@ func (m *Mock) Delete(id int64) bool {
 	return true
 }
 
-// SetTags replaces a post's tags (a tag-only edit: Change advances,
-// content does not).
+// SetTags replaces a post's tags (a tag-only edit: Change advances;
+// UpdatedAt and content do not).
 func (m *Mock) SetTags(id int64, tags []string) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -201,7 +217,7 @@ func (m *Mock) SetTags(id int64, tags []string) bool {
 		return false
 	}
 	e.post.Tags = slices.Clone(tags)
-	m.bump(e)
+	m.touch(e, true, false)
 	return true
 }
 
@@ -216,10 +232,21 @@ func (m *Mock) Stored(id int64) ([]byte, bool) {
 	return bytes.Clone(e.data), true
 }
 
-func (m *Mock) bump(e *entry) {
-	m.change++
-	e.post.Change = m.change
-	e.post.UpdatedAt = Epoch.Add(time.Duration(e.post.ID)*time.Second + time.Duration(m.change)*time.Millisecond)
+// bump records an edit that advances both Change and UpdatedAt.
+func (m *Mock) bump(e *entry) { m.touch(e, true, true) }
+
+// touch records an edit of e: change advances the global change sequence
+// into e's Change, updated advances e's UpdatedAt (deterministically:
+// Epoch + ID s + edit count ms).
+func (m *Mock) touch(e *entry, change, updated bool) {
+	m.edits++
+	if change {
+		m.change++
+		e.post.Change = m.change
+	}
+	if updated {
+		e.post.UpdatedAt = Epoch.Add(time.Duration(e.post.ID)*time.Second + time.Duration(m.edits)*time.Millisecond)
+	}
 }
 
 // begin records a call and returns the injected fault (0 for none) or the
@@ -305,7 +332,7 @@ func (m *Mock) Upload(ctx context.Context, req booru.UploadRequest) (booru.Uploa
 			slices.Sort(merged)
 			e.post.Tags = merged
 			m.tagMerges = append(m.tagMerges, TagMerge{PostID: id, Tags: slices.Clone(req.Tags)})
-			m.bump(e)
+			m.touch(e, true, false)
 		}
 		res = booru.UploadResult{PostID: id, Duplicate: true}
 	} else {
@@ -440,9 +467,127 @@ func clonePost(p booru.Post) booru.Post {
 // ErrClass is a convenience for tests: the booru.Err* class of err.
 func ErrClass(err error) error { return moebooru.ClassOf(err) }
 
-// GetPostMetadata is a B4 CONTRACT STUB: it returns the posts of GetPosts
-// and no tag types (the metadata work package implements tag types).
+// DefaultTagType is the type GetPostMetadata reports for a tag without a
+// type set (upstream reports "general" for a tag without a type row).
+const DefaultTagType = "general"
+
+// SetTagType sets the type GetPostMetadata reports for tag; "" makes it
+// report no type for the tag (upstream: a type value without a name).
+// Like upstream (types are cached and not part of the post), it changes no
+// post and no change sequence.
+func (m *Mock) SetTagType(tag, typ string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.tagTypes[tag] = typ
+}
+
+// edit applies f to post id and records the edit (see touch).
+func (m *Mock) edit(id int64, change, updated bool, f func(e *entry)) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	e, ok := m.posts[id]
+	if !ok {
+		return false
+	}
+	f(e)
+	m.touch(e, change, updated)
+	return true
+}
+
+// SetRating changes a post's rating (Change and UpdatedAt advance).
+func (m *Mock) SetRating(id int64, r booru.Rating) bool {
+	return m.edit(id, true, true, func(e *entry) { e.post.Rating = r })
+}
+
+// SetSource changes a post's source: UpdatedAt advances, Change does not
+// (upstream does not bump the change sequence for a source-only edit).
+func (m *Mock) SetSource(id int64, src string) bool {
+	return m.edit(id, false, true, func(e *entry) { e.post.Source = src })
+}
+
+// SetStatus changes a post's status (Change and UpdatedAt advance). A
+// deleted status also clears the file URL (see Delete).
+func (m *Mock) SetStatus(id int64, st booru.PostStatus) bool {
+	return m.edit(id, true, true, func(e *entry) {
+		e.post.Status = st
+		if st == booru.PostDeleted {
+			e.post.FileURL = ""
+		}
+	})
+}
+
+// ReplaceContent replaces a post's stored bytes (a content replacement:
+// MD5, size and file URL follow the new bytes; Change advances). It returns
+// false for an unknown post or when another post already stores data.
+func (m *Mock) ReplaceContent(id int64, data []byte) bool {
+	sum := md5.Sum(data)
+	h := hex.EncodeToString(sum[:])
+	m.mu.Lock()
+	if other, ok := m.byMD5[h]; ok && other != id {
+		m.mu.Unlock()
+		return false
+	}
+	m.mu.Unlock()
+	return m.edit(id, true, true, func(e *entry) {
+		delete(m.byMD5, e.post.MD5)
+		e.data = bytes.Clone(data)
+		e.post.MD5, e.post.FileSize = h, int64(len(data))
+		if e.post.Status != booru.PostDeleted {
+			e.post.FileURL = "/data/image/" + h[:2] + "/" + h[2:4] + "/" + h + "." + e.post.FileExt
+		}
+		m.byMD5[h] = id
+	})
+}
+
+// Remove makes a post disappear from every read (an expunged post).
+func (m *Mock) Remove(id int64) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	e, ok := m.posts[id]
+	if !ok {
+		return false
+	}
+	delete(m.byMD5, e.post.MD5)
+	delete(m.posts, id)
+	return true
+}
+
+// GetPostMetadata implements booru.Client: the posts of GetPosts and the
+// type of each of their tags (see SetTagType). Faults are injected with
+// OpGetPostMetadata.
 func (m *Mock) GetPostMetadata(ctx context.Context, ids []int64) ([]booru.Post, booru.TagTypes, error) {
-	posts, err := m.GetPosts(ctx, ids)
-	return posts, booru.TagTypes{}, err
+	ids, err := moebooru.ValidateIDs(ids)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, nil, fmt.Errorf("mock get post metadata: %w: %w", booru.ErrUnavailable, err)
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, err := m.begin(OpGetPostMetadata); err != nil {
+		m.record(OpGetPostMetadata, err)
+		return nil, nil, err
+	}
+	m.record(OpGetPostMetadata, nil)
+	out := []booru.Post{}
+	types := booru.TagTypes{}
+	for _, id := range ids {
+		e, ok := m.posts[id]
+		if !ok {
+			continue
+		}
+		out = append(out, clonePost(e.post))
+		for _, t := range e.post.Tags {
+			ty, set := m.tagTypes[t]
+			if !set {
+				ty = DefaultTagType
+			}
+			if ty != "" {
+				types[t] = ty
+			}
+		}
+	}
+	slices.SortFunc(out, func(a, b booru.Post) int { return cmp.Compare(b.ID, a.ID) })
+	return out, types, nil
 }

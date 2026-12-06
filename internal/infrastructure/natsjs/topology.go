@@ -22,6 +22,9 @@ const (
 	// IngestionConsumer is the durable pull consumer of the P1 storage
 	// plan's ingestion step (worker-ingestion).
 	IngestionConsumer = "worker-ingestion"
+	// MetadataConsumer is the durable pull consumer of the metadata step
+	// (plans p1-storage-v2 and p1-metadata-refresh-v1; worker-metadata).
+	MetadataConsumer = "worker-metadata"
 )
 
 // DuplicateWindow is the JetStream duplicate-detection window of the jobs
@@ -101,6 +104,14 @@ func IngestionConsumerConfig() jetstream.ConsumerConfig {
 	return workerConsumerConfig(IngestionConsumer, "ingestion worker dispatches", "ingestion")
 }
 
+// MetadataConsumerConfig is the durable pull consumer of metadata
+// dispatches (plans p1-storage-v2 and p1-metadata-refresh-v1), with the
+// same delivery contract as the other worker consumers and a filter that
+// overlaps none of them.
+func MetadataConsumerConfig() jetstream.ConsumerConfig {
+	return workerConsumerConfig(MetadataConsumer, "metadata worker dispatches", "metadata")
+}
+
 // workerConsumerConfig is the delivery contract of every worker consumer.
 func workerConsumerConfig(durable, description, step string) jetstream.ConsumerConfig {
 	return jetstream.ConsumerConfig{
@@ -141,15 +152,16 @@ type Topology struct {
 
 // DefaultTopology returns the topology every role verifies and
 // `migrate -provision-nats` creates: the jobs and events streams and one
-// worker consumer per step (embedding, ingestion). A deployment provisioned
-// before the ingestion consumer existed must run `migrate -provision-nats`
-// again (it only adds the missing consumer).
+// worker consumer per step (embedding, ingestion, metadata). A deployment
+// provisioned before the ingestion or metadata consumer existed must run
+// `migrate -provision-nats` again (it only adds the missing consumers).
 func DefaultTopology() Topology {
 	return Topology{
 		Streams: []jetstream.StreamConfig{JobsStreamConfig(), EventsStreamConfig()},
 		Consumers: []ConsumerSpec{
 			{Stream: JobsStream, Config: EmbeddingConsumerConfig()},
 			{Stream: JobsStream, Config: IngestionConsumerConfig()},
+			{Stream: JobsStream, Config: MetadataConsumerConfig()},
 		},
 	}
 }

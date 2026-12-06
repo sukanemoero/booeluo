@@ -293,6 +293,25 @@ func jpegWithComment(t *testing.T) (withCOM, plain []byte) {
 	return withCOM, plain
 }
 
+// p1-storage-v2 (ingestion → metadata) runs the same ingestion step.
+func TestStorageMetadataPlan(t *testing.T) {
+	e := newEnv(t, clienttest.PNG(t, 8, 8), mock.Options{}, 3)
+	task := e.task(1)
+	task.Job.PlanVersion = jobs.P1StorageMetadataPlanVersion
+	task.Step.MaxAttempts = jobs.P1IngestionMaxAttempts
+	c, err := e.h.Handle(context.Background(), task)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c(context.Background(), task.Lease); err != nil {
+		t.Fatal(err)
+	}
+	assertStored(t, e, storage.ProvenanceCreated, false)
+	if e.uploads() != 1 {
+		t.Fatalf("uploads = %d", e.uploads())
+	}
+}
+
 func TestTransformedJPEG(t *testing.T) {
 	withCOM, plain := jpegWithComment(t)
 	e := newEnv(t, withCOM, mock.Options{Transform: func(b []byte) []byte {
@@ -714,6 +733,24 @@ func TestTaskValidation(t *testing.T) {
 		e := newEnv(t, png, mock.Options{}, 3)
 		task := e.task(1)
 		task.Job.PlanVersion = jobs.P0PlanVersion
+		_, err := e.h.Handle(context.Background(), task)
+		failure(t, err, jobs.CategoryPermanent, ingestion.CodePlanUnsupported)
+	})
+	t.Run("refresh plan", func(t *testing.T) {
+		e := newEnv(t, png, mock.Options{}, 3)
+		task := e.task(1)
+		task.Job.PlanVersion = jobs.P1MetadataRefreshPlanVersion
+		_, err := e.h.Handle(context.Background(), task)
+		failure(t, err, jobs.CategoryPermanent, ingestion.CodePlanUnsupported)
+		if e.uploads() != 0 {
+			t.Fatal("uploaded for a metadata-only plan")
+		}
+	})
+	t.Run("metadata step", func(t *testing.T) {
+		e := newEnv(t, png, mock.Options{}, 3)
+		task := e.task(1)
+		task.Job.PlanVersion = jobs.P1StorageMetadataPlanVersion
+		task.Step.Name = jobs.P1MetadataStep
 		_, err := e.h.Handle(context.Background(), task)
 		failure(t, err, jobs.CategoryPermanent, ingestion.CodePlanUnsupported)
 	})
