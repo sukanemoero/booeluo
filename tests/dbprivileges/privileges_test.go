@@ -190,6 +190,24 @@ func TestRoleAttributes(t *testing.T) {
 	}
 }
 
+// Only the Processing logins can connect: PUBLIC has neither CONNECT nor
+// TEMPORARY on the Processing database, so other logins on a shared server
+// (Moebooru's roles) cannot connect to it.
+func TestPublicCannotConnect(t *testing.T) {
+	e := load(t)
+	admin := pool(t, e.admin, e.schema)
+	for _, priv := range []string{"CONNECT", "TEMPORARY"} {
+		if scalar[bool](t, admin, `SELECT has_database_privilege('public', current_database(), $1)`, priv) {
+			t.Errorf("PUBLIC has %s on the Processing database", priv)
+		}
+	}
+	for _, r := range []string{e.migUser, e.appUser} {
+		if !scalar[bool](t, admin, `SELECT has_database_privilege($1, current_database(), 'CONNECT')`, r) {
+			t.Errorf("%s cannot connect", r)
+		}
+	}
+}
+
 // Ownership: the migration role owns every Processing relation and routine;
 // the runtime role owns nothing; pgvector is installed.
 func TestOwnership(t *testing.T) {

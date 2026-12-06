@@ -286,8 +286,7 @@ done
 if [ -n "${BOOELUO_BOORU_POSTGRES_HOST:-}" ]; then BOORU_HOST="$BOOELUO_BOORU_POSTGRES_HOST"; BOORU_SRC="env BOOELUO_BOORU_POSTGRES_HOST"
 else BOORU_HOST="$(cfg booru.postgres.host)"; BOORU_SRC="config booru.postgres.host"; fi
 case "$PG:$BOORU_HOST" in
-2:) BOORU_LINE="NOT SET: set booru.postgres.host (or BOOELUO_BOORU_POSTGRES_HOST) to postgres-booru; unset, Booru inherits the Processing host 'postgres' (local server 2 is unused until then; database 'moebooru': make booru-provision)"
-	warn "POSTGRES_INSTANCES=2 starts postgres-booru, but booru.postgres.host is not set: Booru would inherit the Processing host 'postgres'; set it to postgres-booru" ;;
+2:) BOORU_LINE="postgres-booru:5432 (the make booru-* targets select it from this recorded topology; tools that read booru.postgres directly need booru.postgres.host: postgres-booru; database 'moebooru': make booru-provision)" ;;
 2:postgres-booru) BOORU_LINE="postgres-booru:5432 [$BOORU_SRC] (database 'moebooru': make booru-provision)" ;;
 2:*) BOORU_LINE="$BOORU_HOST [$BOORU_SRC]"
 	refuse "Booru PostgreSQL is configured as '$BOORU_HOST' ($BOORU_SRC) but POSTGRES_INSTANCES=2 starts a local Booru server nobody would use; use POSTGRES_INSTANCES=1 (or 0) with an external Booru database, or unset it" ;;

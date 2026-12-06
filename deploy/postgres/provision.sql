@@ -133,6 +133,10 @@ SELECT format('ALTER ROLE %I WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NORE
 SELECT format('GRANT CONNECT, CREATE ON DATABASE %I TO %I', :'db', :'migrator') \gexec
 SELECT format('GRANT CONNECT ON DATABASE %I TO %I', :'db', :'app') \gexec
 SELECT format('REVOKE CREATE ON DATABASE %I FROM %I', :'db', :'app') \gexec
+-- Only the Processing logins may connect: PUBLIC's default CONNECT and
+-- TEMPORARY are revoked, so other logins on a shared server (for example
+-- Moebooru's moebooru_owner/moebooru_app) cannot connect to this database.
+SELECT format('REVOKE CONNECT, TEMPORARY ON DATABASE %I FROM PUBLIC', :'db') \gexec
 
 -- pgvector (needs the administrator; a no-op when present).
 CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public;
@@ -212,6 +216,11 @@ SELECT 'migrator: owns every Processing object',
 UNION ALL
 SELECT 'app: CONNECT, no CREATE on the database',
        EXISTS (SELECT 1 FROM app, db WHERE has_database_privilege(app.oid, db.oid, 'CONNECT') AND NOT has_database_privilege(app.oid, db.oid, 'CREATE')), ''
+UNION ALL
+SELECT 'PUBLIC: no CONNECT or TEMPORARY on the database',
+       NOT EXISTS (SELECT 1 FROM pg_database d, aclexplode(coalesce(d.datacl, acldefault('d', d.datdba))) a
+                   WHERE d.datname = current_database() AND a.grantee = 0 AND a.privilege_type IN ('CONNECT', 'TEMPORARY')),
+       'REVOKE CONNECT, TEMPORARY ON DATABASE ... FROM PUBLIC (make processing-db-provision)'
 UNION ALL
 SELECT 'app: USAGE, no CREATE on the schema and on public',
        EXISTS (SELECT 1 FROM app, sch, pub WHERE has_schema_privilege(app.oid, sch.oid, 'USAGE') AND NOT has_schema_privilege(app.oid, sch.oid, 'CREATE')

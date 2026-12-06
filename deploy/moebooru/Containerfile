@@ -55,6 +55,9 @@ RUN set -eu; \
 FROM --platform=linux/amd64 ${RUBY_IMAGE} AS app
 ARG MOEBOORU_COMMIT=fc5b4e2810d799075cfc28b350d6a819ea8f3100
 ARG DEBIAN_SNAPSHOT=20261205T000000Z
+# Re-declared so the pinned base references are recorded in pins.txt.
+ARG RUBY_IMAGE
+ARG GO_IMAGE
 
 # APT from a fixed snapshot. Signatures are verified against the image's
 # debian-archive-keyring (Signed-By). check-valid-until=no is required only
@@ -88,7 +91,8 @@ RUN set -eu; \
     install -d /usr/share/doc/booeluo-moebooru; \
     dpkg-query -W -f='${Package}\t${Version}\t${Architecture}\n' | LC_ALL=C sort \
       > /usr/share/doc/booeluo-moebooru/dpkg-packages.txt; \
-    printf 'moebooru_commit=%s\ndebian_snapshot=%s\n' "${MOEBOORU_COMMIT}" "${DEBIAN_SNAPSHOT}" \
+    printf 'moebooru_commit=%s\ndebian_snapshot=%s\nruby_image=%s\ngo_image=%s\n' \
+      "${MOEBOORU_COMMIT}" "${DEBIAN_SNAPSHOT}" "${RUBY_IMAGE}" "${GO_IMAGE}" \
       > /usr/share/doc/booeluo-moebooru/pins.txt
 
 RUN groupadd --system --gid 1000 moebooru \
