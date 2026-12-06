@@ -3,7 +3,7 @@
 This guide takes you from an empty machine to a running booeluo stack with Compose. It covers the default installation (one local PostgreSQL and one local NATS server, both started for you), external PostgreSQL or NATS servers, and the optional permanent image storage in Moebooru. Reference material lives elsewhere: [operations.md](operations.md) (how the stack runs, backups, upgrades) and [configuration.md](configuration.md) (every setting).
 
 - [What you will get](#what-you-will-get)
-- [Before you start](#before-you-start)
+- [What you need](#what-you-need)
 - [Quick install](#quick-install)
 - [Bootstrap choices](#bootstrap-choices)
 - [Optional: permanent storage in Moebooru](#optional-permanent-storage-in-moebooru)
@@ -39,58 +39,43 @@ flowchart LR
 
 Every port is published on `127.0.0.1` only. Nothing is reachable from other hosts unless you add that yourself.
 
-## Before you start
+## What you need
 
-### Requirements
+### Required
+
+Every installation needs these:
 
 | What | Version / amount | How to check |
 |---|---|---|
-| Operating system | Linux. The stack is tested with rootless Podman. The Moebooru image is built for `linux/amd64`, so an x86_64 host is needed for the optional storage. | `uname -sm` |
+| Operating system | Linux. The stack is tested with rootless Podman. | `uname -sm` |
 | Container engine | Podman with `podman compose`, or Docker | `podman --version` / `docker --version` |
-| Compose provider | Docker Compose **v2.20.2 or later**. `podman compose` hands off to an installed provider, and that provider must be Docker Compose. | `podman compose version` (the line `Executing external compose provider ".../docker-compose"` and a Docker Compose version) / `docker compose version` |
-| Rootless Podman only | a normal logged-in systemd user session, which health checks and container name resolution need | `echo $XDG_RUNTIME_DIR` prints `/run/user/<uid>` |
-| GNU make, bash, git | any current version (`deploy/bootstrap.sh` needs bash 4 or later) | `make --version`, `bash --version`, `git --version` |
-| curl, jq | for the checks below (jq is optional) | `curl --version`, `jq --version` |
-| Memory | The containers' memory limits add up to about 2.2 GiB for the default stack and about 3.7 GiB with Moebooru and both storage workers. A second PostgreSQL server adds 1 GiB. Plan on 4 GB of RAM, or 8 GB with Moebooru. | `free -h` |
-| Disk | Approximate sizes: about 1.5 GB of base images for the default stack (the Go build image and PostgreSQL), plus about 2.5 GB to build Moebooru (Ruby base image and the result), plus your data. | `df -h` |
-| Free loopback ports | `8080` (API), `5432` (PostgreSQL), `4222` (NATS); `5433` only with a second PostgreSQL server. Moebooru publishes no port unless you ask it to. | `ss -ltn` |
+| Compose provider | Docker Compose **v2.20.2 or later**. `podman compose` hands off to an installed provider, and that provider must be Docker Compose. | `podman compose version` (shows `Executing external compose provider ".../docker-compose"` and a Docker Compose version) / `docker compose version` |
+| systemd user session (rootless Podman only) | a normal login session; health checks and container name resolution need it | `echo $XDG_RUNTIME_DIR` prints `/run/user/<uid>` |
+| GNU make, bash, git, curl | any current version; `deploy/bootstrap.sh` needs bash 4 or later | `make --version`, `bash --version`, `git --version`, `curl --version` |
+| Memory | The containers' memory limits add up to about 2.2 GiB for the default stack. Plan on 4 GB of RAM. | `free -h` |
+| Disk | about 1.5 GB of base images (the Go build image and PostgreSQL), plus your data | `df -h` |
+| Free loopback ports | `8080` (API), `5432` (PostgreSQL), `4222` (NATS) | `ss -ltn` |
 
 You do not need Go or openssl. The images are built inside containers, and the secrets are generated from `/dev/urandom`.
 
-To use Docker instead of Podman, add `CONTAINER_ENGINE=docker` to every `make` command, or run `export CONTAINER_ENGINE=docker` once in your shell.
+### Optional
 
-### Decide before you install
+Only some installations need these:
 
-1. **Where the secrets live.** By default the passwords and API tokens go into `deploy/secrets/` in the checkout. That directory is git-ignored, private to your user, and existing files are never overwritten. To keep them elsewhere, export an absolute path in your shell before every `make` command, for example `export BOOELUO_SECRETS_DIR=/srv/booeluo/secrets`. Do not set it in `deploy/.env`: make does not read that file.
-2. **The image tag.** The role images are built locally as `localhost/booeluo/processing-<role>:<tag>`. The default tag is `0.1.0-p0`, and it has not changed since P0. Pick your own tag, such as `0.2.0-p1`, so that a later version never overwrites the images you would need to roll back.
-3. **Local or external servers.** Use the default (one local PostgreSQL and one local NATS server) unless you already run these services. See [Bootstrap choices](#bootstrap-choices).
-
-   ```mermaid
-   flowchart TD
-     start([Start]) --> pgq{Existing PostgreSQL<br/>with pgvector to use?}
-     pgq -->|yes| pg0[POSTGRES_INSTANCES=0]
-     pgq -->|no| sep{Moebooru on its own<br/>PostgreSQL server?}
-     sep -->|no, or no Moebooru| pg1[POSTGRES_INSTANCES=1 default]
-     sep -->|yes| pg2[POSTGRES_INSTANCES=2]
-     pg0 --> nq{Existing NATS with<br/>JetStream to use?}
-     pg1 --> nq
-     pg2 --> nq
-     nq -->|yes| n0[NATS_INSTANCES=0]
-     nq -->|no| n1[NATS_INSTANCES=1 default]
-     n0 --> mb{Permanent storage<br/>in Moebooru?}
-     n1 --> mb
-     mb -->|yes| booru[Quick install, then the Moebooru section]
-     mb -->|no| done([Quick install only])
-   ```
-
-4. **For an external server, gather these details first:**
-   - **PostgreSQL:** host and port; an existing database (the default name is `booeluo_processing`; provisioning does not create it); the pgvector extension available on the server; an administrator login that can create roles and the `vector` extension and grant on the database (a superuser is simplest) and its password; and, for TLS, the sslmode and CA certificate.
-   - **NATS:** the URL (`nats://host:4222`, or `tls://host:4222` for TLS); JetStream enabled; a user (the default is `processing`) and its password; and, for TLS, the CA certificate.
-5. **Moebooru, yes or no.** Without it, booeluo processes images but keeps uploads only in a bounded scratch area. To keep originals permanently, plan for the extra memory and disk above.
+| What | When you need it | What to prepare |
+|---|---|---|
+| jq | to read the JSON answers in the checks below | `jq --version`; without it, read the raw output |
+| Your own image tag | recommended for every install. The role images are built as `localhost/booeluo/processing-<role>:<tag>`; the default tag `0.1.0-p0` has not changed since P0, so a later version would overwrite the images you need to roll back. | a tag such as `0.2.0-p1` for `BOOELUO_IMAGE_TAG` |
+| Custom secrets directory | to keep passwords and API tokens outside the checkout (default `deploy/secrets/`: git-ignored, private to your user, existing files never overwritten) | an absolute path for `BOOELUO_SECRETS_DIR`, exported in your shell before every `make` command. Not in `deploy/.env`: make does not read that file. |
+| Docker instead of Podman | Docker is your engine | `CONTAINER_ENGINE=docker` on every `make` command, or exported once in your shell |
+| External PostgreSQL | you already run PostgreSQL with pgvector | host and port; an existing database (default name `booeluo_processing`; provisioning does not create it); the pgvector extension available on the server; an administrator login that can create roles and the `vector` extension and grant on the database (a superuser is simplest) and its password; for TLS, the sslmode and CA certificate |
+| External NATS | you already run NATS with JetStream | the URL (`nats://host:4222`, or `tls://host:4222` for TLS); JetStream enabled; a user (default `processing`) and its password; for TLS, the CA certificate |
+| Second local PostgreSQL server | Moebooru should get its own PostgreSQL server (`POSTGRES_INSTANCES=2`) | free loopback port `5433`; 1 GiB more memory |
+| Permanent storage in Moebooru | uploads must be kept permanently (otherwise they live only in a bounded scratch area) | an x86_64 host (the Moebooru image is built for `linux/amd64`); memory limits of about 3.7 GiB in total with Moebooru and both storage workers, so plan on 8 GB of RAM; about 2.5 GB more disk to build Moebooru (Ruby base image and the result). Moebooru publishes no port unless you ask it to. |
 
 ## Quick install
 
-The default installation: one local PostgreSQL and one local NATS server, started for you. Run every command from the repository root.
+One sequence from an empty checkout to a running stack. Run every command from the repository root. Steps marked **(optional)** can be skipped; the default is one local PostgreSQL and one local NATS server, started for you.
 
 ### 1. Get the code
 
@@ -99,69 +84,129 @@ git clone https://github.com/sukanemoero/booeluo.git
 cd booeluo
 ```
 
-`main` is the stable branch.
+Clones the repository; `main` is the stable branch.
 
-### 2. Set Compose options (optional)
+### 2. Choose the engine and secrets directory (optional)
 
-Compose settings go into `deploy/.env`. The file is git-ignored, and Compose reads it automatically. Start from the template:
+Skip this unless you use Docker or want the secrets outside `deploy/secrets/`.
+
+```bash
+export CONTAINER_ENGINE=docker                     # Docker instead of Podman
+export BOOELUO_SECRETS_DIR=/srv/booeluo/secrets    # absolute path; export it in every shell you run make from
+```
+
+Sets both for every later `make` command in this shell. With `BOOELUO_SECRETS_DIR`, read `deploy/secrets/` in the steps below as that directory.
+
+### 3. Set Compose options (optional)
+
+Skip this unless you want your own image tag (recommended) or other ports.
 
 ```bash
 cp deploy/.env.example deploy/.env
+vim deploy/.env
 ```
 
-Uncomment and set what you need. Everything has a default:
+Uncomment and set the lines you need; Compose reads this git-ignored file automatically:
 
-| Variable | Default | Meaning |
-|---|---|---|
-| `BOOELUO_IMAGE_TAG` | `0.1.0-p0` | tag of the locally built role images; set your own (see above) |
-| `BOOELUO_API_HOST_PORT` | `8080` | API port on `127.0.0.1` |
-| `BOOELUO_POSTGRES_HOST_PORT` | `5432` | local PostgreSQL port on `127.0.0.1` |
-| `BOOELUO_NATS_HOST_PORT` | `4222` | local NATS port on `127.0.0.1` |
-| `BOOELUO_BOORU_POSTGRES_HOST_PORT` | `5433` | port of the second PostgreSQL server (`POSTGRES_INSTANCES=2` only) |
-| `BOOELUO_CONFIG_FILE` | `./config/booeluo.compose.yaml` | application configuration mounted into the roles; to change settings, copy `deploy/config/booeluo.local.example.yaml` to `deploy/config/booeluo.local.yaml` and point this variable at it |
-| `BOOELUO_TLS_DIR` | unset | host directory with TLS files, for the TLS overlay ([TLS in Compose](operations.md#tls-in-compose)) |
-| `BOOELUO_POSTGRES_HOST`, `BOOELUO_NATS_URL`, ... | from the configuration file | connection to external servers ([Bootstrap choices](#bootstrap-choices)) |
+```bash
+BOOELUO_IMAGE_TAG=0.2.0-p1
+#BOOELUO_API_HOST_PORT=8080
+#BOOELUO_POSTGRES_HOST_PORT=5432
+#BOOELUO_NATS_HOST_PORT=4222
+#BOOELUO_BOORU_POSTGRES_HOST_PORT=5433   # second PostgreSQL server only
+```
 
-`deploy/.env` holds no secrets, and it does **not** hold `POSTGRES_INSTANCES`, `NATS_INSTANCES` or `BOOELUO_SECRETS_DIR`. Pass those on the `make` command line or export them in your shell. The full list of Compose variables is in [configuration.md](configuration.md#local-compose-files).
+`deploy/.env` holds no secrets and does **not** hold `POSTGRES_INSTANCES`, `NATS_INSTANCES` or `BOOELUO_SECRETS_DIR`. All variables: [configuration.md](configuration.md#local-compose-files).
 
-### 3. Create the secrets
+### 4. Change application settings (optional)
+
+Skip this unless you need settings other than the defaults (log level, TLS files, worker tuning).
+
+```bash
+cp deploy/config/booeluo.local.example.yaml deploy/config/booeluo.local.yaml
+vim deploy/config/booeluo.local.yaml
+echo 'BOOELUO_CONFIG_FILE=./config/booeluo.local.yaml' >> deploy/.env
+```
+
+Edit the keys you need, for example `log.level`, or for TLS `postgres.sslmode` and `postgres.sslrootcert` and `nats.tls.ca_file`; the last line mounts this file into every role instead of the default. Every key: [configuration.md](configuration.md).
+
+### 5. Point at external servers (optional)
+
+Skip this unless you use an existing PostgreSQL or NATS server (details in [Bootstrap choices](#bootstrap-choices)).
+
+```bash
+vim deploy/.env
+```
+
+Add the connection settings of the external servers (only the ones you use):
+
+```bash
+BOOELUO_POSTGRES_HOST=db.example.internal
+BOOELUO_POSTGRES_PORT=5432
+BOOELUO_POSTGRES_DATABASE=booeluo_processing
+BOOELUO_POSTGRES_SSLMODE=verify-full          # TLS; the default is disable
+BOOELUO_POSTGRES_ADMIN_USER=postgres          # only if the administrator is not booeluo_processing
+BOOELUO_NATS_URL=tls://nats.example.internal:4222
+BOOELUO_NATS_USER=processing
+```
+
+Then write the passwords into their secret files, one line each:
+
+```bash
+mkdir -p deploy/secrets && chmod 700 deploy/secrets
+vim deploy/secrets/postgres_password   # the PostgreSQL administrator's password (used only for provisioning)
+vim deploy/secrets/nats_password       # the NATS user's password
+chmod 644 deploy/secrets/postgres_password deploy/secrets/nats_password
+```
+
+Writes the passwords before step 6, which would otherwise create random ones that do not match. For TLS, mount the CA as described in [External PostgreSQL or NATS](#external-postgresql-or-nats).
+
+### 6. Create the secrets
 
 ```bash
 make secrets-init
 ```
 
-This writes random database and broker passwords and the two API tokens (`api_admin_token`, `api_client_token`) to `deploy/secrets/`. It never overwrites an existing file. The later steps also create any secret that is missing, so running this step again is always safe.
+Writes random passwords and the two API tokens (`api_admin_token`, `api_client_token`) to `deploy/secrets/`, never overwriting an existing file.
 
-### 4. Plan and run the bootstrap
+### 7. Plan and run the bootstrap
 
 ```bash
 make bootstrap-plan
-```
-
-This prints what the bootstrap would do and changes nothing. Check that:
-
-- `counts` shows `POSTGRES_INSTANCES=1` and `NATS_INSTANCES=1` (source `default`);
-- `local servers` lists `postgres` on `127.0.0.1:5432` and `nats` on `127.0.0.1:4222`, each with its volume shown as `absent` (it is created by the apply);
-- `role provisioning` says `automatic`;
-- there is no `REFUSED` line.
-
-Then apply it:
-
-```bash
 make bootstrap
 ```
 
-The bootstrap starts PostgreSQL and NATS, waits until both are healthy, creates the database roles on the new database, and records the result in `deploy/.bootstrap-state`. It ends with `bootstrap complete. Next: make compose-up`.
+The plan prints what would happen (counts, local servers, role provisioning) and changes nothing; continue only if it shows no `REFUSED` line. The bootstrap starts the local PostgreSQL and NATS, waits until they are healthy, creates the database roles on a new database and ends with `bootstrap complete. Next: make compose-up`.
 
-### 5. Start the stack
+Not the default topology? Pass the same counts to both commands ([Bootstrap choices](#bootstrap-choices)):
+
+```bash
+make bootstrap-plan POSTGRES_INSTANCES=0 NATS_INSTANCES=0   # external PostgreSQL and NATS (step 5)
+make bootstrap POSTGRES_INSTANCES=0 NATS_INSTANCES=0
+make bootstrap-plan POSTGRES_INSTANCES=2                    # second local PostgreSQL server for Moebooru
+make bootstrap POSTGRES_INSTANCES=2
+```
+
+### 8. Provision the external database (optional)
+
+Skip this unless you use an external PostgreSQL (`POSTGRES_INSTANCES=0`).
+
+```bash
+make processing-db-provision
+make processing-db-check
+```
+
+Logs in as the administrator, creates the migration and runtime roles with new passwords (`postgres_migrator_password`, `postgres_app_password`), installs pgvector, grants the privileges, then verifies the result. A DBA can do this instead ([External PostgreSQL or NATS](#external-postgresql-or-nats)).
+
+### 9. Start the stack
 
 ```bash
 make compose-up
 ```
 
-The first run builds the images, which takes a few minutes. Then the command runs `migrate` and starts `api`, `coordinator`, `outbox` and `worker-embedding`. It returns once every service reports healthy, and fails if one does not.
+Builds the images on the first run (a few minutes), runs `migrate`, starts `api`, `coordinator`, `outbox` and `worker-embedding`, and returns once all are healthy (or fails if one is not).
 
-### 6. Check that it works
+### 10. Check that it works
 
 ```bash
 curl -s http://127.0.0.1:8080/health/ready
@@ -172,7 +217,7 @@ curl -s http://127.0.0.1:8080/v1/system/health -H "Authorization: Bearer $ADMIN"
 # "ok"
 ```
 
-Submit a first job. `migrate` registers a small test image, `images/gradient-4x4.ppm`:
+Checks that the API is ready and every component is healthy.
 
 ```bash
 TOKEN=$(cat deploy/secrets/api_client_token)
@@ -183,7 +228,7 @@ JOB=$(curl -s -X POST http://127.0.0.1:8080/v1/jobs \
 curl -s http://127.0.0.1:8080/v1/jobs/$JOB -H "Authorization: Bearer $TOKEN" | jq .state
 ```
 
-After a few seconds the state is `"succeeded"`. Then try an upload. The body is the raw image, not a multipart form:
+Submits a first job on the test image `migrate` registers (`images/gradient-4x4.ppm`); after a few seconds the state is `"succeeded"`.
 
 ```bash
 curl -s -X POST http://127.0.0.1:8080/v1/uploads \
@@ -192,16 +237,32 @@ curl -s -X POST http://127.0.0.1:8080/v1/uploads \
   --data-binary @testdata/fixtures/images/gradient-4x4.ppm | jq
 ```
 
-The [README](../README.md) shows more requests, and [api/openapi.yaml](../api/openapi.yaml) describes the whole API.
+Uploads an image; the body is the raw image, not a multipart form. More requests: [README](../README.md) and [api/openapi.yaml](../api/openapi.yaml).
 
-### 7. Stop and start
+### 11. Enable permanent storage in Moebooru (optional)
+
+Skip this unless uploads must be kept permanently (needs an x86_64 host; details in [Optional: permanent storage in Moebooru](#optional-permanent-storage-in-moebooru)).
+
+```bash
+make booru-plan            # shows the image, the database server, the admin role and the secret files; changes nothing
+make booru-secrets-init    # Moebooru passwords and the service API key (add-only)
+make booru-image           # builds localhost/booeluo/moebooru:fc5b4e28-b2 (takes a while)
+make booru-provision       # creates the database moebooru and its two roles, once
+make booru-up              # prepares the database and the accounts, then starts moebooru
+make ingestion-up          # starts worker-ingestion: stores uploads in Moebooru
+make metadata-up           # starts worker-metadata: reads their metadata back
+```
+
+Builds and starts Moebooru and the two storage workers on top of the running stack.
+
+### 12. Stop and start
 
 ```bash
 make compose-down   # stops and removes the containers; all data volumes are kept
 make compose-up     # starts again; migrate reruns safely
 ```
 
-With rootless Podman, containers do not come back after a reboot unless you enable the restart service once: `systemctl --user enable podman-restart.service` ([Rootless Podman](operations.md#rootless-podman)).
+Stops and restarts the stack without losing data. With rootless Podman, enable the restart service once so containers come back after a reboot: `systemctl --user enable podman-restart.service` ([Rootless Podman](operations.md#rootless-podman)).
 
 ## Bootstrap choices
 
@@ -215,43 +276,15 @@ With rootless Podman, containers do not come back after a reboot unless you enab
 | `NATS_INSTANCES=1` (default) | `nats` | the local `nats` | — |
 | `NATS_INSTANCES=0` | none | your external NATS with JetStream (required) | — |
 
-Pass the counts on the command line, and use the same values for the plan and the apply:
-
-```bash
-make bootstrap-plan POSTGRES_INSTANCES=2
-make bootstrap POSTGRES_INSTANCES=2
-```
+Pass the counts on the `make` command line (or export them), with the same values for the plan and the apply, as shown in [step 7](#7-plan-and-run-the-bootstrap). `make bootstrap` never reads them from `deploy/.env`.
 
 ### External PostgreSQL or NATS
 
-1. Point the roles at the external servers. Put these in `deploy/.env` or export them in your shell:
+The install steps for external servers are [step 5](#5-point-at-external-servers-optional) (connection settings and passwords), [step 7](#7-plan-and-run-the-bootstrap) (count `0`) and [step 8](#8-provision-the-external-database-optional) (database roles). Things to know:
 
-   ```bash
-   BOOELUO_POSTGRES_HOST=db.example.internal
-   BOOELUO_POSTGRES_PORT=5432
-   BOOELUO_POSTGRES_DATABASE=booeluo_processing
-   BOOELUO_POSTGRES_SSLMODE=verify-full          # TLS; the default is disable
-   BOOELUO_NATS_URL=tls://nats.example.internal:4222
-   BOOELUO_NATS_USER=processing
-   ```
-
-2. Put the passwords into the secret files **before** `make compose-up`; otherwise it creates random ones that will not match. Write `nats_password` for NATS, and `postgres_password` for the PostgreSQL **administrator**, which only the provisioning step uses (set `BOOELUO_POSTGRES_ADMIN_USER` if its name is not `booeluo_processing`).
-3. Run the plan and the bootstrap with the external count. The bootstrap starts only the remaining local servers and never contacts external ones:
-
-   ```bash
-   make bootstrap-plan POSTGRES_INSTANCES=0 NATS_INSTANCES=0
-   make bootstrap POSTGRES_INSTANCES=0 NATS_INSTANCES=0
-   ```
-
-4. With external PostgreSQL, create the booeluo database roles once. This logs in as the administrator, creates the migration and runtime roles with their own new passwords (`postgres_migrator_password`, `postgres_app_password`), installs pgvector, grants the privileges and verifies the result:
-
-   ```bash
-   make processing-db-provision
-   make processing-db-check
-   ```
-
-   Alternatively, a DBA applies the equivalent of [deploy/postgres/provision.sql](../deploy/postgres/provision.sql) (details in [Processing database roles](operations.md#processing-database-roles)).
-5. `make compose-up`, then check the result as in [step 6](#6-check-that-it-works).
+- The bootstrap starts only the remaining local servers and never contacts external ones.
+- `deploy/secrets/postgres_password` holds the PostgreSQL **administrator** password, which only the provisioning step uses; the roles log in with the migration and runtime roles it creates.
+- Instead of `make processing-db-provision`, a DBA can apply the equivalent of [deploy/postgres/provision.sql](../deploy/postgres/provision.sql) (details in [Processing database roles](operations.md#processing-database-roles)).
 
 TLS: the roles need the CA and any client certificates inside their containers. Mount them with a TLS directory in `deploy/compose.override.yaml` (copy [deploy/compose.override.example.yaml](../deploy/compose.override.example.yaml)). The Makefile includes that file in every command. The alternative is the overlay `deploy/compose.tls.yaml`; both are described in [TLS in Compose](operations.md#tls-in-compose), and the settings themselves in [configuration.md](configuration.md#tls). `make processing-db-provision` passes only the sslmode to its container, not a CA file. If the server requires verification against a private CA, run [deploy/postgres/provision.sh](../deploy/postgres/provision.sh) from a host with `psql` and the standard `PGSSLROOTCERT`, or ask your DBA.
 
@@ -266,17 +299,7 @@ Every rule is listed in [Bootstrap](operations.md#bootstrap).
 
 ## Optional: permanent storage in Moebooru
 
-Without this part, uploads live only in a bounded scratch area. With it, Moebooru (a self-hosted image board) stores each original permanently: `worker-ingestion` uploads and verifies it, and `worker-metadata` reads its tags and other source metadata back. Install the default stack first, then:
-
-```bash
-make booru-plan            # shows the image, the database server, the admin role and the secret files; changes nothing
-make booru-secrets-init    # Moebooru passwords and the service API key (add-only)
-make booru-image           # builds localhost/booeluo/moebooru:fc5b4e28-b2 (takes a while)
-make booru-provision       # creates the database moebooru and its two roles, once
-make booru-up              # prepares the database and the accounts, then starts moebooru
-make ingestion-up          # starts worker-ingestion: stores uploads in Moebooru
-make metadata-up           # starts worker-metadata: reads their metadata back
-```
+Without this part, uploads live only in a bounded scratch area. With it, Moebooru (a self-hosted image board) stores each original permanently: `worker-ingestion` uploads and verifies it, and `worker-metadata` reads its tags and other source metadata back. The commands are in [step 11](#11-enable-permanent-storage-in-moebooru-optional), run after the default stack is up. Details:
 
 - `booru-plan` and `booru-provision` pick the database server from the recorded bootstrap: the shared `postgres` with `POSTGRES_INSTANCES=1`, or `postgres-booru` with `POSTGRES_INSTANCES=2`. Either way Moebooru gets its own database, `moebooru`, and its own roles, never the Processing database. For an external server, see [docs/booru.md](booru.md#quick-start-local).
 - Moebooru publishes no port. To open it in a local browser, start it with a loopback port: `make booru-up BOOELUO_MOEBOORU_HOST_PORT=3000`, then open `http://127.0.0.1:3000`. The administrator account is `booeluo_admin`, with the password in `deploy/secrets/moebooru_admin_password`. Moebooru does not protect the original files, so keep it off public networks ([Exposure](booru.md#exposure)).
@@ -295,7 +318,7 @@ How storage, retries and reconciliation work: [Storage ingestion](operations.md#
 
 ## Upgrades and backups
 
-- **Upgrading an existing P0 installation:** follow [Upgrading from P0](operations.md#upgrading-from-p0) step by step. Do not run the quick install over it.
+- **Upgrading an existing P0 installation:** follow [Upgrading from P0](operations.md#upgrading-from-p0) step by step. Do not run the [Quick install](#quick-install) over it.
 - **Backups:** `make backup` and `make restore`; see [Backup and restore](operations.md#backup-and-restore). Back up before every upgrade or topology change.
 
 ## Troubleshooting
