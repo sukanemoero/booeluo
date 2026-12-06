@@ -397,9 +397,22 @@ func TestIntegrationUploadFailedCommit(t *testing.T) {
 	}
 }
 
+// p0StagingStore adapts the staged_mock-only PostgreSQL staging store to
+// the cleanup port (release_transformed concerns staged_upload inputs it
+// never lists). TODO(B3 integration): remove with the cmd/api shim.
+type p0StagingStore struct{ *postgres.StagingStore }
+
+func (s p0StagingStore) ListReleasable(ctx context.Context, retention time.Duration, _ bool, after *jobs.StagedCursor, limit int) ([]jobs.StagedRevision, error) {
+	return s.StagingStore.ListReleasable(ctx, retention, after, limit)
+}
+
+func (s p0StagingStore) ReleaseStaged(ctx context.Context, assetID string, revision int, retention time.Duration, _ bool) (bool, error) {
+	return s.StagingStore.ReleaseStaged(ctx, assetID, revision, retention)
+}
+
 func newReconciler(t *testing.T, e *uploadEnv, now time.Time) *cleanup.Reconciler {
 	t.Helper()
-	rec, err := cleanup.New(e.staging, postgres.NewStagingStore(e.pool), cleanup.Options{Interval: time.Minute,
+	rec, err := cleanup.New(e.staging, p0StagingStore{postgres.NewStagingStore(e.pool)}, cleanup.Options{Interval: time.Minute,
 		OrphanGrace: time.Hour, Retention: 24 * time.Hour, BatchSize: 50, Now: func() time.Time { return now }, Logger: quietLog()})
 	if err != nil {
 		t.Fatal(err)

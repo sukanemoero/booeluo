@@ -1,6 +1,7 @@
 // Package api is the HTTP API module of the processing engine (role api).
 //
-// It accepts fixture-backed jobs bound to the fixed P0 plan, serves job
+// It accepts fixture-backed jobs bound to the fixed P0 plan and staged
+// uploads bound to the P0 plan or the P1 storage plan, serves job
 // snapshots, bounded listings, authorized retry and cancel, server-sent
 // event streams replayed from the durable job_events cursor, the worker
 // status and the system health view (from the role heartbeats), health
@@ -101,6 +102,10 @@ type Stores struct {
 	// Options.Uploads.Enabled.
 	Uploads UploadStore
 	Staging Staging
+	// Storage serves the permanent storage (plan p1-storage-v1): the
+	// storage object of job snapshots and the admin reconcile endpoint.
+	// Optional; without it the storage plan cannot be selected.
+	Storage StorageStore
 }
 
 // PrincipalConfig declares one API caller.
@@ -220,6 +225,9 @@ func New(st Stores, opts Options) (*Server, error) {
 	if err := opts.Validate(); err != nil {
 		return nil, err
 	}
+	if opts.Uploads.Enabled && opts.Uploads.defaultPlan() == jobs.P1StoragePlanVersion && st.Storage == nil {
+		return nil, errors.New("api: the default upload plan " + jobs.P1StoragePlanVersion + " requires the storage store")
+	}
 	if opts.Logger == nil {
 		opts.Logger = slog.New(slog.DiscardHandler)
 	}
@@ -289,6 +297,7 @@ var routeTable = []routeSpec{
 	{http.MethodGet, "/v1/jobs/{id}/events", authClient, true, (*Server).jobEvents},
 	{http.MethodPost, "/v1/jobs/{id}/retry", authClient, false, (*Server).retryJob},
 	{http.MethodPost, "/v1/jobs/{id}/cancel", authClient, false, (*Server).cancelJob},
+	{http.MethodPost, "/v1/jobs/{id}/storage/reconcile", authAdmin, false, (*Server).reconcileStorage},
 	{http.MethodGet, "/v1/workers", authAdmin, false, (*Server).workers},
 	{http.MethodGet, "/v1/system/health", authAdmin, false, (*Server).systemHealth},
 }

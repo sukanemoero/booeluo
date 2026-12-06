@@ -54,6 +54,7 @@ import (
 	"github.com/sukanemoero/booeluo/internal/core/config"
 	corehealth "github.com/sukanemoero/booeluo/internal/core/health"
 	coreheartbeat "github.com/sukanemoero/booeluo/internal/core/heartbeat"
+	"github.com/sukanemoero/booeluo/internal/core/jobs"
 	"github.com/sukanemoero/booeluo/internal/core/lifecycle"
 	"github.com/sukanemoero/booeluo/internal/core/logging"
 	"github.com/sukanemoero/booeluo/internal/infrastructure/postgres"
@@ -141,8 +142,25 @@ func run(args []string) int {
 var (
 	_ api.Staging   = (*staging.Store)(nil)
 	_ cleanup.Files = (*staging.Store)(nil)
-	_ cleanup.Store = (*postgres.StagingStore)(nil)
+	_ cleanup.Store = p0StagingStore{}
 )
+
+// p0StagingStore adapts the PostgreSQL staging store, which knows only
+// staged_mock inputs, to the cleanup port that passes the
+// release_transformed policy of staged_upload inputs. It is safe because
+// that store never lists or releases a staged_upload revision, and the
+// storage plan cannot be selected while Stores.Storage is unset.
+// TODO(B3 integration): remove once postgres.StagingStore implements
+// cleanup.Store with staged_upload support, and wire api.Stores.Storage.
+type p0StagingStore struct{ *postgres.StagingStore }
+
+func (s p0StagingStore) ListReleasable(ctx context.Context, retention time.Duration, _ bool, after *jobs.StagedCursor, limit int) ([]jobs.StagedRevision, error) {
+	return s.StagingStore.ListReleasable(ctx, retention, after, limit)
+}
+
+func (s p0StagingStore) ReleaseStaged(ctx context.Context, assetID string, revision int, retention time.Duration, _ bool) (bool, error) {
+	return s.StagingStore.ReleaseStaged(ctx, assetID, revision, retention)
+}
 
 // options maps the validated api section to module options.
 func options(a config.APIConfig, log *slog.Logger) api.Options {
@@ -153,7 +171,7 @@ func options(a config.APIConfig, log *slog.Logger) api.Options {
 	formats, _ := a.Uploads.Formats() // validated by config.Load
 	return api.Options{
 		Uploads: api.UploadOptions{Enabled: a.Uploads.Enabled, MaxBytes: a.Uploads.MaxBytes, MaxPixels: a.Uploads.MaxPixels,
-			AllowedFormats: formats},
+			AllowedFormats: formats, DefaultPlan: a.Uploads.Plan()},
 		Principals: ps, MaxBodyBytes: a.MaxBodyBytes, RequestTimeout: a.RequestTimeout, WriteTimeout: a.WriteTimeout,
 		DefaultPageSize: a.DefaultPageSize, MaxPageSize: a.MaxPageSize,
 		SSE: api.SSEOptions{PollInterval: a.SSE.PollInterval, KeepaliveInterval: a.SSE.KeepaliveInterval,
@@ -245,14 +263,14 @@ func serve(ctx context.Context, cfg *config.Config, log *slog.Logger) (err error
 		defer st.Close()
 		stores.Uploads, stores.Staging = jobStore, st
 		checks = append(checks, corehealth.Registration{Checker: staging.NewCheck(st), Required: false})
-		rec, err := cleanup.New(st, postgres.NewStagingStore(pool), cleanupOptions(up.Cleanup, log))
+		rec, err := cleanup.New(st, p0StagingStore{postgres.NewStagingStore(pool)}, cleanupOptions(up.Cleanup, log))
 		if err != nil {
 			return err
 		}
 		opts.ExtraMetrics = append(opts.ExtraMetrics, rec.WriteMetrics)
 		tasks = append(tasks, lifecycle.Task{Name: "staging-cleanup", Run: rec.Run})
 		u := st.Usage()
-		log.Info("staged uploads enabled", "max_bytes", up.MaxBytes, "max_pixels", up.MaxPixels,
+		log.Info("staged uploads enabled", "default_plan", up.Plan(), "max_bytes", up.MaxBytes, "max_pixels", up.MaxPixels,
 			"allowed_formats", up.AllowedFormats, "quota_bytes", u.Quota, "used_bytes", u.Used)
 	}
 	ready, err := corehealth.NewAggregator(corehealth.AggregatorOptions{Kind: "readiness", Logger: log}, checks...)
@@ -306,7 +324,7 @@ func serve(ctx context.Context, cfg *config.Config, log *slog.Logger) (err error
 // cleanupOptions maps the validated api.uploads.cleanup section.
 func cleanupOptions(c config.APIStagingCleanupConfig, log *slog.Logger) cleanup.Options {
 	return cleanup.Options{Interval: c.Interval, OrphanGrace: c.OrphanGrace, Retention: c.Retention,
-		BatchSize: c.BatchSize, Logger: log}
+		BatchSize: c.BatchSize, ReleaseTransformed: c.ReleaseTransformed, Logger: log}
 }
 
 // serveHTTP serves until ctx is canceled, then shuts down gracefully:

@@ -55,8 +55,37 @@ type UploadOptions struct {
 	MaxBytes int64
 	// MaxPixels bounds width x height.
 	MaxPixels int64
-	// AllowedFormats lists the accepted image formats.
+	// AllowedFormats lists the accepted image formats. The storage plan
+	// accepts only the Booru-supported subset (storageFormats).
 	AllowedFormats []media.Format
+	// DefaultPlan is the plan of an upload without ?plan= (empty:
+	// p0-embedding-v1, so existing clients are unchanged).
+	DefaultPlan string
+}
+
+// storageFormats are the formats the storage plan accepts: those the
+// Booru (Moebooru) stores and whose header is validated here.
+var storageFormats = []media.Format{media.PNG, media.JPEG}
+
+func (o UploadOptions) defaultPlan() string {
+	if o.DefaultPlan == "" {
+		return jobs.P0PlanVersion
+	}
+	return o.DefaultPlan
+}
+
+// planFormats returns the formats accepted under plan v.
+func (o UploadOptions) planFormats(v string) []media.Format {
+	if v != jobs.P1StoragePlanVersion {
+		return o.AllowedFormats
+	}
+	var out []media.Format
+	for _, f := range o.AllowedFormats {
+		if slices.Contains(storageFormats, f) {
+			out = append(out, f)
+		}
+	}
+	return out
 }
 
 func (o UploadOptions) validate() []error {
@@ -75,23 +104,71 @@ func (o UploadOptions) validate() []error {
 			errs = append(errs, fmt.Errorf("api: upload format %q is unknown or repeated", f))
 		}
 	}
+	if _, err := jobs.PlanByVersion(o.defaultPlan()); err != nil {
+		errs = append(errs, fmt.Errorf("api: upload default plan %q is not a known plan", o.DefaultPlan))
+	} else if len(o.planFormats(o.defaultPlan())) == 0 {
+		errs = append(errs, fmt.Errorf("api: upload default plan %q accepts none of the allowed formats", o.DefaultPlan))
+	}
 	return errs
 }
 
-func (o UploadOptions) allows(f media.Format) bool { return slices.Contains(o.AllowedFormats, f) }
-
-func (o UploadOptions) mediaTypes() string {
-	ts := make([]string, len(o.AllowedFormats))
-	for i, f := range o.AllowedFormats {
+func mediaTypes(fs []media.Format) string {
+	ts := make([]string, len(fs))
+	for i, f := range fs {
 		ts[i] = f.MediaType()
 	}
 	return strings.Join(ts, ", ")
 }
 
+// uploadPlan is the plan an upload selected (?plan=) or the default, with
+// the formats it accepts and how its input is staged.
+type uploadPlan struct {
+	plan    jobs.Plan
+	formats []media.Format
+	source  jobs.SourceType
+	// storage is the input's "storage" value at acceptance.
+	storage string
+}
+
+var (
+	errUnknownPlan = badRequest("unknown_plan",
+		"plan must be one of: "+jobs.P0PlanVersion+", "+jobs.P1StoragePlanVersion)
+	errPlanUnavailable = badRequest("plan_unavailable", "this plan is not enabled on this server")
+)
+
+// selectPlan resolves the ?plan= parameter (known plans only) or the
+// default plan.
+func (s *Server) selectPlan(q map[string][]string) (uploadPlan, *apiError) {
+	v := s.opts.Uploads.defaultPlan()
+	if vs, ok := q["plan"]; ok {
+		v = vs[0]
+	}
+	plan, err := jobs.PlanByVersion(v)
+	if err != nil {
+		return uploadPlan{}, errUnknownPlan
+	}
+	up := uploadPlan{plan: plan, formats: s.opts.Uploads.planFormats(plan.Version),
+		source: jobs.SourceStagedMock, storage: "mock_staging"}
+	if plan.Version == jobs.P1StoragePlanVersion {
+		up.source, up.storage = jobs.SourceStagedUpload, "booru_pending"
+		if s.st.Storage == nil {
+			return uploadPlan{}, errPlanUnavailable
+		}
+	}
+	if len(up.formats) == 0 {
+		return uploadPlan{}, errPlanUnavailable
+	}
+	return up, nil
+}
+
 // --- representations -----------------------------------------------------
 
-// uploadInput describes the staged input. Staged inputs are mock inputs in
-// a bounded scratch area: never permanent or backed-up image storage.
+// uploadInput describes the staged input at acceptance. A staged_mock
+// input (P0) is a mock input in a bounded scratch area, never permanent or
+// backed-up image storage. A staged_upload input (plan p1-storage-v1) is
+// retained in staging until the ingestion worker has stored and verified
+// it in the Booru (storage "booru_pending"; permanent is false until then:
+// GET /v1/jobs/{id} reports the storage state).
 type uploadInput struct {
 	SourceType string `json:"source_type"`
 	SHA256     string `json:"sha256"`
@@ -147,9 +224,12 @@ func (s *Server) stagingError(w http.ResponseWriter, r *http.Request, op string,
 	s.uploadError(w, r, e)
 }
 
-// upload stages a mock input and accepts a job for it. The body is the raw
+// upload stages an input and accepts a job for it under the selected plan
+// (?plan=, known plans only; default api.uploads.default_plan): P0 stages
+// a mock input (staged_mock), p1-storage-v1 a retained input for permanent
+// Booru storage (staged_upload, png and jpeg only). The body is the raw
 // image (Content-Type image/png, image/jpeg or image/x-portable-pixmap, as
-// allowed). Order of checks: idempotency key, Content-Type, declared
+// allowed). Order of checks: idempotency key, plan, Content-Type, declared
 // length, then the image header (format sniffed from magic bytes, must
 // match Content-Type; dimensions within the pixel limit) before any file
 // is created. Then the key is looked up: an existing job is answered by
@@ -164,10 +244,14 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request, p *principal) {
 		return
 	}
 	key, e := idempotencyKey(r)
+	var sel uploadPlan
 	if e == nil {
 		var q map[string][]string
 		if q, e = parseQuery(r); e == nil {
-			e = onlyParams(q)
+			e = onlyParams(q, "plan")
+		}
+		if e == nil {
+			sel, e = s.selectPlan(q)
 		}
 	}
 	if e != nil {
@@ -176,9 +260,9 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request, p *principal) {
 	}
 	mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	declared, ok := media.FromMediaType(mt)
-	if err != nil || !ok || !o.allows(declared) {
+	if err != nil || !ok || !slices.Contains(sel.formats, declared) {
 		s.uploadError(w, r, newError(http.StatusUnsupportedMediaType, "unsupported_media_type",
-			"Content-Type must be one of: "+o.mediaTypes()))
+			"Content-Type must be one of: "+mediaTypes(sel.formats)))
 		return
 	}
 	// Content-Length is required: every upload reserves exactly its
@@ -290,14 +374,17 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request, p *principal) {
 	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(s.opts.WriteTimeout))
 	var sum [32]byte
 	h.Sum(sum[:0])
-	plan := jobs.P0EmbeddingPlan()
+	// The plan version (and its profile bindings) is part of the request
+	// hash: the same key with the same bytes under another plan is a
+	// conflict, never a replay.
+	plan := sel.plan
 	reqHash, err := plan.UploadHash(sum, size, string(info.Format))
 	if err != nil {
 		s.uploadError(w, r, errInvalidArgument)
 		return
 	}
-	in := uploadInput{SourceType: string(jobs.SourceStagedMock), SHA256: hex.EncodeToString(sum[:]), SizeBytes: size,
-		Format: string(info.Format), Width: info.Width, Height: info.Height, Storage: "mock_staging", Permanent: false}
+	in := uploadInput{SourceType: string(sel.source), SHA256: hex.EncodeToString(sum[:]), SizeBytes: size,
+		Format: string(info.Format), Width: info.Width, Height: info.Height, Storage: sel.storage, Permanent: false}
 	if found {
 		if existing.RequestHash != reqHash {
 			s.metrics.uploadRejected("idempotency_conflict")
@@ -313,7 +400,7 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request, p *principal) {
 		s.stagingError(w, r, "commit file", err)
 		return
 	}
-	content := jobs.AssetContent{SourceType: jobs.SourceStagedMock, StorageRef: storageKey, Size: size, SHA256: sum}
+	content := jobs.AssetContent{SourceType: sel.source, StorageRef: storageKey, Size: size, SHA256: sum}
 	traceID := requestID(r.Context())
 	job, created, err := s.st.Uploads.CreateStaged(r.Context(), content, func(assetID string, revision int) (jobs.NewJob, error) {
 		return plan.NewStagedJob(jobs.Submission{Principal: p.name, Scope: ScopeUpload, IdempotencyKey: key,
@@ -327,7 +414,7 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request, p *principal) {
 		s.metrics.uploadRejected("idempotency_conflict")
 		s.conflict(w, r)
 	case err != nil:
-		s.afterFailedCommit(r, storageKey, err)
+		s.afterFailedCommit(r, sel.source, storageKey, err)
 		s.storeError(w, r, "accept staged upload", err)
 	case !created:
 		// A concurrent request with the same key and content committed
@@ -339,8 +426,11 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request, p *principal) {
 		s.metrics.jobsAccepted.Add(1)
 		s.metrics.uploadsAccepted.Add(1)
 		s.metrics.uploadBytes.Add(uint64(size))
+		if sel.source == jobs.SourceStagedUpload {
+			s.metrics.storageUploads.Add(1)
+		}
 		s.log.Info("staged upload accepted", "request_id", traceID, "job_id", job.ID, "asset_id", job.AssetID,
-			"trace_id", job.TraceID, "principal", p.name, "format", info.Format, "size_bytes", size)
+			"trace_id", job.TraceID, "principal", p.name, "plan_version", plan.Version, "format", info.Format, "size_bytes", size)
 		s.writeJSON(w, r, http.StatusAccepted, uploadResponse{jobSummary: summarize(job), Input: in})
 	}
 }
@@ -358,7 +448,7 @@ func (s *Server) replayUpload(w http.ResponseWriter, r *http.Request, job jobs.J
 // outcome is unknown (or the check fails) it is kept: either the job was
 // accepted after all (a replay returns it) or the cleanup loop removes the
 // orphan after the grace period.
-func (s *Server) afterFailedCommit(r *http.Request, key string, cause error) {
+func (s *Server) afterFailedCommit(r *http.Request, st jobs.SourceType, key string, cause error) {
 	rid := requestID(r.Context())
 	if errors.Is(cause, jobs.ErrCommitOutcomeUnknown) {
 		s.metrics.uploadFilesKept.Add(1)
@@ -367,7 +457,7 @@ func (s *Server) afterFailedCommit(r *http.Request, key string, cause error) {
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), discardTimeout)
 	defer cancel()
-	_, err := s.st.Assets.GetBySourceKey(ctx, jobs.SourceStagedMock, key)
+	_, err := s.st.Assets.GetBySourceKey(ctx, st, key)
 	if errors.Is(err, jobs.ErrNotFound) {
 		s.discardFile(r, key, "transaction failed")
 		return

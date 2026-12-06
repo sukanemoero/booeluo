@@ -11,7 +11,8 @@ info:
       a valid token without the required role is `403`.
     * Roles: `client` principals submit jobs and see only their own jobs;
       `admin` principals see every job and may call `/v1/workers`,
-      `/v1/system/health` and `/metrics`. Another principal's job is reported as `404`.
+      `/v1/system/health`, `/metrics` and
+      `/v1/jobs/{id}/storage/reconcile`. Another principal's job is reported as `404`.
     * Every response carries `X-Request-Id` (a UUID; a client-supplied
       canonical lowercase UUID is honored and becomes the trace ID of a job
       created by that request). Errors are JSON objects with a stable `code`,
@@ -22,10 +23,14 @@ info:
     * Request bodies are limited (`api.max_body_bytes`, default 16 KiB) and
       decoded strictly (unknown fields are rejected). Non-stream requests are
       bounded by `api.request_timeout`.
-    * Jobs use registered fixture assets (`POST /v1/jobs`) or bounded mock
-      uploads (`POST /v1/uploads`, when enabled). Staged uploads live in a
+    * Jobs use registered fixture assets (`POST /v1/jobs`) or uploads
+      (`POST /v1/uploads`, when enabled). Under the default plan
+      `p0-embedding-v1` an upload is a bounded mock input in a
       Processing-owned scratch area that is NOT permanent or backed-up image
-      storage; nothing here stores images permanently.
+      storage. Under `p1-storage-v1` (`?plan=p1-storage-v1`, when enabled)
+      the ingestion worker stores the upload permanently in the Booru and
+      verifies it; staging only holds the original until then (see the
+      job's `storage` object).
 servers:
   - url: http://127.0.0.1:8080
     description: Default loopback listener (TLS optional, off by default)
@@ -159,25 +164,50 @@ paths:
     post:
       tags: [jobs]
       operationId: uploadStagedInput
-      summary: Upload a mock input image and submit a job for it
+      summary: Upload an input image and submit a job for it
       description: |
-        Stages a small image as a **mock** input (source type `staged_mock`)
-        and accepts a `p0-embedding-v1` job for it. Staging is bounded
-        scratch storage, not permanent or backed-up image storage: the file
-        is deleted by the cleanup policy once no job needs it any more
-        (after `api.uploads.cleanup.retention` without job activity), after
-        which a failed job for it can no longer be retried.
+        Stages an image and accepts a job for it under the selected plan
+        (`plan` query parameter; default `api.uploads.default_plan`, itself
+        `p0-embedding-v1` by default, so clients that do not select a plan
+        are unchanged):
+
+        * `p0-embedding-v1`: the image is a **mock** input (source type
+          `staged_mock`). Staging is bounded scratch storage, not permanent
+          or backed-up image storage: the file is deleted by the cleanup
+          policy once no job needs it any more (after
+          `api.uploads.cleanup.retention` without job activity), after which
+          a failed job for it can no longer be retried.
+        * `p1-storage-v1` (permanent storage): the image (PNG or JPEG only)
+          is a retained input (source type `staged_upload`) that the
+          ingestion worker uploads to the Booru, reads back and verifies.
+          The job has one `ingestion` step and no embedding. At acceptance
+          the input is `storage: booru_pending`, `permanent: false`; the
+          outcome is the `storage` object of `GET /v1/jobs/{id}`. The staged
+          original is kept until storage is verified and the retention
+          policy allows release (a transformed upload — stored bytes differ
+          from the submitted ones, e.g. JPEG metadata stripped by the Booru —
+          is kept unless `api.uploads.cleanup.release_transformed`); it is
+          never released for a failed, canceled, uncertain or unresolved
+          upload. No tags are sent to the Booru; `rating` and `source` are
+          not supported yet (`400 unknown_parameter`). Requires the storage
+          plan to be enabled on the server (`400 plan_unavailable`
+          otherwise).
 
         Request: the raw image bytes as the body (no multipart), with
         `Content-Type` `image/png`, `image/jpeg` or
         `image/x-portable-pixmap` (as allowed by
-        `api.uploads.allowed_formats`). No query parameters.
+        `api.uploads.allowed_formats` and the plan). The only query
+        parameter is `plan`.
 
         Limits and checks, in order (nothing is stored for a rejected
         request):
         * `Idempotency-Key` header (required; 1..128 printable ASCII).
-        * `Content-Type` must be an allowed image type (`415
-          unsupported_media_type`).
+        * Query: only `plan`, at most once (`400 unknown_parameter`, `400
+          invalid_parameter`); a known plan (`400 unknown_plan`) enabled on
+          this server (`400 plan_unavailable`).
+        * `Content-Type` must be an image type allowed for the plan (`415
+          unsupported_media_type`; `p1-storage-v1` accepts `image/png` and
+          `image/jpeg` only).
         * `Content-Length` is required (`411 length_required`; chunked
           bodies are refused so every upload reserves exactly its size).
           At most `api.uploads.max_bytes` (default 16 MiB; `413
@@ -194,17 +224,19 @@ paths:
           uploads in progress, each reserving its `Content-Length`): `507
           staging_quota_exceeded`; a full staging file
           system: `507 insufficient_storage`; other storage errors: `503
-          staging_unavailable`.
+          staging_unavailable`. Retained inputs are never evicted to make
+          room.
 
         Idempotency: keys are scoped to the principal and this endpoint
         (`POST/v1/uploads`) and bound to the content identity (SHA-256,
-        size, detected format, plan version and profile bindings). The key
+        size, detected format, plan version and profile bindings): the same
+        key and bytes under another plan is a conflict. The key
         is looked up after the header checks and before the body is
         streamed or any file is written; for an existing job the body is
         only hashed to compare the content identity:
         * Same key, same content: `200 OK` with the existing job and
           `Idempotent-Replayed: true`; no new file is kept.
-        * Same key, different content: `409 idempotency_conflict`.
+        * Same key, different content or plan: `409 idempotency_conflict`.
         * Concurrent requests with the same key create exactly one job; the
           other requests' files are removed.
 
@@ -225,6 +257,11 @@ paths:
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
         - $ref: '#/components/parameters/RequestId'
+        - name: plan
+          in: query
+          required: false
+          description: Execution plan of the job (default `api.uploads.default_plan`).
+          schema: {type: string, enum: [p0-embedding-v1, p1-storage-v1]}
       requestBody:
         required: true
         content:
@@ -245,6 +282,7 @@ paths:
               schema: {$ref: '#/components/schemas/UploadResponse'}
               examples:
                 accepted: {$ref: '#/components/examples/UploadAccepted'}
+                storageAccepted: {$ref: '#/components/examples/UploadAcceptedStorage'}
         '200':
           description: Idempotent replay; the existing job (no new file kept).
           headers:
@@ -257,7 +295,7 @@ paths:
             application/json:
               schema: {$ref: '#/components/schemas/UploadResponse'}
         '400':
-          description: Missing or invalid `Idempotency-Key`, query parameters, empty body, body shorter than Content-Length (`body_incomplete`) or unreadable body.
+          description: Missing or invalid `Idempotency-Key`, query parameters (`unknown_parameter`, `invalid_parameter`), unknown plan (`unknown_plan`), plan not enabled on this server (`plan_unavailable`), empty body, body shorter than Content-Length (`body_incomplete`) or unreadable body.
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Error'}
@@ -276,7 +314,7 @@ paths:
               schema: {$ref: '#/components/schemas/Error'}
               example: {error: {code: length_required, message: uploads require a Content-Length header, request_id: 6e0c8a56-2b8b-4f35-9a63-1d2b0c7f9e10}}
         '409':
-          description: The Idempotency-Key was used for different content.
+          description: The Idempotency-Key was used for different content or another plan.
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Error'}
@@ -327,7 +365,16 @@ paths:
         error category/code) and result availability. `result.available`
         is true only when every result-producing step succeeded and its
         effective result is stored; job success and result availability are
-        reported separately.
+        reported separately. A storage job (`p1-storage-v1`) has no
+        result-producing step: `result.available` is always false and
+        `result.embeddings` empty; its outcome is the `storage` object.
+
+        `storage` is present only for a job whose asset revision has a
+        permanent storage record, or whose plan stores its input (then
+        `pending` until the ingestion step opens the record); it is absent
+        for P0 jobs. It is shown to whoever may see the job (owner or
+        admin; anyone else gets 404) and never contains a file path, a
+        Booru URL or a credential.
       parameters:
         - $ref: '#/components/parameters/JobId'
       responses:
@@ -354,6 +401,13 @@ paths:
         `event: <type>` (e.g. `job.accepted`, `step.queued`,
         `step.running`, `step.succeeded`, `job.state_changed`); `data` is a
         JSON `JobEvent`.
+
+        Storage jobs (`p1-storage-v1`) additionally carry
+        `storage.uploading`, `storage.uncertain`, `storage.stored`,
+        `storage.transformed`, `storage.unresolved`, `storage.failed`,
+        `storage.reconcile_requested` and `staging.released`. Event payloads
+        never contain secrets, file paths or Booru URLs; a payload larger
+        than 16 KiB is replaced by `{"payload_omitted": true}`.
 
         Resume with `Last-Event-ID` (sent by EventSource on reconnect) or
         `?after=<seq>`; the header wins. Events with `seq > cursor` are sent
@@ -420,7 +474,10 @@ paths:
       description: |
         Owner or admin. Resets the failed steps of a failed job on its
         original, immutable plan; succeeded steps keep their results. Takes
-        no body.
+        no body. A storage job whose upload outcome is uncertain or
+        unresolved (a post may already exist) is refused with `409
+        reconcile_required`: an admin reconciles it with
+        `POST /v1/jobs/{id}/storage/reconcile`.
       parameters:
         - $ref: '#/components/parameters/JobId'
       responses:
@@ -433,10 +490,61 @@ paths:
         '401': {$ref: '#/components/responses/Unauthorized'}
         '404': {$ref: '#/components/responses/NotFound'}
         '409':
-          description: '`job_not_retryable` (not failed, still in progress, nothing retryable or retry limit reached) or `job_canceled`.'
+          description: '`job_not_retryable` (not failed, still in progress, nothing retryable or retry limit reached), `job_canceled`, or `reconcile_required` (storage job with an uncertain or unresolved upload).'
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Error'}
+        '422':
+          description: '`input_invalidated`: the bound asset revision is no longer active.'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+        '500': {$ref: '#/components/responses/Internal'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /v1/jobs/{id}/storage/reconcile:
+    post:
+      tags: [jobs]
+      operationId: reconcileStorage
+      summary: Reconcile an uncertain or unresolved storage job (admin)
+      description: |
+        Admin only. Re-queues the ingestion step of a `p1-storage-v1` job
+        whose upload outcome is uncertain or unresolved. The step first
+        looks the upload up in the Booru and binds an existing post; if it
+        finds none it may re-send the identical bytes without tags (bounded
+        by `ingestion.max_sends`), which can create a duplicate post if the
+        Booru does not deduplicate it. The request must acknowledge that
+        risk with `{"acknowledge_duplicate_risk": true}`. The request is
+        recorded as a `storage.reconcile_requested` job event naming the
+        admin principal. `202` returns the job summary.
+      parameters:
+        - $ref: '#/components/parameters/JobId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ReconcileStorageRequest'}
+            example: {acknowledge_duplicate_risk: true}
+      responses:
+        '202':
+          description: Reconcile recorded; the coordinator schedules the ingestion step.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/JobSummary'}
+        '400':
+          description: '`acknowledgement_required` (missing or false `acknowledge_duplicate_risk`), `invalid_json` or `unknown_field`.'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409':
+          description: '`not_a_storage_job`, `storage_already_stored`, `reconcile_not_applicable` (not uncertain or unresolved, or the step is still active), `job_canceled` or `storage_unavailable` (permanent storage not enabled).'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+        '413': {$ref: '#/components/responses/TooLarge'}
+        '415': {$ref: '#/components/responses/UnsupportedMediaType'}
         '422':
           description: '`input_invalidated`: the bound asset revision is no longer active.'
           content:
@@ -819,7 +927,7 @@ components:
             self: {type: string}
             events: {type: string}
     UploadResponse:
-      description: The accepted job plus the staged mock input. The storage key is internal and never returned.
+      description: The accepted job plus the staged input as accepted. The storage key is internal and never returned. `staged_upload` / `booru_pending` (plan p1-storage-v1) are additions; P0 responses keep `staged_mock` / `mock_staging`.
       allOf:
         - $ref: '#/components/schemas/JobSummary'
         - type: object
@@ -829,7 +937,10 @@ components:
               type: object
               required: [source_type, sha256, size_bytes, format, width, height, storage, permanent]
               properties:
-                source_type: {type: string, enum: [staged_mock]}
+                source_type:
+                  type: string
+                  enum: [staged_mock, staged_upload]
+                  description: '`staged_mock` for p0-embedding-v1, `staged_upload` for p1-storage-v1.'
                 sha256: {type: string, pattern: '^[0-9a-f]{64}$'}
                 size_bytes: {type: integer, minimum: 1}
                 format: {type: string, enum: [png, jpeg, ppm]}
@@ -837,8 +948,8 @@ components:
                 height: {type: integer, minimum: 1}
                 storage:
                   type: string
-                  enum: [mock_staging]
-                  description: Bounded mock staging; not permanent or backed-up storage.
+                  enum: [mock_staging, booru_pending]
+                  description: '`mock_staging`: bounded mock staging, not permanent or backed-up storage. `booru_pending`: retained in staging until stored and verified in the Booru (see the job''s `storage` object).'
                 permanent: {type: boolean, enum: [false]}
     Step:
       type: object
@@ -891,6 +1002,41 @@ components:
                       produced_by_this_job:
                         type: boolean
                         description: False when an earlier job's effective result for the same revision and profile was reused.
+            storage: {$ref: '#/components/schemas/Storage'}
+    Storage:
+      type: object
+      description: Permanent storage of the job's asset revision (shared by every job bound to that revision). No file path, Booru URL or credential.
+      required: [state, booru_instance, post_id, upload_sha256, stored_sha256, booru_md5, transformed, provenance, verified_at, staging, unresolved_reason]
+      properties:
+        state:
+          type: string
+          enum: [pending, uploading, uncertain, verification_pending, stored, failed, unresolved]
+        booru_instance: {type: [string, 'null'], description: Logical Booru instance (booru.instance_id).}
+        post_id: {type: [integer, 'null'], minimum: 1, description: Post ID within the instance once known.}
+        upload_sha256: {type: [string, 'null'], pattern: '^[0-9a-f]{64}$', description: SHA-256 of the submitted bytes.}
+        stored_sha256: {type: [string, 'null'], pattern: '^[0-9a-f]{64}$', description: SHA-256 of the bytes read back from the Booru.}
+        booru_md5: {type: [string, 'null'], pattern: '^[0-9a-f]{32}$', description: MD5 reported by the Booru (verified against the bytes read back).}
+        transformed:
+          type: [boolean, 'null']
+          description: True when the stored bytes differ from the submitted ones (e.g. JPEG metadata stripped); a reported fact, not corruption.
+        provenance:
+          type: [string, 'null']
+          enum: [created, duplicate_existing, reconciled, null]
+        verified_at: {oneOf: [{$ref: '#/components/schemas/Timestamp'}, {type: 'null'}]}
+        staging:
+          type: string
+          enum: [retained, released]
+          description: Whether the staged original is still held. It is released only after verified storage and the retention policy.
+        unresolved_reason: {type: [string, 'null'], maxLength: 512, description: Safe reason of a failed or unresolved upload.}
+    ReconcileStorageRequest:
+      type: object
+      additionalProperties: false
+      required: [acknowledge_duplicate_risk]
+      properties:
+        acknowledge_duplicate_risk:
+          type: boolean
+          enum: [true]
+          description: Must be true; a re-send may create a duplicate post.
     JobList:
       type: object
       required: [items, next_cursor]
@@ -1063,6 +1209,29 @@ components:
           width: 4
           height: 4
           storage: mock_staging
+          permanent: false
+    UploadAcceptedStorage:
+      value:
+        id: 9b2e4c1a-7d3f-4e8a-b5c6-0f1e2d3c4b5a
+        state: pending
+        plan_version: p1-storage-v1
+        asset: {id: 3f1c2a9e-5b7d-4c11-9a3e-2f0d6b8c4e21, revision: 1}
+        trace_id: 6e0c8a56-2b8b-4f35-9a63-1d2b0c7f9e10
+        retry_count: 0
+        last_event_seq: 1
+        created_at: '2026-12-06T10:00:00.123456Z'
+        updated_at: '2026-12-06T10:00:00.123456Z'
+        cancel_requested_at: null
+        finished_at: null
+        links: {self: /v1/jobs/9b2e4c1a-7d3f-4e8a-b5c6-0f1e2d3c4b5a, events: /v1/jobs/9b2e4c1a-7d3f-4e8a-b5c6-0f1e2d3c4b5a/events}
+        input:
+          source_type: staged_upload
+          sha256: 6d1a3c0f5e1b9e0a4c2d8f7b3a5e6c9d0b1f2e3a4c5d6e7f8a9b0c1d2e3f4a5b
+          size_bytes: 75
+          format: png
+          width: 4
+          height: 4
+          storage: booru_pending
           permanent: false
     JobSnapshotSucceeded:
       value:

@@ -31,6 +31,15 @@ import (
 // After a reset the client should refetch the job snapshot
 // (GET /v1/jobs/{id}) and then apply the following events.
 //
+// Event types are the job's durable events, e.g. job.accepted, step.*,
+// and for storage jobs (plan p1-storage-v1) storage.uploading,
+// storage.uncertain, storage.stored, storage.transformed,
+// storage.unresolved, storage.failed, storage.reconcile_requested and
+// staging.released (internal/core/storage). Their payloads carry no
+// secrets, file paths or Booru URLs; each is bounded by maxEventDataBytes.
+// The data line is compact JSON (json.Marshal compacts the raw payload),
+// so a payload can never break the SSE framing.
+//
 // End: when the job is terminal and every event has been sent, an "end"
 // event is sent and the stream closes. An explicit retry of a failed job
 // appends new events; reconnecting with the last ID receives them.
@@ -45,6 +54,14 @@ import (
 
 // sseRetryMillis is the reconnection delay advertised to EventSource.
 const sseRetryMillis = 3000
+
+// maxEventDataBytes bounds the payload of one streamed event. Stores write
+// small, bounded payloads (storage events carry at most
+// storage.MaxEvidenceBytes of evidence); a larger one is replaced by
+// omittedPayload instead of being streamed.
+const maxEventDataBytes = 16 << 10
+
+var omittedPayload = json.RawMessage(`{"payload_omitted":true}`)
 
 type eventData struct {
 	JobID     string          `json:"job_id"`
@@ -314,8 +331,11 @@ func (st *stream) poll() error {
 		}
 		for _, e := range evs {
 			data := e.Payload
-			if len(data) == 0 {
+			switch {
+			case len(data) == 0:
 				data = json.RawMessage("{}")
+			case len(data) > maxEventDataBytes:
+				data = omittedPayload
 			}
 			if err := st.frame(e.Seq, e.Type, eventData{JobID: e.JobID, Seq: e.Seq, Type: e.Type,
 				CreatedAt: timestamp(e.CreatedAt), Data: data}); err != nil {

@@ -116,7 +116,7 @@ func (e *env) waitSystem(what string, cond func(systemHealth) bool) systemHealth
 	}
 }
 
-// GET /v1/system/health with all four roles (real writers, real store):
+// GET /v1/system/health with every heartbeat role (real writers, real store):
 // all ready; a dependency failure shows the failing check of that
 // instance; a process that stops writing turns stale; a graceful shutdown
 // is stopped. Admin only.
@@ -128,7 +128,7 @@ func TestIntegrationSystemHealth(t *testing.T) {
 	if r := e.do("GET", "/v1/system/health", "", "", nil); r.code != 401 {
 		t.Fatalf("anonymous = %d", r.code)
 	}
-	if b := e.systemHealth(); b.Status != "failing" || len(b.Roles) != 4 || b.API.Status != "ready" {
+	if b := e.systemHealth(); b.Status != "failing" || len(b.Roles) != len(heartbeat.Roles) || b.API.Status != "ready" {
 		t.Fatalf("empty = %+v", b)
 	}
 	store := postgres.NewHeartbeatStore(e.pool)
