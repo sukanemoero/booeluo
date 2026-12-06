@@ -29,7 +29,7 @@ import (
 
 // Roles are the long-running roles that write heartbeats, in display
 // order. The one-shot migrate never does.
-var Roles = []string{"api", "coordinator", "outbox", "worker-embedding"}
+var Roles = []string{"api", "coordinator", "outbox", "worker-embedding", "worker-ingestion"}
 
 // ValidRole reports whether role writes heartbeats.
 func ValidRole(role string) bool {

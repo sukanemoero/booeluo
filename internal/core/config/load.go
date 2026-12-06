@@ -136,6 +136,11 @@ func Load(opts LoadOptions) (*Config, error) {
 	if cfg.Role != RoleWorkerEmbedding {
 		cfg.Worker = WorkerConfig{}
 	}
+	if cfg.Role != RoleWorkerIngestion {
+		cfg.Ingestion = IngestionConfig{}
+	} else {
+		cfg.Ingestion.Postgres = PostgresOverride{}
+	}
 	if cfg.Role != RoleAPI {
 		cfg.API = APIConfig{}
 	}
@@ -382,6 +387,7 @@ func explicitPostgres(raw []byte, lookup func(string) (string, bool)) (postgresE
 		Coordinator module         `yaml:"coordinator"`
 		Outbox      module         `yaml:"outbox"`
 		Embedding   module         `yaml:"embedding"`
+		Ingestion   module         `yaml:"ingestion"`
 		Booru       module         `yaml:"booru"`
 	}
 	if err := yaml.Unmarshal(raw, &probe); err != nil {
@@ -408,7 +414,8 @@ func explicitPostgres(raw []byte, lookup func(string) (string, bool)) (postgresE
 		modules: map[string]map[string]bool{
 			"api.postgres": keys(probe.API.Postgres), "coordinator.postgres": keys(probe.Coordinator.Postgres),
 			"outbox.postgres": keys(probe.Outbox.Postgres), "embedding.postgres": keys(probe.Embedding.Postgres),
-			booruPostgresPath: keys(probe.Booru.Postgres),
+			"ingestion.postgres": keys(probe.Ingestion.Postgres),
+			booruPostgresPath:    keys(probe.Booru.Postgres),
 		},
 	}, nil
 }

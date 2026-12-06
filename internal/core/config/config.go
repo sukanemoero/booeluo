@@ -41,13 +41,16 @@ const (
 	RoleCoordinator     Role = "coordinator"
 	RoleOutbox          Role = "outbox"
 	RoleWorkerEmbedding Role = "worker-embedding"
+	// RoleWorkerIngestion uploads staged_upload inputs to the Booru (P1
+	// storage plan) and verifies them.
+	RoleWorkerIngestion Role = "worker-ingestion"
 	RoleMigrate         Role = "migrate"
 )
 
 // Valid reports whether r is a known role.
 func (r Role) Valid() bool {
 	switch r {
-	case RoleAPI, RoleCoordinator, RoleOutbox, RoleWorkerEmbedding, RoleMigrate:
+	case RoleAPI, RoleCoordinator, RoleOutbox, RoleWorkerEmbedding, RoleWorkerIngestion, RoleMigrate:
 		return true
 	}
 	return false
@@ -84,6 +87,9 @@ var roleDependencies = map[Role][]Dependency{
 	RoleCoordinator:     {DependencyPostgres},
 	RoleOutbox:          {DependencyPostgres, DependencyNATS},
 	RoleWorkerEmbedding: {DependencyPostgres, DependencyNATS},
+	// worker-ingestion: PostgreSQL, NATS and the Booru HTTP client (never
+	// the Booru database).
+	RoleWorkerIngestion: {DependencyPostgres, DependencyNATS, DependencyBooru},
 	RoleMigrate:         {DependencyPostgres},
 }
 
@@ -259,6 +265,8 @@ type Config struct {
 	// Booru holds the Booru integration settings (booru.postgres: Moebooru's
 	// native database, used by the deployment layer only).
 	Booru BooruConfig `yaml:"booru"`
+	// Ingestion configures the worker-ingestion role (P1 storage plan).
+	Ingestion IngestionConfig `yaml:"ingestion"`
 	// Health is the heartbeat of every long-running role and the loopback
 	// readiness listener of the roles without an HTTP API (coordinator,
 	// outbox, worker-embedding). The api keeps the heartbeat settings only
@@ -372,7 +380,7 @@ var InstanceLabelPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$
 
 // usesHealthListener reports whether r uses HealthConfig.ListenAddress.
 func (r Role) usesHealthListener() bool {
-	return r == RoleCoordinator || r == RoleOutbox || r == RoleWorkerEmbedding
+	return r == RoleCoordinator || r == RoleOutbox || r == RoleWorkerEmbedding || r == RoleWorkerIngestion
 }
 
 // writesHeartbeat reports whether r records heartbeats (HealthConfig
@@ -760,6 +768,9 @@ func (c *Config) Validate() error {
 	}
 	if c.Role == RoleAPI {
 		errs = append(errs, c.API.validate()...)
+	}
+	if c.Role == RoleWorkerIngestion {
+		errs = append(errs, c.Ingestion.validate()...)
 	}
 	if c.Role == RoleWorkerEmbedding {
 		errs = append(errs, c.Worker.validate()...)

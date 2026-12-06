@@ -128,6 +128,9 @@ type APIConfig struct {
 // APIUploadsConfig configures staged mock uploads. Staging is bounded
 // scratch storage for mock inputs, never permanent image storage.
 type APIUploadsConfig struct {
+	// DefaultPlan is the plan of an upload that does not select one with
+	// ?plan= (default p0-embedding-v1, so existing clients are unchanged).
+	DefaultPlan string `yaml:"default_plan"`
 	// Enabled turns POST /v1/uploads and the cleanup loop on (default
 	// off).
 	Enabled bool `yaml:"enabled"`
@@ -149,6 +152,10 @@ type APIUploadsConfig struct {
 
 // APIStagingCleanupConfig configures the staging reconciliation loop.
 type APIStagingCleanupConfig struct {
+	// ReleaseTransformed allows releasing the staged original of a
+	// staged_upload whose stored bytes differ from the submitted bytes
+	// (default false: kept until a retention policy is approved).
+	ReleaseTransformed bool `yaml:"release_transformed"`
 	// Interval is the wait between cleanup ticks.
 	Interval time.Duration `yaml:"interval"`
 	// OrphanGrace is the minimum age of an unregistered file or a stale

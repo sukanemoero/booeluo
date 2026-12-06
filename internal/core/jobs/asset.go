@@ -19,10 +19,21 @@ const (
 	// SourceStagedMock is a bounded mock upload in Processing-owned staging
 	// storage. It is not permanent or backed-up image storage.
 	SourceStagedMock SourceType = "staged_mock"
+	// SourceStagedUpload is a P1 upload accepted for permanent storage in
+	// the Booru (plan p1-storage-v1). Unlike staged_mock it may be the only
+	// copy of the user's image: it is retained until its permanent storage
+	// is verified and the retention policy allows release (never released
+	// because a job failed, was canceled or is uncertain).
+	SourceStagedUpload SourceType = "staged_upload"
 )
 
 // Valid reports whether t is known.
-func (t SourceType) Valid() bool { return t == SourceFixture || t == SourceStagedMock }
+func (t SourceType) Valid() bool {
+	return t == SourceFixture || t == SourceStagedMock || t == SourceStagedUpload
+}
+
+// Staged reports whether t is an input held in Processing staging storage.
+func (t SourceType) Staged() bool { return t == SourceStagedMock || t == SourceStagedUpload }
 
 // AssetLifecycle is the lifecycle of an asset as a whole.
 type AssetLifecycle string
