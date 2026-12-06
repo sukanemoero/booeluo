@@ -324,6 +324,15 @@ var foreignKeyErrors = map[string]error{
 	"embeddings_job_id_fkey":                  jobs.ErrNotFound,
 	"embeddings_step_id_fkey":                 jobs.ErrNotFound,
 	"embeddings_profile_id_dimension_fkey":    jobs.ErrInvalidVector,
+	// 0007 storage ingestion.
+	"booru_posts_booru_instance_id_fkey":                   jobs.ErrNotFound,
+	"booru_upload_operations_asset_id_asset_revision_fkey": jobs.ErrNotFound,
+	"booru_upload_operations_booru_instance_id_fkey":       jobs.ErrNotFound,
+	"asset_storage_asset_id_asset_revision_fkey":           jobs.ErrNotFound,
+	"asset_storage_booru_instance_id_fkey":                 jobs.ErrNotFound,
+	"asset_storage_booru_post_id_fkey":                     jobs.ErrNotFound,
+	"asset_storage_job_id_fkey":                            jobs.ErrNotFound,
+	"asset_storage_step_id_fkey":                           jobs.ErrNotFound,
 }
 
 // mapErr converts PostgreSQL errors into domain errors (wrapping the

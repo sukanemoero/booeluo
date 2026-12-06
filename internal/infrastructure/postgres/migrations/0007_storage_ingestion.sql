@@ -57,6 +57,11 @@ CREATE TABLE booru_upload_operations (
     state              text        NOT NULL DEFAULT 'pending'
         CHECK (state IN ('pending', 'sending', 'uncertain', 'uploaded', 'verified', 'failed', 'unresolved')),
     send_count         integer     NOT NULL DEFAULT 0 CHECK (send_count >= 0),
+    -- Sends since the last operator reconcile (JobStore.ReconcileStorage):
+    -- the per-budget count ingestion.max_sends is compared with. send_count
+    -- stays cumulative.
+    sends_since_reconcile integer  NOT NULL DEFAULT 0 CHECK (sends_since_reconcile >= 0),
+    reconcile_count    integer     NOT NULL DEFAULT 0 CHECK (reconcile_count >= 0),
     last_send_at       timestamptz,
     last_fencing_token bigint,
     external_post_id   bigint      CHECK (external_post_id > 0),
@@ -67,7 +72,8 @@ CREATE TABLE booru_upload_operations (
     updated_at         timestamptz NOT NULL DEFAULT now(),
     FOREIGN KEY (asset_id, asset_revision) REFERENCES asset_revisions (asset_id, revision),
     UNIQUE (asset_id, asset_revision, booru_instance_id),
-    CHECK (state NOT IN ('uploaded', 'verified') OR external_post_id IS NOT NULL)
+    CHECK (state NOT IN ('uploaded', 'verified') OR external_post_id IS NOT NULL),
+    CHECK (sends_since_reconcile <= send_count)
 );
 
 -- Storage of one asset revision: at most one record, hence at most one
