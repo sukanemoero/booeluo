@@ -1,8 +1,10 @@
 // Package api is the HTTP API module of the processing engine (role api).
 //
 // It accepts fixture-backed jobs bound to the fixed P0 plan and staged
-// uploads bound to the P0 plan or the P1 storage plan, serves job
-// snapshots, bounded listings, authorized retry and cancel, server-sent
+// uploads bound to the P0 plan or a P1 storage plan (p1-storage-v1, or
+// p1-storage-v2 which also acquires source metadata), serves job
+// snapshots (with storage and metadata objects), explicit metadata
+// refreshes, bounded listings, authorized retry and cancel, server-sent
 // event streams replayed from the durable job_events cursor, the worker
 // status and the system health view (from the role heartbeats), health
 // and Prometheus metrics. It depends only on the small
@@ -102,10 +104,15 @@ type Stores struct {
 	// Options.Uploads.Enabled.
 	Uploads UploadStore
 	Staging Staging
-	// Storage serves the permanent storage (plan p1-storage-v1): the
-	// storage object of job snapshots and the admin reconcile endpoint.
-	// Optional; without it the storage plan cannot be selected.
+	// Storage serves the permanent storage (plans p1-storage-v1 and
+	// p1-storage-v2): the storage object of job snapshots and the admin
+	// reconcile endpoint. Optional; without it the storage plans cannot be
+	// selected.
 	Storage StorageStore
+	// Metadata serves source metadata (P1 B4): the metadata object of job
+	// snapshots and POST /v1/jobs/{id}/metadata/refresh. Optional; without
+	// it (or without Storage) plan p1-storage-v2 cannot be selected.
+	Metadata MetadataStore
 }
 
 // PrincipalConfig declares one API caller.
@@ -150,6 +157,11 @@ type Options struct {
 	SSE             SSEOptions
 	// Uploads configures POST /v1/uploads (disabled by default).
 	Uploads UploadOptions
+	// MetadataStaleAfter is the age of the last successful metadata
+	// observation after which available metadata is reported as stale
+	// (api.metadata_stale_after, default 30 days; 0: never stale). Stale
+	// is informational: nothing is refreshed automatically.
+	MetadataStaleAfter time.Duration
 	// ExtraMetrics are appended to GET /metrics (e.g. staging cleanup
 	// counters); each writes complete Prometheus text-format families.
 	ExtraMetrics []func(io.Writer) error
@@ -192,6 +204,9 @@ func (o Options) Validate() error {
 	if s.KeepaliveInterval < s.PollInterval {
 		add("api: SSE keepalive interval must be at least the poll interval")
 	}
+	if o.MetadataStaleAfter < 0 {
+		add("api: metadata stale-after must not be negative")
+	}
 	errs = append(errs, o.Uploads.validate()...)
 	return errors.Join(errs...)
 }
@@ -225,8 +240,11 @@ func New(st Stores, opts Options) (*Server, error) {
 	if err := opts.Validate(); err != nil {
 		return nil, err
 	}
-	if opts.Uploads.Enabled && opts.Uploads.defaultPlan() == jobs.P1StoragePlanVersion && st.Storage == nil {
-		return nil, errors.New("api: the default upload plan " + jobs.P1StoragePlanVersion + " requires the storage store")
+	if dp := opts.Uploads.defaultPlan(); opts.Uploads.Enabled && jobs.StoresPermanently(dp) && st.Storage == nil {
+		return nil, errors.New("api: the default upload plan " + dp + " requires the storage store")
+	}
+	if dp := opts.Uploads.defaultPlan(); opts.Uploads.Enabled && jobs.AcquiresMetadata(dp) && st.Metadata == nil {
+		return nil, errors.New("api: the default upload plan " + dp + " requires the metadata store")
 	}
 	if opts.Logger == nil {
 		opts.Logger = slog.New(slog.DiscardHandler)
@@ -298,6 +316,7 @@ var routeTable = []routeSpec{
 	{http.MethodPost, "/v1/jobs/{id}/retry", authClient, false, (*Server).retryJob},
 	{http.MethodPost, "/v1/jobs/{id}/cancel", authClient, false, (*Server).cancelJob},
 	{http.MethodPost, "/v1/jobs/{id}/storage/reconcile", authAdmin, false, (*Server).reconcileStorage},
+	{http.MethodPost, "/v1/jobs/{id}/metadata/refresh", authClient, false, (*Server).refreshMetadata},
 	{http.MethodGet, "/v1/workers", authAdmin, false, (*Server).workers},
 	{http.MethodGet, "/v1/system/health", authAdmin, false, (*Server).systemHealth},
 }

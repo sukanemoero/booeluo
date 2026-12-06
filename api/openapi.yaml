@@ -30,7 +30,10 @@ info:
       storage. Under `p1-storage-v1` (`?plan=p1-storage-v1`, when enabled)
       the ingestion worker stores the upload permanently in the Booru and
       verifies it; staging only holds the original until then (see the
-      job's `storage` object).
+      job's `storage` object). `p1-storage-v2` (`?plan=p1-storage-v2`,
+      recommended for permanent storage) does the same and then reads the
+      post's source metadata from the Booru (see the job's `metadata`
+      object); `POST /v1/jobs/{id}/metadata/refresh` re-reads it on demand.
 servers:
   - url: http://127.0.0.1:8080
     description: Default loopback listener (TLS optional, off by default)
@@ -201,6 +204,19 @@ paths:
           not supported yet (`400 unknown_parameter`). Requires the storage
           plan to be enabled on the server (`400 plan_unavailable`
           otherwise).
+        * `p1-storage-v2` (permanent storage and source metadata): exactly
+          like `p1-storage-v1`, plus a `metadata` step that runs only after
+          the `ingestion` step succeeded (verified permanent storage) and
+          records a versioned snapshot of the post's source metadata (tags,
+          tag types, source, rating, status, dimensions, MD5, upstream
+          timestamps), read through the Booru API. A metadata failure never
+          resets the storage: the job may end `failed` while its `storage`
+          is `stored` and its `metadata` is `failed`. Requires both the
+          storage and the metadata stores (`400 plan_unavailable`
+          otherwise). No AI worker is involved.
+        * `p1-metadata-refresh-v1` is never selectable here (`400
+          unknown_plan`); it is created by
+          `POST /v1/jobs/{id}/metadata/refresh`.
 
         Request: the raw image bytes as the body (no multipart), with
         `Content-Type` `image/png`, `image/jpeg` or
@@ -215,8 +231,8 @@ paths:
           invalid_parameter`); a known plan (`400 unknown_plan`) enabled on
           this server (`400 plan_unavailable`).
         * `Content-Type` must be an image type allowed for the plan (`415
-          unsupported_media_type`; `p1-storage-v1` accepts `image/png` and
-          `image/jpeg` only).
+          unsupported_media_type`; `p1-storage-v1` and `p1-storage-v2`
+          accept `image/png` and `image/jpeg` only).
         * `Content-Length` is required (`411 length_required`; chunked
           bodies are refused so every upload reserves exactly its size).
           At most `api.uploads.max_bytes` (default 16 MiB; `413
@@ -270,7 +286,7 @@ paths:
           in: query
           required: false
           description: Execution plan of the job (default `api.uploads.default_plan`).
-          schema: {type: string, enum: [p0-embedding-v1, p1-storage-v1]}
+          schema: {type: string, enum: [p0-embedding-v1, p1-storage-v1, p1-storage-v2]}
       requestBody:
         required: true
         content:
@@ -374,9 +390,11 @@ paths:
         error category/code) and result availability. `result.available`
         is true only when every result-producing step succeeded and its
         effective result is stored; job success and result availability are
-        reported separately. A storage job (`p1-storage-v1`) has no
-        result-producing step: `result.available` is always false and
-        `result.embeddings` empty; its outcome is the `storage` object.
+        reported separately. A storage job (`p1-storage-v1`,
+        `p1-storage-v2`) or metadata refresh job (`p1-metadata-refresh-v1`)
+        has no result-producing step: `result.available` is always false and
+        `result.embeddings` empty; its outcome is the `storage` and
+        `metadata` objects.
 
         `storage` is present only for a job whose asset revision has a
         permanent storage record, or whose plan stores its input (then
@@ -384,6 +402,14 @@ paths:
         for P0 jobs. It is shown to whoever may see the job (owner or
         admin; anyone else gets 404) and never contains a file path, a
         Booru URL or a credential.
+
+        `metadata` (see `Metadata`) is present for a job whose plan acquires
+        source metadata (`p1-storage-v2`, `p1-metadata-refresh-v1`; then
+        `not_acquired` until the first success) and for a `p1-storage-v1`
+        job whose revision got metadata from a refresh; it is absent
+        otherwise and when source metadata is not enabled on the server.
+        Same visibility as the job; in addition a non-admin sees the
+        snapshot content only when its own upload created the post.
       parameters:
         - $ref: '#/components/parameters/JobId'
       responses:
@@ -411,7 +437,7 @@ paths:
         `step.running`, `step.succeeded`, `job.state_changed`); `data` is a
         JSON `JobEvent`.
 
-        Storage jobs (`p1-storage-v1`) additionally carry
+        Storage jobs (`p1-storage-v1`, `p1-storage-v2`) additionally carry
         `storage.uploading`, `storage.uncertain`, `storage.stored`,
         `storage.transformed`, `storage.unresolved`, `storage.failed`,
         `storage.reconcile_requested` and `staging.released`. Event payloads
@@ -422,6 +448,21 @@ paths:
         any payload recording such a provenance): the post may have been
         created by an earlier upload, possibly another principal's (see
         `Storage`).
+
+        Metadata jobs (`p1-storage-v2`, `p1-metadata-refresh-v1`) carry
+        `metadata.refresh_requested`, `metadata.acquired` (a new snapshot
+        version), `metadata.unchanged` (the same snapshot was observed
+        again), `metadata.content_conflict` (the Booru reports content
+        that differs from the verified stored original; nothing applied)
+        and `metadata.failed`. Their payloads are reduced to allowlisted
+        scalar fields — `asset_id`, `asset_revision`, `metadata_version`,
+        `version`, `previous_version`, `digest`, `new_version`, `state`,
+        `code`, `error_code`, `actor`, `refresh_job_id`, `job_id`, `step`,
+        `attempt`, `reason` (strings of at most 128 bytes) — for every
+        caller, plus `booru_instance`, `instance`, `post_id`,
+        `reported_md5`, `conflict_md5`, `booru_md5`, `stored_md5` for
+        administrators. They never carry tags, tag types or source: read
+        the snapshot with `GET /v1/jobs/{id}`.
 
         Resume with `Last-Event-ID` (sent by EventSource on reconnect) or
         `?after=<seq>`; the header wins. Events with `seq > cursor` are sent
@@ -521,7 +562,8 @@ paths:
       operationId: reconcileStorage
       summary: Reconcile an uncertain or unresolved storage job (admin)
       description: |
-        Admin only. Re-queues the ingestion step of a `p1-storage-v1` job
+        Admin only. Re-queues the ingestion step of a `p1-storage-v1` or
+        `p1-storage-v2` job
         whose ingestion step has ended (failed or canceled) and whose upload
         may have created a post: storage `uncertain` or `unresolved`
         (including the effective `unresolved` of a job that ended after a
@@ -569,6 +611,76 @@ paths:
               schema: {$ref: '#/components/schemas/Error'}
         '413': {$ref: '#/components/responses/TooLarge'}
         '415': {$ref: '#/components/responses/UnsupportedMediaType'}
+        '422':
+          description: '`input_invalidated`: the bound asset revision is no longer active.'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+        '500': {$ref: '#/components/responses/Internal'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /v1/jobs/{id}/metadata/refresh:
+    post:
+      tags: [jobs]
+      operationId: refreshMetadata
+      summary: Re-read the source metadata of a stored input
+      description: |
+        Owner or admin of the job (anyone else gets 404). Creates a
+        `p1-metadata-refresh-v1` job (one `metadata` step) for the job's
+        asset revision, which re-reads the post's source metadata through
+        the Booru API and records a new snapshot version only when it
+        changed. It never uploads, deletes or re-verifies the image and
+        never changes the storage. Takes no body; `Idempotency-Key` is
+        required (keys are scoped to the principal).
+
+        Preconditions: the job stores its input permanently (`p1-storage-v1`
+        or `p1-storage-v2`; `409 not_a_storage_job` otherwise, including a
+        refresh job) and its storage is `stored` (`409
+        storage_not_stored`); source metadata is enabled on the server
+        (`409 metadata_unavailable`).
+
+        Bounded: there is no batch or polling endpoint, and at most one
+        refresh per asset revision is in progress. If one already is, no
+        job is created: the caller gets that job (`200`, without
+        `Idempotent-Replayed`) when it may see it, otherwise `409
+        metadata_refresh_in_progress`.
+
+        Idempotency: the same key for the same revision returns the job it
+        created (`200`, `Idempotent-Replayed: true`); the same key for a
+        different request is `409 idempotency_conflict`. Progress is
+        reported by the new job's snapshot and event stream
+        (`metadata.refresh_requested`, then `metadata.*`).
+      parameters:
+        - $ref: '#/components/parameters/JobId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '202':
+          description: Refresh job accepted.
+          headers:
+            Location: {$ref: '#/components/headers/Location'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/JobSummary'}
+        '200':
+          description: 'Idempotent replay (`Idempotent-Replayed: true`), or the refresh already in progress for this revision.'
+          headers:
+            Location: {$ref: '#/components/headers/Location'}
+            Idempotent-Replayed:
+              schema: {type: string, enum: ['true']}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/JobSummary'}
+        '400':
+          description: '`idempotency_key_required`, `invalid_idempotency_key` or `unexpected_body`.'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409':
+          description: '`not_a_storage_job`, `storage_not_stored`, `metadata_unavailable`, `metadata_refresh_in_progress` (another principal''s refresh of the same revision is in progress) or `idempotency_conflict`.'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
         '422':
           description: '`input_invalidated`: the bound asset revision is no longer active.'
           content:
@@ -964,7 +1076,7 @@ components:
                 source_type:
                   type: string
                   enum: [staged_mock, staged_upload]
-                  description: '`staged_mock` for p0-embedding-v1, `staged_upload` for p1-storage-v1.'
+                  description: '`staged_mock` for p0-embedding-v1, `staged_upload` for p1-storage-v1 and p1-storage-v2.'
                 sha256: {type: string, pattern: '^[0-9a-f]{64}$'}
                 size_bytes: {type: integer, minimum: 1}
                 format: {type: string, enum: [png, jpeg, ppm]}
@@ -1027,6 +1139,75 @@ components:
                         type: boolean
                         description: False when an earlier job's effective result for the same revision and profile was reused.
             storage: {$ref: '#/components/schemas/Storage'}
+            metadata: {$ref: '#/components/schemas/Metadata'}
+    Metadata:
+      type: object
+      description: |
+        Source metadata of the job's asset revision (P1 B4): a versioned
+        snapshot of the Booru post's original metadata, read through the
+        Booru API after verified permanent storage. Snapshots belong to the
+        post and are shared by every revision bound to it; metadata
+        versions are independent of image content revisions, and a metadata
+        failure never changes the `storage` object.
+
+        Metadata strings (tags, tag types, source) are untrusted upstream
+        data: returned only as JSON string values, never interpreted; a
+        `source` URL is never fetched by the server and must not be
+        rendered as trusted markup.
+
+        Cross-principal privacy (as for `Storage.post_id`): a non-admin
+        sees `snapshot`, `digest` and `conflict_booru_md5` only when its
+        own upload created the post (storage provenance `created`);
+        otherwise they are `null` and `snapshot_withheld` is
+        `post_not_created_by_this_upload` (state, version and timestamps
+        are still shown). Administrators see everything.
+      required: [state, version, observed_at, last_success_at, last_attempt_at, error_code, digest, conflict_booru_md5, snapshot, snapshot_withheld]
+      properties:
+        state:
+          type: string
+          enum: [not_acquired, available, stale, failed, content_conflict]
+          description: |
+            `not_acquired`: no attempt succeeded yet. `available`: a snapshot
+            is current (it may have zero tags). `stale`: available, but the
+            last success is older than `api.metadata_stale_after` (default
+            30 days; informational, nothing refreshes automatically).
+            `failed`: the last attempt failed (`error_code`); an earlier
+            snapshot stays readable. `content_conflict`: the Booru reports
+            an MD5 that differs from the verified stored original; no
+            snapshot is applied, the storage is untouched (content
+            replacement is not handled).
+        version: {type: [integer, 'null'], minimum: 1, description: 'Applied snapshot version of the post (`null`: none).'}
+        observed_at: {oneOf: [{$ref: '#/components/schemas/Timestamp'}, {type: 'null'}], description: When the applied snapshot was last confirmed.}
+        last_success_at: {oneOf: [{$ref: '#/components/schemas/Timestamp'}, {type: 'null'}]}
+        last_attempt_at: {oneOf: [{$ref: '#/components/schemas/Timestamp'}, {type: 'null'}]}
+        error_code: {type: [string, 'null'], pattern: '^[a-z][a-z0-9_]{0,63}$', description: 'Safe failure classification of the last failed attempt (e.g. `metadata_content_conflict`).'}
+        digest: {type: [string, 'null'], pattern: '^[0-9a-f]{64}$', description: SHA-256 of the snapshot's canonical source fields.}
+        conflict_booru_md5: {type: [string, 'null'], pattern: '^[0-9a-f]{32}$', description: 'MD5 the Booru reported in a content conflict.'}
+        snapshot: {oneOf: [{$ref: '#/components/schemas/MetadataSnapshot'}, {type: 'null'}]}
+        snapshot_withheld:
+          type: [string, 'null']
+          enum: [post_not_created_by_this_upload, null]
+    MetadataSnapshot:
+      type: object
+      description: The post's source metadata as reported by the Booru (bounded; untrusted data).
+      required: [tags, tag_types, source, rating, status, width, height, file_size, file_ext, booru_md5, upstream_created_at, upstream_updated_at, change]
+      properties:
+        tags: {type: array, maxItems: 1000, items: {type: string, maxLength: 200}, description: Tags in the Booru's order; may be empty.}
+        tag_types:
+          type: object
+          additionalProperties: {type: string, maxLength: 32}
+          description: 'Tag type names (e.g. `general`, `artist`) for the tags the Booru typed; never inferred, and may lag a recent change (Booru cache).'
+        source: {type: string, maxLength: 1000}
+        rating: {type: string, enum: [s, q, e, '']}
+        status: {type: string, enum: [active, pending, flagged, deleted, '']}
+        width: {type: integer, minimum: 0}
+        height: {type: integer, minimum: 0}
+        file_size: {type: integer, minimum: 0}
+        file_ext: {type: string, maxLength: 16}
+        booru_md5: {type: string, pattern: '^[0-9a-f]{32}$'}
+        upstream_created_at: {oneOf: [{$ref: '#/components/schemas/Timestamp'}, {type: 'null'}]}
+        upstream_updated_at: {oneOf: [{$ref: '#/components/schemas/Timestamp'}, {type: 'null'}]}
+        change: {type: integer, minimum: 0, description: Booru change sequence (not bumped by source-only edits; not used for change detection).}
     Storage:
       type: object
       description: |

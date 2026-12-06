@@ -157,6 +157,17 @@ func (s storageStore) ReconcileStorage(ctx context.Context, jobID, actor string)
 	return s.jobs.ReconcileStorage(ctx, jobID, actor)
 }
 
+// metadataStore returns the source metadata store of the API (P1 B4).
+//
+// TODO(B4 integration): return the PostgreSQL metadata store (written by
+// the persistence work package), e.g. postgres.NewMetadataStore(pool),
+// which must implement api.MetadataStore (metadata.Reader.ForRevision and
+// CreateMetadataRefresh). Until then it returns nil: plan p1-storage-v2 is
+// not selectable (400 plan_unavailable), job snapshots carry no metadata
+// object and POST /v1/jobs/{id}/metadata/refresh answers 409
+// metadata_unavailable.
+func metadataStore(_ *pgxpool.Pool) api.MetadataStore { return nil }
+
 // options maps the validated api section to module options.
 func options(a config.APIConfig, log *slog.Logger) api.Options {
 	ps := make([]api.PrincipalConfig, len(a.Principals))
@@ -171,7 +182,8 @@ func options(a config.APIConfig, log *slog.Logger) api.Options {
 		DefaultPageSize: a.DefaultPageSize, MaxPageSize: a.MaxPageSize,
 		SSE: api.SSEOptions{PollInterval: a.SSE.PollInterval, KeepaliveInterval: a.SSE.KeepaliveInterval,
 			MaxDuration: a.SSE.MaxDuration, MaxConnections: a.SSE.MaxConnections, BatchSize: a.SSE.BatchSize},
-		Logger: log,
+		MetadataStaleAfter: a.MetadataStale(),
+		Logger:             log,
 	}
 }
 
@@ -247,8 +259,9 @@ func serve(ctx context.Context, cfg *config.Config, log *slog.Logger) (err error
 	jobStore := postgres.NewJobStore(pool)
 	stores := api.Stores{
 		Jobs: jobStore, Assets: postgres.NewAssetStore(pool), Results: postgres.NewResultStore(pool),
-		Status:  postgres.NewStatusStore(pool),
-		Storage: storageStore{StorageStore: postgres.NewStorageStore(pool), jobs: jobStore},
+		Status:   postgres.NewStatusStore(pool),
+		Storage:  storageStore{StorageStore: postgres.NewStorageStore(pool), jobs: jobStore},
+		Metadata: metadataStore(pool),
 	}
 	tasks := []lifecycle.Task{}
 	if up := cfg.API.Uploads; up.Enabled {

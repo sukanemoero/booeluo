@@ -124,6 +124,28 @@ type APIConfig struct {
 	// Uploads configures POST /v1/uploads (staged mock inputs) and the
 	// staging cleanup loop this role runs.
 	Uploads APIUploadsConfig `yaml:"uploads"`
+	// MetadataStaleAfter is the age of the last successful source metadata
+	// observation after which job snapshots report available metadata as
+	// stale (informational; nothing is refreshed automatically). Unset:
+	// DefaultAPIMetadataStaleAfter. The api role has its own setting
+	// because the metadata section is loaded by worker-metadata only
+	// (environment: BOOELUO_API_METADATA_STALE_AFTER).
+	MetadataStaleAfter time.Duration `yaml:"metadata_stale_after"`
+}
+
+// Bounds and default of api.metadata_stale_after.
+const (
+	DefaultAPIMetadataStaleAfter = 30 * 24 * time.Hour
+	MinAPIMetadataStaleAfter     = time.Minute
+	MaxAPIMetadataStaleAfter     = 10 * 365 * 24 * time.Hour
+)
+
+// MetadataStale returns the effective api.metadata_stale_after.
+func (a APIConfig) MetadataStale() time.Duration {
+	if a.MetadataStaleAfter == 0 {
+		return DefaultAPIMetadataStaleAfter
+	}
+	return a.MetadataStaleAfter
 }
 
 // APIUploadsConfig configures staged mock uploads. Staging is bounded
@@ -315,6 +337,9 @@ func (a APIConfig) validate() []error {
 	}
 	intIn("sse.max_connections", s.MaxConnections, MinAPISSEMaxConnections, MaxAPISSEMaxConnections)
 	intIn("sse.batch_size", s.BatchSize, MinAPISSEBatchSize, MaxAPISSEBatchSize)
+	if a.MetadataStaleAfter != 0 {
+		durationIn("metadata_stale_after", a.MetadataStaleAfter, MinAPIMetadataStaleAfter, MaxAPIMetadataStaleAfter)
+	}
 	errs = append(errs, a.Uploads.validate()...)
 	return errs
 }
@@ -346,11 +371,11 @@ func (u APIUploadsConfig) validate() []error {
 	if err != nil {
 		add("api.uploads.allowed_formats: %v", err)
 	}
-	if _, perr := jobs.PlanByVersion(u.Plan()); perr != nil {
-		add("api.uploads.default_plan %q must be %s or %s", u.DefaultPlan, jobs.P0PlanVersion, jobs.P1StoragePlanVersion)
-	} else if err == nil && u.Plan() == jobs.P1StoragePlanVersion &&
+	if !jobs.IsUploadPlan(u.Plan()) {
+		add("api.uploads.default_plan %q must be %s", u.DefaultPlan, uploadPlanList)
+	} else if err == nil && jobs.StoresPermanently(u.Plan()) &&
 		!slices.Contains(formats, media.PNG) && !slices.Contains(formats, media.JPEG) {
-		add("api.uploads.default_plan %s accepts png and jpeg only; api.uploads.allowed_formats lists neither", jobs.P1StoragePlanVersion)
+		add("api.uploads.default_plan %s accepts png and jpeg only; api.uploads.allowed_formats lists neither", u.Plan())
 	}
 	c := u.Cleanup
 	durationIn("interval", c.Interval, MinAPICleanupInterval, MaxAPICleanupInterval)
@@ -361,6 +386,10 @@ func (u APIUploadsConfig) validate() []error {
 	}
 	return errs
 }
+
+// uploadPlanList names the plans api.uploads.default_plan accepts
+// (jobs.IsUploadPlan; never the metadata refresh plan).
+var uploadPlanList = jobs.P0PlanVersion + ", " + jobs.P1StoragePlanVersion + " or " + jobs.P1StorageMetadataPlanVersion
 
 // DefaultUploadPlan is the default api.uploads.default_plan: the P0 plan,
 // so clients that do not select a plan keep the P0 behavior.
@@ -378,14 +407,13 @@ func (u APIUploadsConfig) Plan() string {
 // uploadsStorageEnv returns the environment bindings of the storage
 // settings of api.uploads: BOOELUO_API_UPLOADS_DEFAULT_PLAN and
 // BOOELUO_API_UPLOADS_CLEANUP_RELEASE_TRANSFORMED.
-// TODO(B3 integration): applyEnv (load.go) appends these bindings and
-// defaults() (config.go) sets DefaultPlan to DefaultUploadPlan; both files
-// are outside the API work package.
+// applyEnv (load.go) appends them; an empty DefaultPlan means
+// DefaultUploadPlan.
 func uploadsStorageEnv(u *APIUploadsConfig) []envBinding {
 	return []envBinding{
 		{"API_UPLOADS_DEFAULT_PLAN", func(v string) error {
-			if _, err := jobs.PlanByVersion(v); err != nil {
-				return fmt.Errorf("must be %s or %s", jobs.P0PlanVersion, jobs.P1StoragePlanVersion)
+			if !jobs.IsUploadPlan(v) {
+				return fmt.Errorf("must be %s", uploadPlanList)
 			}
 			u.DefaultPlan = v
 			return nil

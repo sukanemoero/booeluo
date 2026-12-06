@@ -76,7 +76,7 @@ func (o UploadOptions) defaultPlan() string {
 
 // planFormats returns the formats accepted under plan v.
 func (o UploadOptions) planFormats(v string) []media.Format {
-	if v != jobs.P1StoragePlanVersion {
+	if !jobs.StoresPermanently(v) {
 		return o.AllowedFormats
 	}
 	var out []media.Format
@@ -104,8 +104,8 @@ func (o UploadOptions) validate() []error {
 			errs = append(errs, fmt.Errorf("api: upload format %q is unknown or repeated", f))
 		}
 	}
-	if _, err := jobs.PlanByVersion(o.defaultPlan()); err != nil {
-		errs = append(errs, fmt.Errorf("api: upload default plan %q is not a known plan", o.DefaultPlan))
+	if !jobs.IsUploadPlan(o.defaultPlan()) {
+		errs = append(errs, fmt.Errorf("api: upload default plan %q is not a selectable upload plan", o.DefaultPlan))
 	} else if len(o.planFormats(o.defaultPlan())) == 0 {
 		errs = append(errs, fmt.Errorf("api: upload default plan %q accepts none of the allowed formats", o.DefaultPlan))
 	}
@@ -132,16 +132,20 @@ type uploadPlan struct {
 
 var (
 	errUnknownPlan = badRequest("unknown_plan",
-		"plan must be one of: "+jobs.P0PlanVersion+", "+jobs.P1StoragePlanVersion)
+		"plan must be one of: "+jobs.P0PlanVersion+", "+jobs.P1StoragePlanVersion+", "+jobs.P1StorageMetadataPlanVersion)
 	errPlanUnavailable = badRequest("plan_unavailable", "this plan is not enabled on this server")
 )
 
-// selectPlan resolves the ?plan= parameter (known plans only) or the
-// default plan.
+// selectPlan resolves the ?plan= parameter (upload plans only:
+// jobs.IsUploadPlan; the metadata refresh plan is created only by the
+// refresh endpoint and is an unknown_plan here) or the default plan.
 func (s *Server) selectPlan(q map[string][]string) (uploadPlan, *apiError) {
 	v := s.opts.Uploads.defaultPlan()
 	if vs, ok := q["plan"]; ok {
 		v = vs[0]
+	}
+	if !jobs.IsUploadPlan(v) {
+		return uploadPlan{}, errUnknownPlan
 	}
 	plan, err := jobs.PlanByVersion(v)
 	if err != nil {
@@ -149,11 +153,14 @@ func (s *Server) selectPlan(q map[string][]string) (uploadPlan, *apiError) {
 	}
 	up := uploadPlan{plan: plan, formats: s.opts.Uploads.planFormats(plan.Version),
 		source: jobs.SourceStagedMock, storage: "mock_staging"}
-	if plan.Version == jobs.P1StoragePlanVersion {
+	if jobs.StoresPermanently(plan.Version) {
 		up.source, up.storage = jobs.SourceStagedUpload, "booru_pending"
 		if s.st.Storage == nil {
 			return uploadPlan{}, errPlanUnavailable
 		}
+	}
+	if jobs.AcquiresMetadata(plan.Version) && s.st.Metadata == nil {
+		return uploadPlan{}, errPlanUnavailable
 	}
 	if len(up.formats) == 0 {
 		return uploadPlan{}, errPlanUnavailable
@@ -165,7 +172,8 @@ func (s *Server) selectPlan(q map[string][]string) (uploadPlan, *apiError) {
 
 // uploadInput describes the staged input at acceptance. A staged_mock
 // input (P0) is a mock input in a bounded scratch area, never permanent or
-// backed-up image storage. A staged_upload input (plan p1-storage-v1) is
+// backed-up image storage. A staged_upload input (plan p1-storage-v1 or
+// p1-storage-v2) is
 // retained in staging until the ingestion worker has stored and verified
 // it in the Booru (storage "booru_pending"; permanent is false until then:
 // GET /v1/jobs/{id} reports the storage state).
@@ -226,8 +234,9 @@ func (s *Server) stagingError(w http.ResponseWriter, r *http.Request, op string,
 
 // upload stages an input and accepts a job for it under the selected plan
 // (?plan=, known plans only; default api.uploads.default_plan): P0 stages
-// a mock input (staged_mock), p1-storage-v1 a retained input for permanent
-// Booru storage (staged_upload, png and jpeg only). The body is the raw
+// a mock input (staged_mock), p1-storage-v1 and p1-storage-v2 a retained
+// input for permanent Booru storage (staged_upload, png and jpeg only;
+// p1-storage-v2 then acquires the post's source metadata). The body is the raw
 // image (Content-Type image/png, image/jpeg or image/x-portable-pixmap, as
 // allowed). Order of checks: idempotency key, plan, Content-Type, declared
 // length, then the image header (format sniffed from magic bytes, must

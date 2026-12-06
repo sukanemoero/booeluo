@@ -34,11 +34,16 @@ import (
 // (GET /v1/jobs/{id}) and then apply the following events.
 //
 // Event types are the job's durable events, e.g. job.accepted, step.*,
-// and for storage jobs (plan p1-storage-v1) storage.uploading,
+// for storage jobs (plans p1-storage-v1, p1-storage-v2) storage.uploading,
 // storage.uncertain, storage.stored, storage.transformed,
 // storage.unresolved, storage.failed, storage.reconcile_requested and
-// staging.released (internal/core/storage). Their payloads carry no
-// secrets, file paths or Booru URLs; each is bounded by maxEventDataBytes.
+// staging.released (internal/core/storage), and for metadata jobs
+// (p1-storage-v2, p1-metadata-refresh-v1) metadata.acquired,
+// metadata.unchanged, metadata.content_conflict, metadata.failed and
+// metadata.refresh_requested (internal/core/metadata). Their payloads carry
+// no secrets, file paths or Booru URLs; each is bounded by
+// maxEventDataBytes. Metadata payloads are reduced to allowlisted scalar
+// fields (metadataEventPayload): never tags, tag types or source.
 // The data line is compact JSON (json.Marshal compacts the raw payload),
 // so a payload can never break the SSE framing.
 //
@@ -349,6 +354,10 @@ func (st *stream) poll() error {
 				data = json.RawMessage("{}")
 			case len(data) > maxEventDataBytes:
 				data = omittedPayload
+			case isMetadataEvent(e.Type):
+				// Versions, digests and codes only (no tag or source
+				// content); the post identity for admins only.
+				data = metadataEventPayload(data, st.p == nil || st.p.admin)
 			default:
 				data = st.redact(data, dup)
 			}
@@ -371,7 +380,8 @@ func (st *stream) poll() error {
 // names a post (read after the events, so it is at least as new as them;
 // the first recorded provenance never changes).
 func (st *stream) duplicateBinding(evs []jobs.Event) (bool, error) {
-	if st.p == nil || st.p.admin || st.job.PlanVersion != jobs.P1StoragePlanVersion || st.s.st.Storage == nil {
+	if st.p == nil || st.p.admin || st.s.st.Storage == nil ||
+		!jobs.StoresPermanently(st.job.PlanVersion) && !jobs.AcquiresMetadata(st.job.PlanVersion) {
 		return false, nil
 	}
 	named := false
