@@ -452,17 +452,25 @@ paths:
         Metadata jobs (`p1-storage-v2`, `p1-metadata-refresh-v1`) carry
         `metadata.refresh_requested`, `metadata.acquired` (a new snapshot
         version), `metadata.unchanged` (the same snapshot was observed
-        again), `metadata.content_conflict` (the Booru reports content
-        that differs from the verified stored original; nothing applied)
-        and `metadata.failed`. Their payloads are reduced to allowlisted
+        again, or — with `superseded_observation: true` — the observation
+        was fetched before a newer snapshot was committed and replaced
+        nothing; `digest` is then the current snapshot's),
+        `metadata.content_conflict` (the Booru reports content that
+        differs from the verified stored original; nothing applied) and
+        `metadata.failed`. Their payloads are reduced to allowlisted
         scalar fields — `asset_id`, `asset_revision`, `metadata_version`,
-        `version`, `previous_version`, `digest`, `new_version`, `state`,
-        `code`, `error_code`, `actor`, `refresh_job_id`, `job_id`, `step`,
-        `attempt`, `reason` (strings of at most 128 bytes) — for every
-        caller, plus `booru_instance`, `instance`, `post_id`,
-        `reported_md5`, `conflict_md5`, `booru_md5`, `stored_md5` for
-        administrators. They never carry tags, tag types or source: read
-        the snapshot with `GET /v1/jobs/{id}`.
+        `version`, `previous_version`, `digest`, `new_version`,
+        `superseded_observation`, `state`, `code`, `error_code`, `actor`,
+        `refresh_job_id`, `job_id`, `step`, `attempt`, `reason` (strings of
+        at most 128 bytes) — for every caller, plus `booru_instance`,
+        `instance`, `post_id`, `reported_md5`, `conflict_md5`, `booru_md5`,
+        `stored_md5` for administrators. For a non-admin caller whose
+        binding is not `created`, `metadata_version`, `version`,
+        `previous_version`, `new_version`, `superseded_observation`,
+        `digest` and `observed_at` are removed as well (also from the
+        metadata step's `step.succeeded`), like the `Metadata` object;
+        `state` and the codes remain. They never carry tags, tag types or
+        source: read the snapshot with `GET /v1/jobs/{id}`.
 
         Resume with `Last-Event-ID` (sent by EventSource on reconnect) or
         `?after=<seq>`; the header wins. Events with `seq > cursor` are sent
@@ -1156,11 +1164,13 @@ components:
         rendered as trusted markup.
 
         Cross-principal privacy (as for `Storage.post_id`): a non-admin
-        sees `snapshot`, `digest` and `conflict_booru_md5` only when its
-        own upload created the post (storage provenance `created`);
-        otherwise they are `null` and `snapshot_withheld` is
-        `post_not_created_by_this_upload` (state, version and timestamps
-        are still shown). Administrators see everything.
+        sees `snapshot`, `version`, `observed_at`, `digest` and
+        `conflict_booru_md5` only when its own upload created the post
+        (storage provenance `created`); otherwise they are `null` and
+        `snapshot_withheld` is `post_not_created_by_this_upload` (only
+        `state`, `last_attempt_at`, `last_success_at` and `error_code` are
+        shown: the version history of another principal's post is not
+        revealed). Administrators see everything.
       required: [state, version, observed_at, last_success_at, last_attempt_at, error_code, digest, conflict_booru_md5, snapshot, snapshot_withheld]
       properties:
         state:
@@ -1176,9 +1186,9 @@ components:
             an MD5 that differs from the verified stored original; no
             snapshot is applied, the storage is untouched (content
             replacement is not handled).
-        version: {type: [integer, 'null'], minimum: 1, description: 'Applied snapshot version of the post (`null`: none).'}
-        observed_at: {oneOf: [{$ref: '#/components/schemas/Timestamp'}, {type: 'null'}], description: When the applied snapshot was last confirmed.}
-        last_success_at: {oneOf: [{$ref: '#/components/schemas/Timestamp'}, {type: 'null'}]}
+        version: {type: [integer, 'null'], minimum: 1, description: 'Applied snapshot version of the post (`null`: none, or withheld).'}
+        observed_at: {oneOf: [{$ref: '#/components/schemas/Timestamp'}, {type: 'null'}], description: 'When the applied snapshot was last confirmed (`null`: none, or withheld).'}
+        last_success_at: {oneOf: [{$ref: '#/components/schemas/Timestamp'}, {type: 'null'}], description: 'Last successful attempt for this revision. An attempt whose observation was superseded by a newer snapshot (a stale read) does not advance it.'}
         last_attempt_at: {oneOf: [{$ref: '#/components/schemas/Timestamp'}, {type: 'null'}]}
         error_code: {type: [string, 'null'], pattern: '^[a-z][a-z0-9_]{0,63}$', description: 'Safe failure classification of the last failed attempt (e.g. `metadata_content_conflict`).'}
         digest: {type: [string, 'null'], pattern: '^[0-9a-f]{64}$', description: SHA-256 of the snapshot's canonical source fields.}
@@ -1207,7 +1217,16 @@ components:
         booru_md5: {type: string, pattern: '^[0-9a-f]{32}$'}
         upstream_created_at: {oneOf: [{$ref: '#/components/schemas/Timestamp'}, {type: 'null'}]}
         upstream_updated_at: {oneOf: [{$ref: '#/components/schemas/Timestamp'}, {type: 'null'}]}
-        change: {type: integer, minimum: 0, description: Booru change sequence (not bumped by source-only edits; not used for change detection).}
+        change:
+          type: integer
+          minimum: 0
+          description: |
+            Booru change sequence (0: not reported). It is part of the
+            snapshot digest, and with `upstream_updated_at` it is an
+            ordering signal that keeps a stale observation from replacing
+            a newer snapshot. It is not the only change detector: Moebooru
+            does not bump it for source-only edits, so any difference in
+            the canonical source fields (the digest) is a change.
     Storage:
       type: object
       description: |

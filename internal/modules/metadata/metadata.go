@@ -32,9 +32,14 @@
 //     size and extension, MD5, upstream timestamps and change sequence.
 //     A value outside the snapshot bounds is never truncated: the attempt
 //     records Failed (metadata_bounds_exceeded, or metadata_value_invalid
-//     for a value the store cannot hold, e.g. an unknown rating or status or
-//     a NUL byte) and fails permanently;
-//  7. the Commit is the fenced metadata.Store Apply (idempotent per digest:
+//     for a value the store cannot hold, e.g. an unknown rating or status, a
+//     control character in a tag, tag type or file extension, or a NUL byte
+//     in the source) and fails permanently. The checks are the store's
+//     (coremeta.Snapshot.Validate), so a built snapshot is always storable;
+//  7. the snapshot carries FetchedAt (the worker time just before the Booru
+//     read), so the store can tell a stale observation from a genuine
+//     change (coremeta.Superseded);
+//  8. the Commit is the fenced metadata.Store Apply (idempotent per digest:
 //     a repeated identical observation creates no new version).
 //
 // Booru failures: unauthorized, unsupported and too-large answers are
@@ -57,11 +62,12 @@ package metadata
 
 import (
 	"context"
-	"encoding/json"
+
 	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/sukanemoero/booeluo/internal/core/booru"
@@ -90,18 +96,12 @@ const (
 	CodeBooruTooLarge     = "metadata_booru_too_large"
 )
 
-// Storage bounds of fields that metadata.Snapshot does not declare
-// (migration 0008 CHECK constraints).
-const (
-	// maxFileExtBytes: booru_post_metadata.file_ext (length <= 16).
-	maxFileExtBytes = 16
-	// maxTagTypesJSONBytes: octet_length(tag_types::text) <= 262144.
-	maxTagTypesJSONBytes = 262144
-)
-
 // Options configures a Handler.
 type Options struct {
 	Logger *slog.Logger
+	// Now is the worker clock used for Snapshot.FetchedAt (default
+	// time.Now).
+	Now func() time.Time
 }
 
 // Handler is the metadata step handler.
@@ -109,6 +109,7 @@ type Handler struct {
 	store  coremeta.Store
 	client booru.Client
 	log    *slog.Logger
+	now    func() time.Time
 }
 
 // New returns a Handler.
@@ -123,7 +124,11 @@ func New(store coremeta.Store, client booru.Client, opts Options) (*Handler, err
 	if log == nil {
 		log = slog.Default()
 	}
-	return &Handler{store: store, client: client, log: log}, nil
+	now := opts.Now
+	if now == nil {
+		now = time.Now
+	}
+	return &Handler{store: store, client: client, log: log, now: now}, nil
 }
 
 // Step implements worker.Handler.
@@ -170,6 +175,9 @@ func (h *Handler) handle(ctx context.Context, t worker.Task) (worker.Commit, err
 	a.target = tgt
 	a.log = a.log.With("post_id", tgt.PostID)
 
+	// FetchedAt orders this observation against snapshots other attempts
+	// commit while it is in flight (coremeta.Superseded).
+	fetchedAt := h.now()
 	posts, types, err := h.client.GetPostMetadata(ctx, []int64{tgt.PostID})
 	if err != nil {
 		return nil, a.booruErr(ctx, err)
@@ -196,6 +204,11 @@ func (h *Handler) handle(ctx context.Context, t worker.Task) (worker.Commit, err
 	if code != "" {
 		return nil, a.fail(ctx, code, msg, nil)
 	}
+	if err := snap.Validate(); err != nil {
+		// Defensive: buildSnapshot applies the same checks.
+		return nil, a.fail(ctx, CodeValueInvalid, "the post's metadata cannot be stored", err)
+	}
+	snap.FetchedAt = fetchedAt
 	return a.commit(snap), nil
 }
 
@@ -286,7 +299,7 @@ func buildSnapshot(inst booru.InstanceID, p booru.Post, reported booru.TagTypes)
 		switch {
 		case len(t) > coremeta.MaxTagBytes:
 			return bounds("tag length")
-		case t == "" || !storable(t):
+		case !coremeta.ValidTag(t):
 			return invalid("tag")
 		}
 		tags[i] = t
@@ -297,13 +310,13 @@ func buildSnapshot(inst booru.InstanceID, p booru.Post, reported booru.TagTypes)
 		switch {
 		case len(ty) > coremeta.MaxTypeBytes:
 			return bounds("tag type length")
-		case ty == "" || !storable(ty):
+		case !coremeta.ValidTagType(ty):
 			return invalid("tag type")
 		}
 		types[t] = ty
 	}
-	if b, err := json.Marshal(types); err != nil || len(b)+2*len(types) > maxTagTypesJSONBytes {
-		// +2 per entry: PostgreSQL renders jsonb with ": " and ", ".
+	if _, err := coremeta.EncodeTagTypes(types); err != nil {
+		// The store's bound (compact JSON, coremeta.MaxTagTypesBytes).
 		return bounds("tag type list")
 	}
 	switch {
@@ -311,9 +324,9 @@ func buildSnapshot(inst booru.InstanceID, p booru.Post, reported booru.TagTypes)
 		return bounds("source")
 	case !storable(p.Source):
 		return invalid("source")
-	case len(p.FileExt) > maxFileExtBytes:
+	case len(p.FileExt) > coremeta.MaxFileExtBytes:
 		return bounds("file extension")
-	case !storable(p.FileExt):
+	case !coremeta.ValidFileExt(p.FileExt):
 		return invalid("file extension")
 	case p.Width < 0 || p.Height < 0 || p.FileSize < 0 || p.Change < 0:
 		return invalid("dimensions, size or change sequence")

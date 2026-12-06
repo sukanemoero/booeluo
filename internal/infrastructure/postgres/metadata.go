@@ -7,10 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
-	"unicode"
-	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -28,12 +25,10 @@ const CodeMetadataContentConflict = "metadata_content_conflict"
 // created by JobStore.CreateMetadataRefresh.
 const MetadataRefreshScope = "POST/v1/assets/metadata/refresh"
 
-// MaxTagTypesBytes bounds the JSON encoding of a snapshot's tag types
-// (booru_post_metadata.tag_types CHECK).
-const MaxTagTypesBytes = 262144
-
-// maxFileExtBytes bounds booru_post_metadata.file_ext.
-const maxFileExtBytes = 16
+// MaxTagTypesBytes bounds the compact JSON encoding of a snapshot's tag
+// types (metadata.MaxTagTypesBytes; the booru_post_metadata.tag_types CHECK
+// is more generous, so this is the effective bound).
+const MaxTagTypesBytes = metadata.MaxTagTypesBytes
 
 // MetadataStore persists the source metadata of Booru posts (migration
 // 0008): versioned snapshots at the post identity (booru_post_metadata,
@@ -64,85 +59,6 @@ var (
 
 // NewMetadataStore returns a MetadataStore using pool.
 func NewMetadataStore(pool *pgxpool.Pool) *MetadataStore { return &MetadataStore{pool: pool} }
-
-// --- validation -----------------------------------------------------------------
-
-func hasControl(s string) bool { return strings.IndexFunc(s, unicode.IsControl) >= 0 }
-
-// validSnapshot enforces the metadata bounds. A snapshot outside them is
-// rejected (jobs.ErrInvalidArgument), never truncated: a truncated tag list
-// would be recorded as the post's truth.
-func validSnapshot(s metadata.Snapshot) error {
-	bad := func(format string, a ...any) error {
-		return fmt.Errorf("%w: metadata snapshot: "+format, append([]any{jobs.ErrInvalidArgument}, a...)...)
-	}
-	switch {
-	case !instanceIDRe.MatchString(string(s.Instance)):
-		return bad("booru instance id %q", s.Instance)
-	case s.PostID < 1:
-		return bad("post id must be positive")
-	case len(s.Tags) > metadata.MaxTags:
-		return bad("%d tags exceed %d", len(s.Tags), metadata.MaxTags)
-	case len(s.TagTypes) > metadata.MaxTags:
-		return bad("%d tag types exceed %d", len(s.TagTypes), metadata.MaxTags)
-	case len(s.Source) > metadata.MaxSourceBytes || !utf8.ValidString(s.Source) || strings.ContainsRune(s.Source, 0):
-		return bad("source must be at most %d bytes of UTF-8 without NUL", metadata.MaxSourceBytes)
-	case s.Width < 0 || s.Height < 0 || s.FileSize < 0 || s.Change < 0:
-		return bad("dimensions, file size and change must not be negative")
-	case len(s.FileExt) > maxFileExtBytes || !utf8.ValidString(s.FileExt) || hasControl(s.FileExt):
-		return bad("file extension must be at most %d bytes", maxFileExtBytes)
-	case !booruMD5Re.MatchString(s.MD5):
-		return bad("md5 must be 32 lower-case hex digits")
-	}
-	switch s.Rating {
-	case booru.RatingSafe, booru.RatingQuestionable, booru.RatingExplicit, "":
-	default:
-		return bad("rating %q", s.Rating)
-	}
-	switch s.Status {
-	case booru.PostActive, booru.PostPending, booru.PostFlagged, booru.PostDeleted, "":
-	default:
-		return bad("post status %q", s.Status)
-	}
-	validTag := func(t string) bool {
-		return t != "" && len(t) <= metadata.MaxTagBytes && utf8.ValidString(t) && !hasControl(t)
-	}
-	for _, t := range s.Tags {
-		if !validTag(t) {
-			return bad("every tag must be 1..%d bytes of UTF-8 without control characters", metadata.MaxTagBytes)
-		}
-	}
-	for t, ty := range s.TagTypes {
-		if !validTag(t) {
-			return bad("every typed tag must be 1..%d bytes of UTF-8 without control characters", metadata.MaxTagBytes)
-		}
-		if ty == "" || len(ty) > metadata.MaxTypeBytes || !utf8.ValidString(ty) || hasControl(ty) {
-			return bad("every tag type must be 1..%d bytes of UTF-8 without control characters", metadata.MaxTypeBytes)
-		}
-	}
-	if _, err := tagTypesJSON(s.TagTypes); err != nil {
-		return err
-	}
-	return nil
-}
-
-// tagTypesJSON encodes tag types for the jsonb column (no HTML escaping,
-// so its size approximates the stored text representation).
-func tagTypesJSON(tt booru.TagTypes) (string, error) {
-	if tt == nil {
-		tt = booru.TagTypes{}
-	}
-	var b bytes.Buffer
-	enc := json.NewEncoder(&b)
-	enc.SetEscapeHTML(false)
-	if err := enc.Encode(map[string]string(tt)); err != nil {
-		return "", fmt.Errorf("%w: tag types: %v", jobs.ErrInvalidArgument, err)
-	}
-	if b.Len() > MaxTagTypesBytes {
-		return "", fmt.Errorf("%w: tag types exceed %d bytes", jobs.ErrInvalidArgument, MaxTagTypesBytes)
-	}
-	return strings.TrimSpace(b.String()), nil
-}
 
 // --- locked reads ---------------------------------------------------------------
 
@@ -210,17 +126,6 @@ func succeedStep(ctx context.Context, tx pgx.Tx, job jobs.Job, st jobs.Step, ext
 	return err
 }
 
-// olderObservation reports whether snapshot s was observed from an older
-// state of the post than the current snapshot (change sequence or upstream
-// update time strictly lower; both only compared when reported). Equal or
-// unknown values are not older: a source-only edit may keep both.
-func olderObservation(s metadata.Snapshot, curChange int64, curUpdated *time.Time) bool {
-	if s.Change > 0 && curChange > 0 && s.Change < curChange {
-		return true
-	}
-	return !s.UpstreamUpdatedAt.IsZero() && curUpdated != nil && s.UpstreamUpdatedAt.Before(*curUpdated)
-}
-
 func optTime(t time.Time) *time.Time {
 	if t.IsZero() {
 		return nil
@@ -273,17 +178,24 @@ func (m *MetadataStore) Target(ctx context.Context, l jobs.Lease) (metadata.Targ
 //     handler records it with Conflict). Nothing changes on refusal.
 //   - Under the post row lock, a digest equal to the post's current
 //     snapshot creates no version (last_observed_at advances; event
-//     metadata.unchanged). An observation older than the current snapshot
-//     (lower change sequence or upstream update time, see
-//     olderObservation) never replaces it: no version, the revision points
-//     at the current one (metadata.unchanged with superseded_observation).
-//     Any other digest creates version max+1 with the attempt's provenance
-//     and becomes the post's current version (metadata.acquired). Change
-//     detection never relies on the change sequence alone.
+//     metadata.unchanged). A different digest whose observation is
+//     superseded by the current snapshot (metadata.Superseded: the change
+//     sequence / upstream update time clearly say it is older, or nothing
+//     orders them and the current snapshot was first committed after s was
+//     fetched, s.FetchedAt) never replaces it: no version is created and
+//     the revision points at the CURRENT version (metadata.unchanged with
+//     superseded_observation=true and the current digest). Any other digest
+//     creates version max+1 with the attempt's provenance and becomes the
+//     post's current version (metadata.acquired); contradictory signals
+//     record a new version. Change detection never relies on the change
+//     sequence alone.
 //   - The revision's asset_metadata becomes available at that version
 //     (last_success_at and last_attempt_at now; error and conflict
-//     cleared). Other revisions of the post keep their own pointer until
-//     their own refresh.
+//     cleared). A superseded observation advances only last_attempt_at:
+//     last_success_at is kept (a revision without one gets the current
+//     version's last_observed_at, when a newer observation confirmed it),
+//     because the stale read is no evidence of freshness. Other revisions
+//     of the post keep their own pointer until their own refresh.
 //
 // Metadata is a read: if cancellation was requested, nothing is recorded,
 // the step becomes canceled and jobs.ErrCanceled is returned. An inactive
@@ -291,10 +203,10 @@ func (m *MetadataStore) Target(ctx context.Context, l jobs.Lease) (metadata.Targ
 // attempts serialize on the job and post locks, so an identical snapshot
 // yields one version.
 func (m *MetadataStore) Apply(ctx context.Context, l jobs.Lease, s metadata.Snapshot) (metadata.Applied, error) {
-	if err := validSnapshot(s); err != nil {
+	if err := s.Validate(); err != nil { // bounds: rejected, never truncated
 		return metadata.Applied{}, err
 	}
-	tagTypes, _ := tagTypesJSON(s.TagTypes)
+	tagTypes, _ := metadata.EncodeTagTypes(s.TagTypes)
 	digest := s.Digest()
 	tags := append([]string{}, s.Tags...)
 	var out metadata.Applied
@@ -333,14 +245,26 @@ func (m *MetadataStore) Apply(ctx context.Context, l jobs.Lease, s metadata.Snap
 		if cur != nil {
 			prev = *cur
 		}
+		eventDigest, tagCount := digest[:], len(s.Tags)
+		// confirmedAt is the current version's last_observed_at (superseded
+		// observations only).
+		var confirmedAt time.Time
 		if cur != nil {
 			var curDigest []byte
 			var curChange int64
 			var curUpdated *time.Time
-			if err := tx.QueryRow(ctx, `SELECT digest, change_seq, upstream_updated_at FROM booru_post_metadata
+			var curFirst, curLast time.Time
+			var curTags int
+			if err := tx.QueryRow(ctx, `SELECT digest, change_seq, upstream_updated_at, first_observed_at, last_observed_at,
+				       cardinality(tags)
+				FROM booru_post_metadata
 				WHERE booru_post_id = $1 AND metadata_version = $2 FOR UPDATE`, postRow, *cur).
-				Scan(&curDigest, &curChange, &curUpdated); err != nil {
+				Scan(&curDigest, &curChange, &curUpdated, &curFirst, &curLast, &curTags); err != nil {
 				return mapErr(wrapNotFound(err, "current metadata snapshot"))
+			}
+			curSnap := metadata.Snapshot{Change: curChange}
+			if curUpdated != nil {
+				curSnap.UpstreamUpdatedAt = *curUpdated
 			}
 			switch {
 			case bytes.Equal(curDigest, digest[:]):
@@ -349,8 +273,9 @@ func (m *MetadataStore) Apply(ctx context.Context, l jobs.Lease, s metadata.Snap
 					WHERE booru_post_id = $1 AND metadata_version = $2`, postRow, *cur); err != nil {
 					return mapErr(err)
 				}
-			case olderObservation(s, curChange, curUpdated):
+			case metadata.Superseded(s, curSnap, curFirst):
 				version, newVersion, superseded = *cur, false, true
+				eventDigest, tagCount, confirmedAt = curDigest, curTags, curLast
 			}
 		}
 		if newVersion {
@@ -372,7 +297,21 @@ func (m *MetadataStore) Apply(ctx context.Context, l jobs.Lease, s metadata.Snap
 				return mapErr(err)
 			}
 		}
-		if _, err := tx.Exec(ctx, `
+		if superseded {
+			// The stale read is no evidence of freshness: only the attempt
+			// time advances (see Apply).
+			if _, err := tx.Exec(ctx, `
+				INSERT INTO asset_metadata (asset_id, asset_revision, booru_post_id, state, metadata_version,
+				                            last_attempt_at, last_success_at)
+				VALUES ($1, $2, $3, 'available', $4, now(), $5)
+				ON CONFLICT (asset_id, asset_revision) DO UPDATE SET
+				    booru_post_id = EXCLUDED.booru_post_id, state = 'available', metadata_version = EXCLUDED.metadata_version,
+				    last_attempt_at = now(), last_success_at = coalesce(asset_metadata.last_success_at, EXCLUDED.last_success_at),
+				    error_code = NULL, conflict_md5 = NULL, updated_at = now()`,
+				job.AssetID, job.AssetRevision, postRow, version, confirmedAt); err != nil {
+				return mapErr(err)
+			}
+		} else if _, err := tx.Exec(ctx, `
 			INSERT INTO asset_metadata (asset_id, asset_revision, booru_post_id, state, metadata_version,
 			                            last_attempt_at, last_success_at)
 			VALUES ($1, $2, $3, 'available', $4, now(), now())
@@ -389,7 +328,7 @@ func (m *MetadataStore) Apply(ctx context.Context, l jobs.Lease, s metadata.Snap
 		payload := map[string]any{"step_id": st.ID, "step": st.Name, "attempt": st.Attempt,
 			"asset_id": job.AssetID, "asset_revision": job.AssetRevision, "state": metadata.StateAvailable,
 			"booru_instance": tg.Instance, "post_id": tg.PostID, "metadata_version": version, "new_version": newVersion,
-			"digest": hex.EncodeToString(digest[:]), "tag_count": len(s.Tags)}
+			"digest": hex.EncodeToString(eventDigest), "tag_count": tagCount}
 		if prev != 0 && prev != version {
 			payload["previous_version"] = prev
 		}

@@ -337,20 +337,27 @@ func TestJobMetadataView(t *testing.T) {
 		t.Fatalf("other principal = %d", rec.Code)
 	}
 
-	// A binding this upload did not create: a non-admin sees state,
-	// version and timestamps only; the admin sees everything.
+	// A binding this upload did not create: a non-admin sees the state,
+	// attempt / success times and error code only (no version, observed_at,
+	// digest or conflicting MD5); the admin sees everything.
 	for _, prov := range []storage.Provenance{storage.ProvenanceDuplicate, storage.ProvenanceReconciled} {
 		fst.set(j.AssetID, j.AssetRevision, storage.Record{State: storage.StateStored, Instance: "main", PostID: 42, Provenance: prov})
 		raw, v := getMetadata(t, h, j.ID, clientToken)
-		if v.State != "content_conflict" || v.Version == nil || *v.Version != 2 || v.Snapshot != nil || v.Digest != nil ||
+		if v.State != "content_conflict" || v.Version != nil || v.ObservedAt != nil || v.Snapshot != nil || v.Digest != nil ||
 			v.ConflictBooruMD5 != nil || v.SnapshotWithheld == nil || *v.SnapshotWithheld != withheldDuplicate ||
-			v.LastAttemptAt == nil || v.ErrorCode == nil {
+			v.LastAttemptAt == nil || v.LastSuccessAt == nil || v.ErrorCode == nil {
 			t.Fatalf("%s client = %s", prov, raw)
+		}
+		for _, key := range []string{`"version":null`, `"observed_at":null`, `"digest":null`, `"conflict_booru_md5":null`} {
+			if !strings.Contains(string(raw), key) {
+				t.Fatalf("%s client lacks %s: %s", prov, key, raw)
+			}
 		}
 		if strings.Contains(string(raw), `"tags"`) || strings.Contains(string(raw), "example.invalid") {
 			t.Fatalf("%s client leaks content: %s", prov, raw)
 		}
-		if _, v := getMetadata(t, h, j.ID, adminToken); v.Snapshot == nil || v.Digest == nil || v.SnapshotWithheld != nil {
+		if _, v := getMetadata(t, h, j.ID, adminToken); v.Snapshot == nil || v.Digest == nil || v.SnapshotWithheld != nil ||
+			v.Version == nil || *v.Version != 2 || v.ConflictBooruMD5 == nil {
 			t.Fatalf("%s admin = %+v", prov, v)
 		}
 	}
@@ -539,8 +546,8 @@ func TestMetadataEventPayload(t *testing.T) {
 	in := json.RawMessage(`{"metadata_version":3,"digest":"` + strings.Repeat("ab", 32) + `","new_version":true,` +
 		`"tags":["secret_tag"],"source":"https://example.invalid","tag_types":{"secret_tag":"artist"},` +
 		`"post_id":42,"booru_instance":"main","code":"` + strings.Repeat("x", 200) + `","error_code":null,"reason":{"x":1}}`)
-	client := string(metadataEventPayload(in, false))
-	admin := string(metadataEventPayload(in, true))
+	client := string(metadataEventPayload(in, false, false))
+	admin := string(metadataEventPayload(in, true, false))
 	for _, out := range []string{client, admin} {
 		for _, bad := range []string{"secret_tag", "example.invalid", "tag_types", `"code"`, `"reason"`} {
 			if strings.Contains(out, bad) {
@@ -559,8 +566,21 @@ func TestMetadataEventPayload(t *testing.T) {
 	if !strings.Contains(admin, `"post_id":42`) || !strings.Contains(admin, `"booru_instance":"main"`) {
 		t.Fatalf("admin payload lacks the post: %s", admin)
 	}
-	if got := string(metadataEventPayload(json.RawMessage(`[1]`), true)); got != string(omittedPayload) {
+	if got := string(metadataEventPayload(json.RawMessage(`[1]`), true, false)); got != string(omittedPayload) {
 		t.Fatalf("non-object = %s", got)
+	}
+	// A non-admin whose binding was not created by its upload: no version,
+	// digest or ordering either; state and codes remain.
+	hidden := string(metadataEventPayload(json.RawMessage(`{"metadata_version":3,"previous_version":2,"version":3,`+
+		`"new_version":true,"digest":"ab","observed_at":"2026-01-01T00:00:00Z","conflict_md5":"`+strings.Repeat("c", 32)+
+		`","state":"available","error_code":"x","asset_revision":1}`), false, true))
+	for _, bad := range []string{"version", "digest", "observed_at", "conflict_md5"} {
+		if strings.Contains(hidden, bad) {
+			t.Fatalf("hidden payload leaks %s: %s", bad, hidden)
+		}
+	}
+	if !strings.Contains(hidden, `"state":"available"`) || !strings.Contains(hidden, `"error_code":"x"`) {
+		t.Fatalf("hidden payload lost state: %s", hidden)
 	}
 }
 
@@ -609,6 +629,63 @@ func TestMetadataEventsStream(t *testing.T) {
 			if hasPost := strings.Contains(f.data, `"post_id"`) || strings.Contains(f.data, "reported_md5"); hasPost !=
 				(tok == adminToken && (strings.Contains(p.data, "post_id") || strings.Contains(p.data, "reported_md5"))) {
 				t.Fatalf("token %s, %s: %s", tok[:4], p.typ, f.data)
+			}
+		}
+		if !strings.Contains(c.next().event, "end") {
+			t.Fatal("no end frame")
+		}
+	}
+}
+
+// A non-admin stream of a revision bound to a post its upload did not
+// create receives no snapshot version, digest or ordering in metadata
+// events nor in the metadata step's step.succeeded; the admin does.
+func TestMetadataEventsStreamDuplicateBinding(t *testing.T) {
+	h, fst, _ := metadataHarness(t, nil)
+	j := uploadJob(t, h, p2Path, clientToken, "evdup")
+	payloads := []struct{ typ, data string }{
+		{metadata.EventAcquired, `{"metadata_version":2,"previous_version":1,"digest":"aa","new_version":true,"post_id":42,"state":"available"}`},
+		{metadata.EventUnchanged, `{"metadata_version":2,"digest":"aa","new_version":false,"superseded_observation":true,"state":"available"}`},
+		{"step.succeeded", `{"step":"metadata","metadata_version":2,"new_version":false}`},
+		{metadata.EventConflict, `{"reported_md5":"` + strings.Repeat("c", 32) + `","conflict_md5":"` + strings.Repeat("c", 32) +
+			`","state":"content_conflict","error_code":"metadata_content_conflict"}`},
+	}
+	h.store.mu.Lock()
+	for _, p := range payloads {
+		x := h.store.jobs[j.ID]
+		x.LastEventSeq++
+		h.store.jobs[j.ID] = x
+		h.store.events[j.ID] = append(h.store.events[j.ID], jobs.Event{JobID: j.ID, Seq: x.LastEventSeq, Type: p.typ,
+			Payload: json.RawMessage(p.data), CreatedAt: h.store.base})
+	}
+	x := h.store.jobs[j.ID]
+	x.State = jobs.StateFailed
+	h.store.jobs[j.ID] = x
+	h.store.mu.Unlock()
+	fst.set(j.AssetID, 1, storage.Record{State: storage.StateStored, Instance: "main", PostID: 42, Provenance: storage.ProvenanceDuplicate})
+
+	srv := h.server(nil)
+	for _, tok := range []string{clientToken, adminToken} {
+		c := h.openStream(srv, tok, "/v1/jobs/"+j.ID+"/events", nil)
+		if f := c.next(); f.retry == "" {
+			t.Fatalf("first frame %+v", f)
+		}
+		c.expectEvents(1)
+		for _, p := range payloads {
+			f := c.next()
+			if f.event != p.typ {
+				t.Fatalf("frame %+v", f)
+			}
+			leaks := strings.Contains(f.data, "version") || strings.Contains(f.data, "digest") || strings.Contains(f.data, "superseded") ||
+				strings.Contains(f.data, "conflict_md5") || strings.Contains(f.data, "post_id")
+			if tok == clientToken && leaks {
+				t.Fatalf("client %s leaks: %s", p.typ, f.data)
+			}
+			if tok == adminToken && !strings.Contains(f.data, "version") && !strings.Contains(f.data, "conflict_md5") {
+				t.Fatalf("admin %s lacks versions: %s", p.typ, f.data)
+			}
+			if strings.Contains(p.data, `"state"`) && !strings.Contains(f.data, `"state"`) {
+				t.Fatalf("%s lost its state: %s", p.typ, f.data)
 			}
 		}
 		if !strings.Contains(c.next().event, "end") {

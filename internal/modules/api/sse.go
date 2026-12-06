@@ -357,7 +357,10 @@ func (st *stream) poll() error {
 			case isMetadataEvent(e.Type):
 				// Versions, digests and codes only (no tag or source
 				// content); the post identity for admins only.
-				data = metadataEventPayload(data, st.p == nil || st.p.admin)
+				// A non-admin whose revision is bound to a post its upload
+				// did not create gets no version or digest either.
+				admin := st.p == nil || st.p.admin
+				data = metadataEventPayload(data, admin, !admin && dup)
 			default:
 				data = st.redact(data, dup)
 			}
@@ -386,7 +389,10 @@ func (st *stream) duplicateBinding(evs []jobs.Event) (bool, error) {
 	}
 	named := false
 	for _, e := range evs {
-		if bytes.Contains(e.Payload, []byte(`"post_id"`)) {
+		// Metadata events and the metadata step's step.succeeded carry
+		// snapshot versions of the bound post.
+		if bytes.Contains(e.Payload, []byte(`"post_id"`)) || bytes.Contains(e.Payload, []byte(`"metadata_version"`)) ||
+			isMetadataEvent(e.Type) {
 			named = true
 			break
 		}
@@ -411,10 +417,17 @@ func (st *stream) duplicateBinding(evs []jobs.Event) (bool, error) {
 
 // redact removes post_id and provenance from an event payload for a
 // non-admin stream when the binding is duplicate_existing (dup) or the
-// event itself records that provenance (hideDuplicate). Other payloads are
-// returned unchanged.
+// event itself records that provenance (hideDuplicate), and with dup also
+// the metadata step's snapshot version fields (metadata_version,
+// new_version of step.succeeded; see metadataSnapshotFields). Other
+// payloads are returned unchanged.
 func (st *stream) redact(data json.RawMessage, dup bool) json.RawMessage {
-	if st.p == nil || st.p.admin || !bytes.Contains(data, []byte(`"post_id"`)) {
+	if st.p == nil || st.p.admin {
+		return data
+	}
+	hasPost := bytes.Contains(data, []byte(`"post_id"`))
+	hasVersion := dup && bytes.Contains(data, []byte(`"metadata_version"`))
+	if !hasPost && !hasVersion {
 		return data
 	}
 	var m map[string]json.RawMessage
@@ -432,6 +445,9 @@ func (st *stream) redact(data json.RawMessage, dup bool) json.RawMessage {
 	}
 	delete(m, "post_id")
 	delete(m, "provenance")
+	for k := range metadataSnapshotFields {
+		delete(m, k)
+	}
 	out, err := json.Marshal(m)
 	if err != nil {
 		return omittedPayload

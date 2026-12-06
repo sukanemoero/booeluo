@@ -693,6 +693,12 @@ func TestBounds(t *testing.T) {
 		{"invalid utf8 tag", func(p *booru.Post) { p.Tags = []string{"\xff"} }, nil, metadata.CodeValueInvalid},
 		{"empty tag", func(p *booru.Post) { p.Tags = []string{""} }, nil, metadata.CodeValueInvalid},
 		{"unknown rating", func(p *booru.Post) { p.Rating = "x" }, nil, metadata.CodeValueInvalid},
+		{"tab in tag", func(p *booru.Post) { p.Tags = []string{"ok", "a\tb"} }, nil, metadata.CodeValueInvalid},
+		{"newline in tag", func(p *booru.Post) { p.Tags = []string{"a\nb"} }, nil, metadata.CodeValueInvalid},
+		{"c1 control in tag", func(p *booru.Post) { p.Tags = []string{"a\u0085b"} }, nil, metadata.CodeValueInvalid},
+		{"del in tag", func(p *booru.Post) { p.Tags = []string{"a\x7f"} }, nil, metadata.CodeValueInvalid},
+		{"control in tag type", nil, func(tt booru.TagTypes) { tt["x"] = "gen\x1beral" }, metadata.CodeValueInvalid},
+		{"control in file ext", func(p *booru.Post) { p.FileExt = "pn\rg" }, nil, metadata.CodeValueInvalid},
 		{"unknown status", func(p *booru.Post) { p.Status = "hidden" }, nil, metadata.CodeValueInvalid},
 		{"negative size", func(p *booru.Post) { p.FileSize = -1 }, nil, metadata.CodeValueInvalid},
 	} {
@@ -839,5 +845,115 @@ func TestConflictPersistsUntilStoredContentReturns(t *testing.T) {
 	}
 	if r := assertAvailable(t, e, 2); r.ConflictMD5 != "" {
 		t.Fatalf("record = %+v", r)
+	}
+}
+
+// pinSignals makes every read report the same change sequence and upstream
+// update time, so only the digest and the fetch time order observations.
+func (e *env) pinSignals() {
+	fixed := time.Unix(1700000000, 0).UTC()
+	e.client.mu.Lock()
+	defer e.client.mu.Unlock()
+	e.client.edit = func(p *booru.Post) { p.Change, p.UpdatedAt = 7, fixed }
+}
+
+// A -> B -> A refreshed sequentially records three versions, also when
+// the change sequence and update time do not move: a genuine change is
+// never dropped.
+func TestABAHasThreeVersions(t *testing.T) {
+	for _, pinned := range []bool{false, true} {
+		t.Run(fmt.Sprintf("pinned=%v", pinned), func(t *testing.T) {
+			e := newEnv(t, "a")
+			if pinned {
+				e.pinSignals()
+			}
+			if err := e.run(e.task("job-1", 1)); err != nil {
+				t.Fatal(err)
+			}
+			e.mock.SetTags(e.post.ID, []string{"b"})
+			if err := e.refresh(); err != nil {
+				t.Fatal(err)
+			}
+			e.mock.SetTags(e.post.ID, []string{"a"})
+			if err := e.refresh(); err != nil {
+				t.Fatal(err)
+			}
+			r := assertAvailable(t, e, 3)
+			vs := e.versions()
+			// Pinned, the third observation equals the first (same digest);
+			// unpinned, the change sequence also differs.
+			if len(vs) != 3 || (vs[0].Digest == vs[2].Digest) != pinned || !slices.Equal(r.Snapshot.Tags, []string{"a"}) ||
+				e.store.Superseded() != 0 {
+				t.Fatalf("versions = %+v", vs)
+			}
+			want := []string{coremeta.EventAcquired, coremeta.EventAcquired, coremeta.EventAcquired}
+			if got := e.store.Events(); !slices.Equal(got, want) {
+				t.Fatalf("events = %v", got)
+			}
+		})
+	}
+}
+
+// A stale observation (fetched before a newer snapshot was committed by
+// another attempt) never overwrites it: no version, the revision stays at
+// the current version, its last success is kept, the step succeeds.
+func TestStaleObservationSuperseded(t *testing.T) {
+	for _, pinned := range []bool{false, true} {
+		t.Run(fmt.Sprintf("pinned=%v", pinned), func(t *testing.T) {
+			e := newEnv(t, "zero")
+			if pinned {
+				e.pinSignals()
+			}
+			if err := e.run(e.task("job-1", 1)); err != nil {
+				t.Fatal(err)
+			}
+			// Attempt A reads tags "a" but has not committed yet.
+			e.mock.SetTags(e.post.ID, []string{"a"})
+			e.bind("stale")
+			ta := e.task("stale", 1)
+			ta.Job.PlanVersion = jobs.P1MetadataRefreshPlanVersion
+			ca, err := e.h.Handle(context.Background(), ta)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Meanwhile the post changes to "b" and another attempt commits it.
+			e.mock.SetTags(e.post.ID, []string{"b"})
+			if err := e.refresh(); err != nil {
+				t.Fatal(err)
+			}
+			afterB := assertAvailable(t, e, 2)
+			if err := ca(context.Background(), ta.Lease); err != nil {
+				t.Fatal(err)
+			}
+			r := assertAvailable(t, e, 2)
+			if len(e.versions()) != 2 || !slices.Equal(r.Snapshot.Tags, []string{"b"}) || e.store.Superseded() != 1 ||
+				!r.LastSuccessAt.Equal(*afterB.LastSuccessAt) || r.LastAttemptAt.Before(*afterB.LastAttemptAt) {
+				t.Fatalf("stale commit: record %+v versions %d superseded %d", r, len(e.versions()), e.store.Superseded())
+			}
+			if ev := e.store.Events(); ev[len(ev)-1] != coremeta.EventUnchanged || e.store.Succeeded() != 3 {
+				t.Fatalf("events = %v succeeded %d", ev, e.store.Succeeded())
+			}
+		})
+	}
+}
+
+// The handler stamps the snapshot with its clock just before the read.
+func TestFetchedAtFromHandlerClock(t *testing.T) {
+	e := newEnv(t, "x")
+	at := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	h, err := metadata.New(e.store, e.client, metadata.Options{Logger: quiet, Now: func() time.Time { return at }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.h = h
+	if err := e.run(e.task("job-1", 1)); err != nil {
+		t.Fatal(err)
+	}
+	vs := e.versions()
+	if len(vs) != 1 {
+		t.Fatal("no version")
+	}
+	if got := vs[0].Snapshot.FetchedAt; !got.Equal(at) {
+		t.Fatalf("FetchedAt = %v, want %v", vs[0].Snapshot.FetchedAt, at)
 	}
 }

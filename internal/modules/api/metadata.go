@@ -115,21 +115,26 @@ func metadataState(rec metadata.Record, staleAfter time.Duration, now time.Time)
 
 // viewMetadata renders rec. showContent is false for a non-admin whose
 // revision is bound to a post its upload did not create (hideDuplicate):
-// state, version and timestamps are shown, the snapshot is not.
+// only the state, the attempt and success times and the error code are
+// shown. The snapshot and everything that identifies or orders the post's
+// snapshots (version, observed_at, digest, conflicting MD5) are null:
+// another principal's post would otherwise reveal when and how often its
+// metadata changed.
 func (s *Server) viewMetadata(rec metadata.Record, showContent bool) *metadataView {
 	v := &metadataView{State: metadataState(rec, s.opts.MetadataStaleAfter, s.opts.Now()),
-		ObservedAt: optTimestamp(rec.ObservedAt), LastSuccessAt: optTimestamp(rec.LastSuccessAt),
-		LastAttemptAt: optTimestamp(rec.LastAttemptAt), ErrorCode: optString(rec.ErrorCode)}
-	if rec.Version > 0 {
-		n := rec.Version
-		v.Version = &n
-	}
+		LastSuccessAt: optTimestamp(rec.LastSuccessAt), LastAttemptAt: optTimestamp(rec.LastAttemptAt),
+		ErrorCode: optString(rec.ErrorCode)}
 	if !showContent {
 		if rec.Version > 0 || rec.Snapshot != nil || rec.ConflictMD5 != "" {
 			w := withheldDuplicate
 			v.SnapshotWithheld = &w
 		}
 		return v
+	}
+	v.ObservedAt = optTimestamp(rec.ObservedAt)
+	if rec.Version > 0 {
+		n := rec.Version
+		v.Version = &n
 	}
 	v.ConflictBooruMD5 = optString(rec.ConflictMD5)
 	if rec.Digest != nil {
@@ -268,6 +273,7 @@ var metadataEventFields = map[string]bool{
 	"asset_id": true, "asset_revision": true, "metadata_version": true, "version": true, "previous_version": true,
 	"digest": true, "new_version": true, "state": true, "code": true, "error_code": true, "actor": true,
 	"refresh_job_id": true, "job_id": true, "step": true, "attempt": true, "reason": true,
+	"superseded_observation": true,
 }
 
 // metadataAdminFields are additionally streamed to administrators: the
@@ -276,6 +282,14 @@ var metadataEventFields = map[string]bool{
 var metadataAdminFields = map[string]bool{
 	"booru_instance": true, "instance": true, "post_id": true, "reported_md5": true, "conflict_md5": true,
 	"booru_md5": true, "stored_md5": true,
+}
+
+// metadataSnapshotFields identify or order the post's snapshots. They are
+// not streamed to a non-admin whose revision is bound to a post its upload
+// did not create (hideDuplicate), like the snapshot object of the job.
+var metadataSnapshotFields = map[string]bool{
+	"metadata_version": true, "version": true, "previous_version": true, "new_version": true, "digest": true,
+	"observed_at": true, "conflict_md5": true, "conflict_booru_md5": true, "superseded_observation": true,
 }
 
 // maxMetadataEventValue bounds one streamed string value.
@@ -287,15 +301,17 @@ func isMetadataEvent(t string) bool { return strings.HasPrefix(t, "metadata.") }
 // metadataEventPayload reduces a metadata.* payload to the allowlisted
 // scalar fields (strings at most maxMetadataEventValue bytes); nested
 // values, unknown fields and oversized strings are dropped, so a payload
-// can never carry metadata content even if a writer added it.
-func metadataEventPayload(data json.RawMessage, admin bool) json.RawMessage {
+// can never carry metadata content even if a writer added it. hideSnapshot
+// (a non-admin stream of a revision bound to a post its upload did not
+// create) also drops metadataSnapshotFields.
+func metadataEventPayload(data json.RawMessage, admin, hideSnapshot bool) json.RawMessage {
 	var m map[string]json.RawMessage
 	if json.Unmarshal(data, &m) != nil {
 		return omittedPayload
 	}
 	out := map[string]json.RawMessage{}
 	for k, v := range m {
-		if !metadataEventFields[k] && !(admin && metadataAdminFields[k]) {
+		if !metadataEventFields[k] && !(admin && metadataAdminFields[k]) || hideSnapshot && metadataSnapshotFields[k] {
 			continue
 		}
 		v = bytes.TrimSpace(v)

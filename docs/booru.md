@@ -433,12 +433,18 @@ needed), there is no automatic retention for them.
   and edit posts in Moebooru. booeluo uses it only for upload, post
   lookup/read and original readback; treat `moebooru_service_api_key` as a
   write credential for the whole collection. `worker-metadata` uses the
-  same key for post reads only.
+  same key for post reads only — **by convention** (its code calls only
+  the metadata read), not by a Moebooru permission: the key it holds could
+  upload and edit. Its reads are GET requests (`post.json`), so the key
+  travels in the query string: Moebooru filters it from its own log, but a
+  proxy between booeluo and Moebooru would not. A separate read-only
+  Booru account for `worker-metadata` is a deferred hardening item.
 * Metadata snapshots follow the same rule as `post_id`: a non-admin sees
   the snapshot content (tags, tag types, source, rating, status,
   dimensions, MD5) only when its own upload created the post; otherwise
-  the job shows only the metadata state, version and timestamps
-  ([Source metadata](#source-metadata)).
+  the job shows only the metadata state, the attempt and success times and
+  the error code — no version, observation time or digest, also not in its
+  event stream ([Source metadata](#source-metadata)).
 
 ## Source metadata
 
@@ -493,9 +499,33 @@ provenance). An observation identical to the post's current snapshot
 creates no new version; only its observation time and the revision's last
 success advance (repeated refreshes and duplicate deliveries are
 idempotent). Any difference — tags, tag types, rating, source, status,
-dimensions, … — creates version + 1. booeluo does **not** rely on
-Moebooru's change sequence: it is not bumped by source-only edits
-(verified in the B2 spike), and the digest still detects them. Metadata
+dimensions, … — creates version + 1, also back to an earlier state
+(A → B → A records three versions). booeluo does **not** rely on
+Moebooru's change sequence for detection: it is not bumped by source-only
+edits (verified in the B2 spike), and the digest still detects them.
+
+**Stale observations.** Two attempts on the same post (for example two
+revisions bound to it, or a refresh racing another one) may commit out of
+order. A different digest therefore replaces the current snapshot only if
+the observation is not *superseded* (`internal/core/metadata.Superseded`):
+
+* the monotone signals — change sequence and upstream `updated_at`, each
+  compared only when both sides report it — clearly say it is older (one
+  is lower and the other is not higher); or
+* nothing orders them (equal or not reported) and the current snapshot
+  was first committed (database time) after this observation's Booru read
+  started (`FetchedAt`, the worker's clock just before the read): a later
+  read has already been recorded.
+
+Contradictory signals (one higher, one lower) record a new version. A
+superseded observation creates no version: the revision points at the
+**current** version, only its `last_attempt_at` advances (its
+`last_success_at` is kept — a revision without one takes the time the
+current version was last confirmed), the step succeeds and
+`metadata.unchanged` carries `superseded_observation: true` and the
+current digest. The fetch-time rule assumes the worker and database
+clocks are synchronized (NTP); a misjudgment only delays a change until
+the next refresh. Metadata
 versions are separate from image content revisions: a tag, rating or
 source change never invalidates the verified stored original or results
 derived from it.

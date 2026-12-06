@@ -12,9 +12,12 @@
 //     encoding of its source fields (CanonicalFields; never the observation
 //     time or provenance). Recording a snapshot whose digest equals the
 //     post's current one creates no new version (idempotent; only the
-//     observation time advances). A different digest creates version + 1.
-//     Change detection never relies on the Booru's change sequence alone
-//     (Moebooru does not bump it for source-only edits).
+//     observation time advances). A different digest creates version + 1,
+//     unless the observation is superseded (Superseded): a stale
+//     observation never replaces a newer current snapshot. Change detection
+//     never relies on the Booru's change sequence alone (Moebooru does not
+//     bump it for source-only edits); the change sequence and the upstream
+//     update time are only ordering signals.
 //   - Metadata versions are separate from image content revisions: tag,
 //     rating, source or status changes never invalidate verified stored
 //     content or results derived from it.
@@ -30,12 +33,18 @@
 package metadata
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"regexp"
 	"sort"
+	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/sukanemoero/booeluo/internal/core/booru"
 	"github.com/sukanemoero/booeluo/internal/core/jobs"
@@ -47,6 +56,13 @@ const (
 	MaxTagBytes    = 200
 	MaxSourceBytes = 1000
 	MaxTypeBytes   = 32
+	// MaxFileExtBytes bounds the file extension.
+	MaxFileExtBytes = 16
+	// MaxTagTypesBytes bounds the compact JSON encoding of the tag types
+	// (EncodeTagTypes). The migration's CHECK on the stored jsonb text is
+	// more generous (PostgreSQL renders jsonb with extra spaces), so this is
+	// always the effective bound.
+	MaxTagTypesBytes = 262144
 )
 
 // Snapshot is the source metadata of one post as reported by the Booru.
@@ -69,6 +85,147 @@ type Snapshot struct {
 	UpstreamCreatedAt time.Time
 	UpstreamUpdatedAt time.Time
 	Change            int64
+
+	// FetchedAt is when the worker started the Booru read that produced
+	// this snapshot (worker clock). It is not a source field: it is
+	// excluded from CanonicalFields and the digest, and only orders an
+	// observation against snapshots committed meanwhile (Superseded).
+	FetchedAt time.Time
+}
+
+// Superseded reports whether observation obs, whose digest differs from
+// the post's current snapshot cur (first committed at curFirstObserved,
+// database time), is stale and must not replace it:
+//
+//   - the monotone upstream signals (change sequence, upstream update
+//     time; each compared only when reported on both sides) clearly say
+//     obs is older: one of them is lower and the other is not higher;
+//   - or no signal orders them (both equal or not reported) and cur was
+//     first committed after obs was fetched: an observation fetched later
+//     was committed in the meantime, so obs cannot be newer.
+//
+// Contradictory signals (one higher, one lower) are not superseded: the
+// observation is recorded as a new version. A genuine change observed
+// after the current snapshot was committed (for example A -> B -> A) is
+// never superseded. The second rule compares the worker's clock with the
+// database's; it assumes synchronized clocks, and a misjudgment only
+// delays or reorders a change until the next refresh.
+func Superseded(obs, cur Snapshot, curFirstObserved time.Time) bool {
+	lower, higher := false, false
+	if obs.Change > 0 && cur.Change > 0 {
+		lower = lower || obs.Change < cur.Change
+		higher = higher || obs.Change > cur.Change
+	}
+	if !obs.UpstreamUpdatedAt.IsZero() && !cur.UpstreamUpdatedAt.IsZero() {
+		lower = lower || obs.UpstreamUpdatedAt.Before(cur.UpstreamUpdatedAt)
+		higher = higher || obs.UpstreamUpdatedAt.After(cur.UpstreamUpdatedAt)
+	}
+	switch {
+	case lower && !higher:
+		return true
+	case lower || higher:
+		return false
+	}
+	return !obs.FetchedAt.IsZero() && !curFirstObserved.IsZero() && curFirstObserved.After(obs.FetchedAt)
+}
+
+var (
+	instanceIDRe = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,62}$`)
+	md5Re        = regexp.MustCompile(`^[0-9a-f]{32}$`)
+)
+
+// HasControl reports whether s contains a control character
+// (unicode.IsControl).
+func HasControl(s string) bool { return strings.IndexFunc(s, unicode.IsControl) >= 0 }
+
+// ValidTag reports whether t is storable as a tag: 1..MaxTagBytes bytes of
+// UTF-8 without control characters.
+func ValidTag(t string) bool {
+	return t != "" && len(t) <= MaxTagBytes && utf8.ValidString(t) && !HasControl(t)
+}
+
+// ValidTagType reports whether ty is storable as a tag type: 1..MaxTypeBytes
+// bytes of UTF-8 without control characters.
+func ValidTagType(ty string) bool {
+	return ty != "" && len(ty) <= MaxTypeBytes && utf8.ValidString(ty) && !HasControl(ty)
+}
+
+// ValidFileExt reports whether ext is storable as a file extension: at most
+// MaxFileExtBytes bytes of UTF-8 without control characters.
+func ValidFileExt(ext string) bool {
+	return len(ext) <= MaxFileExtBytes && utf8.ValidString(ext) && !HasControl(ext)
+}
+
+// Validate enforces the snapshot bounds (also CHECK constraints of
+// migration 0008). A snapshot outside them is jobs.ErrInvalidArgument; it
+// is never truncated: a truncated tag list would be recorded as the post's
+// truth.
+func (s Snapshot) Validate() error {
+	bad := func(format string, a ...any) error {
+		return fmt.Errorf("%w: metadata snapshot: "+format, append([]any{jobs.ErrInvalidArgument}, a...)...)
+	}
+	switch {
+	case !instanceIDRe.MatchString(string(s.Instance)):
+		return bad("booru instance id %q", s.Instance)
+	case s.PostID < 1:
+		return bad("post id must be positive")
+	case len(s.Tags) > MaxTags:
+		return bad("%d tags exceed %d", len(s.Tags), MaxTags)
+	case len(s.TagTypes) > MaxTags:
+		return bad("%d tag types exceed %d", len(s.TagTypes), MaxTags)
+	case len(s.Source) > MaxSourceBytes || !utf8.ValidString(s.Source) || strings.ContainsRune(s.Source, 0):
+		return bad("source must be at most %d bytes of UTF-8 without NUL", MaxSourceBytes)
+	case s.Width < 0 || s.Height < 0 || s.FileSize < 0 || s.Change < 0:
+		return bad("dimensions, file size and change must not be negative")
+	case !ValidFileExt(s.FileExt):
+		return bad("file extension must be at most %d bytes of UTF-8 without control characters", MaxFileExtBytes)
+	case !md5Re.MatchString(s.MD5):
+		return bad("md5 must be 32 lower-case hex digits")
+	}
+	switch s.Rating {
+	case booru.RatingSafe, booru.RatingQuestionable, booru.RatingExplicit, "":
+	default:
+		return bad("rating %q", s.Rating)
+	}
+	switch s.Status {
+	case booru.PostActive, booru.PostPending, booru.PostFlagged, booru.PostDeleted, "":
+	default:
+		return bad("post status %q", s.Status)
+	}
+	for _, t := range s.Tags {
+		if !ValidTag(t) {
+			return bad("every tag must be 1..%d bytes of UTF-8 without control characters", MaxTagBytes)
+		}
+	}
+	for t, ty := range s.TagTypes {
+		if !ValidTag(t) {
+			return bad("every typed tag must be 1..%d bytes of UTF-8 without control characters", MaxTagBytes)
+		}
+		if !ValidTagType(ty) {
+			return bad("every tag type must be 1..%d bytes of UTF-8 without control characters", MaxTypeBytes)
+		}
+	}
+	_, err := EncodeTagTypes(s.TagTypes)
+	return err
+}
+
+// EncodeTagTypes returns the compact JSON object of tt (no HTML escaping;
+// nil is {}), or jobs.ErrInvalidArgument when it exceeds MaxTagTypesBytes.
+func EncodeTagTypes(tt booru.TagTypes) (string, error) {
+	if tt == nil {
+		tt = booru.TagTypes{}
+	}
+	var b bytes.Buffer
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(map[string]string(tt)); err != nil {
+		return "", fmt.Errorf("%w: tag types: %v", jobs.ErrInvalidArgument, err)
+	}
+	out := strings.TrimSpace(b.String())
+	if len(out) > MaxTagTypesBytes {
+		return "", fmt.Errorf("%w: tag types exceed %d bytes", jobs.ErrInvalidArgument, MaxTagTypesBytes)
+	}
+	return out, nil
 }
 
 // canonical is the encoding hashed by Digest: field order fixed, tag types

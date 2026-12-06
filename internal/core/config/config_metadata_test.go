@@ -40,8 +40,8 @@ func TestMetadataDefaults(t *testing.T) {
 	if emb != md {
 		t.Fatalf("metadata worker defaults diverge from the embedding worker: %+v vs %+v", md, emb)
 	}
-	if md.HandlerTimeout <= DefaultBooruRequestTimeout {
-		t.Fatalf("default handler_timeout %s does not exceed the default booru.http.request_timeout", md.HandlerTimeout)
+	if md.HandlerTimeout <= DefaultBooruRequestTimeout+2*md.StoreTimeout {
+		t.Fatalf("default handler_timeout %s does not exceed the default booru.http.request_timeout + 2 x store_timeout", md.HandlerTimeout)
 	}
 	if !cfg.Booru.Enabled || cfg.Booru.Auth.APIKey.Reveal() != ingestionKey {
 		t.Fatal("worker-metadata did not resolve the Booru client")
@@ -126,9 +126,13 @@ func TestMetadataValidation(t *testing.T) {
 		{"pool module", "  worker:\n    concurrency: 2\n", fakeEnv{"BOOELUO_METADATA_POSTGRES_MAX_CONNS": "3"},
 			"metadata.postgres.max_conns 3 must be at least 2 x metadata.worker.concurrency + 1"},
 		{"handler vs request timeout", "  worker:\n    handler_timeout: 30s\n", nil,
-			"metadata.worker.handler_timeout 30s must exceed booru.http.request_timeout 30s"},
+			"metadata.worker.handler_timeout 30s must exceed booru.http.request_timeout + 2 x metadata.worker.store_timeout (40s)"},
+		{"handler vs request timeout + store calls", "  worker:\n    handler_timeout: 40s\n", nil,
+			"metadata.worker.handler_timeout 40s must exceed booru.http.request_timeout + 2 x metadata.worker.store_timeout (40s)"},
+		{"handler vs store timeout", "  worker:\n    handler_timeout: 1m\n    store_timeout: 15s\n    lease_duration: 2m\n    renew_interval: 20s\n", nil,
+			"metadata.worker.handler_timeout 1m0s must exceed booru.http.request_timeout + 2 x metadata.worker.store_timeout (1m0s)"},
 		{"handler vs request timeout env", "", fakeEnv{"BOOELUO_BOORU_HTTP_REQUEST_TIMEOUT": "3m"},
-			"metadata.worker.handler_timeout 2m0s must exceed booru.http.request_timeout 3m0s"},
+			"metadata.worker.handler_timeout 2m0s must exceed booru.http.request_timeout + 2 x metadata.worker.store_timeout (3m10s)"},
 		{"booru required", "", fakeEnv{"BOOELUO_BOORU_ENABLED": "false"}, "booru.enabled must be true"},
 	}
 	for _, tc := range bad {
@@ -151,8 +155,8 @@ func TestMetadataValidation(t *testing.T) {
 		t.Fatalf("unused input settings: %v", err)
 	}
 	// Bounds are inclusive; handler_timeout just above the request timeout
-	// is accepted.
-	for _, y := range []string{"  worker:\n    handler_timeout: 31s\n"} {
+	// plus two store calls is accepted.
+	for _, y := range []string{"  worker:\n    handler_timeout: 41s\n"} {
 		if _, err := loadMetadata(RoleWorkerMetadata, metadataYAML(y), nil); err != nil {
 			t.Fatalf("bounds %q: %v", y, err)
 		}

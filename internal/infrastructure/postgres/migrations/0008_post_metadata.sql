@@ -17,8 +17,11 @@ CREATE TABLE booru_post_metadata (
     digest             bytea       NOT NULL CHECK (octet_length(digest) = 32),
     -- Source fields as reported (bounded; untrusted data).
     tags               text[]      NOT NULL CHECK (cardinality(tags) <= 1000),
+    -- The effective bound is the store's 262144 bytes of compact JSON
+    -- (metadata.MaxTagTypesBytes); this CHECK is a generous backstop because
+    -- PostgreSQL renders jsonb text with extra spaces.
     tag_types          jsonb       NOT NULL DEFAULT '{}'::jsonb CHECK (jsonb_typeof(tag_types) = 'object'
-                                                                      AND octet_length(tag_types::text) <= 262144),
+                                                                      AND octet_length(tag_types::text) <= 524288),
     source             text        NOT NULL DEFAULT '' CHECK (length(source) <= 1000),
     rating             text        NOT NULL CHECK (rating IN ('s', 'q', 'e', '')),
     post_status        text        NOT NULL CHECK (post_status IN ('active', 'pending', 'flagged', 'deleted', '')),

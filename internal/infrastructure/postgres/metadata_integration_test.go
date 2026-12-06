@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"strings"
 	"sync"
@@ -290,6 +291,132 @@ func TestIntegrationMetadataVersions(t *testing.T) {
 	}
 }
 
+// Stale observations never overwrite newer snapshots and genuine changes
+// are never dropped (metadata.Superseded): an observation fetched before a
+// newer snapshot was committed, with no ordering signal, is superseded (the
+// current version stays, only last_attempt_at advances, the event reports
+// the current digest); contradictory signals record a new version; clearly
+// older signals are superseded; a sequential A -> B -> A with equal signals
+// records three versions.
+func TestIntegrationMetadataSupersededObservations(t *testing.T) {
+	f := newMetadataFixture(t)
+	ctx := testCtx(t)
+	jx, msx := f.storeV2(t, "sup-x", "sup-x-bytes", 47)
+	_, msy := f.storeV2(t, "sup-y", "sup-y-bytes", 47)
+	_, msw := f.storeV2(t, "sup-w", "sup-w-bytes", 47)
+	s0 := snap(47, "zero")
+	s0.FetchedAt = time.Now()
+	if _, err := f.meta.Apply(ctx, f.metaLease(t, msx), s0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.pool.Exec(ctx, `UPDATE asset_metadata SET last_success_at = now() - interval '1 hour',
+		last_attempt_at = now() - interval '1 hour' WHERE asset_id = $1`, jx.AssetID); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := f.meta.ForRevision(ctx, jx.AssetID, 1)
+
+	// The race: X's refresh fetches A; Y's attempt fetches and commits B
+	// (same change sequence and update time); then X commits A.
+	rj, lx := f.refresh(t, "sup-rx", jx.AssetID)
+	a := snap(47, "a")
+	a.FetchedAt = time.Now()
+	b := snap(47, "b")
+	b.FetchedAt = time.Now()
+	if app, err := f.meta.Apply(ctx, f.metaLease(t, msy), b); err != nil || !app.NewVersion || app.Record.Version != 2 {
+		t.Fatalf("B = %+v %v", app, err)
+	}
+	app, err := f.meta.Apply(ctx, lx, a)
+	if err != nil || app.NewVersion || app.Record.Version != 2 || app.Record.Snapshot.Digest() != b.Digest() ||
+		f.versions(t, 47) != 2 || f.currentVersion(t, 47) != 2 {
+		t.Fatalf("stale A = %+v %v (versions %d current %d)", app, err, f.versions(t, 47), f.currentVersion(t, 47))
+	}
+	if app.Record.State != metadata.StateAvailable || !app.Record.LastSuccessAt.Equal(*before.LastSuccessAt) ||
+		!app.Record.LastAttemptAt.After(*before.LastAttemptAt) {
+		t.Fatalf("superseded bookkeeping = %+v (before %+v)", app.Record, before)
+	}
+	bd := b.Digest()
+	if n := f.count(t, `SELECT count(*) FROM job_events WHERE job_id = $1 AND type = $2
+		AND payload->>'superseded_observation' = 'true' AND payload->>'digest' = $3
+		AND (payload->>'new_version')::boolean = false AND (payload->>'metadata_version')::int = 2`,
+		rj.ID, metadata.EventUnchanged, hex.EncodeToString(bd[:])); n != 1 {
+		t.Fatalf("superseded events = %d", n)
+	}
+	if js, _ := f.jobs.Get(ctx, rj.ID); js.State != jobs.StateSucceeded {
+		t.Fatalf("superseded refresh job = %s", js.State)
+	}
+	// A revision whose first attempt is superseded becomes available at the
+	// current version; its last success is when that version was last
+	// confirmed (the available CHECK needs one), not the stale attempt.
+	w := snap(47, "w")
+	w.FetchedAt = a.FetchedAt
+	var bObserved time.Time
+	if err := f.pool.QueryRow(ctx, `SELECT m.last_observed_at FROM booru_post_metadata m JOIN booru_posts p
+		ON p.id = m.booru_post_id WHERE p.external_post_id = 47 AND m.metadata_version = 2`).Scan(&bObserved); err != nil {
+		t.Fatal(err)
+	}
+	if app, err := f.meta.Apply(ctx, f.metaLease(t, msw), w); err != nil || app.NewVersion || app.Record.Version != 2 ||
+		app.Record.State != metadata.StateAvailable || !app.Record.LastSuccessAt.Equal(bObserved) {
+		t.Fatalf("first attempt superseded = %+v %v (want success %v)", app, err, bObserved)
+	}
+
+	apply := func(key string, s metadata.Snapshot) metadata.Applied {
+		t.Helper()
+		_, l := f.refresh(t, key, jx.AssetID)
+		app, err := f.meta.Apply(ctx, l, s)
+		if err != nil {
+			t.Fatalf("%s: %v", key, err)
+		}
+		return app
+	}
+	// Contradictory signals (change higher, update time lower), even
+	// fetched long before: a new version.
+	c := snap(47, "c")
+	c.Change = b.Change + 1
+	c.UpstreamUpdatedAt = b.UpstreamUpdatedAt.Add(-time.Minute)
+	c.FetchedAt = time.Now().Add(-time.Hour)
+	if app := apply("sup-c", c); !app.NewVersion || app.Record.Version != 3 || f.currentVersion(t, 47) != 3 {
+		t.Fatalf("contradictory = %+v", app)
+	}
+	// Clearly older (change lower, update time equal), fetched now:
+	// superseded.
+	d := snap(47, "d")
+	d.Change = c.Change - 2
+	d.UpstreamUpdatedAt = c.UpstreamUpdatedAt
+	d.FetchedAt = time.Now()
+	if app := apply("sup-d", d); app.NewVersion || app.Record.Version != 3 || f.versions(t, 47) != 3 {
+		t.Fatalf("clearly older = %+v", app)
+	}
+	// Clearly newer (change higher): a new version.
+	e := snap(47, "e")
+	e.Change = c.Change + 1
+	e.UpstreamUpdatedAt = c.UpstreamUpdatedAt
+	e.FetchedAt = time.Now().Add(-time.Hour)
+	if app := apply("sup-e", e); !app.NewVersion || app.Record.Version != 4 {
+		t.Fatalf("newer = %+v", app)
+	}
+
+	// Sequential A -> B -> A with equal signals, each fetched after the
+	// previous commit: three versions.
+	jz, msz := f.storeV2(t, "sup-z", "sup-z-bytes", 48)
+	seq := func(l jobs.Lease, tags ...string) metadata.Applied {
+		t.Helper()
+		s := snap(48, tags...)
+		s.FetchedAt = time.Now()
+		app, err := f.meta.Apply(ctx, l, s)
+		if err != nil || !app.NewVersion {
+			t.Fatalf("%v: %+v %v", tags, app, err)
+		}
+		return app
+	}
+	seq(f.metaLease(t, msz), "a")
+	_, l2 := f.refresh(t, "sup-z2", jz.AssetID)
+	seq(l2, "b")
+	_, l3 := f.refresh(t, "sup-z3", jz.AssetID)
+	if app := seq(l3, "a"); app.Record.Version != 3 || f.versions(t, 48) != 3 || f.currentVersion(t, 48) != 3 {
+		t.Fatalf("A -> B -> A = %+v (versions %d)", app, f.versions(t, 48))
+	}
+}
+
 // Bounds are rejected, never truncated; a content change or a foreign post
 // is refused; nothing changes on refusal.
 func TestIntegrationMetadataBounds(t *testing.T) {
@@ -310,11 +437,14 @@ func TestIntegrationMetadataBounds(t *testing.T) {
 		s    metadata.Snapshot
 		want error
 	}{
-		"too many tags": {mut(func(s *metadata.Snapshot) { s.Tags = many }), jobs.ErrInvalidArgument},
-		"long tag":      {mut(func(s *metadata.Snapshot) { s.Tags = []string{strings.Repeat("a", metadata.MaxTagBytes+1)} }), jobs.ErrInvalidArgument},
-		"empty tag":     {mut(func(s *metadata.Snapshot) { s.Tags = []string{""} }), jobs.ErrInvalidArgument},
-		"control tag":   {mut(func(s *metadata.Snapshot) { s.Tags = []string{"a\x00b"} }), jobs.ErrInvalidArgument},
-		"long source":   {mut(func(s *metadata.Snapshot) { s.Source = strings.Repeat("s", metadata.MaxSourceBytes+1) }), jobs.ErrInvalidArgument},
+		"too many tags":  {mut(func(s *metadata.Snapshot) { s.Tags = many }), jobs.ErrInvalidArgument},
+		"long tag":       {mut(func(s *metadata.Snapshot) { s.Tags = []string{strings.Repeat("a", metadata.MaxTagBytes+1)} }), jobs.ErrInvalidArgument},
+		"empty tag":      {mut(func(s *metadata.Snapshot) { s.Tags = []string{""} }), jobs.ErrInvalidArgument},
+		"control tag":    {mut(func(s *metadata.Snapshot) { s.Tags = []string{"a\x00b"} }), jobs.ErrInvalidArgument},
+		"c1 control tag": {mut(func(s *metadata.Snapshot) { s.Tags = []string{"a\u0085b"} }), jobs.ErrInvalidArgument},
+		"control type":   {mut(func(s *metadata.Snapshot) { s.TagTypes = booru.TagTypes{"cat": "gen\teral"} }), jobs.ErrInvalidArgument},
+		"control ext":    {mut(func(s *metadata.Snapshot) { s.FileExt = "pn\ng" }), jobs.ErrInvalidArgument},
+		"long source":    {mut(func(s *metadata.Snapshot) { s.Source = strings.Repeat("s", metadata.MaxSourceBytes+1) }), jobs.ErrInvalidArgument},
 		"long type": {mut(func(s *metadata.Snapshot) {
 			s.TagTypes = booru.TagTypes{"cat": strings.Repeat("g", metadata.MaxTypeBytes+1)}
 		}), jobs.ErrInvalidArgument},

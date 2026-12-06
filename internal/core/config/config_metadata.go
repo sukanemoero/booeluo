@@ -128,11 +128,14 @@ func (c *Config) validateMetadata() []error {
 		add("%s %d must be at least 2 x metadata.worker.concurrency + 1 (%d): each attempt renews its lease while its handler works",
 			c.postgresSettingName("max_conns"), c.Postgres.MaxConns, 2*w.Concurrency+1)
 	}
-	// One attempt reads the post through the Booru API (bounded by the
-	// request timeout) and then commits the snapshot. A disabled Booru is
+	// One attempt reads the stored binding, reads the post through the
+	// Booru API (bounded by the request timeout) and may record a failure:
+	// two store calls besides the read (the same rule as the role's startup
+	// check, cmd/worker-metadata checkSettings). A disabled Booru is
 	// reported by validateClient.
-	if rt := c.Booru.HTTP.RequestTimeout; c.Booru.Enabled && rt > 0 && w.HandlerTimeout <= rt {
-		add("metadata.worker.handler_timeout %s must exceed booru.http.request_timeout %s", w.HandlerTimeout, rt)
+	if rt := c.Booru.HTTP.RequestTimeout; c.Booru.Enabled && rt > 0 && w.HandlerTimeout <= rt+2*w.StoreTimeout {
+		add("metadata.worker.handler_timeout %s must exceed booru.http.request_timeout + 2 x metadata.worker.store_timeout (%s)",
+			w.HandlerTimeout, rt+2*w.StoreTimeout)
 	}
 	return errs
 }

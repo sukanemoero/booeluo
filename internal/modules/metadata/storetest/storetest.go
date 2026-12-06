@@ -11,25 +11,34 @@
 //   - with CancelRequested, Target and Apply finish the step canceled and
 //     return jobs.ErrCanceled (Apply records nothing); Conflict and Failed
 //     are still recorded (as postgres.MetadataStore);
-//   - Apply records the snapshot at the post: a digest equal to the post's
-//     current one creates no version (only the observation advances); a
-//     digest equal to an earlier version re-points the post at that version
-//     (the migration's UNIQUE (booru_post_id, digest) forbids a second row;
-//     NewVersion false); any other digest creates version + 1. It marks the
-//     revision available, appends metadata.acquired (new version) or
+//   - Apply validates the snapshot (metadata.Snapshot.Validate, the
+//     store's checks: jobs.ErrInvalidArgument, nothing recorded) and records
+//     it at the post as postgres.MetadataStore does: a digest equal to the
+//     post's current one creates no version (only the observation
+//     advances); a different digest whose observation is superseded by the
+//     current version (metadata.Superseded with the version's first
+//     observation time) creates no version, points the revision at the
+//     current version, advances only its attempt time (last success kept;
+//     a revision without one gets the current version's last observation)
+//     and appends metadata.unchanged; any other digest — including one equal
+//     to an earlier, non-current version (A -> B -> A records 3 versions) —
+//     creates version + 1. Otherwise it marks the revision available (last
+//     success and attempt now), appends metadata.acquired (new version) or
 //     metadata.unchanged and succeeds the step. A snapshot whose MD5 differs
 //     from the binding's stored MD5 is refused with jobs.ErrConflict, one of
 //     another post with jobs.ErrInvalidArgument;
 //   - Conflict marks the revision content_conflict with the reported MD5
 //     (an MD5 equal to the stored one is jobs.ErrInvalidArgument); Failed
+//     (code like a step error code, jobs.ErrInvalidArgument otherwise)
 //     marks it failed with the code, except that a content_conflict state
-//     is kept (only the attempt time advances). Neither touches snapshots,
+//     is kept with its code (only the attempt time advances). Neither touches snapshots,
 //     versions or the storage binding, and neither finishes the step.
 package storetest
 
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"slices"
 	"sync"
 	"time"
@@ -38,6 +47,9 @@ import (
 	"github.com/sukanemoero/booeluo/internal/core/jobs"
 	"github.com/sukanemoero/booeluo/internal/core/metadata"
 )
+
+// codeRe is the failure code format (asset_metadata.error_code CHECK).
+var codeRe = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
 
 // Method names for fault injection and the call log.
 const (
@@ -102,6 +114,9 @@ type Store struct {
 	calls     []Call
 	events    []string
 	succeeded int
+	// superseded counts superseded observations (metadata.unchanged with
+	// superseded_observation in the PostgreSQL store).
+	superseded int
 }
 
 var _ metadata.Store = (*Store)(nil)
@@ -168,6 +183,13 @@ func (s *Store) Succeeded() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.succeeded
+}
+
+// Superseded counts Apply calls whose observation was superseded.
+func (s *Store) Superseded() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.superseded
 }
 
 // Record returns the metadata record of an asset revision (false when no
@@ -277,6 +299,8 @@ func (s *Store) Apply(_ context.Context, l jobs.Lease, snap metadata.Snapshot) (
 	}
 	switch {
 	case err != nil:
+	case snap.Validate() != nil:
+		err = fmt.Errorf("storetest: %w", snap.Validate())
 	case snap.Instance != b.target.Instance || snap.PostID != b.target.PostID:
 		err = fmt.Errorf("storetest: snapshot of %s/%d does not match the binding: %w", snap.Instance, snap.PostID, jobs.ErrInvalidArgument)
 	case snap.MD5 != b.target.StoredMD5:
@@ -297,29 +321,47 @@ func (s *Store) Apply(_ context.Context, l jobs.Lease, snap metadata.Snapshot) (
 		s.posts[k] = p
 	}
 	d := snap.Digest()
-	newVersion := false
-	switch i := slices.IndexFunc(p.versions, func(v Version) bool { return v.Digest == d }); {
-	case i >= 0:
-		p.versions[i].LastObserved = now
-		p.current = p.versions[i].Version
-	default:
+	newVersion, superseded := true, false
+	if p.current > 0 {
+		cur := &p.versions[p.current-1]
+		switch {
+		case cur.Digest == d:
+			newVersion = false
+			if now.After(cur.LastObserved) {
+				cur.LastObserved = now
+			}
+		case metadata.Superseded(snap, cur.Snapshot, cur.FirstObserved):
+			newVersion, superseded = false, true
+		}
+	}
+	if newVersion {
 		v := Version{Version: len(p.versions) + 1, Digest: d, Snapshot: cloneSnapshot(snap), FirstObserved: now,
 			LastObserved: now, JobID: l.JobID, StepID: l.StepID, Attempt: l.Attempt, FencingToken: l.FencingToken}
 		p.versions = append(p.versions, v)
 		p.current = v.Version
-		newVersion = true
 	}
 	r := s.rec(b)
 	cur := p.versions[p.current-1]
 	sn := cloneSnapshot(cur.Snapshot)
 	dg := cur.Digest
-	obs := now
+	obs, attempt := cur.LastObserved, now
 	r.State, r.Version, r.Snapshot, r.Digest, r.ObservedAt = metadata.StateAvailable, cur.Version, &sn, &dg, &obs
-	r.LastSuccessAt, r.LastAttemptAt, r.ErrorCode, r.ConflictMD5 = &obs, &obs, "", ""
+	r.LastAttemptAt, r.ErrorCode, r.ConflictMD5 = &attempt, "", ""
+	switch {
+	case !superseded:
+		success := now
+		r.LastSuccessAt = &success
+	case r.LastSuccessAt == nil:
+		confirmed := cur.LastObserved
+		r.LastSuccessAt = &confirmed
+	}
 	if newVersion {
 		s.events = append(s.events, metadata.EventAcquired)
 	} else {
 		s.events = append(s.events, metadata.EventUnchanged)
+	}
+	if superseded {
+		s.superseded++
 	}
 	s.finished[l.StepID] = true
 	s.succeeded++
@@ -358,8 +400,8 @@ func (s *Store) Failed(_ context.Context, l jobs.Lease, code string) error {
 	if err == nil {
 		b, err = s.binding(l)
 	}
-	if err == nil && code == "" {
-		err = fmt.Errorf("storetest: empty failure code: %w", jobs.ErrInvalidArgument)
+	if err == nil && !codeRe.MatchString(code) {
+		err = fmt.Errorf("storetest: failure code %q: %w", code, jobs.ErrInvalidArgument)
 	}
 	s.record(MethodFailed, l, code, err)
 	if err != nil {

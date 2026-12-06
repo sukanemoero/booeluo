@@ -336,7 +336,7 @@ The source metadata worker (P1 B4, Compose service `worker-metadata`, profile `m
 | `worker.concurrency` | `BOOELUO_METADATA_WORKER_CONCURRENCY` | `1` | 1 .. 64 |
 | `worker.lease_duration` | `BOOELUO_METADATA_WORKER_LEASE_DURATION` | `30s` | 5s .. 10m |
 | `worker.renew_interval` | `BOOELUO_METADATA_WORKER_RENEW_INTERVAL` | `10s` | 500ms .. 30s and at most `lease_duration` / 2 |
-| `worker.handler_timeout` | `BOOELUO_METADATA_WORKER_HANDLER_TIMEOUT` | `2m` | 1s .. 10m; must exceed `booru.http.request_timeout` |
+| `worker.handler_timeout` | `BOOELUO_METADATA_WORKER_HANDLER_TIMEOUT` | `2m` | 1s .. 10m; must exceed `booru.http.request_timeout` + 2 × `metadata.worker.store_timeout` |
 | `worker.store_timeout` | `BOOELUO_METADATA_WORKER_STORE_TIMEOUT` | `5s` | 500ms .. 1m; at most `lease_duration` − `renew_interval` |
 | `worker.fetch_max_wait` | `BOOELUO_METADATA_WORKER_FETCH_MAX_WAIT` | `10s` | 500ms .. 30s |
 | `worker.nak_delay` | `BOOELUO_METADATA_WORKER_NAK_DELAY` | `5s` | 100ms .. 5m |
@@ -350,7 +350,7 @@ Additional rules (reported for worker-metadata):
 - `shutdown.timeout` must exceed `metadata.worker.drain_deadline` + 2 × `metadata.worker.store_timeout`.
 - `postgres.max_conns` (or `metadata.postgres.max_conns`) must be at least 2 × `metadata.worker.concurrency` + 1.
 - `booru.enabled` must be true (the role cannot run without the Booru).
-- `metadata.worker.handler_timeout` must exceed `booru.http.request_timeout` (configuration error): an attempt reads the post with its tag types in one bounded request and then commits the snapshot.
+- `metadata.worker.handler_timeout` must exceed `booru.http.request_timeout` + 2 × `metadata.worker.store_timeout` (configuration error, also checked by worker-metadata at startup): an attempt reads its stored binding, reads the post with its tag types in one bounded request and may record a failure before the commit.
 
 The Compose configuration sets the whole section explicitly. The worker's loopback readiness address is `health.listen_address` (Compose: `127.0.0.1:9105`, `BOOELUO_METADATA_HEALTH_ADDRESS`).
 
