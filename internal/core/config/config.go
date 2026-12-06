@@ -346,6 +346,13 @@ type PostgresConfig struct {
 	Port     int    `yaml:"port"`
 	Database string `yaml:"database"`
 	User     string `yaml:"user"`
+	// Schema is the PostgreSQL schema (namespace) holding the processing
+	// tables (default public). Every connection uses the search_path
+	// "<schema>", public, so the pgvector extension installed in public
+	// stays resolvable. Several environments can share one database with
+	// one schema each. It must match ^[a-z_][a-z0-9_]{0,62}$ and must not
+	// be a system schema (pg_*, information_schema); see ValidPostgresSchema.
+	Schema string `yaml:"schema"`
 	// SSLMode follows libpq: disable (default), allow, prefer, require,
 	// verify-ca, verify-full. TLS is off unless configured.
 	SSLMode string `yaml:"sslmode"`
@@ -510,7 +517,7 @@ func defaults() Config {
 	return Config{
 		Log:      LogConfig{Level: "info", Format: "json"},
 		Shutdown: ShutdownConfig{Timeout: 30 * time.Second},
-		Postgres: PostgresConfig{Port: 5432, MaxConns: 10, SSLMode: "disable"},
+		Postgres: PostgresConfig{Port: 5432, Schema: DefaultPostgresSchema, MaxConns: 10, SSLMode: "disable"},
 		NATS:     NATSConfig{ConnectTimeout: 5 * time.Second, ReconnectWait: 2 * time.Second, MaxReconnects: 60},
 		Outbox: OutboxConfig{
 			BatchSize: 16, PollInterval: time.Second, PublishTimeout: 5 * time.Second,
@@ -543,14 +550,36 @@ func defaults() Config {
 	}
 }
 
+// DefaultPostgresSchema is the default postgres.schema.
+const DefaultPostgresSchema = "public"
+
 var (
 	identRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_\-]{0,62}$`)
+
+	// postgresSchemaRe is deliberately stricter than PostgreSQL: lowercase
+	// only, so the configured name and the catalog name (an unquoted
+	// identifier is folded to lowercase) can never differ.
+	postgresSchemaRe = regexp.MustCompile(`^[a-z_][a-z0-9_]{0,62}$`)
 
 	validSSLModes = map[string]bool{
 		"disable": true, "allow": true, "prefer": true,
 		"require": true, "verify-ca": true, "verify-full": true,
 	}
 )
+
+// ValidPostgresSchema reports whether name may be used as postgres.schema:
+// a lowercase identifier of at most 63 bytes (^[a-z_][a-z0-9_]{0,62}$) that
+// is not a system schema (pg_* is reserved by PostgreSQL;
+// information_schema is the SQL-standard catalog).
+func ValidPostgresSchema(name string) error {
+	switch {
+	case !postgresSchemaRe.MatchString(name):
+		return fmt.Errorf("%q must match %s", name, postgresSchemaRe)
+	case strings.HasPrefix(name, "pg_"), name == "information_schema":
+		return fmt.Errorf("%q is a system schema", name)
+	}
+	return nil
+}
 
 // Validate checks every field and returns all problems joined together.
 func (c *Config) Validate() error {
@@ -624,6 +653,9 @@ func (p PostgresConfig) validate() []error {
 	}
 	if !identRe.MatchString(p.User) {
 		add("postgres.user %q must match %s", p.User, identRe)
+	}
+	if err := ValidPostgresSchema(p.Schema); err != nil {
+		add("postgres.schema: %w", err)
 	}
 	if !validSSLModes[p.SSLMode] {
 		add("postgres.sslmode %q must be one of disable, allow, prefer, require, verify-ca, verify-full", p.SSLMode)

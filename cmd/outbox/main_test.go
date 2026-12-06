@@ -50,7 +50,7 @@ func TestServeCanceledDuringStartup(t *testing.T) {
 	cfg := &config.Config{
 		Role:     config.RoleOutbox,
 		Shutdown: config.ShutdownConfig{Timeout: 30 * time.Second},
-		Postgres: config.PostgresConfig{Host: "127.0.0.1", Port: 1, Database: "x", User: "x", SSLMode: "disable",
+		Postgres: config.PostgresConfig{Host: "127.0.0.1", Port: 1, Database: "x", User: "x", Schema: "public", SSLMode: "disable",
 			MaxConns: 1, Password: config.NewSecret("x")},
 		Outbox: config.OutboxConfig{PublishTimeout: time.Second},
 	}

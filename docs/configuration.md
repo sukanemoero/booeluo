@@ -56,10 +56,34 @@ The ranges below are enforced at startup.
 | `host` | none | required |
 | `port` | `5432` | 1 .. 65535 |
 | `database`, `user` | none | identifiers |
+| `schema` | `public` | schema holding the processing tables; `^[a-z_][a-z0-9_]{0,62}$`, not `pg_*` or `information_schema`; see [Database schema](#database-schema) |
 | `sslmode` | `disable` | see [TLS](#postgresql) |
 | `sslrootcert`, `sslcert`, `sslkey` | empty | see [TLS](#postgresql) |
 | `max_conns` | `10` | 1 .. 100 |
 | `password_file` | none | see [Secrets](#secrets) |
+
+#### Database schema
+
+`postgres.schema` (`BOOELUO_POSTGRES_SCHEMA`) selects the PostgreSQL schema (namespace) that holds the processing tables and the `schema_migrations` history. Every role connects with the search path `"<schema>", public`: the schema first, quoted, then `public`, where the `pgvector` extension lives (just `public` for the default). This connection setting overrides any database or role default (`ALTER ROLE ... SET search_path`, the server's `"$user", public`). The name is validated strictly (lowercase letters, digits and `_`, at most 63 bytes, not a system schema), so it never needs quoting rules and is never interpolated as raw SQL. The setting applies to every role that uses PostgreSQL, which are all of them today; set the same value for `migrate` and the roles of one environment.
+
+Sharing one database across environments: give each environment its own schema (for example `booeluo_dev` and `booeluo_staging`) with the same database and user, or different users. Each schema has its own tables, migration history, jobs, outbox and embeddings; nothing is visible across schemas. What is shared:
+
+- the `vector` extension in `public` (created once per database by the first `migrate`);
+- the migration advisory lock, which is database-wide, so `migrate` runs of different schemas run one after the other;
+- connection limits, resources and backups of the database. The JetStream streams are not separated by schema: environments sharing a database still need separate NATS servers (or accounts).
+
+A missing schema is never silently replaced by `public` (PostgreSQL itself skips missing schemas, and schemas the user has no `USAGE` on, on the search path): `migrate` fails with exit status 1, `migrate -verify` and role startup fail, and the `schema` health check reports `schema_missing`. Create the schema beforehand (`CREATE SCHEMA booeluo_staging AUTHORIZATION booeluo_processing;`) or run `migrate -create-schema` once (see [operations.md](operations.md#database-migrations)).
+
+Required privileges:
+
+| Who | Needs |
+|---|---|
+| `migrate` | `CREATE` on the database for `-create-schema` (only when the schema is missing); `USAGE` and `CREATE` on the schema (owning it is simplest); once per database, the right to create the `vector` extension in `public` (see below) |
+| roles (`api`, `coordinator`, `outbox`, `worker-embedding`) | `USAGE` on the schema and on `public`; `SELECT`, `INSERT`, `UPDATE`, `DELETE` on its tables and `USAGE` on its sequences. The Compose setup uses one database owner for everything. |
+
+pgvector: migration `0001_init` runs `CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public` in every schema it migrates. Once the extension exists this is a no-op, but the first run needs the right to create the extension and `CREATE` on `public`. Since PostgreSQL 15, ordinary roles no longer have `CREATE` on `public` by default, so unless `migrate` runs as the database owner (as in Compose), an administrator creates the extension beforehand: `CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public;`.
+
+A failed `migrate -create-schema` run can leave the newly created schema empty (the schema is created before the migrations run, and a failing migration rolls back only its own transaction). That is harmless: a retry finds the schema, uses it as is and applies the migrations.
 
 ### `nats`
 
@@ -228,9 +252,9 @@ The bundled PostgreSQL and NATS containers are optional and selected with Compos
 
 The role containers mount [deploy/config/booeluo.compose.yaml](../deploy/config/booeluo.compose.yaml), which targets the bundled services. To use external ones, start without the corresponding profile and point the roles at them with environment variables. Compose passes each supported variable through only when it is set in the invoking shell; otherwise the value from the mounted file applies.
 
-Pass-through variables for every role container (`migrate` included): `BOOELUO_LOG_LEVEL`, `BOOELUO_LOG_FORMAT`, `BOOELUO_POSTGRES_HOST`, `BOOELUO_POSTGRES_PORT`, `BOOELUO_POSTGRES_DATABASE`, `BOOELUO_POSTGRES_USER`, `BOOELUO_POSTGRES_SSLMODE`, `BOOELUO_POSTGRES_SSLROOTCERT`, `BOOELUO_POSTGRES_SSLCERT`, `BOOELUO_POSTGRES_SSLKEY`, `BOOELUO_NATS_URL`, `BOOELUO_NATS_USER`, `BOOELUO_NATS_TLS_CA_FILE`, `BOOELUO_NATS_TLS_CERT_FILE`, `BOOELUO_NATS_TLS_KEY_FILE`, `BOOELUO_NATS_TLS_SERVER_NAME`. In addition, the `api` service passes the `BOOELUO_API_*` settings (including TLS and uploads, but not `BOOELUO_API_UPLOADS_STAGING_ROOT`), the `coordinator` the `BOOELUO_COORDINATOR_*` settings and `worker-embedding` the `BOOELUO_WORKER_*` timing and size settings (not the fixture or staging roots, which are fixed by the volume mounts). The outbox section can only be changed through the mounted file. `BOOELUO_HEALTH_LISTEN_ADDRESS` is set by Compose itself for `coordinator`, `outbox` and `worker-embedding` (see below).
+Pass-through variables for every role container (`migrate` included): `BOOELUO_LOG_LEVEL`, `BOOELUO_LOG_FORMAT`, `BOOELUO_POSTGRES_HOST`, `BOOELUO_POSTGRES_PORT`, `BOOELUO_POSTGRES_DATABASE`, `BOOELUO_POSTGRES_USER`, `BOOELUO_POSTGRES_SCHEMA`, `BOOELUO_POSTGRES_SSLMODE`, `BOOELUO_POSTGRES_SSLROOTCERT`, `BOOELUO_POSTGRES_SSLCERT`, `BOOELUO_POSTGRES_SSLKEY`, `BOOELUO_NATS_URL`, `BOOELUO_NATS_USER`, `BOOELUO_NATS_TLS_CA_FILE`, `BOOELUO_NATS_TLS_CERT_FILE`, `BOOELUO_NATS_TLS_KEY_FILE`, `BOOELUO_NATS_TLS_SERVER_NAME`. In addition, the `api` service passes the `BOOELUO_API_*` settings (including TLS and uploads, but not `BOOELUO_API_UPLOADS_STAGING_ROOT`), the `coordinator` the `BOOELUO_COORDINATOR_*` settings and `worker-embedding` the `BOOELUO_WORKER_*` timing and size settings (not the fixture or staging roots, which are fixed by the volume mounts). The outbox section can only be changed through the mounted file. `BOOELUO_HEALTH_LISTEN_ADDRESS` is set by Compose itself for `coordinator`, `outbox` and `worker-embedding` (see below).
 
-Compose-level variables: `BOOELUO_CONFIG_FILE` (host configuration file to mount instead of the default), `BOOELUO_IMAGE_TAG`, `BOOELUO_API_HOST_PORT`, `BOOELUO_POSTGRES_HOST_PORT`, `BOOELUO_NATS_HOST_PORT`, `BOOELUO_FIXTURE_DIR`, `BOOELUO_FIXTURE_REF`, `BOOELUO_TLS_DIR`, and `BOOELUO_COORDINATOR_HEALTH_ADDRESS`, `BOOELUO_OUTBOX_HEALTH_ADDRESS`, `BOOELUO_WORKER_HEALTH_ADDRESS` (each role's loopback readiness listener, default `127.0.0.1:9101`, `:9102`, `:9103`; they must stay loopback addresses).
+Compose-level variables: `BOOELUO_CONFIG_FILE` (host configuration file to mount instead of the default), `BOOELUO_IMAGE_TAG`, `BOOELUO_API_HOST_PORT`, `BOOELUO_POSTGRES_HOST_PORT`, `BOOELUO_NATS_HOST_PORT`, `BOOELUO_FIXTURE_DIR`, `BOOELUO_FIXTURE_REF`, `BOOELUO_TLS_DIR`, `BOOELUO_MIGRATE_CREATE_SCHEMA` (`true` makes the `migrate` service run with `-create-schema=true`; default `false`), and `BOOELUO_COORDINATOR_HEALTH_ADDRESS`, `BOOELUO_OUTBOX_HEALTH_ADDRESS`, `BOOELUO_WORKER_HEALTH_ADDRESS` (each role's loopback readiness listener, default `127.0.0.1:9101`, `:9102`, `:9103`; they must stay loopback addresses).
 
 Because the variables are passed through, a variable you exported for a local `go run` (for example `BOOELUO_POSTGRES_HOST=127.0.0.1`) also reaches the containers. Passwords for external services go into `deploy/secrets/postgres_password` and `deploy/secrets/nats_password`.
 

@@ -74,13 +74,44 @@ func emptySchemaPool(t *testing.T) *pgxpool.Pool {
 		t.Fatal(err)
 	}
 	t.Cleanup(pool.Close)
+	registerTestSchema(t, pool, schema)
 	return pool
+}
+
+// testSchemas maps each test pool to the schema its search_path selects,
+// so migrators and checks are always given the real per-test schema.
+var testSchemas sync.Map
+
+func registerTestSchema(t *testing.T, pool *pgxpool.Pool, schema string) {
+	t.Helper()
+	testSchemas.Store(pool, schema)
+	t.Cleanup(func() { testSchemas.Delete(pool) })
+}
+
+// testSchema returns the schema registered for pool by emptySchemaPool.
+func testSchema(t *testing.T, pool *pgxpool.Pool) string {
+	t.Helper()
+	v, ok := testSchemas.Load(pool)
+	if !ok {
+		t.Fatal("pool has no registered test schema")
+	}
+	return v.(string)
+}
+
+// testMigrator returns a migrator for ms in pool's test schema.
+func testMigrator(t *testing.T, pool *pgxpool.Pool, ms []Migration) *Migrator {
+	t.Helper()
+	m, err := newMigrator(pool, testSchema(t, pool), ms, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return m
 }
 
 func migratedPool(t *testing.T) *pgxpool.Pool {
 	t.Helper()
 	pool := emptySchemaPool(t)
-	m, err := NewMigrator(pool, nil)
+	m, err := NewMigrator(pool, testSchema(t, pool), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -210,7 +241,7 @@ func wantErr(t *testing.T, err, target error) {
 func TestIntegrationMigrate(t *testing.T) {
 	pool := emptySchemaPool(t)
 	ctx := testCtx(t)
-	m, err := NewMigrator(pool, nil)
+	m, err := NewMigrator(pool, testSchema(t, pool), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -236,18 +267,19 @@ func TestIntegrationMigrate(t *testing.T) {
 
 	// A migration known to the binary but not applied is reported as pending.
 	extra := append(append([]Migration(nil), m.migrations...), Migration{Version: len(m.migrations) + 1, Name: "next", SQL: "SELECT 1", Checksum: hex.EncodeToString(make([]byte, 32))})
-	wantErr(t, newMigrator(pool, extra, nil).Verify(ctx), ErrSchemaNotMigrated)
+	wantErr(t, testMigrator(t, pool, extra).Verify(ctx), ErrSchemaNotMigrated)
 }
 
 func TestIntegrationMigrateConcurrent(t *testing.T) {
 	pool := emptySchemaPool(t)
 	ctx := testCtx(t)
+	schema := testSchema(t, pool)
 	var total atomic.Int64
 	var wg sync.WaitGroup
 	errs := make(chan error, 4)
 	for range 4 {
 		wg.Go(func() {
-			m, err := NewMigrator(pool, nil)
+			m, err := NewMigrator(pool, schema, nil)
 			if err == nil {
 				var applied []int
 				applied, err = m.Apply(ctx)
@@ -292,7 +324,7 @@ func TestIntegrationMigrateLockTimeout(t *testing.T) {
 	}
 	t.Cleanup(unlock)
 
-	m, err := NewMigrator(pool, nil)
+	m, err := NewMigrator(pool, testSchema(t, pool), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -344,16 +376,16 @@ func TestIntegrationForeignKeyNames(t *testing.T) {
 func TestIntegrationMigrateIncompatible(t *testing.T) {
 	pool := migratedPool(t)
 	ctx := testCtx(t)
-	m, _ := NewMigrator(pool, nil)
+	m, _ := NewMigrator(pool, testSchema(t, pool), nil)
 
 	// Embedded file changed after it was applied.
 	tampered := append([]Migration(nil), m.migrations...)
 	tampered[0].SQL += "\n-- edited"
 	sum := sha256.Sum256([]byte(tampered[0].SQL))
 	tampered[0].Checksum = hex.EncodeToString(sum[:])
-	_, err := newMigrator(pool, tampered, nil).Apply(ctx)
+	_, err := testMigrator(t, pool, tampered).Apply(ctx)
 	wantErr(t, err, ErrSchemaIncompatible)
-	wantErr(t, newMigrator(pool, tampered, nil).Verify(ctx), ErrSchemaIncompatible)
+	wantErr(t, testMigrator(t, pool, tampered).Verify(ctx), ErrSchemaIncompatible)
 
 	// Recorded checksum tampered in the database.
 	if _, err := pool.Exec(ctx, "UPDATE schema_migrations SET checksum = repeat('0', 64) WHERE version = 1"); err != nil {

@@ -10,6 +10,14 @@
 //	migrate -config ... -seed-profiles                       # also register the built-in provider profiles
 //	migrate -config ... -provision-nats                      # also provision JetStream
 //	migrate -config ... -verify -provision-nats              # verify schema and JetStream only
+//	migrate -config ... -create-schema                       # also create a missing postgres.schema
+//
+// Migrations apply to postgres.schema (BOOELUO_POSTGRES_SCHEMA, default
+// public). A schema that does not exist fails with exit status 1 unless
+// -create-schema is given: it then runs CREATE SCHEMA IF NOT EXISTS under the
+// migration lock before the migrations (needs the CREATE privilege on the
+// database; an existing schema is used as is). -create-schema cannot be
+// combined with -verify, which never changes anything.
 //
 // -lock-timeout bounds the wait for the migration lock held by a concurrent
 // migrator (default 60s). Re-registering a fixture whose asset revision was
@@ -70,6 +78,7 @@ func run(args []string) int {
 	fixtureMax := fs.Int64("fixture-max-bytes", fixturefs.DefaultMaxBytes, "maximum fixture file size")
 	lockTimeout := fs.Duration("lock-timeout", postgres.DefaultMigrationLockTimeout, "maximum wait for the migration lock held by another migrator")
 	seedProfiles := fs.Bool("seed-profiles", false, "also register the built-in provider profiles (idempotent)")
+	createSchema := fs.Bool("create-schema", false, "create postgres.schema if it does not exist (CREATE SCHEMA IF NOT EXISTS) before migrating")
 	provisionNATS := fs.Bool("provision-nats", false, "also provision (or with -verify, verify) the JetStream streams and consumers")
 	var fixtures stringList
 	fs.Var(&fixtures, "register-fixture", "fixture path relative to -fixture-root to register (repeatable)")
@@ -100,6 +109,10 @@ func run(args []string) int {
 		fmt.Fprintln(os.Stderr, "migrate: -seed-profiles cannot be combined with -verify")
 		return 2
 	}
+	if *createSchema && *verify {
+		fmt.Fprintln(os.Stderr, "migrate: -create-schema cannot be combined with -verify")
+		return 2
+	}
 
 	opts := config.LoadOptions{Role: config.RoleMigrate, Path: *configPath}
 	if *provisionNATS {
@@ -119,7 +132,7 @@ func run(args []string) int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	if err := migrate(ctx, cfg, log, *verify, *lockTimeout, *seedProfiles, *fixtureRoot, *fixtureMax, fixtures); err != nil {
+	if err := migrate(ctx, cfg, log, *verify, *createSchema, *lockTimeout, *seedProfiles, *fixtureRoot, *fixtureMax, fixtures); err != nil {
 		log.Error("migrate failed", "error", err)
 		return 1
 	}
@@ -157,7 +170,7 @@ func provision(ctx context.Context, cfg *config.Config, log *slog.Logger, verify
 // builtinProfiles are the provider profiles registered by -seed-profiles.
 func builtinProfiles() []jobs.Profile { return []jobs.Profile{mock.Profile()} }
 
-func migrate(ctx context.Context, cfg *config.Config, log *slog.Logger, verifyOnly bool, lockTimeout time.Duration, seedProfiles bool, fixtureRoot string, fixtureMax int64, fixtures []string) error {
+func migrate(ctx context.Context, cfg *config.Config, log *slog.Logger, verifyOnly, createSchema bool, lockTimeout time.Duration, seedProfiles bool, fixtureRoot string, fixtureMax int64, fixtures []string) error {
 	pc, err := postgres.PoolConfig(cfg.Postgres, "booeluo-migrate")
 	if err != nil {
 		return err
@@ -169,23 +182,24 @@ func migrate(ctx context.Context, cfg *config.Config, log *slog.Logger, verifyOn
 	}
 	defer pool.Close()
 
-	m, err := postgres.NewMigrator(pool, log)
+	m, err := postgres.NewMigrator(pool, cfg.Postgres.Schema, log)
 	if err != nil {
 		return err
 	}
 	m.LockTimeout = lockTimeout
+	m.CreateSchema = createSchema
 	if verifyOnly {
 		if err := m.Verify(ctx); err != nil {
 			return err
 		}
-		log.Info("schema verified")
+		log.Info("schema verified", "schema", m.Schema())
 		return nil
 	}
 	applied, err := m.Apply(ctx)
 	if err != nil {
 		return err
 	}
-	log.Info("migrations complete", "applied", len(applied))
+	log.Info("migrations complete", "schema", m.Schema(), "applied", len(applied))
 
 	if seedProfiles {
 		profiles := postgres.NewProfileStore(pool)

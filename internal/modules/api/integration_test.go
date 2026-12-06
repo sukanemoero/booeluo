@@ -84,12 +84,28 @@ func schemaPool(t *testing.T) (*pgxpool.Pool, string) {
 		t.Fatal(err)
 	}
 	t.Cleanup(pool.Close)
+	testSchemas.Store(pool, schema)
+	t.Cleanup(func() { testSchemas.Delete(pool) })
 	return pool, schema
+}
+
+// testSchemas maps each schemaPool pool to the schema its search_path
+// selects, so migrators and checks get the real per-test schema.
+var testSchemas sync.Map
+
+// poolSchema returns the schema schemaPool bound pool to.
+func poolSchema(t *testing.T, pool *pgxpool.Pool) string {
+	t.Helper()
+	v, ok := testSchemas.Load(pool)
+	if !ok {
+		t.Fatal("pool was not created by schemaPool")
+	}
+	return v.(string)
 }
 
 func migrate(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
-	m, err := postgres.NewMigrator(pool, nil)
+	m, err := postgres.NewMigrator(pool, poolSchema(t, pool), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -101,7 +117,7 @@ func migrate(t *testing.T, pool *pgxpool.Pool) {
 // readiness builds the api's required checks like cmd/api does.
 func readiness(t *testing.T, pool *pgxpool.Pool) api.Readiness {
 	t.Helper()
-	schema, err := postgres.NewSchemaCheck(pool)
+	schema, err := postgres.NewSchemaCheck(pool, poolSchema(t, pool))
 	if err != nil {
 		t.Fatal(err)
 	}

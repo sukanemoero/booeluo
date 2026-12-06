@@ -17,6 +17,9 @@ package acceptance
 //	                                   (skipped when unset)
 //	BOOELUO_ACC_BIN_DIR                optional: prebuilt role binaries
 //	BOOELUO_ACC_RACE=1                 optional: build the binaries with -race
+//	BOOELUO_POSTGRES_SCHEMA            optional: run every scenario in this schema
+//	                                   instead of public (passed through to the
+//	                                   roles; migrate then runs with -create-schema)
 
 import (
 	"bytes"
@@ -44,12 +47,37 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sukanemoero/booeluo/internal/infrastructure/natsjs"
+	"github.com/sukanemoero/booeluo/internal/infrastructure/postgres"
 )
 
 var roles = []string{"migrate", "api", "coordinator", "outbox", "worker-embedding"}
 
 // binDir holds the built role binaries (TestMain).
 var binDir string
+
+// accSchema is the PostgreSQL schema the roles use: BOOELUO_POSTGRES_SCHEMA
+// (inherited by the role processes) or public.
+func accSchema() string {
+	if v, ok := os.LookupEnv("BOOELUO_POSTGRES_SCHEMA"); ok {
+		return v
+	}
+	return "public"
+}
+
+// newAccPool opens the test's own pool on dsn with the roles' search_path,
+// so the test reads and writes the tables the roles use.
+func newAccPool(dsn string) (*pgxpool.Pool, error) {
+	pc, err := pgxpool.ParseConfig(dsn)
+	if err != nil {
+		return nil, err
+	}
+	sp, err := postgres.SearchPath(accSchema())
+	if err != nil {
+		return nil, err
+	}
+	pc.ConnConfig.RuntimeParams["search_path"] = sp
+	return pgxpool.NewWithConfig(context.Background(), pc)
+}
 
 func accEnabled() bool { return os.Getenv("BOOELUO_TEST_ACCEPTANCE") == "1" }
 
@@ -208,7 +236,7 @@ func newStack(t *testing.T, o stackOptions) *stack {
 		}
 	})
 	u.Path = "/" + s.db
-	s.pool, err = pgxpool.New(context.Background(), u.String())
+	s.pool, err = newAccPool(u.String())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -403,12 +431,26 @@ func (s *stack) migrate() {
 	s.t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, filepath.Join(binDir, "migrate"), "-config", s.cfgPath, "-provision-nats", "-seed-profiles",
-		"-fixture-root", s.fixtures, "-register-fixture", "images/gradient-4x4.ppm")
+	args := []string{"-config", s.cfgPath, "-provision-nats", "-seed-profiles",
+		"-fixture-root", s.fixtures, "-register-fixture", "images/gradient-4x4.ppm"}
+	if accSchema() != "public" {
+		// The scenario database is new: create the configured schema.
+		args = append(args, "-create-schema")
+	}
+	cmd := exec.CommandContext(ctx, filepath.Join(binDir, "migrate"), args...)
 	cmd.Env = append(os.Environ(), "BOOELUO_CONFIG=")
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		s.t.Fatalf("migrate: %v\n%s", err, out)
+	}
+	if sc := accSchema(); sc != "public" {
+		// The roles' tables are in the configured schema, not in public.
+		if n := s.count(`SELECT count(*) FROM pg_tables WHERE tablename = 'jobs' AND schemaname = $1`, sc); n != 1 {
+			s.t.Fatalf("schema %s: %d jobs tables", sc, n)
+		}
+		if n := s.count(`SELECT count(*) FROM pg_tables WHERE schemaname = 'public'`); n != 0 {
+			s.t.Fatalf("public holds %d tables with postgres.schema %s", n, sc)
+		}
 	}
 }
 

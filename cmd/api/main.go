@@ -194,7 +194,7 @@ func serve(ctx context.Context, cfg *config.Config, log *slog.Logger) (err error
 	// verified (required); with uploads also the staging check (optional:
 	// reported, but status reads and fixture jobs keep working without
 	// it). NATS is not a dependency of the api.
-	schema, err := postgres.NewSchemaCheck(pool)
+	schema, err := postgres.NewSchemaCheck(pool, cfg.Postgres.Schema)
 	if err != nil {
 		return err
 	}

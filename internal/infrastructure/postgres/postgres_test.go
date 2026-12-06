@@ -56,7 +56,7 @@ func TestLoadMigrations(t *testing.T) {
 }
 
 func TestPoolConfig(t *testing.T) {
-	cfg := config.PostgresConfig{Host: "db", Port: 5432, Database: "d", User: "u", SSLMode: "disable",
+	cfg := config.PostgresConfig{Host: "db", Port: 5432, Database: "d", User: "u", Schema: "public", SSLMode: "disable",
 		MaxConns: 7, Password: config.NewSecret("s3cr3t-value")}
 	pc, err := PoolConfig(cfg, "booeluo-test")
 	if err != nil {
@@ -69,9 +69,50 @@ func TestPoolConfig(t *testing.T) {
 	if strings.Contains(pc.ConnString(), "s3cr3t-value") {
 		t.Error("connection string contains the password")
 	}
+	if got := pc.ConnConfig.RuntimeParams["search_path"]; got != "public" {
+		t.Errorf("default search_path = %q", got)
+	}
 	cfg.MaxConns = 0
 	if _, err := PoolConfig(cfg, ""); err == nil {
 		t.Error("unbounded pool accepted")
+	}
+}
+
+func TestPoolConfigSchema(t *testing.T) {
+	cfg := config.PostgresConfig{Host: "db", Port: 5432, Database: "d", User: "u", Schema: "booeluo_staging",
+		SSLMode: "disable", MaxConns: 2, Password: config.NewSecret("pw")}
+	pc, err := PoolConfig(cfg, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := pc.ConnConfig.RuntimeParams["search_path"]; got != `"booeluo_staging", public` {
+		t.Errorf("search_path = %q", got)
+	}
+	// PoolConfig re-validates: an unvalidated or empty schema never
+	// reaches the connection parameters.
+	for _, s := range []string{"", "Upper", `x", pg_catalog, "y`, "pg_catalog", "information_schema", "a,b", "a b"} {
+		cfg.Schema = s
+		if pc, err := PoolConfig(cfg, ""); err == nil {
+			t.Errorf("schema %q accepted: search_path %q", s, pc.ConnConfig.RuntimeParams["search_path"])
+		}
+	}
+}
+
+func TestSearchPath(t *testing.T) {
+	for in, want := range map[string]string{
+		"public":  "public",
+		"env_a":   `"env_a", public`,
+		"_x9":     `"_x9", public`,
+		"select":  `"select", public`, // reserved words are quoted, so they work
+		"pgx_env": `"pgx_env", public`,
+	} {
+		got, err := SearchPath(in)
+		if err != nil || got != want {
+			t.Errorf("SearchPath(%q) = %q, %v; want %q", in, got, err, want)
+		}
+	}
+	if _, err := SearchPath(`a"b`); err == nil {
+		t.Error("quote accepted")
 	}
 }
 

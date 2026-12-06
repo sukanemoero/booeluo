@@ -23,8 +23,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgxpool"
-
 	"github.com/sukanemoero/booeluo/internal/modules/embedding/mock"
 )
 
@@ -63,7 +61,7 @@ func TestStackEndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := newAPIClient(t, base, readSecret(t, secrets, "api_client_token"), readSecret(t, secrets, "api_admin_token"))
-	pool, err := pgxpool.New(context.Background(), dsn)
+	pool, err := newAccPool(dsn)
 	if err != nil {
 		t.Fatal(err)
 	}

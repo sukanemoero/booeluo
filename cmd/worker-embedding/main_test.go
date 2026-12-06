@@ -50,7 +50,7 @@ func validConfig() *config.Config {
 	return &config.Config{
 		Role:     config.RoleWorkerEmbedding,
 		Shutdown: config.ShutdownConfig{Timeout: 30 * time.Second},
-		Postgres: config.PostgresConfig{Host: "127.0.0.1", Port: 1, Database: "x", User: "x", SSLMode: "disable",
+		Postgres: config.PostgresConfig{Host: "127.0.0.1", Port: 1, Database: "x", User: "x", Schema: "public", SSLMode: "disable",
 			MaxConns: 3, Password: config.NewSecret("x")},
 		Worker: config.WorkerConfig{Concurrency: 1, LeaseDuration: 30 * time.Second, RenewInterval: 10 * time.Second,
 			HandlerTimeout: time.Minute, StoreTimeout: 5 * time.Second, FetchMaxWait: 10 * time.Second, NakDelay: time.Second,

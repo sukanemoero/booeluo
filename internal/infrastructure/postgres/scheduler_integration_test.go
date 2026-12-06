@@ -103,7 +103,7 @@ func TestIntegrationMigration0003Upgrade(t *testing.T) {
 	if err != nil || len(ms) < 3 {
 		t.Fatalf("migrations = %d, %v", len(ms), err)
 	}
-	if applied, err := newMigrator(pool, ms[:2], nil).Apply(ctx); err != nil || len(applied) != 2 {
+	if applied, err := testMigrator(t, pool, ms[:2]).Apply(ctx); err != nil || len(applied) != 2 {
 		t.Fatalf("apply 0001-0002 = %v, %v", applied, err)
 	}
 	// A queued step with its outbox row, written as the 0002-era code did.
@@ -136,11 +136,11 @@ func TestIntegrationMigration0003Upgrade(t *testing.T) {
 		}
 	}
 
-	applied, err := newMigrator(pool, ms[:3], nil).Apply(ctx)
+	applied, err := testMigrator(t, pool, ms[:3]).Apply(ctx)
 	if err != nil || len(applied) != 1 || applied[0] != 3 {
 		t.Fatalf("apply 0003 = %v, %v", applied, err)
 	}
-	if err := newMigrator(pool, ms[:3], nil).Verify(ctx); err != nil {
+	if err := testMigrator(t, pool, ms[:3]).Verify(ctx); err != nil {
 		t.Fatal(err)
 	}
 	st, err := NewStepStore(pool).Get(ctx, stepID)

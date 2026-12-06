@@ -16,6 +16,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sukanemoero/booeluo/internal/core/config"
 )
 
 //go:embed migrations/*.sql
@@ -29,6 +31,13 @@ var ErrSchemaNotMigrated = errors.New("postgres: schema is not migrated")
 // not know, a recorded checksum differs from the embedded file, or applied
 // versions have a gap. Nothing is applied in this state.
 var ErrSchemaIncompatible = errors.New("postgres: schema is incompatible")
+
+// ErrSchemaMissing: the configured schema is not the connection's current
+// schema: it does not exist, or the user lacks USAGE on it. PostgreSQL
+// silently skips such a schema on the search_path, so without this check
+// the tables of public would be used instead. Nothing is applied in this
+// state.
+var ErrSchemaMissing = errors.New("postgres: schema does not exist")
 
 // ErrMigrationLockTimeout: another migrator held the migration advisory lock
 // for longer than the configured lock timeout. Nothing was applied.
@@ -104,34 +113,53 @@ func Migrations() ([]Migration, error) {
 }
 
 // Migrator applies and verifies migrations in the connection's current
-// schema (the first schema on search_path).
+// schema (the first existing schema on search_path).
 type Migrator struct {
+	// CreateSchema makes Apply create a missing schema (CREATE SCHEMA IF
+	// NOT EXISTS, under the migration lock) instead of failing with
+	// ErrSchemaMissing. It needs the CREATE privilege on the database and
+	// is never used for an existing schema.
+	CreateSchema bool
+
 	// LockTimeout bounds how long Apply waits for the database-wide
 	// migration lock held by another migrator; zero selects
 	// DefaultMigrationLockTimeout. Advisory locks ignore lock_timeout, so
 	// Apply polls pg_try_advisory_lock until the deadline.
 	LockTimeout time.Duration
 
+	// schema is the schema the pool's search_path selects (postgres.schema;
+	// see SearchPath). Apply and Verify fail with ErrSchemaMissing unless
+	// it exists and is current_schema().
+	schema     string
 	pool       *pgxpool.Pool
 	migrations []Migration
 	log        *slog.Logger
 }
 
-// NewMigrator returns a migrator for the embedded migrations.
-func NewMigrator(pool *pgxpool.Pool, log *slog.Logger) (*Migrator, error) {
+// NewMigrator returns a migrator for the embedded migrations in schema,
+// the schema pool's search_path selects (postgres.schema). schema must be
+// a valid postgres.schema (config.ValidPostgresSchema); there is no "any
+// current schema" mode.
+func NewMigrator(pool *pgxpool.Pool, schema string, log *slog.Logger) (*Migrator, error) {
 	ms, err := Migrations()
 	if err != nil {
 		return nil, err
 	}
-	return newMigrator(pool, ms, log), nil
+	return newMigrator(pool, schema, ms, log)
 }
 
-func newMigrator(pool *pgxpool.Pool, ms []Migration, log *slog.Logger) *Migrator {
+func newMigrator(pool *pgxpool.Pool, schema string, ms []Migration, log *slog.Logger) (*Migrator, error) {
+	if err := config.ValidPostgresSchema(schema); err != nil {
+		return nil, fmt.Errorf("postgres: migrator schema: %w", err)
+	}
 	if log == nil {
 		log = slog.New(slog.DiscardHandler)
 	}
-	return &Migrator{pool: pool, migrations: ms, log: log}
+	return &Migrator{schema: schema, pool: pool, migrations: ms, log: log}, nil
 }
+
+// Schema returns the schema the migrator applies to and verifies.
+func (m *Migrator) Schema() string { return m.schema }
 
 type appliedMigration struct {
 	version  int
@@ -167,6 +195,14 @@ func (m *Migrator) Apply(ctx context.Context) ([]int, error) {
 		}
 	}()
 
+	if m.CreateSchema {
+		if err := m.createSchema(ctx, conn.Conn()); err != nil {
+			return nil, err
+		}
+	}
+	if err := m.checkSchema(ctx, conn.Conn()); err != nil {
+		return nil, err
+	}
 	if _, err := conn.Exec(ctx, `CREATE TABLE IF NOT EXISTS schema_migrations (
 		version    integer     PRIMARY KEY CHECK (version >= 1),
 		name       text        NOT NULL,
@@ -200,6 +236,44 @@ func (m *Migrator) Apply(ctx context.Context) ([]int, error) {
 		done = append(done, mg.Version)
 	}
 	return done, nil
+}
+
+// createSchema creates m.schema when it does not exist. The existence check
+// comes first so an existing schema never needs the CREATE privilege on the
+// database. The name was validated by newMigrator and is quoted, never
+// interpolated raw.
+func (m *Migrator) createSchema(ctx context.Context, conn *pgx.Conn) error {
+	var exists bool
+	if err := conn.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = $1)", m.schema).Scan(&exists); err != nil {
+		return fmt.Errorf("postgres: look up schema %q: %w", m.schema, err)
+	}
+	if exists {
+		return nil
+	}
+	if _, err := conn.Exec(ctx, "CREATE SCHEMA IF NOT EXISTS "+pgx.Identifier{m.schema}.Sanitize()); err != nil {
+		return fmt.Errorf("postgres: create schema %q: %w", m.schema, err)
+	}
+	m.log.Info("schema created", "schema", m.schema)
+	return nil
+}
+
+// checkSchema requires the connection's current schema to be m.schema.
+func (m *Migrator) checkSchema(ctx context.Context, q interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}) error {
+	var current *string
+	if err := q.QueryRow(ctx, "SELECT current_schema()").Scan(&current); err != nil {
+		return fmt.Errorf("postgres: verify schema: %w", err)
+	}
+	if current == nil || *current != m.schema {
+		got := "none"
+		if current != nil {
+			got = *current
+		}
+		return fmt.Errorf("%w: schema %q is not the current schema (current: %s): it does not exist or the user lacks USAGE on it; create it (migrate -create-schema) or grant USAGE",
+			ErrSchemaMissing, m.schema, got)
+	}
+	return nil
 }
 
 // lock polls pg_try_advisory_lock until it succeeds, ctx ends or the lock
@@ -240,10 +314,14 @@ func (m *Migrator) lock(ctx context.Context, conn *pgx.Conn) error {
 	}
 }
 
-// Verify checks that every embedded migration is applied with a matching
-// checksum and that no unknown migration is recorded. Application roles call
+// Verify checks that the schema exists and is current (ErrSchemaMissing),
+// that every embedded migration is applied there with a matching checksum
+// and that no unknown migration is recorded. Application roles call
 // it at startup and fail readiness on error. It never changes the schema.
 func (m *Migrator) Verify(ctx context.Context) error {
+	if err := m.checkSchema(ctx, m.pool); err != nil {
+		return err
+	}
 	var exists bool
 	err := m.pool.QueryRow(ctx,
 		"SELECT to_regclass(quote_ident(current_schema()) || '.schema_migrations') IS NOT NULL").Scan(&exists)

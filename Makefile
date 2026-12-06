@@ -42,7 +42,7 @@ test-integration:
 	@test -n "$$BOOELUO_TEST_POSTGRES_DSN" || { echo "BOOELUO_TEST_POSTGRES_DSN is required"; exit 1; }
 	# BOOELUO_TEST_E2E is cleared: the e2e test and the natsjs tests both reset
 	# the IMAGEGRAPH_* streams and must never share a broker concurrently.
-	BOOELUO_TEST_E2E= $(GO) test -count=1 -race ./internal/infrastructure/postgres/... ./internal/infrastructure/natsjs/... ./internal/modules/coordinator/... ./internal/modules/embedding/... ./internal/modules/api/... ./internal/modules/cleanup/... ./internal/infrastructure/staging/...
+	BOOELUO_TEST_E2E= $(GO) test -count=1 -race ./cmd/migrate/ ./internal/infrastructure/postgres/... ./internal/infrastructure/natsjs/... ./internal/modules/coordinator/... ./internal/modules/embedding/... ./internal/modules/api/... ./internal/modules/cleanup/... ./internal/infrastructure/staging/...
 
 # In-process end-to-end tests (HTTP -> coordinator -> outbox -> JetStream ->
 # worker -> HTTP/SSE) for a fixture job and a staged upload. Needs the PostgreSQL and NATS variables
@@ -55,16 +55,18 @@ test-e2e:
 build:
 	$(GO) build ./...
 
-# One-shot schema migration binary: bin/migrate -config <file> [-verify] [-provision-nats]
+# One-shot schema migration binary: bin/migrate -config <file> [-verify] [-create-schema] [-provision-nats]
 migrate:
 	$(GO) build -o bin/migrate ./cmd/migrate
 
 # Validates the Compose file with and without the bundled infrastructure,
-# with the TLS overlay plus TLS settings, and with the acceptance overlays
-# (placeholder paths and ports; nothing is read or started).
+# with a non-default PostgreSQL schema, with the TLS overlay plus TLS
+# settings, and with the acceptance overlays (placeholder paths and ports;
+# nothing is read or started).
 compose-config:
 	COMPOSE_PROFILES= $(COMPOSE) config --quiet
 	COMPOSE_PROFILES=bundled $(COMPOSE) config --quiet
+	COMPOSE_PROFILES=bundled BOOELUO_POSTGRES_SCHEMA=booeluo_dev BOOELUO_MIGRATE_CREATE_SCHEMA=true $(COMPOSE) config --quiet
 	COMPOSE_PROFILES=bundled-nats BOOELUO_TLS_DIR=/nonexistent/booeluo-tls \
 	  BOOELUO_POSTGRES_SSLMODE=verify-full BOOELUO_POSTGRES_SSLROOTCERT=/run/tls/pg-ca.pem \
 	  BOOELUO_NATS_URL=tls://nats.internal:4222 BOOELUO_NATS_TLS_CA_FILE=/run/tls/nats-ca.pem \
