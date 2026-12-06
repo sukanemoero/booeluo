@@ -48,12 +48,16 @@ const (
 	// Booru API (P1 storage plan v2 and metadata refresh).
 	RoleWorkerMetadata Role = "worker-metadata"
 	RoleMigrate        Role = "migrate"
+	// RoleWorkerAttributes measures objective image attributes of stored
+	// revisions (S2 security-image; config_security.go).
+	RoleWorkerAttributes Role = "worker-attributes"
 )
 
 // Valid reports whether r is a known role.
 func (r Role) Valid() bool {
 	switch r {
-	case RoleAPI, RoleCoordinator, RoleOutbox, RoleWorkerEmbedding, RoleWorkerIngestion, RoleWorkerMetadata, RoleMigrate:
+	case RoleAPI, RoleCoordinator, RoleOutbox, RoleWorkerEmbedding, RoleWorkerIngestion, RoleWorkerMetadata, RoleMigrate,
+		RoleWorkerAttributes:
 		return true
 	}
 	return false
@@ -97,6 +101,9 @@ var roleDependencies = map[Role][]Dependency{
 	// only; never the Booru database).
 	RoleWorkerMetadata: {DependencyPostgres, DependencyNATS, DependencyBooru},
 	RoleMigrate:        {DependencyPostgres},
+	// worker-attributes: PostgreSQL, NATS and the Booru HTTP client (reads
+	// the stored original back; never uploads).
+	RoleWorkerAttributes: {DependencyPostgres, DependencyNATS, DependencyBooru},
 }
 
 // Dependencies returns a copy of the infrastructure dependencies required by
@@ -278,6 +285,11 @@ type Config struct {
 	Ingestion IngestionConfig `yaml:"ingestion"`
 	// Metadata configures the worker-metadata role (P1 B4).
 	Metadata MetadataConfig `yaml:"metadata"`
+	// Security configures the upload security gate (worker-ingestion) and
+	// the isolated decoder bounds (worker-ingestion, worker-attributes).
+	Security SecurityConfig `yaml:"security"`
+	// Attributes configures the worker-attributes role.
+	Attributes AttributesConfig `yaml:"attributes"`
 	// Health is the heartbeat of every long-running role and the loopback
 	// readiness listener of the roles without an HTTP API (coordinator,
 	// outbox, worker-embedding). The api keeps the heartbeat settings only
@@ -328,6 +340,7 @@ func (c *Config) Warnings() []string { return append([]string(nil), c.warnings..
 //     rule for the ingestion worker (ingestionCrossRoleErrors).
 func crossRoleErrors(c *Config) []error {
 	errs := ingestionCrossRoleErrors(c)
+	errs = append(errs, securityCrossRoleErrors(c)...)
 	if c.Role != RoleAPI && c.Role != RoleWorkerEmbedding {
 		return errs
 	}
@@ -401,7 +414,7 @@ var InstanceLabelPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$
 // usesHealthListener reports whether r uses HealthConfig.ListenAddress.
 func (r Role) usesHealthListener() bool {
 	return r == RoleCoordinator || r == RoleOutbox || r == RoleWorkerEmbedding || r == RoleWorkerIngestion ||
-		r == RoleWorkerMetadata
+		r == RoleWorkerMetadata || r == RoleWorkerAttributes
 }
 
 // writesHeartbeat reports whether r records heartbeats (HealthConfig
@@ -698,8 +711,10 @@ func defaults() Config {
 			RetryBackoffBase: 2 * time.Second, RetryBackoffMax: 5 * time.Minute, MaxInputBytes: 64 << 20,
 			FixtureRoot: DefaultWorkerFixtureRoot,
 		},
-		Ingestion: defaultIngestion(),
-		Metadata:  defaultMetadata(),
+		Ingestion:  defaultIngestion(),
+		Metadata:   defaultMetadata(),
+		Security:   defaultSecurity(),
+		Attributes: defaultAttributes(),
 		API: APIConfig{
 			ListenAddress: DefaultAPIListenAddress, MaxBodyBytes: 16 << 10,
 			ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 30 * time.Second,
@@ -799,6 +814,10 @@ func (c *Config) Validate() error {
 	}
 	if c.Role == RoleWorkerIngestion {
 		errs = append(errs, c.validateIngestion()...)
+		errs = append(errs, c.Security.validateGate()...)
+	}
+	if c.Role == RoleWorkerAttributes {
+		errs = append(errs, c.validateAttributes()...)
 	}
 	if c.Role == RoleWorkerEmbedding {
 		errs = append(errs, c.Worker.validate()...)

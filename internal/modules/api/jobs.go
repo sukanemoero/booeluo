@@ -137,6 +137,9 @@ type jobSnapshot struct {
 	Metadata *metadataView `json:"metadata,omitempty"`
 	// Runtime S2 fields (runtime_views.go).
 	jobRuntimeView
+	// Dimensions reports acceptance, security, ingestion, attributes and
+	// AI separately (upload plans; S2 security-image).
+	Dimensions *dimensionsView `json:"dimensions,omitempty"`
 }
 
 func viewStep(st jobs.Step) stepView {
@@ -425,6 +428,10 @@ func (s *Server) getJob(w http.ResponseWriter, r *http.Request, p *principal) {
 	}
 	if snap.Metadata, err = s.jobMetadata(r.Context(), j, p, stRec); err != nil {
 		s.storeError(w, r, "get metadata", err)
+		return
+	}
+	if snap.Dimensions, err = s.jobDimensions(r.Context(), j, steps, stRec); err != nil {
+		s.storeError(w, r, "get security", err)
 		return
 	}
 	s.writeJSON(w, r, http.StatusOK, snap)

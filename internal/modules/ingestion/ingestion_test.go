@@ -18,6 +18,7 @@ import (
 	"github.com/sukanemoero/booeluo/internal/core/booru"
 	"github.com/sukanemoero/booeluo/internal/core/jobs"
 	"github.com/sukanemoero/booeluo/internal/core/storage"
+	"github.com/sukanemoero/booeluo/internal/core/uploadsec"
 	"github.com/sukanemoero/booeluo/internal/infrastructure/moebooru/clienttest"
 	"github.com/sukanemoero/booeluo/internal/infrastructure/moebooru/mock"
 	"github.com/sukanemoero/booeluo/internal/modules/ingestion"
@@ -109,8 +110,43 @@ func (f *input) Read(_ context.Context, c jobs.AssetContent) ([]byte, error) {
 	return bytes.Clone(f.data), nil
 }
 
+// fakeGate is a scripted security gate: it records every call and returns
+// the configured state (passed by default) bound to the bytes it was given.
+type fakeGate struct {
+	mu    sync.Mutex
+	state uploadsec.State
+	err   error
+	calls []uploadsec.Subject
+	data  [][]byte
+}
+
+func (g *fakeGate) Clear(_ context.Context, _ jobs.Lease, sub uploadsec.Subject, data []byte) (uploadsec.Verdict, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.calls = append(g.calls, sub)
+	g.data = append(g.data, bytes.Clone(data))
+	if g.err != nil {
+		return uploadsec.Verdict{}, g.err
+	}
+	if sha256.Sum256(data) != sub.SHA256 {
+		return uploadsec.Verdict{}, uploadsec.ErrContentMismatch
+	}
+	st := g.state
+	if st == "" {
+		st = uploadsec.StatePassed
+	}
+	return uploadsec.Verdict{ID: "v-1", Subject: sub, State: st, Code: string(st)}, nil
+}
+
+func (g *fakeGate) count() int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return len(g.calls)
+}
+
 type env struct {
 	t      *testing.T
+	gate   *fakeGate
 	mock   *mock.Mock
 	client *spy
 	store  *storetest.Store
@@ -133,8 +169,9 @@ func newEnv(t *testing.T, data []byte, opts mock.Options, maxSends int) *env {
 		RevisionLifecycle: jobs.RevisionActive, Content: jobs.AssetContent{SourceType: jobs.SourceStagedUpload,
 			StorageRef: "ab/cd.png", Size: int64(len(data)), SHA256: sha256.Sum256(data)}}}
 	e.input = &input{data: data}
+	e.gate = &fakeGate{}
 	h, err := ingestion.New(e.assets, e.input, e.store, e.client, ingestion.Options{VisibilityWindow: window,
-		MaxSends: maxSends, UploadTimeout: uploadTimeout, Now: e.clock, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+		MaxSends: maxSends, UploadTimeout: uploadTimeout, Gate: e.gate, Now: e.clock, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -792,12 +829,14 @@ func TestTaskValidation(t *testing.T) {
 
 func TestNewValidates(t *testing.T) {
 	m := mock.New(mock.Options{})
-	ok := ingestion.Options{VisibilityWindow: time.Second, MaxSends: 1, UploadTimeout: time.Second}
+	ok := ingestion.Options{VisibilityWindow: time.Second, MaxSends: 1, UploadTimeout: time.Second, Gate: &fakeGate{}}
 	if _, err := ingestion.New(&assets{}, &input{}, storetest.New(), m, ok); err != nil {
 		t.Fatal(err)
 	}
-	for _, o := range []ingestion.Options{{MaxSends: 1, UploadTimeout: time.Second}, {VisibilityWindow: time.Second, UploadTimeout: time.Second},
-		{VisibilityWindow: time.Second, MaxSends: 1}} {
+	for _, o := range []ingestion.Options{{MaxSends: 1, UploadTimeout: time.Second, Gate: &fakeGate{}},
+		{VisibilityWindow: time.Second, UploadTimeout: time.Second, Gate: &fakeGate{}},
+		{VisibilityWindow: time.Second, MaxSends: 1, Gate: &fakeGate{}},
+		{VisibilityWindow: time.Second, MaxSends: 1, UploadTimeout: time.Second}} {
 		if _, err := ingestion.New(&assets{}, &input{}, storetest.New(), m, o); err == nil {
 			t.Fatalf("options %+v accepted", o)
 		}
@@ -972,5 +1011,118 @@ func TestReconcileWaitsDoNotExhaustAttempts(t *testing.T) {
 	}
 	if e.uploads() != 3 || e.op().SendCount != 3 {
 		t.Fatalf("uploads %d sends %d", e.uploads(), e.op().SendCount)
+	}
+}
+
+// --- upload security gate ------------------------------------------------------
+
+func TestGateClearsBeforeAnySend(t *testing.T) {
+	e := newEnv(t, clienttest.PNG(t, 8, 8), mock.Options{}, 3)
+	if err := e.attempt(context.Background(), 1); err != nil {
+		t.Fatal(err)
+	}
+	if e.gate.count() != 1 || !bytes.Equal(e.gate.data[0], e.data) {
+		t.Fatalf("gate calls %d", e.gate.count())
+	}
+	// The gate saw exactly the bytes the Booru received.
+	r := assertStored(t, e, storage.ProvenanceCreated, false)
+	if e.gate.calls[0].SHA256 != r.UploadSHA256 || e.gate.calls[0].Generation != 1 {
+		t.Fatalf("gate subject %+v", e.gate.calls[0])
+	}
+	// A replay of the stored revision does not ask the gate again.
+	if err := e.attempt(context.Background(), 2); err != nil {
+		t.Fatal(err)
+	}
+	if e.gate.count() != 1 {
+		t.Fatalf("stored replay asked the gate: %d", e.gate.count())
+	}
+}
+
+func TestGateRejectionNeverReachesBooru(t *testing.T) {
+	cases := map[uploadsec.State]jobs.FailureClass{
+		uploadsec.StateRejectedMalware:         jobs.ClassSecurityRejected,
+		uploadsec.StateRejectedSuspicious:      jobs.ClassSecurityRejected,
+		uploadsec.StateRejectedInvalidImage:    jobs.ClassInvalidInput,
+		uploadsec.StateRejectedUnsupportedType: jobs.ClassInvalidInput,
+		uploadsec.StateRejectedResourceLimit:   jobs.ClassInvalidInput,
+	}
+	for st, class := range cases {
+		e := newEnv(t, clienttest.PNG(t, 8, 8), mock.Options{}, 3)
+		e.gate.state = st
+		err := e.attempt(context.Background(), 1)
+		failure(t, err, jobs.CategoryPermanent, string(st))
+		var f *worker.Failure
+		errors.As(err, &f)
+		if f.Class != class || f.Message != st.Message() {
+			t.Fatalf("%s: class %s message %q", st, f.Class, f.Message)
+		}
+		if len(e.mock.Calls()) != 0 {
+			t.Fatalf("%s: Booru called %+v", st, e.mock.Calls())
+		}
+		if op := e.op(); op.State != storage.OpPending || op.SendCount != 0 {
+			t.Fatalf("%s: operation %+v", st, op)
+		}
+	}
+}
+
+func TestGateBlockedRetriesWithoutSending(t *testing.T) {
+	for _, st := range []uploadsec.State{uploadsec.StateBlockedScanUnavailable, uploadsec.StateBlockedScanInconclusive,
+		uploadsec.StateBlockedSignaturesStale, uploadsec.StateBlockedValidator, "unknown_state"} {
+		e := newEnv(t, clienttest.PNG(t, 8, 8), mock.Options{}, 3)
+		e.gate.state = st
+		err := e.attempt(context.Background(), 1)
+		failure(t, err, jobs.CategoryTransient, string(st))
+		var f *worker.Failure
+		errors.As(err, &f)
+		if f.RetryAfter < time.Minute || f.Class != jobs.ClassTransient {
+			t.Fatalf("%s: retry after %s class %s", st, f.RetryAfter, f.Class)
+		}
+		if len(e.mock.Calls()) != 0 {
+			t.Fatalf("%s: Booru called", st)
+		}
+		// Recovered scanner: the next attempt clears and stores.
+		e.gate.state = uploadsec.StatePassed
+		if err := e.attempt(context.Background(), 2); err != nil {
+			t.Fatalf("%s: after recovery: %v", st, err)
+		}
+		assertStored(t, e, storage.ProvenanceCreated, false)
+	}
+}
+
+func TestGateErrors(t *testing.T) {
+	e := newEnv(t, clienttest.PNG(t, 8, 8), mock.Options{}, 3)
+	e.gate.err = fmt.Errorf("verdict: %w", jobs.ErrFenced)
+	if err := e.attempt(context.Background(), 1); !errors.Is(err, jobs.ErrFenced) {
+		t.Fatalf("fenced verdict: %v", err)
+	}
+	e.gate.err = errors.New("db down")
+	failure(t, e.attempt(context.Background(), 1), jobs.CategoryTransient, ingestion.CodeStoreUnavailable)
+	e.gate.err = uploadsec.ErrContentMismatch
+	err := e.attempt(context.Background(), 1)
+	failure(t, err, jobs.CategoryPermanent, ingestion.CodeSecurityMismatch)
+	var f *worker.Failure
+	if errors.As(err, &f); f.Class != jobs.ClassDataIntegrity {
+		t.Fatalf("class %s", f.Class)
+	}
+	if len(e.mock.Calls()) != 0 {
+		t.Fatal("Booru called after a gate error")
+	}
+}
+
+func TestGateBeforeResendAfterUncertainSend(t *testing.T) {
+	// The first send times out after the Booru stored nothing; the re-send
+	// path is gated again (and the stored verdict would be reused by the
+	// real gate).
+	e := newEnv(t, clienttest.PNG(t, 8, 8), mock.Options{}, 3)
+	e.mock.FailNext(mock.OpUpload, mock.FaultUncertainNoEffect)
+	_ = e.attempt(context.Background(), 1)
+	if e.gate.count() != 1 {
+		t.Fatalf("gate calls %d", e.gate.count())
+	}
+	e.advance(uploadTimeout + window + time.Minute)
+	e.gate.state = uploadsec.StateBlockedScanUnavailable
+	failure(t, e.attempt(context.Background(), 2), jobs.CategoryTransient, string(uploadsec.StateBlockedScanUnavailable))
+	if e.uploads() != 1 {
+		t.Fatalf("re-send happened while blocked: %d uploads", e.uploads())
 	}
 }

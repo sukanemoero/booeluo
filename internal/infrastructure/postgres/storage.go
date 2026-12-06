@@ -804,7 +804,7 @@ const recordSelect = `
 	       coalesce(o.send_count, 0),
 	       EXISTS (SELECT 1 FROM jobs j JOIN job_steps st ON st.job_id = j.id
 	               WHERE j.asset_id = s.asset_id AND j.asset_revision = s.asset_revision
-	               AND j.plan_version IN ('` + jobs.P1StoragePlanVersion + `', '` + jobs.P1StorageMetadataPlanVersion + `', '` + jobs.P2SemanticPlanVersion + `')
+	               AND j.plan_version IN ('` + jobs.P1StoragePlanVersion + `', '` + jobs.P1StorageMetadataPlanVersion + `', '` + jobs.P2SemanticPlanVersion + `', '` + jobs.P1StorageAttributesPlanVersion + `')
 	               AND st.name = '` + jobs.P1IngestionStep + `'
 	               AND st.state NOT IN ('succeeded', 'failed', 'canceled', 'superseded'))
 	FROM asset_storage s

@@ -353,9 +353,9 @@ var foreignKeyErrors = map[string]error{
 	"stream_events_stream_fkey": jobs.ErrNotFound,
 	// 0011-0013 S1 contract tables (mapped by the runtime team so the
 	// foreign-key name check passes; owning teams may refine).
-	"artifacts_asset_id_asset_revision_source_sha256_fkey":          jobs.ErrNotFound,
+	"artifacts_asset_id_asset_revision_source_sha256_fkey":          jobs.ErrInvalidArgument,
 	"artifacts_job_id_fkey":                                         jobs.ErrNotFound,
-	"artifacts_preprocess_profile_id_fkey":                          jobs.ErrNotFound,
+	"artifacts_preprocess_profile_id_fkey":                          jobs.ErrInvalidArgument,
 	"artifacts_step_id_fkey":                                        jobs.ErrNotFound,
 	"embedding_vectors_artifact_id_asset_id_asset_revision_fkey":    jobs.ErrNotFound,
 	"embedding_vectors_asset_id_asset_revision_source_sha256_fkey":  jobs.ErrNotFound,
@@ -365,7 +365,7 @@ var foreignKeyErrors = map[string]error{
 	"embedding_vectors_space_id_profile_id_fkey":                    jobs.ErrNotFound,
 	"embedding_vectors_step_id_fkey":                                jobs.ErrNotFound,
 	"image_classifications_measurement_id_fkey":                     jobs.ErrNotFound,
-	"image_measurements_asset_id_asset_revision_source_sha256_fkey": jobs.ErrNotFound,
+	"image_measurements_asset_id_asset_revision_source_sha256_fkey": jobs.ErrInvalidArgument,
 	"image_measurements_job_id_fkey":                                jobs.ErrNotFound,
 	"image_measurements_step_id_fkey":                               jobs.ErrNotFound,
 	"observation_evidence_observation_id_fkey":                      jobs.ErrNotFound,
@@ -381,6 +381,12 @@ var foreignKeyErrors = map[string]error{
 	"semantic_snapshots_step_id_fkey":                               jobs.ErrNotFound,
 	"vector_space_members_profile_id_dimension_fkey":                jobs.ErrInvalidArgument,
 	"vector_space_members_space_id_dimension_fkey":                  jobs.ErrInvalidArgument,
+	// S2 security-image: upload security verdicts and previews. A digest
+	// FK miss means the stored revision is not the one the row names.
+	"upload_security_previews_verdict_id_verdict_state_fkey": jobs.ErrInvalidArgument,
+	"upload_security_verdicts_asset_id_asset_revision_fkey":  jobs.ErrNotFound,
+	"upload_security_verdicts_job_id_fkey":                   jobs.ErrNotFound,
+	"upload_security_verdicts_step_id_fkey":                  jobs.ErrNotFound,
 }
 
 // mapErr converts PostgreSQL errors into domain errors (wrapping the

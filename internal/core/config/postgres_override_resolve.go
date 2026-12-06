@@ -300,6 +300,8 @@ func (c *Config) roleModule() (path, env string, o PostgresOverride) {
 		return "ingestion.postgres", "INGESTION", c.Ingestion.Postgres
 	case RoleWorkerMetadata:
 		return "metadata.postgres", "METADATA", c.Metadata.Postgres
+	case RoleWorkerAttributes:
+		return "attributes.postgres", "ATTRIBUTES", c.Attributes.Postgres
 	}
 	return "", "", PostgresOverride{}
 }

@@ -19,9 +19,10 @@ import (
 func TestDefaultTopologyWorkerConsumers(t *testing.T) {
 	topo := DefaultTopology()
 	want := map[string]string{
-		EmbeddingConsumer: messaging.JobsSubject(jobs.P0EmbeddingStep),
-		IngestionConsumer: messaging.JobsSubject(jobs.P1IngestionStep),
-		MetadataConsumer:  messaging.JobsSubject(jobs.P1MetadataStep),
+		EmbeddingConsumer:  messaging.JobsSubject(jobs.P0EmbeddingStep),
+		IngestionConsumer:  messaging.JobsSubject(jobs.P1IngestionStep),
+		MetadataConsumer:   messaging.JobsSubject(jobs.P1MetadataStep),
+		AttributesConsumer: messaging.JobsSubject(jobs.P1AttributesStep),
 	}
 	for _, c := range p2StepConsumers {
 		want[c.durable] = messaging.JobsSubject(c.step)

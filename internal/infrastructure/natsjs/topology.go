@@ -11,6 +11,7 @@ import (
 
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sukanemoero/booeluo/internal/core/jobs"
 	"github.com/sukanemoero/booeluo/internal/core/messaging"
 )
 
@@ -110,6 +111,13 @@ func IngestionConsumerConfig() jetstream.ConsumerConfig {
 // overlaps none of them.
 func MetadataConsumerConfig() jetstream.ConsumerConfig {
 	return workerConsumerConfig(MetadataConsumer, "metadata worker dispatches", "metadata")
+}
+
+// AttributesConsumerConfig is the durable pull consumer of attributes
+// dispatches (p2 role subject imagegraph.jobs.attributes; worker-attributes).
+func AttributesConsumerConfig() jetstream.ConsumerConfig {
+	cfg, _ := StepConsumerConfig(jobs.P2AttributesStep)
+	return cfg
 }
 
 // workerConsumerConfig is the delivery contract of every worker consumer.

@@ -148,6 +148,14 @@ func Load(opts LoadOptions) (*Config, error) {
 	} else {
 		cfg.Metadata.Postgres = PostgresOverride{}
 	}
+	if cfg.Role != RoleWorkerIngestion && cfg.Role != RoleWorkerAttributes {
+		cfg.Security = SecurityConfig{}
+	}
+	if cfg.Role != RoleWorkerAttributes {
+		cfg.Attributes = AttributesConfig{}
+	} else {
+		cfg.Attributes.Postgres = PostgresOverride{}
+	}
 	if cfg.Role != RoleAPI {
 		cfg.API = APIConfig{}
 	}
@@ -342,6 +350,11 @@ func applyEnv(cfg *Config, lookup func(string) (string, bool)) error {
 	bindings = append(bindings, ingestionEnvBindings(&cfg.Ingestion)...)
 	// BOOELUO_METADATA_* (worker-metadata; config_metadata.go).
 	bindings = append(bindings, metadataEnvBindings(&cfg.Metadata)...)
+	// BOOELUO_SECURITY_CLAMAV_ADDRESS, BOOELUO_ATTRIBUTES_ARTIFACT_ROOT
+	// (config_security.go).
+	bindings = append(bindings,
+		envBinding{"SECURITY_CLAMAV_ADDRESS", func(v string) error { cfg.Security.ClamAV.Address = v; return nil }},
+		envBinding{"ATTRIBUTES_ARTIFACT_ROOT", func(v string) error { cfg.Attributes.ArtifactRoot = v; return nil }})
 	// BOOELUO_API_UPLOADS_DEFAULT_PLAN, _CLEANUP_RELEASE_TRANSFORMED
 	// (config_api.go).
 	bindings = append(bindings, uploadsStorageEnv(&cfg.API.Uploads)...)
@@ -408,6 +421,7 @@ func explicitPostgres(raw []byte, lookup func(string) (string, bool)) (postgresE
 		Embedding   module         `yaml:"embedding"`
 		Ingestion   module         `yaml:"ingestion"`
 		Metadata    module         `yaml:"metadata"`
+		Attributes  module         `yaml:"attributes"`
 		Booru       module         `yaml:"booru"`
 	}
 	if err := yaml.Unmarshal(raw, &probe); err != nil {
@@ -434,9 +448,10 @@ func explicitPostgres(raw []byte, lookup func(string) (string, bool)) (postgresE
 		modules: map[string]map[string]bool{
 			"api.postgres": keys(probe.API.Postgres), "coordinator.postgres": keys(probe.Coordinator.Postgres),
 			"outbox.postgres": keys(probe.Outbox.Postgres), "embedding.postgres": keys(probe.Embedding.Postgres),
-			"ingestion.postgres": keys(probe.Ingestion.Postgres),
-			"metadata.postgres":  keys(probe.Metadata.Postgres),
-			booruPostgresPath:    keys(probe.Booru.Postgres),
+			"ingestion.postgres":  keys(probe.Ingestion.Postgres),
+			"metadata.postgres":   keys(probe.Metadata.Postgres),
+			"attributes.postgres": keys(probe.Attributes.Postgres),
+			booruPostgresPath:     keys(probe.Booru.Postgres),
 		},
 	}, nil
 }

@@ -18,7 +18,18 @@
 //     runtime records superseded), requires a staged_upload input, reads it
 //     through the read-only Input port (size and SHA-256 verified before
 //     any byte is used) and accepts only PNG and JPEG headers;
-//  2. opens the operation (idempotent). A revision that is already stored
+//  2. opens the operation (idempotent). Unless the revision is already
+//     stored or its post is already known, the upload security gate
+//     (Options.Gate, internal/modules/security) must clear the exact bytes
+//     read in step 1 before anything else happens: the gate scans and
+//     validates them (or reuses a passed verdict bound to the same digest,
+//     policy and validator) and records the verdict as a fenced
+//     checkpoint. Rejected content fails the step permanently (class
+//     security_rejected or invalid_input, code = the security state);
+//     blocked content (scanner unavailable, inconclusive or stale
+//     signatures, validator unavailable) is retried later and never sent.
+//     The bytes sent to the Booru are the same in-memory bytes the gate
+//     cleared. A revision that is already stored
 //     is completed again with the recorded content (a duplicate delivery or
 //     a commit that was refused after the binding was written);
 //  3. an operation whose post is known (uploaded) is only verified;
@@ -86,6 +97,7 @@ import (
 	"github.com/sukanemoero/booeluo/internal/core/jobs"
 	"github.com/sukanemoero/booeluo/internal/core/media"
 	"github.com/sukanemoero/booeluo/internal/core/storage"
+	"github.com/sukanemoero/booeluo/internal/core/uploadsec"
 	"github.com/sukanemoero/booeluo/internal/runtime/worker"
 )
 
@@ -101,6 +113,13 @@ type AssetReader interface {
 // jobs.ErrInvalidArgument.
 type Input interface {
 	Read(ctx context.Context, c jobs.AssetContent) ([]byte, error)
+}
+
+// Gate is the upload security gate (security.Gate): it decides about the
+// complete bytes of the subject for the attempt l and records the verdict
+// as a fenced checkpoint. Only uploadsec.StatePassed clears the bytes.
+type Gate interface {
+	Clear(ctx context.Context, l jobs.Lease, sub uploadsec.Subject, data []byte) (uploadsec.Verdict, error)
 }
 
 // Error codes recorded by this handler (step error codes, operation codes
@@ -142,6 +161,9 @@ const (
 	CodeContentMismatch = "booru_content_mismatch"
 	CodeOriginalInvalid = "booru_original_unverifiable"
 	CodeAttemptsSpent   = "attempts_exhausted"
+	// CodeSecurityMismatch: the bytes read do not match the subject the
+	// gate was asked about (never expected; the input port verifies them).
+	CodeSecurityMismatch = "security_content_mismatch"
 
 	// reconcileWaitSlack is added to the remaining reconcile wait so the
 	// next attempt is due just after the window rather than just before it
@@ -166,6 +188,9 @@ type Options struct {
 	// the adapter applies the same bound itself). It is also part of the
 	// re-send wait (see VisibilityWindow).
 	UploadTimeout time.Duration
+	// Gate is the upload security gate (required): no byte reaches the
+	// Booru unless it cleared them.
+	Gate Gate
 	// Now is the clock compared with Operation.LastSendAt (default
 	// time.Now).
 	Now    func() time.Time
@@ -189,6 +214,9 @@ func New(assets AssetReader, input Input, store storage.Store, client booru.Clie
 	}
 	if client.Instance() == "" {
 		return nil, errors.New("ingestion: booru client has no instance id")
+	}
+	if opts.Gate == nil {
+		return nil, errors.New("ingestion: the upload security gate is required")
 	}
 	if opts.VisibilityWindow <= 0 || opts.MaxSends < 1 || opts.UploadTimeout <= 0 {
 		return nil, errors.New("ingestion: visibility window, max sends and upload timeout must be positive")
@@ -229,15 +257,21 @@ func (h *Handler) Handle(ctx context.Context, t worker.Task) (worker.Commit, err
 	if err != nil {
 		return nil, inputErr(ctx, err)
 	}
-	info, err := media.DecodeHeader(data)
-	if err != nil || (info.Format != media.PNG && info.Format != media.JPEG) {
-		return nil, worker.Permanent(CodeFormatUnsupported, "input is not a valid PNG or JPEG image", err)
-	}
-	sum := md5.Sum(data)
 	log := t.Logger
 	if log == nil {
 		log = h.log
 	}
+	sub := uploadsec.Subject{AssetID: a.ID, Revision: a.Revision, Generation: a.Generation, SHA256: a.Content.SHA256, Size: a.Content.Size}
+	info, err := media.DecodeHeader(data)
+	if err != nil || (info.Format != media.PNG && info.Format != media.JPEG) {
+		// Not even a supported header: the gate still records its verdict
+		// (and a malware detection as such) before the step fails.
+		if gerr := h.clear(ctx, t.Lease, sub, data, log); gerr != nil {
+			return canceledAtCheckpoint(nil, gerr)
+		}
+		return nil, worker.Permanent(CodeFormatUnsupported, "input is not a valid PNG or JPEG image", err)
+	}
+	sum := md5.Sum(data)
 	at := &attempt{
 		h: h, lease: t.Lease, data: data, format: info.Format, width: info.Width, height: info.Height,
 		md5:  hex.EncodeToString(sum[:]),
@@ -251,7 +285,66 @@ func (h *Handler) Handle(ctx context.Context, t worker.Task) (worker.Commit, err
 		return canceledAtCheckpoint(nil, storeErr("open upload operation", err))
 	}
 	at.op = op
+	if needsClearance(op, rec) {
+		if err := h.clear(ctx, t.Lease, sub, data, at.log); err != nil {
+			return canceledAtCheckpoint(nil, err)
+		}
+	}
 	return canceledAtCheckpoint(at.run(ctx, rec))
+}
+
+// needsClearance reports whether the attempt may still send: everything
+// except an already stored revision, an operation whose post is known
+// (only verified, never sent again) and an unresolved operation (fails).
+func needsClearance(op storage.Operation, rec storage.Record) bool {
+	if rec.State == storage.StateStored {
+		return false
+	}
+	switch op.State {
+	case storage.OpUploaded, storage.OpVerified, storage.OpUnresolved:
+		return false
+	}
+	return true
+}
+
+// Retry delays of blocked security states (the scanner or validator must
+// recover or signatures must update first).
+const (
+	blockedScanRetry      = time.Minute
+	blockedSignatureRetry = 10 * time.Minute
+)
+
+// clear runs the security gate on data and maps its verdict.
+func (h *Handler) clear(ctx context.Context, l jobs.Lease, sub uploadsec.Subject, data []byte, log *slog.Logger) error {
+	v, err := h.opts.Gate.Clear(ctx, l, sub, data)
+	switch {
+	case err != nil && ctx.Err() != nil:
+		return ctx.Err()
+	case err != nil && errors.Is(err, jobs.ErrInvalidArgument):
+		return worker.Permanent(CodeSecurityMismatch, "security verdict could not be bound to the input", err)
+	case err != nil && errors.Is(err, uploadsec.ErrContentMismatch):
+		return &worker.Failure{Failure: jobs.Failure{Category: jobs.CategoryPermanent, Code: CodeSecurityMismatch,
+			Message: "the input bytes do not match the security subject", Class: jobs.ClassDataIntegrity}, Err: err}
+	case err != nil:
+		return storeErr("record security verdict", err)
+	}
+	log.Info("security gate", "verdict_id", v.ID, "state", v.State, "code", v.Code)
+	switch {
+	case v.State == uploadsec.StatePassed:
+		if v.SHA256 != sha256.Sum256(data) {
+			return worker.Permanent(CodeSecurityMismatch, "the cleared digest does not match the input", nil)
+		}
+		return nil
+	case v.State.Rejected():
+		return &worker.Failure{Failure: jobs.Failure{Category: jobs.CategoryPermanent, Code: string(v.State),
+			Message: v.State.Message(), Class: v.State.Class()}}
+	}
+	after := blockedScanRetry
+	if v.State == uploadsec.StateBlockedSignaturesStale {
+		after = blockedSignatureRetry
+	}
+	return &worker.Failure{Failure: jobs.Failure{Category: jobs.CategoryTransient, Code: string(v.State),
+		Message: v.State.Message(), Class: jobs.ClassTransient}, RetryAfter: after}
 }
 
 // canceledAtCheckpoint turns a cancellation committed by a fenced

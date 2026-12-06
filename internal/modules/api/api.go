@@ -26,6 +26,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"github.com/sukanemoero/booeluo/internal/core/uploadsec"
 	"io"
 	"log/slog"
 	"net"
@@ -117,6 +118,10 @@ type Stores struct {
 	// Streams serves GET /v1/streams/{stream}/events (runtime S2,
 	// non-job event streams). Optional; without it the route answers 404.
 	Streams events.Reader
+	// Security reads upload security verdicts (S2): the security
+	// dimension of storage job snapshots. Optional; without it the
+	// dimension is omitted.
+	Security uploadsec.Reader
 }
 
 // PrincipalConfig declares one API caller.

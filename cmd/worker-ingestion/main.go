@@ -55,12 +55,15 @@ import (
 	"github.com/sukanemoero/booeluo/internal/core/jobs"
 	"github.com/sukanemoero/booeluo/internal/core/lifecycle"
 	"github.com/sukanemoero/booeluo/internal/core/logging"
+	"github.com/sukanemoero/booeluo/internal/infrastructure/clamav"
 	"github.com/sukanemoero/booeluo/internal/infrastructure/fixturefs"
+	"github.com/sukanemoero/booeluo/internal/infrastructure/imagebox"
 	"github.com/sukanemoero/booeluo/internal/infrastructure/moebooru"
 	"github.com/sukanemoero/booeluo/internal/infrastructure/natsjs"
 	"github.com/sukanemoero/booeluo/internal/infrastructure/postgres"
 	"github.com/sukanemoero/booeluo/internal/modules/ingestion"
 	"github.com/sukanemoero/booeluo/internal/modules/pipeline"
+	"github.com/sukanemoero/booeluo/internal/modules/security"
 	"github.com/sukanemoero/booeluo/internal/runtime/health"
 	"github.com/sukanemoero/booeluo/internal/runtime/heartbeat"
 	"github.com/sukanemoero/booeluo/internal/runtime/worker"
@@ -84,6 +87,9 @@ const (
 )
 
 func main() {
+	// A re-executed isolated decoder child handles its request and exits
+	// here (internal/infrastructure/imagebox).
+	imagebox.MaybeRunChild()
 	os.Exit(run(os.Args[1:]))
 }
 
@@ -165,9 +171,15 @@ func runtimeOptions(w config.WorkerConfig, owner string, log *slog.Logger) worke
 }
 
 // handlerOptions maps the ingestion and booru sections to handler options.
-func handlerOptions(cfg *config.Config, log *slog.Logger) ingestion.Options {
+func handlerOptions(cfg *config.Config, gate ingestion.Gate, log *slog.Logger) ingestion.Options {
 	return ingestion.Options{VisibilityWindow: cfg.Ingestion.VisibilityWindow, MaxSends: cfg.Ingestion.MaxSends,
-		UploadTimeout: cfg.Booru.HTTP.UploadTimeout, Logger: log}
+		UploadTimeout: cfg.Booru.HTTP.UploadTimeout, Gate: gate, Logger: log}
+}
+
+// gateBudget is the worst-case time of the security gate in one attempt:
+// two engine reads around a full scan and one isolated decode.
+func gateBudget(s config.SecurityConfig) time.Duration {
+	return s.ClamAV.ScanTimeout + 2*s.ClamAV.ConnectTimeout + s.Decoder.Timeout
 }
 
 // checkSettings rejects settings the role cannot run with, before any
@@ -192,9 +204,10 @@ func checkSettings(cfg *config.Config) error {
 	}
 	// One attempt may run a full-length upload and then read the post and
 	// its original back (each read bounded by the request timeout).
-	if h := cfg.Booru.HTTP; w.HandlerTimeout <= h.UploadTimeout+h.RequestTimeout {
-		return fmt.Errorf("ingestion.worker.handler_timeout %s must exceed booru.http.upload_timeout + booru.http.request_timeout (%s)",
-			w.HandlerTimeout, h.UploadTimeout+h.RequestTimeout)
+	// ... and before that the security gate (scan + isolated decode).
+	if h := cfg.Booru.HTTP; w.HandlerTimeout <= h.UploadTimeout+h.RequestTimeout+gateBudget(cfg.Security) {
+		return fmt.Errorf("ingestion.worker.handler_timeout %s must exceed booru.http.upload_timeout + booru.http.request_timeout + the security gate budget (%s)",
+			w.HandlerTimeout, h.UploadTimeout+h.RequestTimeout+gateBudget(cfg.Security))
 	}
 	return nil
 }
@@ -284,7 +297,25 @@ func serve(ctx context.Context, cfg *config.Config, log *slog.Logger) (err error
 		return err
 	}
 
-	h, err := ingestion.New(postgres.NewAssetStore(pool), inputs, store, client, handlerOptions(cfg, log))
+	scanner, err := clamav.New(clamav.OptionsFromConfig(cfg.Security))
+	if err != nil {
+		return err
+	}
+	box, err := imagebox.NewRunner(imagebox.OptionsFromConfig(cfg.Security))
+	if err != nil {
+		return err
+	}
+	iso, err := box.SelfTest(startCtx)
+	if err != nil {
+		return fmt.Errorf("isolated image decoder: %w", err)
+	}
+	log.Info("isolated image decoder ready", "namespaces", iso.Namespaces, "network_up", iso.NetworkUp, "rlimits", iso.Rlimits)
+	gate, err := security.New(scanner, box, postgres.NewSecurityStore(pool), security.Options{
+		Policy: security.PolicyFromConfig(cfg.Security, box.Limits()), Logger: log})
+	if err != nil {
+		return err
+	}
+	h, err := ingestion.New(postgres.NewAssetStore(pool), inputs, store, client, handlerOptions(cfg, gate, log))
 	if err != nil {
 		return err
 	}
@@ -322,6 +353,7 @@ func serve(ctx context.Context, cfg *config.Config, log *slog.Logger) (err error
 		{Checker: natsjs.NewTopologyCheck(conn, natsjs.DefaultTopology()), Required: true},
 		{Checker: fixturefs.NewDirCheck(fixturefs.CheckStaging, w.StagingRoot, fixturefs.CodeStagingUnreadable), Required: true},
 		{Checker: booruCheck(client), Required: false},
+		{Checker: scannerCheck(scanner, cfg.Security.MaxSignatureAge), Required: false},
 	}
 	liveAgg, readyAgg, err := health.RoleAggregators(log,
 		[]corehealth.Checker{corehealth.Progress("worker_slots", rt.OldestSlotProgress, workerLiveness(w, cfg.Booru.HTTP.UploadTimeout), nil),
@@ -346,6 +378,35 @@ func serve(ctx context.Context, cfg *config.Config, log *slog.Logger) (err error
 	tasks = append(tasks, lifecycle.Task{Name: "heartbeat", Run: hb.Run})
 	running = true
 	return lifecycle.Run(ctx, lifecycle.Options{Logger: log, ShutdownTimeout: cfg.Shutdown.Timeout}, tasks...)
+}
+
+// Readiness check of the malware scanner.
+const (
+	CheckScanner           = "malware_scanner"
+	CodeScannerUnavailable = "scanner_unavailable"
+	CodeSignaturesStale    = "signatures_stale"
+	CodeSignaturesUnknown  = "signatures_unknown"
+	scannerProbeTimeout    = 5 * time.Second
+)
+
+// scannerCheck reports the scanner's availability and signature freshness
+// (degraded, never failing: uploads stay blocked, never sent, while the
+// scanner is down, and stored images are unaffected).
+func scannerCheck(c *clamav.Client, maxAge time.Duration) corehealth.Checker {
+	return corehealth.CheckFunc(CheckScanner, func(ctx context.Context) corehealth.Result {
+		ctx, cancel := context.WithTimeout(ctx, scannerProbeTimeout)
+		defer cancel()
+		e, err := c.Engine(ctx)
+		switch {
+		case err != nil:
+			return corehealth.Degraded(CodeScannerUnavailable, err)
+		case !e.Known():
+			return corehealth.Degraded(CodeSignaturesUnknown, errors.New("scanner reports no signature database"))
+		case time.Since(e.SignatureTime) > maxAge:
+			return corehealth.Degraded(CodeSignaturesStale, fmt.Errorf("signatures %d are older than %s", e.SignatureVersion, maxAge))
+		}
+		return corehealth.OK()
+	})
 }
 
 // prober is the side-effect-free availability check of the Booru.
