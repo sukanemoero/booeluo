@@ -13,35 +13,46 @@ import (
 func TestSuperseded(t *testing.T) {
 	t0 := time.Unix(1700000000, 0).UTC()
 	fetched := time.Unix(1800000000, 0).UTC()
-	before, after := fetched.Add(-time.Second), fetched.Add(time.Second)
-	mk := func(change int64, updated time.Time) Snapshot {
-		return Snapshot{Change: change, UpstreamUpdatedAt: updated, FetchedAt: fetched}
+	earlier, later := fetched.Add(-time.Second), fetched.Add(time.Second)
+	mk := func(change int64, updated, fetch time.Time) Snapshot {
+		return Snapshot{Change: change, UpstreamUpdatedAt: updated, FetchedAt: fetch}
 	}
-	cur := Snapshot{Change: 5, UpstreamUpdatedAt: t0}
 	for _, tc := range []struct {
-		name      string
-		obs, cur  Snapshot
-		committed time.Time
-		want      bool
+		name     string
+		obs, cur Snapshot
+		want     bool
 	}{
-		{"change lower, time equal", mk(4, t0), cur, before, true},
-		{"time lower, change equal", mk(5, t0.Add(-time.Minute)), cur, before, true},
-		{"both lower", mk(4, t0.Add(-time.Minute)), cur, before, true},
-		{"change lower, time unknown", mk(4, time.Time{}), cur, before, true},
-		{"change higher", mk(6, t0), cur, after, false},
-		{"time higher", mk(5, t0.Add(time.Minute)), cur, after, false},
-		{"contradictory", mk(6, t0.Add(-time.Minute)), cur, after, false},
-		{"contradictory reversed", mk(4, t0.Add(time.Minute)), cur, after, false},
-		{"equal, committed after fetch", mk(5, t0), cur, after, true},
-		{"equal, committed before fetch", mk(5, t0), cur, before, false},
-		{"unknown, committed after fetch", mk(0, time.Time{}), Snapshot{}, after, true},
-		{"unknown, committed before fetch", mk(0, time.Time{}), Snapshot{}, before, false},
-		{"equal, no fetch time", Snapshot{Change: 5, UpstreamUpdatedAt: t0}, cur, after, false},
-		{"current change unknown", mk(4, t0), Snapshot{UpstreamUpdatedAt: t0}, before, false},
+		{"change lower, time equal", mk(4, t0, fetched), mk(5, t0, earlier), true},
+		{"time lower, change equal", mk(5, t0.Add(-time.Minute), fetched), mk(5, t0, earlier), true},
+		{"both lower", mk(4, t0.Add(-time.Minute), fetched), mk(5, t0, earlier), true},
+		{"change lower, time unknown", mk(4, time.Time{}, fetched), mk(5, t0, earlier), true},
+		{"change higher, read earlier", mk(6, t0, fetched), mk(5, t0, later), false},
+		{"time higher, read earlier", mk(5, t0.Add(time.Minute), fetched), mk(5, t0, later), false},
+		{"contradictory", mk(6, t0.Add(-time.Minute), fetched), mk(5, t0, later), false},
+		{"contradictory reversed", mk(4, t0.Add(time.Minute), fetched), mk(5, t0, later), false},
+		{"equal, current read later", mk(5, t0, fetched), mk(5, t0, later), true},
+		{"equal, current read earlier", mk(5, t0, fetched), mk(5, t0, earlier), false},
+		{"equal, same read time", mk(5, t0, fetched), mk(5, t0, fetched), false},
+		{"unknown, current read later", mk(0, time.Time{}, fetched), mk(0, time.Time{}, later), true},
+		{"unknown, current read earlier", mk(0, time.Time{}, fetched), mk(0, time.Time{}, earlier), false},
+		{"no obs fetch time", mk(5, t0, time.Time{}), mk(5, t0, later), false},
+		{"no current fetch time", mk(5, t0, fetched), mk(5, t0, time.Time{}), false},
+		{"current change unknown", mk(4, t0, fetched), mk(0, t0, earlier), false},
+		// Microsecond precision (timestamptz): nanoseconds never order.
+		{"updated differs below 1us", mk(5, t0.Add(999), fetched), mk(5, t0, earlier), false},
+		{"updated lower below 1us", mk(5, t0, fetched), mk(5, t0.Add(999), earlier), false},
+		{"fetch differs below 1us", mk(5, t0, fetched), mk(5, t0, fetched.Add(999)), false},
+		{"fetch later by 1us", mk(5, t0, fetched.Add(999)), mk(5, t0, fetched.Add(1000)), true},
 	} {
-		if got := Superseded(tc.obs, tc.cur, tc.committed); got != tc.want {
+		if got := Superseded(tc.obs, tc.cur); got != tc.want {
 			t.Errorf("%s: Superseded = %v, want %v", tc.name, got, tc.want)
 		}
+	}
+	// A nanosecond value equals its database round trip (truncated).
+	ns := time.Date(2026, 1, 1, 0, 0, 0, 123456789, time.UTC)
+	if Superseded(mk(5, ns, fetched), mk(5, ns.Truncate(time.Microsecond), earlier)) ||
+		Superseded(mk(5, ns.Truncate(time.Microsecond), fetched), mk(5, ns, earlier)) {
+		t.Fatal("nanosecond upstream time orders against its truncated copy")
 	}
 }
 

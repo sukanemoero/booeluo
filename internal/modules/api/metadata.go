@@ -284,6 +284,12 @@ var metadataAdminFields = map[string]bool{
 	"booru_md5": true, "stored_md5": true,
 }
 
+// metadataStepFields are the snapshot version keys the metadata step adds
+// to its step.succeeded payload. For a non-admin stream of a revision bound
+// to a post its upload did not create, redact removes exactly these from
+// non-metadata events (never generic keys such as digest of other events).
+var metadataStepFields = []string{"metadata_version", "new_version", "previous_version"}
+
 // metadataSnapshotFields identify or order the post's snapshots. They are
 // not streamed to a non-admin whose revision is bound to a post its upload
 // did not create (hideDuplicate), like the snapshot object of the job.

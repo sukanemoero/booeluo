@@ -452,9 +452,9 @@ paths:
         Metadata jobs (`p1-storage-v2`, `p1-metadata-refresh-v1`) carry
         `metadata.refresh_requested`, `metadata.acquired` (a new snapshot
         version), `metadata.unchanged` (the same snapshot was observed
-        again, or — with `superseded_observation: true` — the observation
-        was fetched before a newer snapshot was committed and replaced
-        nothing; `digest` is then the current snapshot's),
+        again, or — with `superseded_observation: true` — the observation's
+        Booru read started before the read of the current snapshot, so it
+        replaced nothing; `digest` is then the current snapshot's),
         `metadata.content_conflict` (the Booru reports content that
         differs from the verified stored original; nothing applied) and
         `metadata.failed`. Their payloads are reduced to allowlisted

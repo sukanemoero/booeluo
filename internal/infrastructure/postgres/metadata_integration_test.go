@@ -292,22 +292,48 @@ func TestIntegrationMetadataVersions(t *testing.T) {
 }
 
 // Stale observations never overwrite newer snapshots and genuine changes
-// are never dropped (metadata.Superseded): an observation fetched before a
-// newer snapshot was committed, with no ordering signal, is superseded (the
+// are never dropped (metadata.Superseded). Every FetchedAt is the
+// database time of the attempt's Target (ReadAt), recorded with the
+// version it creates (fetch_started_at): a read that started before the
+// current version's read, with no ordering signal, is superseded (the
 // current version stays, only last_attempt_at advances, the event reports
-// the current digest); contradictory signals record a new version; clearly
-// older signals are superseded; a sequential A -> B -> A with equal signals
-// records three versions.
+// the current digest), also as a revision's first attempt; a read that
+// started later is recorded even when it commits after an older read;
+// contradictory signals record a new version; clearly older signals are
+// superseded; a sequential A -> B -> A with equal signals records three
+// versions.
 func TestIntegrationMetadataSupersededObservations(t *testing.T) {
 	f := newMetadataFixture(t)
 	ctx := testCtx(t)
+	// read runs the attempt's Target and returns s stamped with its ReadAt.
+	read := func(l jobs.Lease, s metadata.Snapshot) metadata.Snapshot {
+		t.Helper()
+		tg, err := f.meta.Target(ctx, l)
+		if err != nil || tg.ReadAt.IsZero() {
+			t.Fatalf("target = %+v %v", tg, err)
+		}
+		s.FetchedAt = tg.ReadAt
+		return s
+	}
+	fetchStarted := func(post int64, version int) time.Time {
+		t.Helper()
+		var at time.Time
+		if err := f.pool.QueryRow(ctx, `SELECT m.fetch_started_at FROM booru_post_metadata m JOIN booru_posts p
+			ON p.id = m.booru_post_id WHERE p.external_post_id = $1 AND m.metadata_version = $2`, post, version).Scan(&at); err != nil {
+			t.Fatal(err)
+		}
+		return at
+	}
 	jx, msx := f.storeV2(t, "sup-x", "sup-x-bytes", 47)
 	_, msy := f.storeV2(t, "sup-y", "sup-y-bytes", 47)
 	_, msw := f.storeV2(t, "sup-w", "sup-w-bytes", 47)
-	s0 := snap(47, "zero")
-	s0.FetchedAt = time.Now()
-	if _, err := f.meta.Apply(ctx, f.metaLease(t, msx), s0); err != nil {
+	l0 := f.metaLease(t, msx)
+	s0 := read(l0, snap(47, "zero"))
+	if _, err := f.meta.Apply(ctx, l0, s0); err != nil {
 		t.Fatal(err)
+	}
+	if got := fetchStarted(47, 1); !got.Equal(s0.FetchedAt.Truncate(time.Microsecond)) {
+		t.Fatalf("fetch_started_at = %v, want ReadAt %v", got, s0.FetchedAt)
 	}
 	if _, err := f.pool.Exec(ctx, `UPDATE asset_metadata SET last_success_at = now() - interval '1 hour',
 		last_attempt_at = now() - interval '1 hour' WHERE asset_id = $1`, jx.AssetID); err != nil {
@@ -315,14 +341,16 @@ func TestIntegrationMetadataSupersededObservations(t *testing.T) {
 	}
 	before, _ := f.meta.ForRevision(ctx, jx.AssetID, 1)
 
-	// The race: X's refresh fetches A; Y's attempt fetches and commits B
-	// (same change sequence and update time); then X commits A.
+	// The race: X's refresh reads A and W's first attempt reads W; then
+	// Y reads and commits B (same change sequence and update time); then
+	// X and W commit.
 	rj, lx := f.refresh(t, "sup-rx", jx.AssetID)
-	a := snap(47, "a")
-	a.FetchedAt = time.Now()
-	b := snap(47, "b")
-	b.FetchedAt = time.Now()
-	if app, err := f.meta.Apply(ctx, f.metaLease(t, msy), b); err != nil || !app.NewVersion || app.Record.Version != 2 {
+	a := read(lx, snap(47, "a"))
+	lw := f.metaLease(t, msw)
+	w := read(lw, snap(47, "w"))
+	ly := f.metaLease(t, msy)
+	b := read(ly, snap(47, "b"))
+	if app, err := f.meta.Apply(ctx, ly, b); err != nil || !app.NewVersion || app.Record.Version != 2 {
 		t.Fatalf("B = %+v %v", app, err)
 	}
 	app, err := f.meta.Apply(ctx, lx, a)
@@ -347,62 +375,84 @@ func TestIntegrationMetadataSupersededObservations(t *testing.T) {
 	// A revision whose first attempt is superseded becomes available at the
 	// current version; its last success is when that version was last
 	// confirmed (the available CHECK needs one), not the stale attempt.
-	w := snap(47, "w")
-	w.FetchedAt = a.FetchedAt
 	var bObserved time.Time
 	if err := f.pool.QueryRow(ctx, `SELECT m.last_observed_at FROM booru_post_metadata m JOIN booru_posts p
 		ON p.id = m.booru_post_id WHERE p.external_post_id = 47 AND m.metadata_version = 2`).Scan(&bObserved); err != nil {
 		t.Fatal(err)
 	}
-	if app, err := f.meta.Apply(ctx, f.metaLease(t, msw), w); err != nil || app.NewVersion || app.Record.Version != 2 ||
+	if app, err := f.meta.Apply(ctx, lw, w); err != nil || app.NewVersion || app.Record.Version != 2 ||
 		app.Record.State != metadata.StateAvailable || !app.Record.LastSuccessAt.Equal(bObserved) {
 		t.Fatalf("first attempt superseded = %+v %v (want success %v)", app, err, bObserved)
 	}
 
-	apply := func(key string, s metadata.Snapshot) metadata.Applied {
+	apply := func(key string, s metadata.Snapshot, fetched time.Time) metadata.Applied {
 		t.Helper()
 		_, l := f.refresh(t, key, jx.AssetID)
+		s.FetchedAt = fetched
 		app, err := f.meta.Apply(ctx, l, s)
 		if err != nil {
 			t.Fatalf("%s: %v", key, err)
 		}
 		return app
 	}
-	// Contradictory signals (change higher, update time lower), even
-	// fetched long before: a new version.
+	// Contradictory signals (change higher, update time lower), even read
+	// long before: a new version.
 	c := snap(47, "c")
 	c.Change = b.Change + 1
 	c.UpstreamUpdatedAt = b.UpstreamUpdatedAt.Add(-time.Minute)
-	c.FetchedAt = time.Now().Add(-time.Hour)
-	if app := apply("sup-c", c); !app.NewVersion || app.Record.Version != 3 || f.currentVersion(t, 47) != 3 {
+	if app := apply("sup-c", c, b.FetchedAt.Add(-time.Hour)); !app.NewVersion || app.Record.Version != 3 || f.currentVersion(t, 47) != 3 {
 		t.Fatalf("contradictory = %+v", app)
 	}
-	// Clearly older (change lower, update time equal), fetched now:
+	// Clearly older (change lower, update time equal), read later:
 	// superseded.
 	d := snap(47, "d")
 	d.Change = c.Change - 2
 	d.UpstreamUpdatedAt = c.UpstreamUpdatedAt
-	d.FetchedAt = time.Now()
-	if app := apply("sup-d", d); app.NewVersion || app.Record.Version != 3 || f.versions(t, 47) != 3 {
+	if app := apply("sup-d", d, b.FetchedAt.Add(time.Hour)); app.NewVersion || app.Record.Version != 3 || f.versions(t, 47) != 3 {
 		t.Fatalf("clearly older = %+v", app)
 	}
-	// Clearly newer (change higher): a new version.
+	// Clearly newer (change higher), read long before: a new version.
 	e := snap(47, "e")
 	e.Change = c.Change + 1
 	e.UpstreamUpdatedAt = c.UpstreamUpdatedAt
-	e.FetchedAt = time.Now().Add(-time.Hour)
-	if app := apply("sup-e", e); !app.NewVersion || app.Record.Version != 4 {
+	if app := apply("sup-e", e, b.FetchedAt.Add(-time.Hour)); !app.NewVersion || app.Record.Version != 4 {
 		t.Fatalf("newer = %+v", app)
 	}
 
-	// Sequential A -> B -> A with equal signals, each fetched after the
+	// Concurrent reads P (first) and Q (later), equal signals, ordered by
+	// read start, not commit: on post 49 Q committing after P is recorded;
+	// on post 50 P committing after Q is superseded.
+	_, msp := f.storeV2(t, "sup-p", "sup-p-bytes", 49)
+	_, msq := f.storeV2(t, "sup-q", "sup-q-bytes", 49)
+	lp, lq := f.metaLease(t, msp), f.metaLease(t, msq)
+	p := read(lp, snap(49, "p"))
+	q := read(lq, snap(49, "q"))
+	if app, err := f.meta.Apply(ctx, lp, p); err != nil || !app.NewVersion {
+		t.Fatalf("P = %+v %v", app, err)
+	}
+	if app, err := f.meta.Apply(ctx, lq, q); err != nil || !app.NewVersion || app.Record.Version != 2 ||
+		f.currentVersion(t, 49) != 2 {
+		t.Fatalf("Q after P = %+v %v", app, err)
+	}
+	_, msp2 := f.storeV2(t, "sup-p2", "sup-p2-bytes", 50)
+	_, msq2 := f.storeV2(t, "sup-q2", "sup-q2-bytes", 50)
+	lp2, lq2 := f.metaLease(t, msp2), f.metaLease(t, msq2)
+	p2 := read(lp2, snap(50, "p"))
+	q2 := read(lq2, snap(50, "q"))
+	if app, err := f.meta.Apply(ctx, lq2, q2); err != nil || !app.NewVersion {
+		t.Fatalf("Q = %+v %v", app, err)
+	}
+	if app, err := f.meta.Apply(ctx, lp2, p2); err != nil || app.NewVersion || app.Record.Version != 1 ||
+		app.Record.Snapshot.Digest() != q2.Digest() || f.versions(t, 50) != 1 {
+		t.Fatalf("P after Q = %+v %v", app, err)
+	}
+
+	// Sequential A -> B -> A with equal signals, each read after the
 	// previous commit: three versions.
 	jz, msz := f.storeV2(t, "sup-z", "sup-z-bytes", 48)
 	seq := func(l jobs.Lease, tags ...string) metadata.Applied {
 		t.Helper()
-		s := snap(48, tags...)
-		s.FetchedAt = time.Now()
-		app, err := f.meta.Apply(ctx, l, s)
+		app, err := f.meta.Apply(ctx, l, read(l, snap(48, tags...)))
 		if err != nil || !app.NewVersion {
 			t.Fatalf("%v: %+v %v", tags, app, err)
 		}

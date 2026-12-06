@@ -36,6 +36,11 @@ CREATE TABLE booru_post_metadata (
     -- First and last time this exact snapshot was observed.
     first_observed_at  timestamptz NOT NULL DEFAULT now(),
     last_observed_at   timestamptz NOT NULL DEFAULT now(),
+    -- Database time at which the Booru read that created this version
+    -- started (metadata.Target ReadAt). A different observation whose read
+    -- started earlier, with no upstream signal ordering it, is stale and
+    -- never replaces this version (metadata.Superseded).
+    fetch_started_at   timestamptz NOT NULL DEFAULT now(),
     -- Provenance of the attempt that created the version.
     job_id             uuid        REFERENCES jobs (id),
     step_id            uuid        REFERENCES job_steps (id),

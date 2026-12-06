@@ -13,7 +13,8 @@
 //     time or provenance). Recording a snapshot whose digest equals the
 //     post's current one creates no new version (idempotent; only the
 //     observation time advances). A different digest creates version + 1,
-//     unless the observation is superseded (Superseded): a stale
+//     unless the observation is superseded (Superseded, ordered by
+//     upstream signals and database-time fetch starts): a stale
 //     observation never replaces a newer current snapshot. Change detection
 //     never relies on the Booru's change sequence alone (Moebooru does not
 //     bump it for source-only edits); the change sequence and the upstream
@@ -86,39 +87,45 @@ type Snapshot struct {
 	UpstreamUpdatedAt time.Time
 	Change            int64
 
-	// FetchedAt is when the worker started the Booru read that produced
-	// this snapshot (worker clock). It is not a source field: it is
-	// excluded from CanonicalFields and the digest, and only orders an
-	// observation against snapshots committed meanwhile (Superseded).
+	// FetchedAt is when the attempt's Booru read started, in database
+	// time: the attempt takes it from Target.ReadAt (captured in Target's
+	// transaction, before the read), never from the worker's clock. It is
+	// not a source field: it is excluded from CanonicalFields and the
+	// digest. The store records it with each version it creates
+	// (booru_post_metadata.fetch_started_at) and uses it only to order
+	// observations (Superseded).
 	FetchedAt time.Time
 }
 
 // Superseded reports whether observation obs, whose digest differs from
-// the post's current snapshot cur (first committed at curFirstObserved,
-// database time), is stale and must not replace it:
+// the post's current snapshot cur (cur.FetchedAt: the fetch start of the
+// read that created the current version), is stale and must not replace
+// it:
 //
 //   - the monotone upstream signals (change sequence, upstream update
 //     time; each compared only when reported on both sides) clearly say
 //     obs is older: one of them is lower and the other is not higher;
-//   - or no signal orders them (both equal or not reported) and cur was
-//     first committed after obs was fetched: an observation fetched later
-//     was committed in the meantime, so obs cannot be newer.
+//   - or no signal orders them (both equal or not reported) and the
+//     current version's read started after obs's read started: the
+//     current version reflects a later read of the post.
 //
 // Contradictory signals (one higher, one lower) are not superseded: the
-// observation is recorded as a new version. A genuine change observed
-// after the current snapshot was committed (for example A -> B -> A) is
-// never superseded. The second rule compares the worker's clock with the
-// database's; it assumes synchronized clocks, and a misjudgment only
-// delays or reorders a change until the next refresh.
-func Superseded(obs, cur Snapshot, curFirstObserved time.Time) bool {
+// observation is recorded as a new version. Missing fetch times never
+// supersede. Both fetch times are database time (Target.ReadAt), so the
+// worker's clock plays no part; fetch starts are compared, not commit
+// times, so a read that started later is never dropped because an
+// earlier read committed after it. Times are compared at microsecond
+// precision (PostgreSQL timestamptz), so a value that went through the
+// database orders the same as the in-memory one.
+func Superseded(obs, cur Snapshot) bool {
 	lower, higher := false, false
 	if obs.Change > 0 && cur.Change > 0 {
 		lower = lower || obs.Change < cur.Change
 		higher = higher || obs.Change > cur.Change
 	}
-	if !obs.UpstreamUpdatedAt.IsZero() && !cur.UpstreamUpdatedAt.IsZero() {
-		lower = lower || obs.UpstreamUpdatedAt.Before(cur.UpstreamUpdatedAt)
-		higher = higher || obs.UpstreamUpdatedAt.After(cur.UpstreamUpdatedAt)
+	if ou, cu := micros(obs.UpstreamUpdatedAt), micros(cur.UpstreamUpdatedAt); !ou.IsZero() && !cu.IsZero() {
+		lower = lower || ou.Before(cu)
+		higher = higher || ou.After(cu)
 	}
 	switch {
 	case lower && !higher:
@@ -126,7 +133,17 @@ func Superseded(obs, cur Snapshot, curFirstObserved time.Time) bool {
 	case lower || higher:
 		return false
 	}
-	return !obs.FetchedAt.IsZero() && !curFirstObserved.IsZero() && curFirstObserved.After(obs.FetchedAt)
+	of, cf := micros(obs.FetchedAt), micros(cur.FetchedAt)
+	return !of.IsZero() && !cf.IsZero() && cf.After(of)
+}
+
+// micros truncates t to microseconds (the timestamptz precision) and drops
+// the monotonic clock reading.
+func micros(t time.Time) time.Time {
+	if t.IsZero() {
+		return t
+	}
+	return t.Round(0).Truncate(time.Microsecond)
 }
 
 var (
@@ -330,7 +347,8 @@ type Store interface {
 	// Target returns the stored post binding of the attempt's asset
 	// revision (instance, post ID, verified stored MD5): the metadata step
 	// runs only for a revision whose storage is stored. jobs.ErrInvalidArgument
-	// / jobs.ErrInputInvalidated otherwise.
+	// / jobs.ErrInputInvalidated otherwise. Target.ReadAt is the database
+	// time of the read (the attempt's Snapshot.FetchedAt).
 	Target(ctx context.Context, l jobs.Lease) (Target, error)
 	// Apply is the metadata Commit: it records the snapshot at the post
 	// (new version only for a new digest), points the revision at it,
@@ -352,6 +370,10 @@ type Target struct {
 	Instance  booru.InstanceID
 	PostID    int64
 	StoredMD5 string
+	// ReadAt is the database time at which Target read the binding (in
+	// its fenced transaction, before the attempt's Booru read): the
+	// attempt's Snapshot.FetchedAt.
+	ReadAt time.Time
 }
 
 // Reader is the read port of the API.

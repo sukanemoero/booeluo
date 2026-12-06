@@ -137,7 +137,8 @@ func optTime(t time.Time) *time.Time {
 // --- Store ----------------------------------------------------------------------
 
 // Target returns the verified stored binding of the attempt's asset
-// revision (metadata.Store). If cancellation was requested, the step
+// revision (metadata.Store), with ReadAt = clock_timestamp() of its
+// transaction (database time before the attempt's Booru read). If cancellation was requested, the step
 // becomes canceled and jobs.ErrCanceled is returned. An inactive input is
 // jobs.ErrInputInvalidated; a revision that is not stored is
 // metadata.ErrNotStored (with jobs.ErrInvalidArgument).
@@ -156,8 +157,12 @@ func (m *MetadataStore) Target(ctx context.Context, l jobs.Lease) (metadata.Targ
 		if err := requireActiveInput(ctx, tx, job); err != nil {
 			return err
 		}
-		t, _, err = boundTarget(ctx, tx, job.AssetID, job.AssetRevision)
-		return err
+		if t, _, err = boundTarget(ctx, tx, job.AssetID, job.AssetRevision); err != nil {
+			return err
+		}
+		// Database time before the attempt's Booru read (the snapshot's
+		// FetchedAt; metadata.Superseded orders reads by it).
+		return tx.QueryRow(ctx, `SELECT clock_timestamp()`).Scan(&t.ReadAt)
 	})
 	if err != nil {
 		return metadata.Target{}, mapErr(err)
@@ -181,8 +186,9 @@ func (m *MetadataStore) Target(ctx context.Context, l jobs.Lease) (metadata.Targ
 //     metadata.unchanged). A different digest whose observation is
 //     superseded by the current snapshot (metadata.Superseded: the change
 //     sequence / upstream update time clearly say it is older, or nothing
-//     orders them and the current snapshot was first committed after s was
-//     fetched, s.FetchedAt) never replaces it: no version is created and
+//     orders them and the read that created the current version started
+//     after s's read: fetch_started_at vs s.FetchedAt, both database time
+//     from Target.ReadAt) never replaces it: no version is created and
 //     the revision points at the CURRENT version (metadata.unchanged with
 //     superseded_observation=true and the current digest). Any other digest
 //     creates version max+1 with the attempt's provenance and becomes the
@@ -253,16 +259,16 @@ func (m *MetadataStore) Apply(ctx context.Context, l jobs.Lease, s metadata.Snap
 			var curDigest []byte
 			var curChange int64
 			var curUpdated *time.Time
-			var curFirst, curLast time.Time
+			var curFetched, curLast time.Time
 			var curTags int
-			if err := tx.QueryRow(ctx, `SELECT digest, change_seq, upstream_updated_at, first_observed_at, last_observed_at,
+			if err := tx.QueryRow(ctx, `SELECT digest, change_seq, upstream_updated_at, fetch_started_at, last_observed_at,
 				       cardinality(tags)
 				FROM booru_post_metadata
 				WHERE booru_post_id = $1 AND metadata_version = $2 FOR UPDATE`, postRow, *cur).
-				Scan(&curDigest, &curChange, &curUpdated, &curFirst, &curLast, &curTags); err != nil {
+				Scan(&curDigest, &curChange, &curUpdated, &curFetched, &curLast, &curTags); err != nil {
 				return mapErr(wrapNotFound(err, "current metadata snapshot"))
 			}
-			curSnap := metadata.Snapshot{Change: curChange}
+			curSnap := metadata.Snapshot{Change: curChange, FetchedAt: curFetched}
 			if curUpdated != nil {
 				curSnap.UpstreamUpdatedAt = *curUpdated
 			}
@@ -273,7 +279,7 @@ func (m *MetadataStore) Apply(ctx context.Context, l jobs.Lease, s metadata.Snap
 					WHERE booru_post_id = $1 AND metadata_version = $2`, postRow, *cur); err != nil {
 					return mapErr(err)
 				}
-			case metadata.Superseded(s, curSnap, curFirst):
+			case metadata.Superseded(s, curSnap):
 				version, newVersion, superseded = *cur, false, true
 				eventDigest, tagCount, confirmedAt = curDigest, curTags, curLast
 			}
@@ -286,11 +292,12 @@ func (m *MetadataStore) Apply(ctx context.Context, l jobs.Lease, s metadata.Snap
 			if _, err := tx.Exec(ctx, `
 				INSERT INTO booru_post_metadata (booru_post_id, metadata_version, digest, tags, tag_types, source, rating,
 				    post_status, width, height, file_size, file_ext, booru_md5, upstream_created_at, upstream_updated_at,
-				    change_seq, job_id, step_id, attempt, fencing_token)
-				VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)`,
+				    change_seq, job_id, step_id, attempt, fencing_token, fetch_started_at)
+				VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20,
+				        coalesce($21::timestamptz, now()))`,
 				postRow, version, digest[:], tags, tagTypes, s.Source, string(s.Rating), string(s.Status), s.Width, s.Height,
 				s.FileSize, s.FileExt, s.MD5, optTime(s.UpstreamCreatedAt), optTime(s.UpstreamUpdatedAt), s.Change,
-				job.ID, st.ID, st.Attempt, st.FencingToken); err != nil {
+				job.ID, st.ID, st.Attempt, st.FencingToken, optTime(s.FetchedAt)); err != nil {
 				return mapErr(err)
 			}
 			if _, err := tx.Exec(ctx, `UPDATE booru_posts SET current_metadata_version = $2 WHERE id = $1`, postRow, version); err != nil {

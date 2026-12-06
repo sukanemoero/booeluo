@@ -6,7 +6,7 @@
 //     below MinFencingToken, or whose step was already finished by Apply,
 //     is refused with jobs.ErrFenced and changes nothing;
 //   - Target returns the stored binding registered with Bind for the
-//     lease's job, or an error wrapping metadata.ErrNotStored and
+//     lease's job with ReadAt = the store clock (Now), or an error wrapping metadata.ErrNotStored and
 //     jobs.ErrInvalidArgument;
 //   - with CancelRequested, Target and Apply finish the step canceled and
 //     return jobs.ErrCanceled (Apply records nothing); Conflict and Failed
@@ -16,8 +16,8 @@
 //     it at the post as postgres.MetadataStore does: a digest equal to the
 //     post's current one creates no version (only the observation
 //     advances); a different digest whose observation is superseded by the
-//     current version (metadata.Superseded with the version's first
-//     observation time) creates no version, points the revision at the
+//     current version (metadata.Superseded; a version's Snapshot.FetchedAt
+//     is its fetch_started_at, the store time when absent) creates no version, points the revision at the
 //     current version, advances only its attempt time (last success kept;
 //     a revision without one gets the current version's last observation)
 //     and appends metadata.unchanged; any other digest — including one equal
@@ -285,7 +285,9 @@ func (s *Store) Target(_ context.Context, l jobs.Lease) (metadata.Target, error)
 	if err != nil {
 		return metadata.Target{}, err
 	}
-	return b.target, nil
+	t := b.target
+	t.ReadAt = s.now() // store (database) time before the Booru read
+	return t, nil
 }
 
 // Apply implements metadata.Store.
@@ -330,12 +332,16 @@ func (s *Store) Apply(_ context.Context, l jobs.Lease, snap metadata.Snapshot) (
 			if now.After(cur.LastObserved) {
 				cur.LastObserved = now
 			}
-		case metadata.Superseded(snap, cur.Snapshot, cur.FirstObserved):
+		case metadata.Superseded(snap, cur.Snapshot):
 			newVersion, superseded = false, true
 		}
 	}
 	if newVersion {
-		v := Version{Version: len(p.versions) + 1, Digest: d, Snapshot: cloneSnapshot(snap), FirstObserved: now,
+		vs := cloneSnapshot(snap)
+		if vs.FetchedAt.IsZero() { // fetch_started_at DEFAULT now()
+			vs.FetchedAt = now
+		}
+		v := Version{Version: len(p.versions) + 1, Digest: d, Snapshot: vs, FirstObserved: now,
 			LastObserved: now, JobID: l.JobID, StepID: l.StepID, Attempt: l.Attempt, FencingToken: l.FencingToken}
 		p.versions = append(p.versions, v)
 		p.current = v.Version

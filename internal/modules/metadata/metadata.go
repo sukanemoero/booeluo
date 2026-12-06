@@ -36,9 +36,10 @@
 //     control character in a tag, tag type or file extension, or a NUL byte
 //     in the source) and fails permanently. The checks are the store's
 //     (coremeta.Snapshot.Validate), so a built snapshot is always storable;
-//  7. the snapshot carries FetchedAt (the worker time just before the Booru
-//     read), so the store can tell a stale observation from a genuine
-//     change (coremeta.Superseded);
+//  7. the snapshot carries FetchedAt = Target.ReadAt (database time taken
+//     in Target's transaction, before the Booru read; the worker clock is
+//     never used), so the store can tell a stale observation from a
+//     genuine change (coremeta.Superseded);
 //  8. the Commit is the fenced metadata.Store Apply (idempotent per digest:
 //     a repeated identical observation creates no new version).
 //
@@ -67,7 +68,6 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
-	"time"
 	"unicode/utf8"
 
 	"github.com/sukanemoero/booeluo/internal/core/booru"
@@ -99,9 +99,6 @@ const (
 // Options configures a Handler.
 type Options struct {
 	Logger *slog.Logger
-	// Now is the worker clock used for Snapshot.FetchedAt (default
-	// time.Now).
-	Now func() time.Time
 }
 
 // Handler is the metadata step handler.
@@ -109,7 +106,6 @@ type Handler struct {
 	store  coremeta.Store
 	client booru.Client
 	log    *slog.Logger
-	now    func() time.Time
 }
 
 // New returns a Handler.
@@ -124,11 +120,7 @@ func New(store coremeta.Store, client booru.Client, opts Options) (*Handler, err
 	if log == nil {
 		log = slog.Default()
 	}
-	now := opts.Now
-	if now == nil {
-		now = time.Now
-	}
-	return &Handler{store: store, client: client, log: log, now: now}, nil
+	return &Handler{store: store, client: client, log: log}, nil
 }
 
 // Step implements worker.Handler.
@@ -175,9 +167,6 @@ func (h *Handler) handle(ctx context.Context, t worker.Task) (worker.Commit, err
 	a.target = tgt
 	a.log = a.log.With("post_id", tgt.PostID)
 
-	// FetchedAt orders this observation against snapshots other attempts
-	// commit while it is in flight (coremeta.Superseded).
-	fetchedAt := h.now()
 	posts, types, err := h.client.GetPostMetadata(ctx, []int64{tgt.PostID})
 	if err != nil {
 		return nil, a.booruErr(ctx, err)
@@ -208,7 +197,10 @@ func (h *Handler) handle(ctx context.Context, t worker.Task) (worker.Commit, err
 		// Defensive: buildSnapshot applies the same checks.
 		return nil, a.fail(ctx, CodeValueInvalid, "the post's metadata cannot be stored", err)
 	}
-	snap.FetchedAt = fetchedAt
+	// The database time Target read the binding, before the Booru read:
+	// orders this observation against snapshots other attempts commit
+	// while it is in flight (coremeta.Superseded). Never the worker clock.
+	snap.FetchedAt = tgt.ReadAt
 	return a.commit(snap), nil
 }
 

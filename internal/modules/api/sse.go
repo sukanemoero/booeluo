@@ -419,14 +419,18 @@ func (st *stream) duplicateBinding(evs []jobs.Event) (bool, error) {
 // non-admin stream when the binding is duplicate_existing (dup) or the
 // event itself records that provenance (hideDuplicate), and with dup also
 // the metadata step's snapshot version fields (metadata_version,
-// new_version of step.succeeded; see metadataSnapshotFields). Other
+// new_version, previous_version of step.succeeded: metadataStepFields
+// only; metadata.* events are reduced by metadataEventPayload). Other
 // payloads are returned unchanged.
 func (st *stream) redact(data json.RawMessage, dup bool) json.RawMessage {
 	if st.p == nil || st.p.admin {
 		return data
 	}
 	hasPost := bytes.Contains(data, []byte(`"post_id"`))
-	hasVersion := dup && bytes.Contains(data, []byte(`"metadata_version"`))
+	hasVersion := false
+	for _, k := range metadataStepFields {
+		hasVersion = hasVersion || dup && bytes.Contains(data, []byte(`"`+k+`"`))
+	}
 	if !hasPost && !hasVersion {
 		return data
 	}
@@ -445,8 +449,10 @@ func (st *stream) redact(data json.RawMessage, dup bool) json.RawMessage {
 	}
 	delete(m, "post_id")
 	delete(m, "provenance")
-	for k := range metadataSnapshotFields {
-		delete(m, k)
+	if dup {
+		for _, k := range metadataStepFields {
+			delete(m, k)
+		}
 	}
 	out, err := json.Marshal(m)
 	if err != nil {

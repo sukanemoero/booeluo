@@ -937,23 +937,71 @@ func TestStaleObservationSuperseded(t *testing.T) {
 	}
 }
 
-// The handler stamps the snapshot with its clock just before the read.
-func TestFetchedAtFromHandlerClock(t *testing.T) {
+// The handler stamps the snapshot with Target.ReadAt (the store's
+// database time before the Booru read), never with a worker clock.
+func TestFetchedAtFromTargetReadAt(t *testing.T) {
 	e := newEnv(t, "x")
-	at := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
-	h, err := metadata.New(e.store, e.client, metadata.Options{Logger: quiet, Now: func() time.Time { return at }})
-	if err != nil {
-		t.Fatal(err)
-	}
-	e.h = h
+	at := time.Date(2026, 1, 2, 3, 4, 5, 123456000, time.UTC)
+	e.store.Now = func() time.Time { return at }
 	if err := e.run(e.task("job-1", 1)); err != nil {
 		t.Fatal(err)
 	}
 	vs := e.versions()
-	if len(vs) != 1 {
-		t.Fatal("no version")
+	if len(vs) != 1 || !vs[0].Snapshot.FetchedAt.Equal(at) {
+		t.Fatalf("versions = %+v, want FetchedAt %v", vs, at)
 	}
-	if got := vs[0].Snapshot.FetchedAt; !got.Equal(at) {
-		t.Fatalf("FetchedAt = %v, want %v", vs[0].Snapshot.FetchedAt, at)
+}
+
+// Ordering never depends on the worker clock: reads are ordered by the
+// store's Target.ReadAt. A concurrent pair P (read first) and Q (read
+// later) with equal upstream signals: Q committing after P is recorded;
+// P committing after Q is superseded.
+func TestConcurrentReadsOrderedByReadAt(t *testing.T) {
+	for _, pFirst := range []bool{true, false} {
+		t.Run(fmt.Sprintf("p_commits_first=%v", pFirst), func(t *testing.T) {
+			e := newEnv(t, "zero")
+			e.pinSignals()
+			clock := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+			e.store.Now = func() time.Time { clock = clock.Add(time.Millisecond); return clock }
+			if err := e.run(e.task("job-1", 1)); err != nil {
+				t.Fatal(err)
+			}
+			read := func(id string, tags ...string) (worker.Commit, worker.Task) {
+				t.Helper()
+				e.mock.SetTags(e.post.ID, tags)
+				e.bind(id)
+				tk := e.task(id, 1)
+				tk.Job.PlanVersion = jobs.P1MetadataRefreshPlanVersion
+				c, err := e.h.Handle(context.Background(), tk)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return c, tk
+			}
+			cp, tp := read("p", "p")
+			cq, tq := read("q", "q")
+			first, second := cp, cq
+			ft, st := tp, tq
+			if !pFirst {
+				first, second, ft, st = cq, cp, tq, tp
+			}
+			if err := first(context.Background(), ft.Lease); err != nil {
+				t.Fatal(err)
+			}
+			if err := second(context.Background(), st.Lease); err != nil {
+				t.Fatal(err)
+			}
+			r := e.rec()
+			vs := e.versions()
+			if pFirst {
+				// P then Q: both recorded, Q current.
+				if len(vs) != 3 || !slices.Equal(r.Snapshot.Tags, []string{"q"}) || e.store.Superseded() != 0 {
+					t.Fatalf("P then Q: versions %d tags %v superseded %d", len(vs), r.Snapshot.Tags, e.store.Superseded())
+				}
+			} else if len(vs) != 2 || !slices.Equal(r.Snapshot.Tags, []string{"q"}) || e.store.Superseded() != 1 {
+				// Q then P: P (older read) superseded, Q stays current.
+				t.Fatalf("Q then P: versions %d tags %v superseded %d", len(vs), r.Snapshot.Tags, e.store.Superseded())
+			}
+		})
 	}
 }

@@ -512,10 +512,17 @@ the observation is not *superseded* (`internal/core/metadata.Superseded`):
 * the monotone signals — change sequence and upstream `updated_at`, each
   compared only when both sides report it — clearly say it is older (one
   is lower and the other is not higher); or
-* nothing orders them (equal or not reported) and the current snapshot
-  was first committed (database time) after this observation's Booru read
-  started (`FetchedAt`, the worker's clock just before the read): a later
-  read has already been recorded.
+* nothing orders them (equal or not reported) and the read that created
+  the current version started after this observation's read: a later read
+  has already been recorded. Read starts are compared, not commit times,
+  so a read that started later is recorded even if an older read commits
+  after it. Both are database time: each attempt takes its read start
+  (`FetchedAt`) from `clock_timestamp()` in its fenced binding read
+  (`Target.ReadAt`, before the Booru request), and each version stores it
+  as `fetch_started_at`. The worker's clock is never used, so clock skew
+  between hosts does not matter. Times are compared at microsecond
+  precision (PostgreSQL `timestamptz`); equal read starts are not
+  superseded.
 
 Contradictory signals (one higher, one lower) record a new version. A
 superseded observation creates no version: the revision points at the
@@ -523,9 +530,7 @@ superseded observation creates no version: the revision points at the
 `last_success_at` is kept — a revision without one takes the time the
 current version was last confirmed), the step succeeds and
 `metadata.unchanged` carries `superseded_observation: true` and the
-current digest. The fetch-time rule assumes the worker and database
-clocks are synchronized (NTP); a misjudgment only delays a change until
-the next refresh. Metadata
+current digest. Metadata
 versions are separate from image content revisions: a tag, rating or
 source change never invalidates the verified stored original or results
 derived from it.

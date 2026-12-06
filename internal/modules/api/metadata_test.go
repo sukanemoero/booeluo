@@ -646,7 +646,10 @@ func TestMetadataEventsStreamDuplicateBinding(t *testing.T) {
 	payloads := []struct{ typ, data string }{
 		{metadata.EventAcquired, `{"metadata_version":2,"previous_version":1,"digest":"aa","new_version":true,"post_id":42,"state":"available"}`},
 		{metadata.EventUnchanged, `{"metadata_version":2,"digest":"aa","new_version":false,"superseded_observation":true,"state":"available"}`},
-		{"step.succeeded", `{"step":"metadata","metadata_version":2,"new_version":false}`},
+		{"step.succeeded", `{"step":"metadata","metadata_version":2,"new_version":false,"previous_version":1}`},
+		// A storage event of the same stream: only post_id and provenance
+		// go; its own digest-like keys are not metadata fields.
+		{"storage.stored", `{"post_id":42,"provenance":"duplicate_existing","digest":"ff","observed_at":"2026-01-01T00:00:00Z","stored_sha256":"aa"}`},
 		{metadata.EventConflict, `{"reported_md5":"` + strings.Repeat("c", 32) + `","conflict_md5":"` + strings.Repeat("c", 32) +
 			`","state":"content_conflict","error_code":"metadata_content_conflict"}`},
 	}
@@ -675,6 +678,20 @@ func TestMetadataEventsStreamDuplicateBinding(t *testing.T) {
 			f := c.next()
 			if f.event != p.typ {
 				t.Fatalf("frame %+v", f)
+			}
+			if p.typ == "storage.stored" {
+				keep := []string{`"digest":"ff"`, `"observed_at":"2026-01-01T00:00:00Z"`, `"stored_sha256":"aa"`}
+				if tok == adminToken {
+					keep = append(keep, `"post_id":42`)
+				} else if strings.Contains(f.data, "post_id") || strings.Contains(f.data, "provenance") {
+					t.Fatalf("client storage event names the post: %s", f.data)
+				}
+				for _, k := range keep {
+					if !strings.Contains(f.data, k) {
+						t.Fatalf("token %s: storage event lost %s: %s", tok[:4], k, f.data)
+					}
+				}
+				continue
 			}
 			leaks := strings.Contains(f.data, "version") || strings.Contains(f.data, "digest") || strings.Contains(f.data, "superseded") ||
 				strings.Contains(f.data, "conflict_md5") || strings.Contains(f.data, "post_id")
