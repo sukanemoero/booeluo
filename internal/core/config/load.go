@@ -141,6 +141,11 @@ func Load(opts LoadOptions) (*Config, error) {
 	} else {
 		cfg.Ingestion.Postgres = PostgresOverride{}
 	}
+	if cfg.Role != RoleWorkerMetadata {
+		cfg.Metadata = MetadataConfig{}
+	} else {
+		cfg.Metadata.Postgres = PostgresOverride{}
+	}
 	if cfg.Role != RoleAPI {
 		cfg.API = APIConfig{}
 	}
@@ -330,9 +335,12 @@ func applyEnv(cfg *Config, lookup func(string) (string, bool)) error {
 	}
 	// BOOELUO_INGESTION_* (worker-ingestion; config_ingestion.go).
 	bindings = append(bindings, ingestionEnvBindings(&cfg.Ingestion)...)
+	// BOOELUO_METADATA_* (worker-metadata; config_metadata.go).
+	bindings = append(bindings, metadataEnvBindings(&cfg.Metadata)...)
 	// BOOELUO_API_UPLOADS_DEFAULT_PLAN, _CLEANUP_RELEASE_TRANSFORMED
 	// (config_api.go).
 	bindings = append(bindings, uploadsStorageEnv(&cfg.API.Uploads)...)
+	bindings = append(bindings, envBinding{"API_METADATA_STALE_AFTER", duration(&cfg.API.MetadataStaleAfter)})
 	// Token file of each principal declared in the file (the principal
 	// list itself is configured in YAML only).
 	for i := range cfg.API.Principals {
@@ -393,6 +401,7 @@ func explicitPostgres(raw []byte, lookup func(string) (string, bool)) (postgresE
 		Outbox      module         `yaml:"outbox"`
 		Embedding   module         `yaml:"embedding"`
 		Ingestion   module         `yaml:"ingestion"`
+		Metadata    module         `yaml:"metadata"`
 		Booru       module         `yaml:"booru"`
 	}
 	if err := yaml.Unmarshal(raw, &probe); err != nil {
@@ -420,6 +429,7 @@ func explicitPostgres(raw []byte, lookup func(string) (string, bool)) (postgresE
 			"api.postgres": keys(probe.API.Postgres), "coordinator.postgres": keys(probe.Coordinator.Postgres),
 			"outbox.postgres": keys(probe.Outbox.Postgres), "embedding.postgres": keys(probe.Embedding.Postgres),
 			"ingestion.postgres": keys(probe.Ingestion.Postgres),
+			"metadata.postgres":  keys(probe.Metadata.Postgres),
 			booruPostgresPath:    keys(probe.Booru.Postgres),
 		},
 	}, nil

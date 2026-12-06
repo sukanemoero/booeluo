@@ -34,11 +34,16 @@ import (
 // (GET /v1/jobs/{id}) and then apply the following events.
 //
 // Event types are the job's durable events, e.g. job.accepted, step.*,
-// and for storage jobs (plan p1-storage-v1) storage.uploading,
+// for storage jobs (plans p1-storage-v1, p1-storage-v2) storage.uploading,
 // storage.uncertain, storage.stored, storage.transformed,
 // storage.unresolved, storage.failed, storage.reconcile_requested and
-// staging.released (internal/core/storage). Their payloads carry no
-// secrets, file paths or Booru URLs; each is bounded by maxEventDataBytes.
+// staging.released (internal/core/storage), and for metadata jobs
+// (p1-storage-v2, p1-metadata-refresh-v1) metadata.acquired,
+// metadata.unchanged, metadata.content_conflict, metadata.failed and
+// metadata.refresh_requested (internal/core/metadata). Their payloads carry
+// no secrets, file paths or Booru URLs; each is bounded by
+// maxEventDataBytes. Metadata payloads are reduced to allowlisted scalar
+// fields (metadataEventPayload): never tags, tag types or source.
 // The data line is compact JSON (json.Marshal compacts the raw payload),
 // so a payload can never break the SSE framing.
 //
@@ -349,6 +354,13 @@ func (st *stream) poll() error {
 				data = json.RawMessage("{}")
 			case len(data) > maxEventDataBytes:
 				data = omittedPayload
+			case isMetadataEvent(e.Type):
+				// Versions, digests and codes only (no tag or source
+				// content); the post identity for admins only.
+				// A non-admin whose revision is bound to a post its upload
+				// did not create gets no version or digest either.
+				admin := st.p == nil || st.p.admin
+				data = metadataEventPayload(data, admin, !admin && dup)
 			default:
 				data = st.redact(data, dup)
 			}
@@ -371,12 +383,16 @@ func (st *stream) poll() error {
 // names a post (read after the events, so it is at least as new as them;
 // the first recorded provenance never changes).
 func (st *stream) duplicateBinding(evs []jobs.Event) (bool, error) {
-	if st.p == nil || st.p.admin || st.job.PlanVersion != jobs.P1StoragePlanVersion || st.s.st.Storage == nil {
+	if st.p == nil || st.p.admin || st.s.st.Storage == nil ||
+		!jobs.StoresPermanently(st.job.PlanVersion) && !jobs.AcquiresMetadata(st.job.PlanVersion) {
 		return false, nil
 	}
 	named := false
 	for _, e := range evs {
-		if bytes.Contains(e.Payload, []byte(`"post_id"`)) {
+		// Metadata events and the metadata step's step.succeeded carry
+		// snapshot versions of the bound post.
+		if bytes.Contains(e.Payload, []byte(`"post_id"`)) || bytes.Contains(e.Payload, []byte(`"metadata_version"`)) ||
+			isMetadataEvent(e.Type) {
 			named = true
 			break
 		}
@@ -401,10 +417,21 @@ func (st *stream) duplicateBinding(evs []jobs.Event) (bool, error) {
 
 // redact removes post_id and provenance from an event payload for a
 // non-admin stream when the binding is duplicate_existing (dup) or the
-// event itself records that provenance (hideDuplicate). Other payloads are
-// returned unchanged.
+// event itself records that provenance (hideDuplicate), and with dup also
+// the metadata step's snapshot version fields (metadata_version,
+// new_version, previous_version of step.succeeded: metadataStepFields
+// only; metadata.* events are reduced by metadataEventPayload). Other
+// payloads are returned unchanged.
 func (st *stream) redact(data json.RawMessage, dup bool) json.RawMessage {
-	if st.p == nil || st.p.admin || !bytes.Contains(data, []byte(`"post_id"`)) {
+	if st.p == nil || st.p.admin {
+		return data
+	}
+	hasPost := bytes.Contains(data, []byte(`"post_id"`))
+	hasVersion := false
+	for _, k := range metadataStepFields {
+		hasVersion = hasVersion || dup && bytes.Contains(data, []byte(`"`+k+`"`))
+	}
+	if !hasPost && !hasVersion {
 		return data
 	}
 	var m map[string]json.RawMessage
@@ -422,6 +449,11 @@ func (st *stream) redact(data json.RawMessage, dup bool) json.RawMessage {
 	}
 	delete(m, "post_id")
 	delete(m, "provenance")
+	if dup {
+		for _, k := range metadataStepFields {
+			delete(m, k)
+		}
+	}
 	out, err := json.Marshal(m)
 	if err != nil {
 		return omittedPayload

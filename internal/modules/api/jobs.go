@@ -113,9 +113,10 @@ type embeddingView struct {
 type resultView struct {
 	// Available is true when every step that produces a result succeeded
 	// and its effective result is stored. A job without result-producing
-	// steps (plan p1-storage-v1: its ingestion step stores the input, it
-	// produces no embedding) is never available; its outcome is the
-	// storage object.
+	// steps (plans p1-storage-v1, p1-storage-v2, p1-metadata-refresh-v1:
+	// they store the input or read source metadata, they produce no
+	// embedding) is never available; its outcome is the storage and
+	// metadata objects.
 	Available  bool            `json:"available"`
 	Embeddings []embeddingView `json:"embeddings"`
 }
@@ -127,6 +128,9 @@ type jobSnapshot struct {
 	// Storage is present only for a job whose asset revision has a
 	// permanent storage record, or whose plan stores its input.
 	Storage *storageView `json:"storage,omitempty"`
+	// Metadata is present only for a job whose plan acquires source
+	// metadata, or a storage job whose revision has metadata.
+	Metadata *metadataView `json:"metadata,omitempty"`
 }
 
 func viewStep(st jobs.Step) stepView {
@@ -403,8 +407,13 @@ func (s *Server) getJob(w http.ResponseWriter, r *http.Request, p *principal) {
 			ProfileID: e.ProfileID, Dimension: e.Dimension, CreatedAt: timestamp(e.CreatedAt), ProducedByThisJob: e.JobID == j.ID})
 	}
 	snap.Result.Available = producing > 0 && stored == producing
-	if snap.Storage, err = s.jobStorage(r.Context(), j, p); err != nil {
+	var stRec *storage.Record
+	if snap.Storage, stRec, err = s.jobStorage(r.Context(), j, p); err != nil {
 		s.storeError(w, r, "get storage", err)
+		return
+	}
+	if snap.Metadata, err = s.jobMetadata(r.Context(), j, p, stRec); err != nil {
+		s.storeError(w, r, "get metadata", err)
 		return
 	}
 	s.writeJSON(w, r, http.StatusOK, snap)

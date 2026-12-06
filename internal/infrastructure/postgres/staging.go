@@ -34,9 +34,11 @@ var errStagedReplay = errors.New("postgres: staged upload replay")
 // source key = storage reference, owned by the job's principal) and accepts the job built for it by build
 // in one transaction, so a job exists exactly when its input is registered.
 //
-// The source type must be staged_mock (P0 mock upload, any plan but
-// p1-storage-v1) or staged_upload (retained upload for permanent storage,
-// plan p1-storage-v1 only); a mismatch is jobs.ErrInvalidArgument. The
+// The source type must be staged_mock (P0 mock upload, plan
+// p0-embedding-v1) or staged_upload (retained upload for permanent storage,
+// plan p1-storage-v1 or p1-storage-v2); a mismatch is
+// jobs.ErrInvalidArgument. The metadata refresh plan is never accepted with
+// an upload (JobStore.CreateMetadataRefresh creates it). The
 // storage record of a staged_upload input is created by the ingestion
 // worker (StorageStore.Open).
 //
@@ -75,8 +77,12 @@ func (s *JobStore) CreateStaged(ctx context.Context, c jobs.AssetContent, build 
 			return fmt.Errorf("%w: staged job must be bound to the new asset revision", jobs.ErrInvalidArgument)
 		}
 		if !jobs.PlanAcceptsSource(nj.PlanVersion, c.SourceType) {
-			return fmt.Errorf("%w: %w: plan %s cannot be bound to a %s input (staged_upload requires %s)",
-				jobs.ErrInvalidArgument, jobs.ErrPlanSourceMismatch, nj.PlanVersion, c.SourceType, jobs.P1StoragePlanVersion)
+			return fmt.Errorf("%w: %w: plan %s cannot be bound to a %s input (staged_upload requires %s or %s)",
+				jobs.ErrInvalidArgument, jobs.ErrPlanSourceMismatch, nj.PlanVersion, c.SourceType,
+				jobs.P1StoragePlanVersion, jobs.P1StorageMetadataPlanVersion)
+		}
+		if !jobs.IsUploadPlan(nj.PlanVersion) {
+			return fmt.Errorf("%w: plan %s is not accepted with an upload", jobs.ErrInvalidArgument, nj.PlanVersion)
 		}
 		// The uploading principal owns the input: only it (or an admin)
 		// may bind it to further jobs (JobStore.Create).

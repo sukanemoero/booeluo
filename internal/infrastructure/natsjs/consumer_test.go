@@ -21,6 +21,7 @@ func TestDefaultTopologyWorkerConsumers(t *testing.T) {
 	want := map[string]string{
 		EmbeddingConsumer: messaging.JobsSubject(jobs.P0EmbeddingStep),
 		IngestionConsumer: messaging.JobsSubject(jobs.P1IngestionStep),
+		MetadataConsumer:  messaging.JobsSubject(jobs.P1MetadataStep),
 	}
 	var filters []string
 	for _, c := range topo.Consumers {
@@ -42,10 +43,16 @@ func TestDefaultTopologyWorkerConsumers(t *testing.T) {
 		t.Fatalf("consumers %d, want %d", len(topo.Consumers), len(want))
 	}
 	// Same delivery contract apart from identity.
-	e, i := EmbeddingConsumerConfig(), IngestionConsumerConfig()
-	i.Durable, i.Description, i.FilterSubject = e.Durable, e.Description, e.FilterSubject
-	if d := ConsumerDrift(e, i); len(d) != 0 {
-		t.Fatalf("ingestion consumer contract differs: %v", d)
+	e := EmbeddingConsumerConfig()
+	for _, i := range []jetstream.ConsumerConfig{IngestionConsumerConfig(), MetadataConsumerConfig()} {
+		name := i.Durable
+		i.Durable, i.Description, i.FilterSubject = e.Durable, e.Description, e.FilterSubject
+		if d := ConsumerDrift(e, i); len(d) != 0 {
+			t.Fatalf("%s consumer contract differs: %v", name, d)
+		}
+	}
+	if MetadataConsumerConfig().Durable != string(config.RoleWorkerMetadata) {
+		t.Fatalf("metadata consumer %q is not named after its role", MetadataConsumerConfig().Durable)
 	}
 }
 
@@ -53,7 +60,7 @@ func TestDefaultTopologyWorkerConsumers(t *testing.T) {
 // provisioned worker consumer (see config's worker bounds; the ingestion
 // worker shares them).
 func TestWorkerBoundsMatchConsumerContract(t *testing.T) {
-	for _, c := range []jetstream.ConsumerConfig{EmbeddingConsumerConfig(), IngestionConsumerConfig()} {
+	for _, c := range []jetstream.ConsumerConfig{EmbeddingConsumerConfig(), IngestionConsumerConfig(), MetadataConsumerConfig()} {
 		t.Run(c.Durable, func(t *testing.T) { checkWorkerBounds(t, c) })
 	}
 }

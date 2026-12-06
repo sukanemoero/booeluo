@@ -10,8 +10,8 @@ import (
 	"github.com/sukanemoero/booeluo/internal/core/storage"
 )
 
-// StorageStore reads the permanent storage of asset revisions (plan
-// p1-storage-v1) and runs the operator reconcile. It is optional: without
+// StorageStore reads the permanent storage of asset revisions (plans
+// p1-storage-v1 and p1-storage-v2) and runs the operator reconcile. It is optional: without
 // it the storage plan cannot be selected, job snapshots carry no storage
 // object and the reconcile endpoint answers 409 storage_unavailable.
 type StorageStore interface {
@@ -115,26 +115,27 @@ func viewStorage(rec storage.Record, p *principal) *storageView {
 // of its asset revision when there is one; for a storage-plan job whose
 // record does not exist (its ingestion never opened it) a placeholder —
 // pending while the job runs, failed once the job is terminal (nothing
-// was sent) — and nil otherwise.
-func (s *Server) jobStorage(ctx context.Context, j jobs.Job, p *principal) (*storageView, error) {
+// was sent) — and nil otherwise. It also returns the record itself (nil
+// when there is none), which decides metadata visibility.
+func (s *Server) jobStorage(ctx context.Context, j jobs.Job, p *principal) (*storageView, *storage.Record, error) {
 	if s.st.Storage == nil {
-		return nil, nil
+		return nil, nil, nil
 	}
 	rec, err := s.st.Storage.ForRevision(ctx, j.AssetID, j.AssetRevision)
 	switch {
 	case errors.Is(err, jobs.ErrNotFound):
-		if j.PlanVersion != jobs.P1StoragePlanVersion {
-			return nil, nil
+		if !jobs.StoresPermanently(j.PlanVersion) {
+			return nil, nil, nil
 		}
 		st := storage.StatePending
 		if j.State.Terminal() {
 			st = storage.StateFailed
 		}
-		return &storageView{State: string(st), Staging: stagingRetained}, nil
+		return &storageView{State: string(st), Staging: stagingRetained}, nil, nil
 	case err != nil:
-		return nil, err
+		return nil, nil, err
 	}
-	return viewStorage(rec, p), nil
+	return viewStorage(rec, p), &rec, nil
 }
 
 // --- POST /v1/jobs/{id}/storage/reconcile ----------------------------------
@@ -147,7 +148,7 @@ var (
 	errReconcileAck = badRequest("acknowledgement_required",
 		`reconciling may upload the image again and create a duplicate post if the earlier upload is not found; send {"acknowledge_duplicate_risk": true}`)
 	errNotStorageJob = newError(http.StatusConflict, "not_a_storage_job",
-		"this job does not store its input permanently (plan "+jobs.P1StoragePlanVersion+" only)")
+		"this job does not store its input permanently (plans "+jobs.P1StoragePlanVersion+" and "+jobs.P1StorageMetadataPlanVersion+" only)")
 	errStorageUnavailable = newError(http.StatusConflict, "storage_unavailable",
 		"permanent storage is not enabled on this server")
 	errAlreadyStored = newError(http.StatusConflict, "storage_already_stored",
@@ -180,7 +181,7 @@ func (s *Server) reconcileStorage(w http.ResponseWriter, r *http.Request, p *pri
 		s.writeError(w, r, errStorageUnavailable)
 		return
 	}
-	if j.PlanVersion != jobs.P1StoragePlanVersion {
+	if !jobs.StoresPermanently(j.PlanVersion) {
 		s.writeError(w, r, errNotStorageJob)
 		return
 	}

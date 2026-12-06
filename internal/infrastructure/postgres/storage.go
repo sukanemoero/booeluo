@@ -154,7 +154,8 @@ func validStored(c storage.StoredContent) error {
 // --- locked reads ---------------------------------------------------------------
 
 // beginAttempt locks the job and verifies the lease of l (see StorageStore).
-// The job must be a p1-storage-v1 job and the step its ingestion step.
+// The job must store its input permanently (jobs.StoresPermanently:
+// p1-storage-v1 or p1-storage-v2) and the step must be its ingestion step.
 func beginAttempt(ctx context.Context, tx pgx.Tx, l jobs.Lease) (jobs.Job, jobs.Step, error) {
 	job, err := getJob(ctx, tx, l.JobID, true)
 	if err != nil {
@@ -164,7 +165,7 @@ func beginAttempt(ctx context.Context, tx pgx.Tx, l jobs.Lease) (jobs.Job, jobs.
 	if err != nil {
 		return jobs.Job{}, jobs.Step{}, err
 	}
-	if job.PlanVersion != jobs.P1StoragePlanVersion || st.Name != jobs.P1IngestionStep {
+	if !jobs.StoresPermanently(job.PlanVersion) || st.Name != jobs.P1IngestionStep {
 		return jobs.Job{}, jobs.Step{}, fmt.Errorf("%w: step %s of plan %s is not a storage ingestion step",
 			jobs.ErrInvalidArgument, st.Name, job.PlanVersion)
 	}
@@ -260,7 +261,7 @@ func setAttempt(ctx context.Context, tx pgx.Tx, job jobs.Job, st jobs.Step, stat
 
 // Open loads, or creates in state pending, the upload operation and the
 // storage record of the attempt's input (storage.Store). The job must be a
-// p1-storage-v1 job bound to in's asset revision, which must be an active
+// storage job (p1-storage-v1 or p1-storage-v2) bound to in's asset revision, which must be an active
 // staged_upload revision with in's digest and size. The Booru instance is
 // registered (kind moebooru) on first use. A revision already recorded for
 // another instance or media type is jobs.ErrConflict. If cancellation was
@@ -787,7 +788,10 @@ func (s *StorageStore) CompleteStored(ctx context.Context, l jobs.Lease, opID st
 // --- Reader ---------------------------------------------------------------------
 
 // recordSelect reads a storage record with its operation, bound post and
-// whether a p1-storage-v1 job bound to the revision is still in progress.
+// whether the ingestion step of a storage job (p1-storage-v1 or
+// p1-storage-v2) bound to the revision is still in progress. The step, not
+// the job, is what matters: a p1-storage-v2 job whose ingestion ended
+// (failed) may briefly keep a pending metadata step.
 const recordSelect = `
 	SELECT s.asset_id::text, s.asset_revision, s.state, s.booru_instance_id,
 	       coalesce(p.external_post_id, CASE WHEN o.state = 'uploaded' THEN o.external_post_id END, 0),
@@ -795,9 +799,11 @@ const recordSelect = `
 	       s.transformed, coalesce(s.provenance, CASE WHEN o.state = 'uploaded' THEN o.provenance END, ''),
 	       coalesce(s.unresolved_reason, ''), s.staging_released, s.verified_at, s.created_at, s.updated_at,
 	       coalesce(o.send_count, 0),
-	       EXISTS (SELECT 1 FROM jobs j WHERE j.asset_id = s.asset_id AND j.asset_revision = s.asset_revision
-	               AND j.plan_version = '` + jobs.P1StoragePlanVersion + `'
-	               AND j.state NOT IN ('succeeded', 'failed', 'canceled', 'superseded'))
+	       EXISTS (SELECT 1 FROM jobs j JOIN job_steps st ON st.job_id = j.id
+	               WHERE j.asset_id = s.asset_id AND j.asset_revision = s.asset_revision
+	               AND j.plan_version IN ('` + jobs.P1StoragePlanVersion + `', '` + jobs.P1StorageMetadataPlanVersion + `')
+	               AND st.name = '` + jobs.P1IngestionStep + `'
+	               AND st.state NOT IN ('succeeded', 'failed', 'canceled', 'superseded'))
 	FROM asset_storage s
 	LEFT JOIN booru_upload_operations o
 	       ON o.asset_id = s.asset_id AND o.asset_revision = s.asset_revision AND o.booru_instance_id = s.booru_instance_id
@@ -836,8 +842,8 @@ func readRecord(ctx context.Context, tx pgx.Tx, assetID string, revision int) (s
 }
 
 // EffectiveState derives the reported state of a record: a record that is
-// not stored, failed or unresolved while no p1-storage-v1 job on its
-// revision is in progress (the job failed, was canceled or superseded) is
+// not stored, failed or unresolved while no storage job's ingestion step on
+// its revision is in progress (the job failed, was canceled or superseded) is
 // unresolved when a send was recorded and failed otherwise. Rows are
 // never rewritten by a read.
 func EffectiveState(raw storage.State, sendCount int, jobActive bool) storage.State {
@@ -876,8 +882,10 @@ func (s *StorageStore) ForRevision(ctx context.Context, assetID string, revision
 }
 
 // ForJob returns the storage record (ForRevision) of the asset revision a
-// p1-storage-v1 job is bound to; jobs.ErrNotFound for an unknown job, a job
-// of another plan or a revision without a record.
+// storage job (p1-storage-v1 or p1-storage-v2, jobs.StoresPermanently) is
+// bound to; jobs.ErrNotFound for an unknown job, a job of another plan
+// (including p1-metadata-refresh-v1, which stores nothing) or a revision
+// without a record.
 func (s *StorageStore) ForJob(ctx context.Context, jobID string) (storage.Record, error) {
 	var assetID, plan string
 	var revision int
@@ -886,7 +894,7 @@ func (s *StorageStore) ForJob(ctx context.Context, jobID string) (storage.Record
 	if err != nil {
 		return storage.Record{}, mapErr(wrapNotFound(err, "job"))
 	}
-	if plan != jobs.P1StoragePlanVersion {
+	if !jobs.StoresPermanently(plan) {
 		return storage.Record{}, fmt.Errorf("%w: job %s has no storage step", jobs.ErrNotFound, jobID)
 	}
 	return s.ForRevision(ctx, assetID, revision)
@@ -935,9 +943,11 @@ func reconcileApplicable(raw storage.State, sendCount int, postKnown bool) bool 
 }
 
 // storageGate refuses (storage.ErrReconcileRequired) an explicit retry of a
-// p1-storage-v1 job whose storage may hide a created post.
+// storage job (p1-storage-v1 or p1-storage-v2) whose storage may hide a
+// created post. A p1-storage-v2 job whose storage is stored (only its
+// metadata step failed) passes.
 func storageGate(ctx context.Context, tx pgx.Tx, j jobs.Job) error {
-	if j.PlanVersion != jobs.P1StoragePlanVersion {
+	if !jobs.StoresPermanently(j.PlanVersion) {
 		return nil
 	}
 	var state storage.State
@@ -971,14 +981,16 @@ func stagingReleased(ctx context.Context, tx pgx.Tx, assetID string, revision in
 	return released, err
 }
 
-// ReconcileStorage is the operator's acknowledged reconcile of a
-// p1-storage-v1 job whose ingestion step ended failed before its storage
-// was stored; a canceled job is refused with jobs.ErrCanceled and never
+// ReconcileStorage is the operator's acknowledged reconcile of a storage
+// job (p1-storage-v1 or p1-storage-v2) whose ingestion step ended failed
+// before its storage was stored; a canceled job is refused with jobs.ErrCanceled and never
 // revived (the caller has the admin role and the explicit
 // duplicate-risk acknowledgement; actor is the acknowledging principal and
 // is recorded). In one transaction it re-arms the step like Retry (pending,
 // fresh attempt and redispatch budget, job.retried and step.reset events,
-// retry_count+1 bounded by jobs.MaxJobRetries), grants a fresh send budget
+// retry_count+1 bounded by jobs.MaxJobRetries; the metadata step of a
+// p1-storage-v2 job, canceled because its ingestion dependency failed or
+// was canceled, is reset with it), grants a fresh send budget
 // (sends_since_reconcile = 0, reconcile_count+1; send_count stays
 // cumulative), sets the operation and storage record back to uncertain
 // when a send was ever recorded (the next attempt reconciles before any
@@ -994,7 +1006,7 @@ func stagingReleased(ctx context.Context, tx pgx.Tx, assetID string, revision in
 // cleared only once every check passed.
 //
 // Refusals (nothing changes): jobs.ErrNotFound (unknown job),
-// jobs.ErrInvalidTransition (not a p1-storage-v1 job, step not
+// jobs.ErrInvalidTransition (not a storage job, ingestion step not
 // failed/canceled, storage already stored, reconcile not applicable,
 // retry limit),
 // jobs.ErrInputInvalidated (superseded step, inactive input), and
@@ -1009,7 +1021,7 @@ func (s *JobStore) ReconcileStorage(ctx context.Context, jobID, actor string) (j
 		if err != nil {
 			return err
 		}
-		if j.PlanVersion != jobs.P1StoragePlanVersion {
+		if !jobs.StoresPermanently(j.PlanVersion) {
 			return fmt.Errorf("%w: job %s is not a storage job", jobs.ErrInvalidTransition, jobID)
 		}
 		if j.RetryCount >= jobs.MaxJobRetries {
@@ -1023,12 +1035,18 @@ func (s *JobStore) ReconcileStorage(ctx context.Context, jobID, actor string) (j
 		if err != nil {
 			return err
 		}
-		var reset []jobs.Step
+		var reset, dependents []jobs.Step
 		for _, st := range steps {
 			switch {
 			case st.State == jobs.StateSuperseded:
 				return fmt.Errorf("%w: step %s was superseded", jobs.ErrInputInvalidated, st.Name)
 			case st.Name != jobs.P1IngestionStep:
+				// A dependent (the p1-storage-v2 metadata step) settled
+				// because the ingestion failed or was canceled runs again
+				// after it; other states are left as they are.
+				if st.State == jobs.StateCanceled && jobs.CanRetryReset(st) {
+					dependents = append(dependents, st)
+				}
 				continue
 			case st.State == jobs.StateFailed || st.State == jobs.StateCanceled:
 				reset = append(reset, st)
@@ -1134,7 +1152,7 @@ func (s *JobStore) ReconcileStorage(ctx context.Context, jobID, actor string) (j
 		if _, err := appendEvent(ctx, tx, jobID, storage.EventReconcile, payload); err != nil {
 			return err
 		}
-		if err := resetSteps(ctx, tx, j, reset); err != nil {
+		if err := resetSteps(ctx, tx, j, append(reset, dependents...)); err != nil {
 			return err
 		}
 		job, err = getJob(ctx, tx, jobID, false)

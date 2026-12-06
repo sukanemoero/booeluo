@@ -157,6 +157,20 @@ func (s storageStore) ReconcileStorage(ctx context.Context, jobID, actor string)
 	return s.jobs.ReconcileStorage(ctx, jobID, actor)
 }
 
+// metadataStore combines the PostgreSQL metadata reader with the job
+// store's bounded refresh creation for the API (P1 B4).
+type metadataStore struct {
+	*postgres.MetadataStore
+	jobs *postgres.JobStore
+}
+
+var _ api.MetadataStore = metadataStore{}
+
+func (m metadataStore) CreateMetadataRefresh(ctx context.Context, principal string, admin bool, assetID string,
+	revision int, key, traceID string) (jobs.Job, bool, error) {
+	return m.jobs.CreateMetadataRefresh(ctx, principal, admin, assetID, revision, key, traceID)
+}
+
 // options maps the validated api section to module options.
 func options(a config.APIConfig, log *slog.Logger) api.Options {
 	ps := make([]api.PrincipalConfig, len(a.Principals))
@@ -171,7 +185,8 @@ func options(a config.APIConfig, log *slog.Logger) api.Options {
 		DefaultPageSize: a.DefaultPageSize, MaxPageSize: a.MaxPageSize,
 		SSE: api.SSEOptions{PollInterval: a.SSE.PollInterval, KeepaliveInterval: a.SSE.KeepaliveInterval,
 			MaxDuration: a.SSE.MaxDuration, MaxConnections: a.SSE.MaxConnections, BatchSize: a.SSE.BatchSize},
-		Logger: log,
+		MetadataStaleAfter: a.MetadataStale(),
+		Logger:             log,
 	}
 }
 
@@ -247,8 +262,9 @@ func serve(ctx context.Context, cfg *config.Config, log *slog.Logger) (err error
 	jobStore := postgres.NewJobStore(pool)
 	stores := api.Stores{
 		Jobs: jobStore, Assets: postgres.NewAssetStore(pool), Results: postgres.NewResultStore(pool),
-		Status:  postgres.NewStatusStore(pool),
-		Storage: storageStore{StorageStore: postgres.NewStorageStore(pool), jobs: jobStore},
+		Status:   postgres.NewStatusStore(pool),
+		Storage:  storageStore{StorageStore: postgres.NewStorageStore(pool), jobs: jobStore},
+		Metadata: metadataStore{MetadataStore: postgres.NewMetadataStore(pool), jobs: jobStore},
 	}
 	tasks := []lifecycle.Task{}
 	if up := cfg.API.Uploads; up.Enabled {

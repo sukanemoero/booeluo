@@ -17,6 +17,8 @@ This document describes how booeluo processes a job: which component owns what, 
   - [Idempotent submission](#idempotent-submission)
   - [Event streams (SSE)](#event-streams-sse)
 - [Staged uploads](#staged-uploads)
+- [Storage flow](#storage-flow)
+- [Source metadata flow](#source-metadata-flow)
 - [Inputs and fixtures](#inputs-and-fixtures)
 - [Mock embedder](#mock-embedder)
 - [Database schema](#database-schema)
@@ -41,6 +43,9 @@ flowchart TD
   S --> I
   I -- HTTP API --> B[Moebooru]
   I --> P
+  N --> MD[worker-metadata]
+  MD -- HTTP API, reads --> B
+  MD --> P
 ```
 
 The repository is one Go module with one binary per role. Each role runs as its own process and container, currently with one replica each. Compose (Podman by default, Docker also works) manages the containers; there is no custom supervisor, scaling controller, load balancer or Kubernetes deployment.
@@ -52,6 +57,7 @@ The repository is one Go module with one binary per role. Each role runs as its 
 | outbox | `cmd/outbox` | PostgreSQL, NATS | Publishes committed outbox rows to JetStream |
 | worker-embedding | `cmd/worker-embedding` | PostgreSQL, NATS | Executes embedding steps with the shared worker runtime and the mock embedder |
 | worker-ingestion | `cmd/worker-ingestion` | PostgreSQL, NATS, Booru HTTP API | Opt-in (Compose profile `ingestion`). Executes `ingestion` steps of the storage plan with the shared worker runtime: uploads the staged original to Moebooru, verifies the stored original and binds the asset revision to the post ([Storage flow](#storage-flow)) |
+| worker-metadata | `cmd/worker-metadata` | PostgreSQL, NATS, Booru HTTP API | Opt-in (Compose profile `metadata`). Executes `metadata` steps (plans `p1-storage-v2` and `p1-metadata-refresh-v1`): reads the bound post's source metadata through the Booru API and records a versioned snapshot ([Source metadata flow](#source-metadata-flow)). Never uploads, edits or deletes |
 | migrate | `cmd/migrate` | PostgreSQL (NATS with `-provision-nats`) | One-shot: migrations, profile seeding, fixture registration, JetStream provisioning |
 
 Every long-running role exposes liveness and role-aware readiness for its container health check (`<role> -healthcheck`): the api on its own listener, the others on a loopback-only listener (`health.listen_address`). The checks share one small contract, `internal/core/health` (a `Checker` returns a status and a fixed code; an aggregator runs a role's checkers concurrently with timeouts, caches the result for a second and logs transitions); each checker lives next to the adapter it checks (PostgreSQL, JetStream, staging, input directories), and a new dependency is one more checker. See [operations.md](operations.md#health-and-metrics).
@@ -62,7 +68,7 @@ The coordinator decides, workers execute, and the outbox publishes. Workers neve
 
 - **PostgreSQL** owns durable job state: assets and their revisions, immutable execution plans, steps, results (embeddings), the replayable per-job event log and the outbox.
 - **NATS JetStream** only delivers work. Messages are notifications that carry identities; workers always load the authoritative state from PostgreSQL. Losing a message never loses a job.
-- **Moebooru** owns the permanent image files and its own database. booeluo may write to it only through its authorized HTTP API (the Moebooru adapter, `internal/infrastructure/moebooru`), never into its database tables or image directory. Only `worker-ingestion` uses the adapter, with a dedicated service account. booeluo records the binding of each asset revision to a Moebooru post (`booru_instances`, `booru_posts`, `asset_storage`, `booru_upload_operations`) but never a Booru URL or credential. Private images are sent only to the configured, self-hosted Booru, never to other external services.
+- **Moebooru** owns the permanent image files and its own database. booeluo may write to it only through its authorized HTTP API (the Moebooru adapter, `internal/infrastructure/moebooru`), never into its database tables or image directory. Only `worker-ingestion` (uploads and verification reads) and `worker-metadata` (metadata reads) use the adapter, with a dedicated service account. booeluo records the binding of each asset revision to a Moebooru post (`booru_instances`, `booru_posts`, `asset_storage`, `booru_upload_operations`) but never a Booru URL or credential. Private images are sent only to the configured, self-hosted Booru, never to other external services.
 - **Staging** holds uploads until they are no longer needed: P0 mock inputs are scratch data; storage-plan originals are the only copy until Moebooru holds a verified one and are released only under the retention rules of [Storage flow](#storage-flow).
 
 ## Design principles
@@ -84,7 +90,16 @@ Code layout:
 
 ## Jobs, plans and steps
 
-A job binds one asset revision to an execution plan. Plans are Go values with ordered steps whose dependencies name earlier steps (acyclic); there is no workflow language. The only plan today is `p0-embedding-v1`: one `embedding` step bound to the provider profile `mock-embedding-v1`, with `max_attempts` 3. The scheduler also handles multi-step plans, which are covered by tests.
+A job binds one asset revision to an execution plan. Plans are Go values with ordered steps whose dependencies name earlier steps (acyclic); there is no workflow language. The plans (`internal/core/jobs/plan.go`):
+
+| Plan | Steps | Selected by |
+|---|---|---|
+| `p0-embedding-v1` | `embedding` (provider profile `mock-embedding-v1`, `max_attempts` 3) | `POST /v1/jobs`, uploads without `?plan=` (default `api.uploads.default_plan`) |
+| `p1-storage-v1` | `ingestion` (max 8 attempts) | `POST /v1/uploads?plan=p1-storage-v1` |
+| `p1-storage-v2` | `ingestion`, then `metadata` (depends on `ingestion`; max 6 attempts) | `POST /v1/uploads?plan=p1-storage-v2` (recommended for storage) |
+| `p1-metadata-refresh-v1` | `metadata` only, bound to an already stored revision | only `POST /v1/jobs/{id}/metadata/refresh`, never an upload |
+
+A job stays bound to the plan it was accepted with: `p1-storage-v1` jobs never gain a metadata step, and adding a plan never reinterprets an existing one.
 
 Step states and legal transitions (`internal/core/jobs/state.go`):
 
@@ -250,6 +265,7 @@ The contract is [api/openapi.yaml](../api/openapi.yaml); a unit test checks that
 | `GET /v1/jobs/{id}` | owner/admin | 200 snapshot | 401, 404 |
 | `GET /v1/jobs/{id}/events` | owner/admin | 200 `text/event-stream` | 400, 401, 404, 503 `too_many_streams` |
 | `POST /v1/jobs/{id}/retry` | owner/admin | 202 | 404, 409 `job_not_retryable` / `job_canceled`, 422 `input_invalidated` |
+| `POST /v1/jobs/{id}/metadata/refresh` | owner/admin | 202 + `Location` (refresh job), 200 (replay or refresh in progress) | 400, 401, 404, 409, 422 (codes in [api/openapi.yaml](../api/openapi.yaml)) |
 | `POST /v1/jobs/{id}/cancel` | owner/admin | 202 (idempotent) | 404, 409 `job_finished` |
 | `GET /v1/workers` | admin | 200 | 401, 403 |
 | `GET /v1/system/health` | admin | 200 | 401, 403 |
@@ -311,7 +327,7 @@ Only regular files that match the generated layout are touched. Symbolic links a
 
 ## Storage flow
 
-P1 B3 ("Storage First"). An upload with `?plan=p1-storage-v1` stages the original exactly like a staged upload above (same checks, durability and quota; PNG and JPEG only) but as a `staged_upload` asset and with the storage plan `p1-storage-v1`, whose single step `ingestion` is dispatched through the usual coordinator → outbox → JetStream path to `worker-ingestion` (consumer `IMAGEGRAPH_INGESTION`). Uploads without `?plan=` keep `api.uploads.default_plan` (`p0-embedding-v1`); a job stays bound to the plan it was accepted with, so later plan versions (B4 adds `metadata`) never reinterpret it. 202 still means "durably accepted", not "stored": the response labels the input as not yet permanent, and `GET /v1/jobs/<id>` adds a `storage` object.
+P1 B3 ("Storage First"). An upload with `?plan=p1-storage-v1` stages the original exactly like a staged upload above (same checks, durability and quota; PNG and JPEG only) but as a `staged_upload` asset and with the storage plan `p1-storage-v1`, whose single step `ingestion` is dispatched through the usual coordinator → outbox → JetStream path to `worker-ingestion` (consumer `IMAGEGRAPH_INGESTION`). Uploads without `?plan=` keep `api.uploads.default_plan` (`p0-embedding-v1`); a job stays bound to the plan it was accepted with, so later plan versions (B4 adds `p1-storage-v2` with a `metadata` step, [Source metadata flow](#source-metadata-flow)) never reinterpret it. 202 still means "durably accepted", not "stored": the response labels the input as not yet permanent, and `GET /v1/jobs/<id>` adds a `storage` object.
 
 ```text
 api: staged original + asset (staged_upload) + job p1-storage-v1      (one transaction)
@@ -321,7 +337,7 @@ worker-ingestion attempt (fenced by the step lease):
   -> committed "sending" checkpoint -> HTTP upload -> post id (new or 423 duplicate)
   -> read post + original back -> stored_sha256, booru_md5, transformed
   -> one fenced commit: booru_posts, asset_storage = stored, operation verified, events
-coordinator: job succeeded (no further step in p1-storage-v1)
+coordinator: job succeeded (no further step in p1-storage-v1; p1-storage-v2 continues with metadata)
 api cleanup: release the staged file only when stored, verified, idle for the retention
              and (if transformed) release_transformed is enabled
 ```
@@ -332,10 +348,37 @@ The design points:
 - **Separate hashes.** `upload_sha256` (the asset revision), `stored_sha256` (read back) and `booru_md5` (reported) are stored separately; `transformed` records that Moebooru changed the bytes (it strips JPEG metadata segments). booeluo never rewrites user bytes.
 - **Outcome classes.** Transient failures retry with the worker backoff; invalid input and unauthorized are permanent `failed`; unknown outcomes are `uncertain`; exhausted sends (`ingestion.max_sends`) or contradictory evidence end in `unresolved` — a permanent step failure (`upload_unresolved`) that keeps the staged original and requires the admin reconcile endpoint (`POST /v1/jobs/{id}/storage/reconcile`, `acknowledge_duplicate_risk`) instead of a plain retry. The job state machine is unchanged.
 - **Content-consistent binding.** A post is bound only after the operation observed it (`uploaded`) and verification showed it holds the submitted image: reported md5 equals the read-back bytes, a PNG reads back byte-identical, and the post's dimensions equal the staged image's (JPEG: also swapped, EXIF orientation); otherwise `unresolved` (`booru_content_mismatch`). Re-sends wait `booru.http.upload_timeout` + `ingestion.visibility_window` after the last send.
-- **Identity and access.** One storage record per asset revision with at most one effective post binding; one post may back several asset revisions (the same bytes uploaded twice, possibly by different principals). Access is always decided by the asset and its owner, never by the post; a client never sees the post of a `duplicate_existing` binding. A plan binds only its input source types (`p0-embedding-v1`: fixture and `staged_mock`; `p1-storage-v1`: `staged_upload`). Cancellation never deletes a post; a confirmed binding is recorded even when the job ends canceled.
+- **Identity and access.** One storage record per asset revision with at most one effective post binding; one post may back several asset revisions (the same bytes uploaded twice, possibly by different principals). Access is always decided by the asset and its owner, never by the post; a client never sees the post of a `duplicate_existing` binding. A plan binds only its input source types (`p0-embedding-v1`: fixture and `staged_mock`; `p1-storage-v1`, `p1-storage-v2` and `p1-metadata-refresh-v1`: `staged_upload`). Cancellation never deletes a post; a confirmed binding is recorded even when the job ends canceled.
 - **Retention.** Cleanup treats `staged_upload` differently from `staged_mock`: it releases the file only when the storage is `stored` and verified, no job or reader needs it, the retention elapsed and, for a transformed upload, `api.uploads.cleanup.release_transformed` allows it. Release removes the file but does not delete the asset (it lives on as a Booru-backed asset). Failed, canceled, uncertain and unresolved inputs are never released; the orphan sweep never removes a file referenced by any revision of either staged type.
 
 Operational details: [booru.md](booru.md#storage-ingestion) and [operations.md](operations.md#storage-ingestion).
+
+## Source metadata flow
+
+P1 B4. After verified permanent storage, the `metadata` step reads the bound post's original metadata through the Booru API (Moebooru `post.json?api_version=2&include_tags=1`: the post plus the tag types Moebooru reports) and records it. It is the second step of `p1-storage-v2` and the only step of `p1-metadata-refresh-v1`, dispatched through the usual coordinator → outbox → JetStream path to `worker-metadata` (its own durable consumer on `IMAGEGRAPH_JOBS`, provisioned by `migrate -provision-nats`). No AI worker is involved.
+
+```text
+worker-metadata attempt (fenced by the step lease):
+  target: the revision's stored binding (instance, post id, verified booru_md5)
+  -> one bounded API read: post + reported tag types
+  -> reported md5 != verified stored md5 ? content conflict (fenced checkpoint), step fails permanently
+  -> snapshot digest = SHA-256(canonical source fields)
+  -> one fenced commit: booru_post_metadata (new version only for a new digest),
+     booru_posts.current_metadata_version, asset_metadata = available, events, step succeeded
+```
+
+The design points:
+
+- **Snapshots belong to the post, access to the asset.** A snapshot is stored at the Booru post identity (`booru_post_metadata`), shared by every asset revision bound to that post; each revision has its own availability row (`asset_metadata`). Who may read it is decided by the asset (owner or admin), never by the post; a non-admin sees the snapshot content only when its own upload created the post (the same rule as the storage `post_id`, [security.md](security.md)).
+- **Deterministic, idempotent versions.** The digest covers the source fields only (tags in Moebooru's order, tag types sorted, source, rating, status, dimensions, file size and extension, MD5, upstream created/updated time and change sequence), never the observation time or provenance. The same digest as the post's current snapshot creates no version (only the observation time advances; a repeated or duplicate delivery changes nothing else); a different digest creates version + 1. Change detection never relies on the change sequence alone: Moebooru does not bump it for source-only edits, and the digest still sees them.
+- **Metadata versions are not content revisions.** Tag, rating, source or status changes create metadata versions only; they never invalidate the verified stored image, the asset revision or results derived from it (embeddings).
+- **Content conflict, not replacement.** When Moebooru reports an MD5 that differs from the revision's verified stored MD5, the post now holds different content. That is not a metadata update: no snapshot is applied, the revision becomes `content_conflict` with the reported MD5, an event is recorded, the storage stays as verified, and the step fails permanently (`metadata_content_conflict`). Handling a genuine content replacement (a new content revision, re-verification, stale-result protection) needs a lifecycle redesign and is **deferred** beyond P1 B4.
+- **Failures never touch storage.** A deleted, missing or unreachable post is never read as a deleted original. Transient failures (Booru or PostgreSQL unavailable) retry with the worker backoff; a failed step leaves earlier snapshots readable and the storage `stored`. A `p1-storage-v2` job whose metadata step failed ends `failed` while its `storage` is `stored`: the snapshot shows both truthfully.
+- **Availability.** `not_acquired`, `available` (also with zero tags: an acquired empty tag list is not missing metadata), `stale` (derived on read from the age of the last success; nothing refreshes automatically), `failed` and `content_conflict`.
+- **Bounded, untrusted data.** Tags (at most 1000, each at most 200 bytes), tag types (passed through exactly as reported, absent when Moebooru did not type a tag, never inferred; they come from Moebooru's cache and may lag a recent change by up to a day) and source (at most 1000 bytes) are stored and returned as data, never interpreted; attribution URLs are never fetched.
+- **Explicit refresh only.** An owner or admin requests a refresh of a stored job's revision (`POST /v1/jobs/{id}/metadata/refresh`, at most one in progress per revision; contract in [api/openapi.yaml](../api/openapi.yaml)). There is no polling, discovery or watchdog.
+
+Operational details: [booru.md](booru.md#source-metadata) and [operations.md](operations.md#source-metadata).
 
 ## Inputs and fixtures
 
@@ -364,3 +407,4 @@ All tables live in one configurable PostgreSQL schema, `postgres.schema` (defaul
 - `0005_service_heartbeats`: `service_heartbeats`, one row per running role process: random `instance_id` (UUID primary key, never a host name), `role` (api, coordinator, outbox, worker-embedding), optional operator `label` and build `version` (both pattern-checked), `status` (`ready`, `not_ready`, `stopped`; `stopped_at` set exactly when stopped), `checks` (JSON array of name, required, status, code and duration; at most 32 entries and 8 KiB), the writer's `stale_after_ms` (2s .. 1h), `started_at` and `last_seen_at` (database time). Indexes on `(role, (status = 'stopped'), last_seen_at DESC, instance_id)` (per-role listings) and `last_seen_at` (retention). No secrets or error text.
 - `0006_asset_owner`: `assets.owner_principal`, the principal whose upload registered a `staged_mock` input (NULL for fixtures; a CHECK allows it only on `staged_mock` rows). Set by the staged upload transaction; existing staged inputs are backfilled from the earliest job bound to them (their upload job). `POST /v1/jobs` by `asset_id` uses it to limit staged inputs to their uploader and admins.
 - `0007_storage_ingestion` (P1 B3): source type `staged_upload` (owner required like `staged_mock`) and heartbeat role `worker-ingestion`; `booru_instances` (stable logical id from `booru.instance_id`, kind; no endpoint or credentials), `booru_posts` (unique per instance and external post id), `booru_upload_operations` (one per asset revision and instance: state `pending`/`sending`/`uncertain`/`uploaded`/`verified`/`failed`/`unresolved`, send count, last fencing token, post id, provenance, bounded evidence of at most 4 KiB, error code) and `asset_storage` (one per asset revision: storage state, `upload_sha256`/`upload_size`/media type, `stored_sha256`/`stored_size`, `booru_md5`, `transformed` (CHECK: equals `stored_sha256` ≠ `upload_sha256`), provenance, unresolved reason, `staging_released` only when stored). CHECKs require a post binding and verified content for `stored`.
+- `0008_post_metadata` (P1 B4): heartbeat role `worker-metadata`; `booru_post_metadata` (per post: `metadata_version` ≥ 1, 32-byte `digest` (not unique: A → B → A records three versions), bounded source fields — `tags` (≤ 1000), `tag_types` (JSON object; the store bounds its compact JSON to 256 KiB, the CHECK backstop is 512 KiB of jsonb text), `source` (≤ 1000), `rating`, `post_status`, dimensions, `file_size`, `file_ext`, `booru_md5`, upstream timestamps, `change_seq` —, first/last observation, `fetch_started_at` (database time the creating read started; orders stale observations) and the creating attempt's provenance), `booru_posts.current_metadata_version`, and `asset_metadata` (per asset revision, referencing its `asset_storage` row and the post: `state` `not_acquired`/`available`/`failed`/`content_conflict` — `stale` is derived on read —, applied version, last attempt/success, safe `error_code`, `conflict_md5`; CHECKs require a version and success time for `available` and the conflicting MD5 for `content_conflict`).

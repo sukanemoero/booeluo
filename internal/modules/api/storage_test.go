@@ -447,7 +447,7 @@ func TestJobStorageAbsentForP0(t *testing.T) {
 	// Without the storage store, a storage-plan job has no storage object
 	// either (and none can be created through this server).
 	h, _ := storageHarness(t, nil, nil)
-	if v, err := h.srv.jobStorage(context.Background(), jobs.Job{PlanVersion: jobs.P1StoragePlanVersion}, &principal{name: "client"}); v != nil || err != nil {
+	if v, _, err := h.srv.jobStorage(context.Background(), jobs.Job{PlanVersion: jobs.P1StoragePlanVersion}, &principal{name: "client"}); v != nil || err != nil {
 		t.Fatalf("jobStorage = %v %v", v, err)
 	}
 }

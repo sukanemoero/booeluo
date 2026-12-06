@@ -223,3 +223,137 @@ func TestSizeMismatch(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func metadataOf(t *testing.T, m *mock.Mock, id int64) (booru.Post, booru.TagTypes) {
+	t.Helper()
+	ps, types, err := m.GetPostMetadata(ctx, []int64{id})
+	if err != nil || len(ps) != 1 {
+		t.Fatalf("GetPostMetadata = %+v, %v", ps, err)
+	}
+	return ps[0], types
+}
+
+func TestPostMetadataTypes(t *testing.T) {
+	m := mock.New(mock.Options{})
+	res, err := m.Upload(ctx, clienttest.Request(clienttest.PNG(t, 4, 4), "a.png", "an_artist", "plain", "untyped"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.SetTagType("an_artist", "artist")
+	m.SetTagType("untyped", "")
+	m.SetTagType("not_on_post", "character")
+	before, _ := m.GetPosts(ctx, []int64{res.PostID})
+	p, types := metadataOf(t, m, res.PostID)
+	if !reflect.DeepEqual(p, before[0]) {
+		t.Fatalf("metadata post %+v differs from GetPosts %+v", p, before[0])
+	}
+	want := booru.TagTypes{"an_artist": "artist", "plain": mock.DefaultTagType}
+	if !reflect.DeepEqual(types, want) {
+		t.Fatalf("types = %v, want %v", types, want)
+	}
+	// Setting a type changes no post (types are not post data upstream).
+	if p2, _ := metadataOf(t, m, res.PostID); p2.Change != p.Change {
+		t.Fatal("SetTagType bumped the change sequence")
+	}
+	// Faults have their own queue and no effect.
+	m.FailNext(mock.OpGetPostMetadata, mock.FaultUnavailable, mock.FaultThrottled, mock.FaultUnsupported)
+	for _, want := range []error{booru.ErrUnavailable, booru.ErrThrottled, booru.ErrUnsupported} {
+		if _, _, err := m.GetPostMetadata(ctx, []int64{res.PostID}); !errors.Is(err, want) {
+			t.Fatalf("err = %v, want %v", err, want)
+		}
+	}
+	if _, err := m.GetPosts(ctx, []int64{res.PostID}); err != nil {
+		t.Fatal(err)
+	}
+	m.SetAuthorized(false)
+	if _, _, err := m.GetPostMetadata(ctx, []int64{res.PostID}); !errors.Is(err, booru.ErrUnauthorized) {
+		t.Fatal(err)
+	}
+	m.SetAuthorized(true)
+	cctx, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, _, err := m.GetPostMetadata(cctx, []int64{res.PostID}); !errors.Is(err, booru.ErrUnavailable) {
+		t.Fatal(err)
+	}
+}
+
+func TestPostEdits(t *testing.T) {
+	m := mock.New(mock.Options{})
+	data := clienttest.PNG(t, 4, 4)
+	res, _ := m.Upload(ctx, clienttest.Request(data, "a.png", "x"))
+	id := res.PostID
+	p0, _ := metadataOf(t, m, id)
+
+	// Source-only edit: no change bump; UpdatedAt advances (verified live).
+	if !m.SetSource(id, "new source") {
+		t.Fatal("SetSource")
+	}
+	p1, _ := metadataOf(t, m, id)
+	if p1.Source != "new source" || p1.Change != p0.Change || !p1.UpdatedAt.After(p0.UpdatedAt) {
+		t.Fatalf("source edit: %+v (before %+v)", p1, p0)
+	}
+	// Rating, status and tags bump it.
+	if !m.SetRating(id, booru.RatingExplicit) {
+		t.Fatal("SetRating")
+	}
+	p2, _ := metadataOf(t, m, id)
+	if p2.Rating != booru.RatingExplicit || p2.Change <= p1.Change || !p2.UpdatedAt.After(p1.UpdatedAt) {
+		t.Fatalf("rating edit: %+v", p2)
+	}
+	if !m.SetStatus(id, booru.PostFlagged) {
+		t.Fatal("SetStatus")
+	}
+	p3, _ := metadataOf(t, m, id)
+	if p3.Status != booru.PostFlagged || p3.Change <= p2.Change || p3.FileURL == "" {
+		t.Fatalf("status edit: %+v", p3)
+	}
+	if !m.SetTags(id, nil) {
+		t.Fatal("SetTags")
+	}
+	p4, types := metadataOf(t, m, id)
+	// A tag edit advances Change but not UpdatedAt (verified live).
+	if len(p4.Tags) != 0 || len(types) != 0 || p4.Change <= p3.Change || !p4.UpdatedAt.Equal(p3.UpdatedAt) {
+		t.Fatalf("empty tags: %+v %v", p4, types)
+	}
+	// Content replacement: new MD5/size/URL, old MD5 no longer found.
+	other := clienttest.PNG(t, 6, 6)
+	if !m.ReplaceContent(id, other) {
+		t.Fatal("ReplaceContent")
+	}
+	p5, _ := metadataOf(t, m, id)
+	if p5.MD5 != clienttest.MD5(other) || p5.FileSize != int64(len(other)) || p5.Change <= p4.Change {
+		t.Fatalf("replaced: %+v", p5)
+	}
+	if f, _ := m.FindByMD5(ctx, clienttest.MD5(data)); len(f) != 0 {
+		t.Fatal("old content still found")
+	}
+	if b, _ := m.Stored(id); !bytes.Equal(b, other) {
+		t.Fatal("stored bytes not replaced")
+	}
+	// Replacing with bytes another post stores is refused.
+	res2, _ := m.Upload(ctx, clienttest.Request(data, "b.png"))
+	if m.ReplaceContent(id, data) {
+		t.Fatal("replaced with another post's content")
+	}
+	// Remove: the post is missing from every read.
+	if !m.Remove(res2.PostID) || m.Remove(res2.PostID) {
+		t.Fatal("Remove")
+	}
+	if ps, types, err := m.GetPostMetadata(ctx, []int64{res2.PostID}); err != nil || len(ps) != 0 || len(types) != 0 {
+		t.Fatalf("removed post: %+v %v %v", ps, types, err)
+	}
+	if ps, _ := m.GetPosts(ctx, []int64{res2.PostID}); len(ps) != 0 {
+		t.Fatal("removed post still read")
+	}
+	if m.SetSource(999, "x") || m.SetRating(999, booru.RatingSafe) || m.SetStatus(999, booru.PostActive) || m.ReplaceContent(999, other) {
+		t.Fatal("edit of an unknown post succeeded")
+	}
+	// Deterministic: the same edits on a fresh mock give the same post.
+	m2 := mock.New(mock.Options{})
+	r2, _ := m2.Upload(ctx, clienttest.Request(data, "a.png", "x"))
+	m2.SetSource(r2.PostID, "new source")
+	q, _ := metadataOf(t, m2, r2.PostID)
+	if !reflect.DeepEqual(q, p1) {
+		t.Fatalf("not deterministic: %+v vs %+v", q, p1)
+	}
+}

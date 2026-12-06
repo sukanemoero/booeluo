@@ -333,6 +333,13 @@ var foreignKeyErrors = map[string]error{
 	"asset_storage_booru_post_id_fkey":                     jobs.ErrNotFound,
 	"asset_storage_job_id_fkey":                            jobs.ErrNotFound,
 	"asset_storage_step_id_fkey":                           jobs.ErrNotFound,
+	// 0008 post metadata.
+	"booru_post_metadata_booru_post_id_fkey":             jobs.ErrNotFound,
+	"booru_post_metadata_job_id_fkey":                    jobs.ErrNotFound,
+	"booru_post_metadata_step_id_fkey":                   jobs.ErrNotFound,
+	"asset_metadata_booru_post_id_fkey":                  jobs.ErrNotFound,
+	"asset_metadata_asset_id_asset_revision_fkey":        jobs.ErrNotFound,
+	"asset_metadata_booru_post_id_metadata_version_fkey": jobs.ErrNotFound,
 }
 
 // mapErr converts PostgreSQL errors into domain errors (wrapping the

@@ -451,6 +451,21 @@ type apiPost struct {
 	Height    int     `json:"height"`
 }
 
+// splitTags splits Moebooru's space-separated tag string the way Moebooru
+// does (Ruby scan(/\S+/), cached_tags joined with ' '): on ASCII whitespace
+// only. strings.Fields would also split on Unicode spaces such as U+0085 or
+// U+00A0, which Moebooru allows inside a tag, and record tags that do not
+// exist upstream; such a tag is kept whole and validated by the caller.
+func splitTags(s string) []string {
+	return strings.FieldsFunc(s, func(r rune) bool {
+		switch r {
+		case ' ', '\t', '\n', '\v', '\f', '\r':
+			return true
+		}
+		return false
+	})
+}
+
 func (p apiPost) post() (booru.Post, error) {
 	if p.ID <= 0 {
 		return booru.Post{}, errors.New("post without a positive id")
@@ -462,7 +477,7 @@ func (p apiPost) post() (booru.Post, error) {
 	out := booru.Post{
 		ID: p.ID, MD5: md5, FileSize: p.FileSize, FileExt: p.FileExt,
 		Width: p.Width, Height: p.Height, Rating: booru.Rating(p.Rating), Status: booru.PostStatus(p.Status),
-		Tags: strings.Fields(p.Tags), Change: p.Change,
+		Tags: splitTags(p.Tags), Change: p.Change,
 	}
 	if p.Source != nil {
 		out.Source = *p.Source
@@ -479,9 +494,38 @@ func (p apiPost) post() (booru.Post, error) {
 	return out, nil
 }
 
-// getPosts runs an authenticated GET {endpoint}/post.json and parses the
-// result. Credentials are query parameters (upstream is GET-only here).
+// getPosts runs an authenticated GET {endpoint}/post.json (v1 API: a JSON
+// array of posts) and parses the result.
 func (c *Client) getPosts(ctx context.Context, op string, tags string, limit int) ([]booru.Post, error) {
+	raw, status, err := c.getPostJSON(ctx, op, tags, limit, nil)
+	if err != nil {
+		return nil, err
+	}
+	var list []apiPost
+	if err := json.Unmarshal(raw, &list); err != nil {
+		return nil, c.fail(booru.ErrUnsupported, op, status, "malformed response", nil)
+	}
+	return c.parsePosts(op, status, list)
+}
+
+// parsePosts converts upstream posts (any malformed post fails the read).
+func (c *Client) parsePosts(op string, status int, list []apiPost) ([]booru.Post, error) {
+	out := make([]booru.Post, 0, len(list))
+	for _, ap := range list {
+		p, err := ap.post()
+		if err != nil {
+			return nil, c.fail(booru.ErrUnsupported, op, status, "malformed post", err)
+		}
+		out = append(out, p)
+	}
+	return out, nil
+}
+
+// getPostJSON runs an authenticated GET {endpoint}/post.json with the given
+// tag query, limit and extra parameters and returns the bounded body of a
+// 200 response. Credentials are query parameters (upstream is GET-only
+// here).
+func (c *Client) getPostJSON(ctx context.Context, op string, tags string, limit int, extra url.Values) ([]byte, int, error) {
 	q := url.Values{}
 	q.Set("username", c.username)
 	q.Set("api_key", c.apiKey)
@@ -489,42 +533,33 @@ func (c *Client) getPosts(ctx context.Context, op string, tags string, limit int
 		q.Set("tags", tags)
 	}
 	q.Set("limit", strconv.Itoa(limit))
+	for k, v := range extra {
+		q[k] = v
+	}
 	ctx, cancel := context.WithTimeout(ctx, c.requestTimeout)
 	defer cancel()
 	hr, err := http.NewRequestWithContext(ctx, http.MethodGet, c.apiURL("/post.json", q).String(), nil)
 	if err != nil {
-		return nil, c.fail(booru.ErrInvalidInput, op, 0, "build request", nil)
+		return nil, 0, c.fail(booru.ErrInvalidInput, op, 0, "build request", nil)
 	}
 	hr.Header.Set("Accept", "application/json")
 	hr.Header.Set("User-Agent", userAgent)
 	resp, err := c.api.Do(hr)
 	if err != nil {
-		return nil, c.fail(booru.ErrUnavailable, op, 0, "", err)
+		return nil, 0, c.fail(booru.ErrUnavailable, op, 0, "", err)
 	}
 	defer drainClose(resp.Body)
 	raw, rerr := readLimited(resp.Body, c.maxResponse)
 	if class := readStatusClass(resp.StatusCode); class != nil {
-		return nil, c.fail(class, op, resp.StatusCode, c.reason(raw), nil)
+		return nil, resp.StatusCode, c.fail(class, op, resp.StatusCode, c.reason(raw), nil)
 	}
 	if rerr != nil {
 		if errors.Is(rerr, errTooLarge) {
-			return nil, c.fail(booru.ErrTooLarge, op, resp.StatusCode, fmt.Sprintf("response exceeds %d bytes", c.maxResponse), nil)
+			return nil, resp.StatusCode, c.fail(booru.ErrTooLarge, op, resp.StatusCode, fmt.Sprintf("response exceeds %d bytes", c.maxResponse), nil)
 		}
-		return nil, c.fail(booru.ErrUnavailable, op, resp.StatusCode, "response", rerr)
+		return nil, resp.StatusCode, c.fail(booru.ErrUnavailable, op, resp.StatusCode, "response", rerr)
 	}
-	var list []apiPost
-	if err := json.Unmarshal(raw, &list); err != nil {
-		return nil, c.fail(booru.ErrUnsupported, op, resp.StatusCode, "malformed response", nil)
-	}
-	out := make([]booru.Post, 0, len(list))
-	for _, ap := range list {
-		p, err := ap.post()
-		if err != nil {
-			return nil, c.fail(booru.ErrUnsupported, op, resp.StatusCode, "malformed post", err)
-		}
-		out = append(out, p)
-	}
-	return out, nil
+	return raw, resp.StatusCode, nil
 }
 
 // readStatusClass classifies the status of a read; nil for 200.
@@ -577,15 +612,28 @@ func (c *Client) GetPosts(ctx context.Context, ids []int64) ([]booru.Post, error
 	if err != nil || len(ids) == 0 {
 		return nil, err
 	}
-	want := make(map[int64]bool, len(ids))
-	parts := make([]string, len(ids))
-	for i, id := range ids {
-		want[id] = true
-		parts[i] = strconv.FormatInt(id, 10)
-	}
-	posts, err := c.getPosts(ctx, "get posts", "id:"+strings.Join(parts, ",")+" deleted:all", len(ids))
+	posts, err := c.getPosts(ctx, "get posts", idQuery(ids), len(ids))
 	if err != nil {
 		return nil, err
+	}
+	return keepRequested(posts, ids), nil
+}
+
+// idQuery is the tag query of a post ID list, deleted posts included.
+func idQuery(ids []int64) string {
+	parts := make([]string, len(ids))
+	for i, id := range ids {
+		parts[i] = strconv.FormatInt(id, 10)
+	}
+	return "id:" + strings.Join(parts, ",") + " deleted:all"
+}
+
+// keepRequested keeps the first post of each requested ID (in response
+// order) and drops everything else.
+func keepRequested(posts []booru.Post, ids []int64) []booru.Post {
+	want := make(map[int64]bool, len(ids))
+	for _, id := range ids {
+		want[id] = true
 	}
 	out := posts[:0]
 	for _, p := range posts {
@@ -594,7 +642,73 @@ func (c *Client) GetPosts(ctx context.Context, ids []int64) ([]booru.Post, error
 			delete(want, p.ID)
 		}
 	}
-	return out, nil
+	return out
+}
+
+// apiPostsV2 is the body of post.json?api_version=2&include_tags=1 at the
+// pinned revision (PostController#index → Post.batch_api_data): the posts
+// of the v1 API and, with include_tags=1, "tags": {name: type name} for the
+// tags of those posts (Tag.batch_get_tag_types_for_posts). A tag type is
+// null when upstream has no name for the stored type value. Pools and
+// votes are only present when requested (never).
+type apiPostsV2 struct {
+	Posts *[]apiPost                  `json:"posts"`
+	Tags  *map[string]json.RawMessage `json:"tags"`
+}
+
+// GetPostMetadata implements booru.Client: post.json?tags=id:<a,b,...>
+// deleted:all&api_version=2&include_tags=1, with the bounds, credentials
+// and error classes of GetPosts. The response must be the v2 object with
+// both "posts" and "tags" (anything else is ErrUnsupported: an instance
+// that ignores api_version or include_tags cannot report tag types). Tag
+// types are returned exactly as reported, restricted to the tags of the
+// returned posts: a null type is absent from the map (never inferred), a
+// type that is neither a string nor null is a malformed response. Tag
+// names and type names are passed through unchanged; they are untrusted
+// data whose bounds the caller enforces. Upstream serves the types from
+// its cache (up to one day old).
+func (c *Client) GetPostMetadata(ctx context.Context, ids []int64) ([]booru.Post, booru.TagTypes, error) {
+	const op = "get post metadata"
+	ids, err := ValidateIDs(ids)
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(ids) == 0 {
+		return []booru.Post{}, booru.TagTypes{}, nil
+	}
+	raw, status, err := c.getPostJSON(ctx, op, idQuery(ids), len(ids),
+		url.Values{"api_version": {"2"}, "include_tags": {"1"}})
+	if err != nil {
+		return nil, nil, err
+	}
+	var doc apiPostsV2
+	if err := json.Unmarshal(raw, &doc); err != nil || doc.Posts == nil || doc.Tags == nil {
+		return nil, nil, c.fail(booru.ErrUnsupported, op, status, "malformed response", nil)
+	}
+	posts, err := c.parsePosts(op, status, *doc.Posts)
+	if err != nil {
+		return nil, nil, err
+	}
+	posts = keepRequested(posts, ids)
+	reported := make(map[string]string, len(*doc.Tags))
+	for name, v := range *doc.Tags {
+		var ty *string
+		if err := json.Unmarshal(v, &ty); err != nil {
+			return nil, nil, c.fail(booru.ErrUnsupported, op, status, "malformed tag type", nil)
+		}
+		if ty != nil {
+			reported[name] = *ty
+		}
+	}
+	types := booru.TagTypes{}
+	for _, p := range posts {
+		for _, t := range p.Tags {
+			if ty, ok := reported[t]; ok {
+				types[t] = ty
+			}
+		}
+	}
+	return posts, types, nil
 }
 
 // ---- Originals ---------------------------------------------------------------

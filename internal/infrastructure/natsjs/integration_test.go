@@ -546,3 +546,71 @@ func TestIntegrationOutboxStopsWhenTopologyMissing(t *testing.T) {
 		t.Fatalf("row = %s attempts=%d due=%v claimed=%v", status, attempts, due, claimed)
 	}
 }
+
+// A broker provisioned before the metadata consumer existed (embedding and
+// ingestion only) fails verification until `migrate -provision-nats` adds
+// the missing consumer without touching the others; metadata dispatches
+// reach only the metadata consumer.
+func TestIntegrationProvisionAddsMetadataConsumer(t *testing.T) {
+	conn := connect(t)
+	ctx := testCtx(t)
+	js := conn.JetStream()
+	p := natsjs.NewProvisioner(js, quietLog())
+	old := natsjs.DefaultTopology()
+	old.Consumers = old.Consumers[:0]
+	for _, c := range natsjs.DefaultTopology().Consumers {
+		if c.Config.Durable != natsjs.MetadataConsumer {
+			old.Consumers = append(old.Consumers, c)
+		}
+	}
+	if len(old.Consumers) != 2 {
+		t.Fatalf("old topology consumers = %d", len(old.Consumers))
+	}
+	if err := p.Provision(ctx, old); err != nil {
+		t.Fatal(err)
+	}
+	before, err := js.Consumer(ctx, natsjs.JobsStream, natsjs.IngestionConsumer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Verify(ctx, natsjs.DefaultTopology()); !errors.Is(err, natsjs.ErrMissing) {
+		t.Fatalf("verify without the metadata consumer = %v, want ErrMissing", err)
+	}
+	if err := p.Provision(ctx, natsjs.DefaultTopology()); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Verify(ctx, natsjs.DefaultTopology()); err != nil {
+		t.Fatal(err)
+	}
+	after, err := js.Consumer(ctx, natsjs.JobsStream, natsjs.IngestionConsumer)
+	if err != nil || !after.CachedInfo().Created.Equal(before.CachedInfo().Created) {
+		t.Fatalf("ingestion consumer was recreated: %v", err)
+	}
+	mc, err := js.Consumer(ctx, natsjs.JobsStream, natsjs.MetadataConsumer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d := natsjs.ConsumerDrift(natsjs.MetadataConsumerConfig(), mc.CachedInfo().Config); len(d) != 0 {
+		t.Fatalf("metadata consumer drift: %v", d)
+	}
+
+	if _, err := js.Publish(ctx, messaging.JobsSubject(jobs.P1MetadataStep), []byte(`{}`)); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{natsjs.IngestionConsumer, natsjs.EmbeddingConsumer} {
+		c, _ := js.Consumer(ctx, natsjs.JobsStream, name)
+		if n := c.CachedInfo().NumPending; n != 0 {
+			t.Fatalf("%s sees %d metadata messages", name, n)
+		}
+	}
+	src, err := natsjs.NewPullConsumer(ctx, js, natsjs.JobsStream, natsjs.MetadataConsumer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	ds, err := src.Fetch(fctx, 1)
+	if err != nil || len(ds) != 1 {
+		t.Fatalf("metadata consumer fetched %d (%v)", len(ds), err)
+	}
+}

@@ -205,7 +205,7 @@ func (s *HeartbeatStore) Overview(ctx context.Context, perRole int) (heartbeat.O
 
 // WorkerRoles are the worker roles listed by HeartbeatStore.Workers (every
 // role that holds step leases).
-var WorkerRoles = []string{"worker-embedding", "worker-ingestion"}
+var WorkerRoles = []string{"worker-embedding", "worker-ingestion", "worker-metadata"}
 
 // Workers returns at most limit worker instances of WorkerRoles (not
 // stopped first, newest first) with the step leases each holds (attributed by

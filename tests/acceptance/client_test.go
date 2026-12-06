@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/sukanemoero/booeluo/internal/core/heartbeat"
 	"image"
 	"image/color"
 	"image/png"
@@ -457,15 +458,18 @@ func (c *apiClient) waitSystem(what string, timeout time.Duration, cond func(sys
 }
 
 // allReady reports whether every role of the P0 stack has exactly one
-// fresh ready instance with no failing check. worker-ingestion is optional
-// (opt-in profile, not started by these scenarios): it is listed without
-// instances and must not have any.
+// fresh ready instance with no failing check. Every heartbeat role is
+// listed; the optional roles (heartbeat.OptionalRoles: the opt-in storage
+// and metadata workers, not started by these scenarios) must have no
+// instance at all.
 func (v systemView) allReady() bool {
-	if v.Status != "ok" || len(v.Roles) != 5 {
+	if v.Status != "ok" || len(v.Roles) != len(heartbeat.Roles) {
 		return false
 	}
-	if r := v.role("worker-ingestion"); r.Ready != 0 || r.NotReady != 0 || len(r.Fresh) != 0 {
-		return false
+	for _, name := range heartbeat.OptionalRoles {
+		if r := v.role(name); r.Ready != 0 || r.NotReady != 0 || len(r.Fresh) != 0 {
+			return false
+		}
 	}
 	for _, name := range []string{"api", "coordinator", "outbox", "worker-embedding"} {
 		r := v.role(name)

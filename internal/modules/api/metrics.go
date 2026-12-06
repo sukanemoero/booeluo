@@ -52,6 +52,7 @@ type metrics struct {
 	uploadFilesKept      atomic.Uint64
 	storageUploads       atomic.Uint64
 	storageReconciles    atomic.Uint64
+	metadataRefreshes    atomic.Uint64
 	uploadRejections     map[string]uint64 // by error code (a fixed set); guarded by mu
 }
 
@@ -200,8 +201,9 @@ func (m *metrics) write(w io.Writer, stats *jobs.Stats) error {
 		{"booeluo_api_upload_bytes_total", "Bytes of accepted staged uploads.", m.uploadBytes.Load()},
 		{"booeluo_api_upload_files_discarded_total", "Staged files removed at once because their upload was not accepted.", m.uploadFilesDiscarded.Load()},
 		{"booeluo_api_upload_files_kept_total", "Staged files of failed uploads left for reconciliation (commit outcome unknown or removal failed).", m.uploadFilesKept.Load()},
-		{"booeluo_api_storage_uploads_accepted_total", "Staged uploads accepted for permanent Booru storage (plan p1-storage-v1; included in booeluo_api_uploads_accepted_total).", m.storageUploads.Load()},
+		{"booeluo_api_storage_uploads_accepted_total", "Staged uploads accepted for permanent Booru storage (plans p1-storage-v1 and p1-storage-v2; included in booeluo_api_uploads_accepted_total).", m.storageUploads.Load()},
 		{"booeluo_api_storage_reconciles_total", "Operator storage reconciles accepted (HTTP 202).", m.storageReconciles.Load()},
+		{"booeluo_api_metadata_refreshes_total", "Metadata refresh jobs created (HTTP 202; replays and existing refreshes excluded).", m.metadataRefreshes.Load()},
 	}
 	for _, c := range counters {
 		e.header(c.name, "counter", c.help)
