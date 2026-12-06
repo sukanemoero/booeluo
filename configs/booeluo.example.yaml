@@ -56,6 +56,40 @@ postgres:
   # environment (env BOOELUO_POSTGRES_CNPG_SECRET_DIR).
   # cnpg_secret_dir: /run/secrets/postgres-app
 
+# Optional per-module PostgreSQL overrides (docs/configuration.md "Module
+# overrides"). The block above is the shared baseline; a role may refine it
+# with its own block, which takes any key of postgres:
+#   api.postgres (api), coordinator.postgres (coordinator),
+#   outbox.postgres (outbox), embedding.postgres (worker-embedding).
+# migrate always uses the baseline. A missing or empty ({}) block changes
+# nothing. Per setting: BOOELUO_<MODULE>_POSTGRES_* > the module block > its
+# cnpg_secret_dir > the baseline. Setting any credential key (password,
+# password_file, cnpg_secret_dir) or any TLS key replaces that whole group.
+# database and schema must equal the baseline (one logical database).
+# The api, coordinator and outbox blocks go inside their existing sections,
+# e.g. under `api:` below:
+#   api:
+#     postgres:
+#       max_conns: 20 # env BOOELUO_API_POSTGRES_MAX_CONNS
+#
+# embedding:
+#   postgres:
+#     max_conns: 5 # >= 2 x worker.concurrency + 1
+#     user: booeluo_embedding
+#     password_file: /run/secrets/embedding_password
+#
+# booru.postgres is Moebooru's own database (deployment layer only; no role
+# connects with it or reads its secrets). It inherits only host, port,
+# sslmode and sslrootcert from the baseline; database, user and a password
+# source are required.
+# booru:
+#   postgres:
+#     host: db-booru.internal
+#     database: moebooru
+#     user: moebooru
+#     password_file: /run/secrets/moebooru_password
+#     sslmode: verify-full
+
 nats:
   # TLS is off by default and enabled exactly by a tls:// URL. A tls:// URL
   # without a tls block verifies the server against the system trust store.

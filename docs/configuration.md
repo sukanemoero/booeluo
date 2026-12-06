@@ -25,7 +25,7 @@ Three git-ignored files customize the Compose stack; each has a committed templa
 
 | File (template) | Holds | Not for |
 |---|---|---|
-| `deploy/.env` ([deploy/.env.example](../deploy/.env.example)) | Compose-level knobs only: `BOOELUO_CONFIG_FILE`, `BOOELUO_IMAGE_TAG`, `BOOELUO_API_HOST_PORT`, `BOOELUO_POSTGRES_HOST_PORT`, `BOOELUO_NATS_HOST_PORT`, `BOOELUO_FIXTURE_DIR`, `BOOELUO_FIXTURE_REF`, `BOOELUO_TLS_DIR`, `COMPOSE_PROFILES`, `BOOELUO_MIGRATE_CREATE_SCHEMA`, `BOOELUO_POSTGRES_SCHEMA` | secrets, application settings |
+| `deploy/.env` ([deploy/.env.example](../deploy/.env.example)) | Compose-level knobs only: `BOOELUO_CONFIG_FILE`, `BOOELUO_IMAGE_TAG`, `BOOELUO_API_HOST_PORT`, `BOOELUO_POSTGRES_HOST_PORT`, `BOOELUO_BOORU_POSTGRES_HOST_PORT`, `BOOELUO_NATS_HOST_PORT`, `BOOELUO_FIXTURE_DIR`, `BOOELUO_FIXTURE_REF`, `BOOELUO_TLS_DIR`, `COMPOSE_PROFILES`, `BOOELUO_MIGRATE_CREATE_SCHEMA`, `BOOELUO_POSTGRES_SCHEMA` | secrets, application settings |
 | `deploy/config/booeluo.local.yaml` ([booeluo.local.example.yaml](../deploy/config/booeluo.local.example.yaml)) | application settings (the YAML file of this page), selected with `BOOELUO_CONFIG_FILE=./config/booeluo.local.yaml` in `deploy/.env` | secret values |
 | `deploy/compose.override.yaml` ([compose.override.example.yaml](../deploy/compose.override.example.yaml)) | structural Compose changes: extra mounts (a secret directory, a TLS directory), extra environment of a service | settings that fit the two files above |
 
@@ -39,6 +39,8 @@ Precedence, highest first:
 2. `deploy/.env`,
 3. the YAML configuration file,
 4. built-in defaults.
+
+Within the application configuration (items 1 to 3), a role's `<module>.postgres` settings and `BOOELUO_<MODULE>_POSTGRES_*` variables outrank the top-level `postgres` settings and `BOOELUO_POSTGRES_*` variables; see [Module overrides](#module-overrides-modulepostgres).
 
 Within one secret setting a file always wins over a direct value (see below). A Makefile variable given on the command line (`make compose-up COMPOSE_PROFILES=`) is an environment variable of the compose process and therefore beats `deploy/.env`; note that the Makefile sets `COMPOSE_PROFILES=bundled` by default.
 
@@ -75,6 +77,8 @@ A secret directory has one file per key. That is what a Compose bind mount of a 
 |---|---|
 | host, port, database, user | `BOOELUO_POSTGRES_*` > YAML key > secret directory > default (port 5432) |
 | password | password file (env > YAML) > direct password (env > YAML) > secret directory |
+
+A role's `<module>.postgres` block takes precedence over all of these per setting and replaces the credential and TLS groups as a whole; see [Module overrides](#module-overrides-modulepostgres).
 
 A key present in the YAML file counts as explicit even when it equals the default (`port: 5432`).
 
@@ -157,6 +161,62 @@ Required privileges:
 pgvector: migration `0001_init` runs `CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public` in every schema it migrates. Once the extension exists this is a no-op, but the first run needs the right to create the extension and `CREATE` on `public`. Since PostgreSQL 15, ordinary roles no longer have `CREATE` on `public` by default, so unless `migrate` runs as the database owner (as in Compose), an administrator creates the extension beforehand: `CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public;`.
 
 A failed `migrate -create-schema` run can leave the newly created schema empty (the schema is created before the migrations run, and a failing migration rolls back only its own transaction). That is harmless: a retry finds the schema, uses it as is and applies the migrations.
+
+#### Module overrides (`<module>.postgres`)
+
+The top-level `postgres` block is the shared Processing baseline and keeps its resolution unchanged. A role may refine it with its own optional block; each role reads only its own block and its own `BOOELUO_<MODULE>_POSTGRES_*` variables:
+
+| Block | Role | Environment variables |
+|---|---|---|
+| `api.postgres` | `api` | `BOOELUO_API_POSTGRES_*` |
+| `coordinator.postgres` | `coordinator` | `BOOELUO_COORDINATOR_POSTGRES_*` |
+| `outbox.postgres` | `outbox` | `BOOELUO_OUTBOX_POSTGRES_*` |
+| `embedding.postgres` | `worker-embedding` | `BOOELUO_EMBEDDING_POSTGRES_*` |
+| `booru.postgres` | none (Moebooru's own database, deployment layer only) | `BOOELUO_BOORU_POSTGRES_*` (never read by a role) |
+
+`migrate` has no block: it always uses the top-level `postgres` settings, with its own fixed pool of 2 connections (`postgres.max_conns` sizes only the long-running roles' pools).
+
+A block accepts every key of `postgres` (`host`, `port`, `database`, `user`, `schema`, `sslmode`, `sslrootcert`, `sslrootcert_pem`, `sslcert`, `sslcert_pem`, `sslkey`, `sslkey_pem`, `tls_dir`, `max_conns`, `password_file`, `password`, `cnpg_secret_dir`); the variable is the upper-cased key, for example `BOOELUO_API_POSTGRES_MAX_CONNS`, `BOOELUO_EMBEDDING_POSTGRES_HOST`, `BOOELUO_API_POSTGRES_PASSWORD_FILE` or `BOOELUO_API_POSTGRES_SSLKEY_PEM`. A missing block, `{}` and a `postgres:` key with no value are the same: the role resolves exactly as without overrides. A key that is present is explicit even with a zero or default value (`port: 5432`); an explicit empty value (`host: ""`, `host:` with no value) or a set but empty variable is an error naming the module setting (`api.postgres.host is set but empty`), and so is an invalid value (`api.postgres.port "0" must be an integer between 1 and 65535`).
+
+Precedence per setting for a role with a block, highest first:
+
+| Setting | Precedence (highest first) |
+|---|---|
+| host, port, database, user | `BOOELUO_<MODULE>_POSTGRES_*` > `<module>.postgres.*` > `<module>.postgres.cnpg_secret_dir` > the resolved baseline (`BOOELUO_POSTGRES_*` > `postgres.*` > `postgres.cnpg_secret_dir` > default) |
+| schema, sslmode, max_conns | `BOOELUO_<MODULE>_POSTGRES_*` > `<module>.postgres.*` > the resolved baseline (`BOOELUO_POSTGRES_*` > `postgres.*` > default) |
+| credential group: password, password_file, cnpg_secret_dir | if the block sets any of them (YAML or variable): only the module's own sources, password file > direct password (variable over YAML in each) > the module's secret directory; otherwise the baseline's credentials unchanged |
+| TLS group: sslrootcert, sslcert, sslkey, their `_pem` forms, tls_dir | if the block sets any of them: only the module's own TLS settings (file > directory key > inline); otherwise the baseline's TLS material unchanged |
+
+Module YAML therefore outranks a baseline environment variable (the more specific scope wins): with `api.postgres.max_conns: 20` and `BOOELUO_POSTGRES_MAX_CONNS=7` the api uses 20 and every other role 7.
+
+Rules:
+
+- **Groups are replaced whole.** When a block sets any credential (or TLS) setting, no baseline source of that group is resolved or read: not `postgres.password_file`, `BOOELUO_POSTGRES_PASSWORD`, `postgres.cnpg_secret_dir`, nor the baseline TLS files, inline PEM or directory. Secrets of different scopes are never mixed. If the baseline takes host, port, user or database only from `postgres.cnpg_secret_dir`, a block that replaces the credential group must set those itself (and `postgres.database` must then be set explicitly); the loader says so.
+- **Client certificates are bound to their target.** A block that changes host, port or database while inheriting the baseline client certificate and key is rejected; set the block's own TLS settings (a CA alone is enough when no client certificate is wanted). An inherited CA is fine.
+- **Same logical database.** Every Processing role and `migrate` use the same logical writable database and schema. A block's `database` (also from its secret directory) and `schema` must equal the baseline's, otherwise startup fails (`api.postgres.database "x" must equal postgres.database "y"`). A different host or port may be an alias or proxy of the same database; the loader cannot prove that two endpoints reach the same database, so keep them pointing at the same server. `BOOELUO_POSTGRES_SCHEMA` still applies to every role.
+- Validation runs on the role's effective settings: the worker rule `max_conns >= 2 x worker.concurrency + 1` uses the effective value and names `embedding.postgres.max_conns` when the block set it.
+- Warnings name the module setting (`api.postgres.password: file and direct value are both configured; using the file`).
+
+**`booru.postgres`** configures Moebooru's own database for the deployment/native-configuration layer; no Go role opens a pool with it. Every role only checks its shape (no empty values, well-formed literals) and never looks up its variables or reads its secret files or directories. It inherits only endpoint settings from the baseline: `host`, `port`, `sslmode`, and (unless it sets any TLS setting) the baseline's `sslrootcert` path and inline `sslrootcert_pem`. It never inherits `user`, `database`, `schema`, `max_conns`, the credential group, `tls_dir` or a client certificate/key; `database`, `user` and a password source are required. The resolver is `config.ResolveBooruPostgres`.
+
+**Diagnostics.** Every role accepts `-print-config`: it loads and validates the configuration for its role, prints the effective settings (YAML) and exits 0 without connecting to anything. PostgreSQL settings are printed per setting with their source: `default`, `yaml:<path>`, `env:<NAME>`, `cnpg:<dir>` or `inherited:postgres.<field>` (a block left the setting to the baseline). Secret values are never printed (`[REDACTED]`). At startup each role logs one `postgres configuration` line with the effective host, port, database, schema, user, sslmode, max_conns and their sources.
+
+```yaml
+# Independent pool sizes, one shared database
+postgres:
+  host: postgres
+  database: booeluo_processing
+  user: booeluo_processing
+  password_file: /run/secrets/postgres_password
+api:
+  postgres:
+    max_conns: 20
+embedding:
+  postgres:
+    max_conns: 5
+    user: booeluo_embedding                          # its own role ...
+    password_file: /run/secrets/embedding_password   # ... and credentials
+```
 
 ### `nats`
 
@@ -333,13 +393,14 @@ The bundled PostgreSQL and NATS containers are optional and selected with Compos
 | `bundled` (default of `make compose-up`) | `postgres` and `nats` |
 | `bundled-postgres` | only `postgres` |
 | `bundled-nats` | only `nats` |
+| `bundled-postgres-booru` | `postgres-booru`, a second, independent PostgreSQL server for Booru (selected by `make bootstrap POSTGRES_INSTANCES=2`; see [operations](operations.md)) |
 | none | only `migrate` and the roles, which must reach external services |
 
 The role containers mount [deploy/config/booeluo.compose.yaml](../deploy/config/booeluo.compose.yaml), which targets the bundled services. To use external ones, start without the corresponding profile and point the roles at them with environment variables. Compose passes each supported variable through only when it is set in the invoking shell; otherwise the value from the mounted file applies.
 
-Pass-through variables for every role container (`migrate` included): `BOOELUO_LOG_LEVEL`, `BOOELUO_LOG_FORMAT`, `BOOELUO_POSTGRES_HOST`, `BOOELUO_POSTGRES_PORT`, `BOOELUO_POSTGRES_DATABASE`, `BOOELUO_POSTGRES_USER`, `BOOELUO_POSTGRES_SCHEMA`, `BOOELUO_POSTGRES_SSLMODE`, `BOOELUO_POSTGRES_SSLROOTCERT`, `BOOELUO_POSTGRES_SSLCERT`, `BOOELUO_POSTGRES_SSLKEY`, `BOOELUO_POSTGRES_SSLROOTCERT_PEM`, `BOOELUO_POSTGRES_SSLCERT_PEM`, `BOOELUO_POSTGRES_SSLKEY_PEM`, `BOOELUO_POSTGRES_TLS_DIR`, `BOOELUO_POSTGRES_CNPG_SECRET_DIR`, `BOOELUO_NATS_URL`, `BOOELUO_NATS_USER`, `BOOELUO_NATS_TLS_CA_FILE`, `BOOELUO_NATS_TLS_CERT_FILE`, `BOOELUO_NATS_TLS_KEY_FILE`, `BOOELUO_NATS_TLS_CA`, `BOOELUO_NATS_TLS_CERT`, `BOOELUO_NATS_TLS_KEY`, `BOOELUO_NATS_TLS_DIR`, `BOOELUO_NATS_TLS_SERVER_NAME`, `BOOELUO_HEALTH_HEARTBEAT_INTERVAL`, `BOOELUO_HEALTH_STALE_AFTER`, `BOOELUO_HEALTH_RETENTION`, `BOOELUO_HEALTH_INSTANCE_LABEL`. Passwords are not passed through: Compose sets `BOOELUO_*_PASSWORD_FILE` to its secrets, and a file wins over a direct value anyway. In addition, the `api` service passes the `BOOELUO_API_*` settings (including TLS, inline TLS and the TLS directory, and uploads, but not `BOOELUO_API_UPLOADS_STAGING_ROOT`), the `coordinator` the `BOOELUO_COORDINATOR_*` settings and `worker-embedding` the `BOOELUO_WORKER_*` timing and size settings (not the fixture or staging roots, which are fixed by the volume mounts). The outbox section can only be changed through the mounted file. `BOOELUO_HEALTH_LISTEN_ADDRESS` is set by Compose itself for `coordinator`, `outbox` and `worker-embedding` (see below).
+Pass-through variables for every role container (`migrate` included): `BOOELUO_LOG_LEVEL`, `BOOELUO_LOG_FORMAT`, `BOOELUO_POSTGRES_HOST`, `BOOELUO_POSTGRES_PORT`, `BOOELUO_POSTGRES_DATABASE`, `BOOELUO_POSTGRES_USER`, `BOOELUO_POSTGRES_SCHEMA`, `BOOELUO_POSTGRES_SSLMODE`, `BOOELUO_POSTGRES_SSLROOTCERT`, `BOOELUO_POSTGRES_SSLCERT`, `BOOELUO_POSTGRES_SSLKEY`, `BOOELUO_POSTGRES_SSLROOTCERT_PEM`, `BOOELUO_POSTGRES_SSLCERT_PEM`, `BOOELUO_POSTGRES_SSLKEY_PEM`, `BOOELUO_POSTGRES_TLS_DIR`, `BOOELUO_POSTGRES_CNPG_SECRET_DIR`, `BOOELUO_NATS_URL`, `BOOELUO_NATS_USER`, `BOOELUO_NATS_TLS_CA_FILE`, `BOOELUO_NATS_TLS_CERT_FILE`, `BOOELUO_NATS_TLS_KEY_FILE`, `BOOELUO_NATS_TLS_CA`, `BOOELUO_NATS_TLS_CERT`, `BOOELUO_NATS_TLS_KEY`, `BOOELUO_NATS_TLS_DIR`, `BOOELUO_NATS_TLS_SERVER_NAME`, `BOOELUO_HEALTH_HEARTBEAT_INTERVAL`, `BOOELUO_HEALTH_STALE_AFTER`, `BOOELUO_HEALTH_RETENTION`, `BOOELUO_HEALTH_INSTANCE_LABEL`. Each role additionally receives only its own module override variables `BOOELUO_<MODULE>_POSTGRES_*` (`API` → `api`, `COORDINATOR` → `coordinator`, `OUTBOX` → `outbox`, `EMBEDDING` → `worker-embedding`; none for `migrate`), and no Processing role ever receives `BOOELUO_BOORU_*`. Passwords are not passed through: Compose sets `BOOELUO_*_PASSWORD_FILE` to its secrets, and a file wins over a direct value anyway. In addition, the `api` service passes the `BOOELUO_API_*` settings (including TLS, inline TLS and the TLS directory, and uploads, but not `BOOELUO_API_UPLOADS_STAGING_ROOT`), the `coordinator` the `BOOELUO_COORDINATOR_*` settings and `worker-embedding` the `BOOELUO_WORKER_*` timing and size settings (not the fixture or staging roots, which are fixed by the volume mounts). The outbox section can only be changed through the mounted file. `BOOELUO_HEALTH_LISTEN_ADDRESS` is set by Compose itself for `coordinator`, `outbox` and `worker-embedding` (see below).
 
-Compose-level variables (put them in `deploy/.env`, see [Local Compose files](#local-compose-files)): `BOOELUO_CONFIG_FILE` (host configuration file to mount instead of the default), `BOOELUO_IMAGE_TAG`, `BOOELUO_API_HOST_PORT`, `BOOELUO_POSTGRES_HOST_PORT`, `BOOELUO_NATS_HOST_PORT`, `BOOELUO_FIXTURE_DIR`, `BOOELUO_FIXTURE_REF`, `BOOELUO_TLS_DIR`, `BOOELUO_MIGRATE_CREATE_SCHEMA` (`true` makes the `migrate` service run with `-create-schema=true`; default `false`), and `BOOELUO_COORDINATOR_HEALTH_ADDRESS`, `BOOELUO_OUTBOX_HEALTH_ADDRESS`, `BOOELUO_WORKER_HEALTH_ADDRESS` (each role's loopback readiness listener, default `127.0.0.1:9101`, `:9102`, `:9103`; they must stay loopback addresses).
+Compose-level variables (put them in `deploy/.env`, see [Local Compose files](#local-compose-files)): `BOOELUO_CONFIG_FILE` (host configuration file to mount instead of the default), `BOOELUO_IMAGE_TAG`, `BOOELUO_API_HOST_PORT`, `BOOELUO_POSTGRES_HOST_PORT`, `BOOELUO_BOORU_POSTGRES_HOST_PORT` (loopback port of `postgres-booru`, default 5433), `BOOELUO_NATS_HOST_PORT`, `BOOELUO_FIXTURE_DIR`, `BOOELUO_FIXTURE_REF`, `BOOELUO_TLS_DIR`, `BOOELUO_MIGRATE_CREATE_SCHEMA` (`true` makes the `migrate` service run with `-create-schema=true`; default `false`), and `BOOELUO_COORDINATOR_HEALTH_ADDRESS`, `BOOELUO_OUTBOX_HEALTH_ADDRESS`, `BOOELUO_WORKER_HEALTH_ADDRESS` (each role's loopback readiness listener, default `127.0.0.1:9101`, `:9102`, `:9103`; they must stay loopback addresses). `BOOELUO_SECRETS_DIR` (absolute path of the secret files, default `deploy/secrets`) is read by both make and Compose: export it in the shell, never set it in `deploy/.env`, which make does not read.
 
 Because the variables are passed through, a variable you exported for a local `go run` (for example `BOOELUO_POSTGRES_HOST=127.0.0.1`) also reaches the containers, and so does one set in `deploy/.env`. Passwords for external services go into `deploy/secrets/postgres_password` and `deploy/secrets/nats_password` (or a mounted secret directory, see [Secret directories](#secret-directories)).
 

@@ -20,6 +20,12 @@
 // schema and the NATS connection established. Like every role it records
 // its readiness as a heartbeat (internal/runtime/heartbeat) every
 // health.heartbeat_interval.
+//
+// With -print-config the binary loads and validates the configuration for
+// its role, prints the redacted effective configuration (with the source of
+// every postgres setting) to standard output and exits 0 without connecting
+// to anything. At startup it logs the effective PostgreSQL target and the
+// sources of its settings ("postgres configuration"), never secret values.
 package main
 
 import (
@@ -79,6 +85,7 @@ func run(args []string) int {
 	fs := flag.NewFlagSet("outbox", flag.ContinueOnError)
 	configPath := fs.String("config", os.Getenv("BOOELUO_CONFIG"), "configuration file (default $BOOELUO_CONFIG)")
 	healthcheck := fs.Bool("healthcheck", false, "probe this role's readiness endpoint on loopback and exit 0 when ready (container health check)")
+	printConfig := fs.Bool("print-config", false, "print the redacted effective configuration with the source of each postgres setting and exit 0 (connects to nothing)")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
@@ -99,6 +106,13 @@ func run(args []string) int {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
 	}
+	if *printConfig {
+		if err := cfg.WriteEffective(os.Stdout); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+		return 0
+	}
 	if *healthcheck {
 		return health.CheckCommand(os.Stderr, cfg.Health.ListenAddress, false, healthcheckTimeout)
 	}
@@ -112,6 +126,9 @@ func run(args []string) int {
 	for _, w := range cfg.Warnings() {
 		log.Warn("configuration warning", "warning", w)
 	}
+	// Effective PostgreSQL target and the source of each setting (no
+	// secret values).
+	log.Info("postgres configuration", cfg.PostgresLogArgs()...)
 	if err := serve(sigCtx, cfg, log); err != nil {
 		log.Error("outbox failed", "error", err)
 		return 1
