@@ -30,7 +30,7 @@ const idleSince = `greatest(r.created_at, coalesce((SELECT max(j.updated_at) FRO
 var errStagedReplay = errors.New("postgres: staged upload replay")
 
 // CreateStaged registers a staged mock input as a new asset (revision 1,
-// source key = storage reference) and accepts the job built for it by build
+// source key = storage reference, owned by the job's principal) and accepts the job built for it by build
 // in one transaction, so a job exists exactly when its input is registered.
 //
 // Idempotency follows Create: an existing job under the same (principal,
@@ -65,6 +65,11 @@ func (s *JobStore) CreateStaged(ctx context.Context, c jobs.AssetContent, build 
 		}
 		if nj.AssetID != id || nj.AssetRevision != 1 {
 			return fmt.Errorf("%w: staged job must be bound to the new asset revision", jobs.ErrInvalidArgument)
+		}
+		// The uploading principal owns the input: only it (or an admin)
+		// may bind it to further jobs (JobStore.Create).
+		if _, err := tx.Exec(ctx, `UPDATE assets SET owner_principal = $2 WHERE id = $1`, id, nj.Principal); err != nil {
+			return mapErr(fmt.Errorf("postgres: set staged asset owner: %w", err))
 		}
 		existing, found, err := findJobByKey(ctx, tx, nj)
 		if err != nil {

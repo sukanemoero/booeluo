@@ -660,3 +660,69 @@ func TestIntegrationUploadTruncatedOverTCP(t *testing.T) {
 		t.Fatalf("usage = %+v", u)
 	}
 }
+
+// POST /v1/jobs by asset_id against PostgreSQL: a staged upload is bound by
+// its uploader and admins only; another client gets exactly the answer of
+// an unknown asset; fixtures stay shared. The owner is recorded in
+// assets.owner_principal by the upload transaction.
+func TestIntegrationStagedAssetAccess(t *testing.T) {
+	e := newUploadEnv(t, 1<<20)
+	r := e.upload(itClient, "up-1", "image/png", genPNG(t, 4, 4, 7), false)
+	if r.code != 202 {
+		t.Fatalf("upload = %d %s", r.code, r.body)
+	}
+	u := parseUpload(t, r)
+	e.asset = register(t, e.pool, "images/it.ppm", "P3\n1 1\n255\n1 2 3\n")
+	if n := e.count("SELECT count(*) FROM assets WHERE id = $1 AND owner_principal = 'client'", u.Asset.ID); n != 1 {
+		t.Fatalf("owner_principal not recorded (%d)", n)
+	}
+	byID := `{"asset_id":"` + u.Asset.ID + `","asset_revision":1}`
+	post := func(token, key, body string) response {
+		return e.do("POST", "/v1/jobs", token, body, map[string]string{"Idempotency-Key": key})
+	}
+	errBody := func(r response) string {
+		var b struct {
+			Error struct{ Code, Message string } `json:"error"`
+		}
+		if err := json.Unmarshal(r.body, &b); err != nil {
+			t.Fatalf("decode %s: %v", r.body, err)
+		}
+		return b.Error.Code + "|" + b.Error.Message
+	}
+
+	for _, tc := range []struct{ name, token string }{{"owner", itClient}, {"admin", itAdmin}} {
+		if r := post(tc.token, "own", byID); r.code != 202 {
+			t.Fatalf("%s = %d %s", tc.name, r.code, r.body)
+		}
+	}
+	if r := post(itOther, "fixture", e.jobBody()); r.code != 202 {
+		t.Fatalf("fixture by other client = %d %s", r.code, r.body)
+	}
+	before := e.count("SELECT count(*) FROM jobs")
+	other := post(itOther, "theirs", byID)
+	missing := post(itOther, "missing", `{"asset_id":"22222222-2222-4222-8222-222222222222","asset_revision":1}`)
+	if other.code != 422 || other.header.Get("Location") != "" || errBody(other) != errBody(missing) || missing.code != 422 {
+		t.Fatalf("other client = %d %s; unknown asset = %d %s", other.code, other.body, missing.code, missing.body)
+	}
+	if !strings.HasPrefix(errBody(other), "asset_not_found|") {
+		t.Fatalf("other client = %s", other.body)
+	}
+	if n := e.count("SELECT count(*) FROM jobs"); n != before {
+		t.Fatalf("rejected requests created jobs: %d -> %d", before, n)
+	}
+	// Released: the owner learns it is inactive, the other client still
+	// gets not found.
+	if _, err := e.pool.Exec(testCtx(t), `UPDATE asset_revisions SET lifecycle = 'invalidated' WHERE asset_id = $1`, u.Asset.ID); err != nil {
+		t.Fatal(err)
+	}
+	if r := post(itClient, "own-2", byID); r.code != 422 || !strings.HasPrefix(errBody(r), "asset_inactive|") {
+		t.Fatalf("owner after release = %d %s", r.code, r.body)
+	}
+	if r := post(itOther, "theirs-2", byID); r.code != 422 || errBody(r) != errBody(missing) {
+		t.Fatalf("other client after release = %d %s", r.code, r.body)
+	}
+	// Idempotency still decides first: the owner's stored job replays.
+	if r := post(itClient, "own", byID); r.code != 200 || r.header.Get("Idempotent-Replayed") != "true" {
+		t.Fatalf("owner replay = %d %s", r.code, r.body)
+	}
+}

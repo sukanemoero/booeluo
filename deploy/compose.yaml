@@ -90,7 +90,10 @@ x-role-healthcheck: &role-healthcheck
   retries: 3
   start_period: 60s
 
-# Shared settings of the booeluo role containers.
+# Shared settings of the booeluo role containers: read-only root, no
+# capabilities, no privilege gain. Each role also sets memory and pids
+# limits under deploy.resources.limits (Go threads count against the pids
+# limit; a role uses a few dozen).
 x-role: &role
   restart: unless-stopped
   read_only: true
@@ -177,10 +180,23 @@ services:
       start_period: 30s
     # The image's STOPSIGNAL is SIGINT (fast shutdown); allow time to finish.
     stop_grace_period: 60s
+    # Hardening: the entrypoint starts as root only to create the data
+    # directory inside the postgres-owned volume and fix its ownership
+    # (DAC_OVERRIDE, CHOWN), then drops to the postgres user with gosu
+    # (SETUID, SETGID); after that the server runs with no effective
+    # capabilities. This is the minimal set verified for a fresh and an
+    # existing named volume; a bind-mounted data directory with other
+    # ownership may also need FOWNER. no-new-privileges does not affect
+    # gosu, which only lowers privileges. One process per connection plus
+    # background workers stays far below the pids limit.
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, SETUID, SETGID]
+    security_opt: ["no-new-privileges:true"]
     deploy:
       resources:
         limits:
           memory: 1g
+          pids: 512
 
   nats:
     profiles: [bundled, bundled-nats]
@@ -214,10 +230,15 @@ services:
     # nats-server enters lame-duck mode on SIGTERM and flushes JetStream;
     # the same 40s budget as the roles (above shutdown.timeout, 30s).
     stop_grace_period: 40s
+    # Hardening: the image runs as root, but nats-server needs no
+    # capability (unprivileged ports, files it owns, a 0644 secret).
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
     deploy:
       resources:
         limits:
           memory: 512m
+          pids: 256
 
   migrate:
     <<: *role
@@ -271,6 +292,7 @@ services:
       resources:
         limits:
           memory: 128m
+          pids: 256
 
   api:
     <<: *role
@@ -343,6 +365,7 @@ services:
       resources:
         limits:
           memory: 128m
+          pids: 256
 
   coordinator:
     <<: *role
@@ -381,6 +404,7 @@ services:
       resources:
         limits:
           memory: 128m
+          pids: 256
 
   outbox:
     <<: *role
@@ -414,6 +438,7 @@ services:
       resources:
         limits:
           memory: 128m
+          pids: 256
 
   worker-embedding:
     <<: *role
@@ -469,6 +494,7 @@ services:
       resources:
         limits:
           memory: 256m
+          pids: 256
 
 # Network and volume names are project-scoped (e.g. booeluo_postgres-data), so
 # an isolated test project started with `-p <name>` never touches dev data.

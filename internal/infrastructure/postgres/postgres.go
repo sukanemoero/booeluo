@@ -81,6 +81,7 @@ func PoolConfig(cfg config.PostgresConfig, applicationName string) (*pgxpool.Con
 			return nil, err
 		}
 	}
+	requireTLS12(&pc.ConnConfig.Config)
 	pc.ConnConfig.Password = cfg.Password.Reveal()
 	pc.MaxConns = int32(cfg.MaxConns)
 	pc.MinConns = 0
@@ -94,6 +95,25 @@ func PoolConfig(cfg config.PostgresConfig, applicationName string) (*pgxpool.Con
 	}
 	pc.ConnConfig.RuntimeParams["search_path"] = sp
 	return pc, nil
+}
+
+// minTLSVersion is the lowest TLS version offered to PostgreSQL, as for
+// NATS and the API listener.
+const minTLSVersion = tls.VersionTLS12
+
+// requireTLS12 raises the minimum TLS version of every TLS configuration
+// of cc (the primary and the allow/prefer fallbacks), including those pgx
+// derived from sslmode and file paths, to minTLSVersion. Go's client
+// default is already TLS 1.2; this keeps it explicit.
+func requireTLS12(cc *pgconn.Config) {
+	if cc.TLSConfig != nil && cc.TLSConfig.MinVersion < minTLSVersion {
+		cc.TLSConfig.MinVersion = minTLSVersion
+	}
+	for _, fb := range cc.Fallbacks {
+		if fb.TLSConfig != nil && fb.TLSConfig.MinVersion < minTLSVersion {
+			fb.TLSConfig.MinVersion = minTLSVersion
+		}
+	}
 }
 
 // applyTLS replaces the TLS configurations pgx derived from sslmode (the
@@ -132,13 +152,14 @@ func applyTLS(cc *pgconn.Config, sslmode, host string, m config.TLSMaterial) err
 //     host (ServerName).
 //
 // The client certificate is attached when present. SNI carries the host
-// name unless it is an IP address. Errors never include key material.
+// name unless it is an IP address. TLS 1.2 is the minimum version. Errors
+// never include key material.
 func tlsConfigFor(sslmode, host string, m config.TLSMaterial) (*tls.Config, error) {
 	pool, err := m.CertPool()
 	if err != nil {
 		return nil, fmt.Errorf("postgres: sslrootcert: %w", err)
 	}
-	tc := &tls.Config{}
+	tc := &tls.Config{MinVersion: minTLSVersion}
 	if cert, ok, err := m.KeyPair(); err != nil {
 		return nil, fmt.Errorf("postgres: client certificate: %w", err)
 	} else if ok {

@@ -1,0 +1,160 @@
+# Security
+
+This page describes what booeluo processing protects against today, how, and what it deliberately does not do yet. It reflects the P0 milestone: a single-host Compose stack with a mock embedder. It is based on a whole-repository review; the few issues that review found were fixed (see [Recent fixes](#recent-fixes)). Nothing here is a certification or an audit result.
+
+- [Scope and threat model](#scope-and-threat-model)
+- [Controls in place](#controls-in-place)
+- [Accepted risks and known gaps](#accepted-risks-and-known-gaps)
+- [Operator checklist](#operator-checklist)
+- [Dependency scanning](#dependency-scanning)
+- [Reporting issues](#reporting-issues)
+
+## Scope and threat model
+
+**Deployment.** One host runs the Compose stack from [deploy/compose.yaml](../deploy/compose.yaml): PostgreSQL with pgvector and NATS JetStream (bundled or external), the one-shot `migrate`, and the `api`, `coordinator`, `outbox` and `worker-embedding` roles.
+
+**Trusted.** The operator and anyone with a shell on the host or access to the container engine. They can read the secret files, the database and the volumes; nothing in booeluo tries to defend against them.
+
+**Untrusted.** API clients. They reach the API over HTTP on the port Compose publishes on `127.0.0.1` (or through a reverse proxy the operator adds) and authenticate with bearer tokens. A client may send arbitrary requests, bodies, uploads and headers, and may try to read or act on another client's jobs.
+
+**Assets worth protecting.** The API tokens and service passwords, uploaded images (private by default: they must never leave the host), derived results, and the availability of the pipeline.
+
+**Out of scope.** Multi-host and high-availability deployments, Kubernetes, hostile co-tenants on the same host or container engine, compromised dependencies or base images (beyond pinning, see [Supply chain](#supply-chain)), physical access, and real AI models (the only embedder is a deterministic mock that hashes the bytes).
+
+## Controls in place
+
+### Authentication and authorization
+
+- Every `/v1/*` route and `/metrics` requires `Authorization: Bearer <token>`. Principals are configured in `api.principals` with a name, a role (`client` or `admin`) and a token. Tokens must be 32..1024 printable ASCII characters. Only their SHA-256 digests are kept in memory, and a presented token is compared with every digest in constant time without an early exit.
+- A missing, malformed or unknown token is `401` with `WWW-Authenticate`; a client on an admin route is `403`.
+- Clients see only their own jobs. Another principal's job is `404`, the same as a job that does not exist, for reads, events, retry and cancel. Admins see all jobs.
+- `POST /v1/jobs` by `asset_id`: fixture assets are shared, but a staged upload can be named only by the principal that uploaded it (`assets.owner_principal`, migration 0006) or by an admin. Anyone else gets `422 asset_not_found`, exactly like an unknown asset, also when the upload is no longer active. Idempotency is decided before the asset is resolved, so a stored job still replays. Ownership is recorded by principal name: renaming a principal in the configuration makes its earlier uploads usable only by an admin.
+
+| Route | Auth | Notes |
+|---|---|---|
+| `GET /health/live` | none | liveness only; no details beyond failing check names |
+| `GET /health/ready` | none | names of failing checks (e.g. `postgres`, `schema`); result cached for 1s |
+| `GET /metrics` | admin | Prometheus text format; aggregate counts only |
+| `POST /v1/jobs` | client | submit for a fixture or own staged upload; `Idempotency-Key` required |
+| `POST /v1/uploads` | client | staged mock upload (when `api.uploads.enabled`) |
+| `GET /v1/jobs` | client | own jobs (admin: all) |
+| `GET /v1/jobs/{id}` | client | own job (admin: any); otherwise 404 |
+| `GET /v1/jobs/{id}/events` | client | SSE stream of an own job |
+| `POST /v1/jobs/{id}/retry` | client | own job |
+| `POST /v1/jobs/{id}/cancel` | client | own job |
+| `GET /v1/workers` | admin | worker instances and their leases |
+| `GET /v1/system/health` | admin | per-role heartbeats and readiness checks |
+
+The role health listeners of coordinator, outbox and worker-embedding (`health.listen_address`) serve only `/health/live` and `/health/ready` and must be loopback addresses inside the container.
+
+### Secrets
+
+- Every secret (PostgreSQL and NATS passwords, API tokens, TLS keys and certificates) can be given directly or as a file. **A configured file always wins** over a direct value; TLS material additionally accepts Kubernetes-style directories (`*_file` > directory key > inline PEM) and the PostgreSQL password a CloudNativePG-style secret directory (lowest). Details: [configuration.md](configuration.md#secrets).
+- Compose passes passwords and tokens as Compose secrets under `/run/secrets/` and only the `*_FILE` paths through the environment. `make secrets-init` creates random 48-character values in `deploy/secrets/` (mode 0700, git-ignored); NATS gets its password from an entrypoint that exports it only into the server process.
+- Secret values are wrapped in a type whose string and JSON forms are redacted; configuration errors and logs never contain them. PostgreSQL connection strings are built without the password.
+- `.gitignore` excludes `deploy/secrets/*` (except `*.example`), local env and override files, and private key and certificate files (`*.key`, `*.pem`, `*.crt`, `*.p12`, `*.pfx`) at the repository root and under `deploy/`.
+
+### Input handling
+
+- JSON bodies are bounded (`api.max_body_bytes`, default 16 KiB), decoded strictly (unknown fields, trailing data and wrong types are `400`) and require `Content-Type: application/json`. Query strings are parsed strictly; unknown or repeated parameters are `400`. Path IDs must be UUIDs; cursors are versioned and validated.
+- Uploads: `Content-Length` is required and bounded (`api.uploads.max_bytes`); the format is detected from magic bytes and must match the declared `Content-Type` and the allow-list (PNG, JPEG, PPM); only the image header is decoded to check the dimensions against `max_pixels`, so pixel data is never decompressed. Files get random names inside the staging root, never client-supplied names or paths.
+- Clients never pass file paths or URLs. Storage references are validated as clean relative paths (no `..`, hidden elements, backslashes or control characters) in the application and again by CHECK constraints in the database.
+- All SQL is parameterized; the only identifier that is interpolated, `postgres.schema`, is validated against a strict pattern and quoted. NATS subjects are fixed; message envelopes are versioned, size-bounded and validated, and malformed messages are terminated, not redelivered.
+- Error responses carry a code, a fixed message and the request ID, never internal error text, SQL or file paths.
+
+### Transport and TLS
+
+TLS is off by default, because the default deployment keeps all traffic on one host: the API is published on `127.0.0.1`, and PostgreSQL and NATS talk to the roles over the Compose network. It can be enabled separately:
+
+- **API listener:** `api.tls` certificate and key (file, directory or inline); TLS 1.2 minimum.
+- **PostgreSQL:** `postgres.sslmode` with libpq semantics (`verify-full` checks the chain and host name, `verify-ca` the chain only); CA, client certificate and key from files, a directory or inline PEM; every TLS connection requires TLS 1.2 or later (`disable` and the plaintext fallback of `allow`/`prefer` are not encrypted at all).
+- **NATS:** a `tls://` URL with CA and optional client certificate; TLS 1.2 minimum. TLS settings with a `nats://` URL are rejected at load.
+
+PostgreSQL `verify-full` and NATS `tls://` were exercised against real servers with the right and the wrong CA and host name. Client certificates (mTLS) are implemented but were not tested against real servers.
+
+### Data protection
+
+- booeluo makes **no outbound network calls** other than to the configured PostgreSQL and NATS. There is no telemetry, no update check and no external model API. Uploaded and fixture images are read only from the local fixture mount and the staging volume; **private images never leave the system**. The only HTTP client in the code is the role's own `-healthcheck` probe of its loopback readiness endpoint.
+- Staged uploads are scratch storage, bounded by a global quota (`api.uploads.quota_bytes`). A cleanup loop in the api releases inputs no unfinished job needs after a retention period and removes orphaned files.
+- Heartbeats record a random instance ID, the role, an optional operator label and the build version; never host names, addresses or error text.
+
+### Containers and deployment
+
+- Role images are `scratch` images with one static binary (`CGO_ENABLED=0`, `-trimpath`) and CA certificates, running as UID/GID 65532, with a read-only root file system, all capabilities dropped, `no-new-privileges`, and memory and PID limits.
+- Bundled PostgreSQL and NATS run with `no-new-privileges`, a PID limit, a memory limit and all capabilities dropped; PostgreSQL keeps only `CHOWN`, `DAC_OVERRIDE`, `SETUID` and `SETGID` for its entrypoint (the server itself runs as `postgres` with no effective capabilities), NATS keeps none. NATS monitoring listens on the container loopback only.
+- Host ports (API, PostgreSQL, NATS) are published on `127.0.0.1` only.
+- Third-party and build images are pinned by version and digest; role images always carry an explicit tag, never `latest`.
+- Memory and PID limits are honored by Docker Compose; under `podman compose` they depend on the provider and on cgroup delegation (see [operations.md](operations.md#rootless-podman)).
+
+### Availability bounds
+
+There is no rate limiting (see below), but everything a client can trigger is bounded: request bodies and upload sizes, the HTTP server's header/read/write/idle timeouts, a per-request timeout for database work, page sizes, SSE streams (count, duration, batch size), the staging quota, worker concurrency and handler timeouts, and readiness checks (2s per check, cached for 1s). Retries (worker, coordinator, outbox, reconnects) use bounded backoff.
+
+### Logging
+
+- Logs are structured (JSON or text). API requests on authenticated routes are logged at info with request ID, method, route pattern (never the raw path or query), status, duration, the client's peer address (`remote_addr`, from the connection; forwarding headers such as `X-Forwarded-For` are ignored) and, when authenticated, the principal name. `401` and `403` are logged at info. Requests to unauthenticated routes (health checks, unknown paths answered with `404`, wrong methods answered with `405`) are logged at debug only, so probing of unknown paths is not visible at the default log level. Tokens, `Authorization` headers and other secrets are never logged.
+- Behind a reverse proxy or a port-forwarding container engine, `remote_addr` is the proxy's address; there is no trusted-proxy option.
+- Health checks log only state transitions, not every probe.
+
+### Supply chain
+
+Direct Go dependencies (from [go.mod](../go.mod), Go 1.27.4):
+
+| Module | Version | Used for |
+|---|---|---|
+| `github.com/jackc/pgx/v5` | v5.13.0 | PostgreSQL driver and pool |
+| `github.com/nats-io/nats.go` | v1.56.0 | NATS and JetStream client |
+| `go.yaml.in/yaml/v3` | v3.0.6 | configuration file parsing |
+
+Indirect dependencies are listed in `go.mod` and pinned by `go.sum`. Everything else is the Go standard library.
+
+## Accepted risks and known gaps
+
+These are known and accepted for the single-host P0 milestone. Several of them must be addressed before the API is exposed beyond the host or real models are added.
+
+- **No rate limiting or lockout** on authentication, and no per-principal quotas (jobs, uploads, SSE streams and staging space are bounded globally, not per client).
+- **Token strength is only length-checked** (32..1024 characters). `make secrets-init` generates strong values; hand-written tokens are not checked for entropy.
+- **Plain HTTP by default.** The API is published on loopback only; anything beyond that needs TLS (built in or a reverse proxy).
+- **Cleartext service traffic in the default stack.** Bundled PostgreSQL and NATS talk to the roles without TLS over the Compose network. All roles share one PostgreSQL user and one NATS user, and the NATS user has no subject-level permissions.
+- **Environment-visible secrets.** A secret given as a direct value (`BOOELUO_*` variable, including inline PEM) is visible to `inspect`, `/proc/<pid>/environ` and `compose config`. Use files.
+- **Staging.** The quota is global, released files are unlinked but not overwritten, and nothing is encrypted at rest (neither staging nor the database volumes).
+- **Retention.** Jobs, events, results and asset fingerprints (SHA-256, size) are kept indefinitely; there is no automatic retention or deletion API.
+- **Upload validation is header-only.** That is enough for the mock embedder, which only hashes the bytes. **Before any real model worker decodes images, a decoder hardening review is required** (decompression bombs, malformed files, decoder vulnerabilities, sandboxing the decoder).
+- **No backups.** Volumes are not backed up by booeluo.
+- **Monitoring.** Prometheus-based monitoring and alerting are planned, not implemented; `/metrics` exists but nothing scrapes it.
+- **mTLS untested.** Client certificates for PostgreSQL and NATS are implemented and unit-tested, but not tested against real servers.
+- **Unauthenticated readiness.** `/health/ready` is open (as health probes usually are) and names failing checks; it is published on loopback only.
+
+## Operator checklist
+
+1. Generate secrets with `make secrets-init` (never reuse the `*.example` values) and keep `deploy/secrets/` at mode 0700.
+2. Prefer files (or Compose secrets / secret directories) over direct values for every secret; avoid inline PEM for private keys.
+3. Keep TLS material outside the repository and mount it with `BOOELUO_TLS_DIR` and [deploy/compose.tls.yaml](../deploy/compose.tls.yaml).
+4. For external PostgreSQL use `sslmode=verify-full` with the right CA; for external NATS use a `tls://` URL with a CA.
+5. Keep the published ports on `127.0.0.1`. To expose the API beyond the host, put a TLS-terminating reverse proxy in front (or enable `api.tls`) and consider rate limiting there.
+6. Rotate a token or password by replacing its file and restarting the roles that use it (change passwords in PostgreSQL/NATS too). Passwords and tokens are read at startup only; TLS client certificates given as files to PostgreSQL are re-read per connection.
+7. Run `govulncheck` (below) regularly and after dependency updates; rebuild images when the pinned base images get security updates.
+
+## Dependency scanning
+
+`govulncheck` was **not** run as part of this review: the environment it was done in does not allow fetching and running the tool (blocked by the tooling's permission policy). Run it with:
+
+```bash
+go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
+```
+
+`go mod verify` checks that the module cache matches `go.sum`.
+
+## Reporting issues
+
+Please do not open public issues for security problems. Open a private report to the repository owner (for example a GitHub private vulnerability report, if enabled) with a description, the affected version or commit, and steps to reproduce.
+
+## Recent fixes
+
+Found by the review and fixed with tests:
+
+- A client could submit `POST /v1/jobs` for another client's staged upload by its asset ID. Staged uploads are now limited to their uploader and admins (migration 0006), and other clients cannot tell them apart from unknown assets.
+- API access log lines now carry the peer address; `401`/`403` stay at info and are tested to contain no token material.
+- PostgreSQL TLS now sets TLS 1.2 as the minimum explicitly (as NATS and the API listener already did).
+- Bundled PostgreSQL and NATS gained `no-new-privileges`, PID limits and dropped capabilities; role containers gained PID limits.
+- `.gitignore` now excludes private key and certificate files at the repository root and under `deploy/`.

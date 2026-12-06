@@ -274,3 +274,47 @@ func x509ParseAndVerify(der []byte, roots *x509.CertPool, host string) ([][]*x50
 	}
 	return c.Verify(x509.VerifyOptions{Roots: roots, DNSName: host})
 }
+
+// Every TLS configuration offered to PostgreSQL requires TLS 1.2 or newer:
+// inline material for each sslmode (primary and fallbacks) and the
+// configurations pgx derives from file paths.
+func TestPoolConfigTLSMinVersion(t *testing.T) {
+	pki := newTestPKI(t, "db.example.test")
+	inline := config.TLSMaterial{CA: pki.caPEM, Cert: pki.leafPEM, Key: config.NewSecret(string(pki.leafKeyPEM))}
+	dir := t.TempDir()
+	caPath := filepath.Join(dir, "ca.pem")
+	if err := os.WriteFile(caPath, pki.caPEM, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	files := config.TLSMaterial{CA: pki.caPEM, CAFile: caPath}
+	for _, m := range []struct {
+		name string
+		tls  config.TLSMaterial
+	}{{"inline", inline}, {"files", files}} {
+		for _, mode := range []string{"allow", "prefer", "require", "verify-ca", "verify-full"} {
+			c := baseTLSConfig()
+			c.SSLMode, c.TLS = mode, m.tls
+			pc, err := PoolConfig(c, "")
+			if err != nil {
+				t.Fatalf("%s %s: %v", m.name, mode, err)
+			}
+			cfgs := []*tls.Config{pc.ConnConfig.TLSConfig}
+			for _, fb := range pc.ConnConfig.Fallbacks {
+				cfgs = append(cfgs, fb.TLSConfig)
+			}
+			seen := 0
+			for _, tc := range cfgs {
+				if tc == nil {
+					continue
+				}
+				seen++
+				if tc.MinVersion != tls.VersionTLS12 {
+					t.Errorf("%s %s: MinVersion = %#x", m.name, mode, tc.MinVersion)
+				}
+			}
+			if seen == 0 {
+				t.Errorf("%s %s: no TLS configuration", m.name, mode)
+			}
+		}
+	}
+}

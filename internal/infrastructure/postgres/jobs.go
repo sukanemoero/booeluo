@@ -59,6 +59,12 @@ func NewJobStore(pool *pgxpool.Pool) *JobStore { return &JobStore{pool: pool} }
 // returns jobs.ErrConflict. Concurrent identical requests create one job.
 // A new job requires an active asset revision; otherwise
 // jobs.ErrInputInvalidated (or jobs.ErrNotFound) is returned.
+//
+// Asset access: a fixture asset may be bound by any principal; a
+// staged_mock input only by the principal that uploaded it
+// (assets.owner_principal) unless nj.AnyStagedOwner is set. Any other
+// asset is jobs.ErrNotFound, checked before its lifecycle, so the result
+// does not reveal whether another principal's input exists or is active.
 func (s *JobStore) Create(ctx context.Context, nj jobs.NewJob) (job jobs.Job, created bool, err error) {
 	if err := nj.Validate(); err != nil {
 		return jobs.Job{}, false, err
@@ -76,7 +82,8 @@ func (s *JobStore) Create(ctx context.Context, nj jobs.NewJob) (job jobs.Job, cr
 			SELECT a.generation, a.lifecycle, r.lifecycle
 			FROM assets a JOIN asset_revisions r ON r.asset_id = a.id
 			WHERE a.id = $1 AND r.revision = $2
-			FOR SHARE OF a, r`, nj.AssetID, nj.AssetRevision).Scan(&gen, &assetLC, &revLC)
+			  AND (a.source_type = 'fixture' OR $3::boolean OR a.owner_principal = $4)
+			FOR SHARE OF a, r`, nj.AssetID, nj.AssetRevision, nj.AnyStagedOwner, nj.Principal).Scan(&gen, &assetLC, &revLC)
 		if err != nil {
 			return mapErr(wrapNotFound(err, "asset revision"))
 		}

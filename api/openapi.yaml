@@ -46,6 +46,12 @@ paths:
         asset revision, named either by `asset_id` + `asset_revision` or by
         the fixture's `source_key` (resolved to its current revision).
 
+        Asset access: fixture assets may be named by any principal. A staged
+        upload (`POST /v1/uploads`) may be named by `asset_id` only by the
+        principal that uploaded it, or by an admin; another principal's
+        upload is reported as `asset_not_found`, exactly like an unknown
+        asset.
+
         Idempotency: the `Idempotency-Key` header is required. Keys are
         scoped to the principal and this endpoint and bound to a hash of the
         resolved request (asset ID, revision, plan version and profile
@@ -109,7 +115,7 @@ paths:
         '413': {$ref: '#/components/responses/TooLarge'}
         '415': {$ref: '#/components/responses/UnsupportedMediaType'}
         '422':
-          description: The asset is unknown (`asset_not_found`) or no longer active (`asset_inactive`).
+          description: The asset is unknown or not accessible to the caller (`asset_not_found`), or no longer active (`asset_inactive`).
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Error'}

@@ -65,6 +65,13 @@ type NewJob struct {
 	// (lowercase UUID). Empty: the database assigns a random one. It is
 	// immutable and carried by every dispatch envelope of the job.
 	TraceID string
+
+	// AnyStagedOwner lets the job bind a staged_mock input uploaded by
+	// another principal (admin callers). Without it, a job may bind a
+	// fixture asset or a staged_mock input uploaded by Principal; any other
+	// asset is reported as ErrNotFound, exactly like an unknown one. It is
+	// an authorization decision, not part of the request hash.
+	AnyStagedOwner bool
 }
 
 // Validate checks the request and its plan.
