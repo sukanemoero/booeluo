@@ -37,7 +37,7 @@ BOOTSTRAP = COMPOSE='$(COMPOSE)' CONTAINER_ENGINE='$(CONTAINER_ENGINE)' \
   POSTGRES_INSTANCES_ORIGIN='$(origin POSTGRES_INSTANCES)' NATS_INSTANCES_ORIGIN='$(origin NATS_INSTANCES)' \
   deploy/bootstrap.sh
 
-.PHONY: all check fmt fmt-check vet test test-race test-integration test-e2e test-acceptance test-storage-acceptance acceptance acceptance-isolated acceptance-topology build migrate compose-config compose-up compose-down secrets-init bootstrap bootstrap-plan bootstrap-check ingestion-up ingestion-down metadata-up metadata-down
+.PHONY: all check fmt fmt-check vet test test-race test-integration test-e2e test-acceptance test-storage-acceptance acceptance acceptance-isolated acceptance-topology acceptance-tlsauth build migrate compose-config compose-up compose-down secrets-init bootstrap bootstrap-plan bootstrap-check ingestion-up ingestion-down metadata-up metadata-down
 
 all: check
 
@@ -269,6 +269,13 @@ acceptance-topology:
 	@test -n "$$TOPO_PREFIX" || { echo "TOPO_PREFIX=booeluo-topo-<name> is required"; exit 1; }
 	CONTAINER_ENGINE=$(CONTAINER_ENGINE) TOPO_MOEBOORU_IMAGE_TAG="$${TOPO_MOEBOORU_IMAGE_TAG:-$(MOEBOORU_IMAGE_TAG)}" \
 	  tests/topology/topology.sh run
+
+# acceptance-tlsauth: PostgreSQL/NATS TLS and authentication failure paths
+# (tests/topology/tlsauth.sh): migrate and outbox against disposable TLS
+# servers with disposable certificates; CASES=<names> selects cases.
+acceptance-tlsauth:
+	@test -n "$$TLSAUTH_PREFIX" || { echo "TLSAUTH_PREFIX=booeluo-tlsauth-<name> is required"; exit 1; }
+	CONTAINER_ENGINE=$(CONTAINER_ENGINE) tests/topology/tlsauth.sh run $(CASES)
 
 # Processing PostgreSQL privilege model (db-provision, legacy overlay); it
 # extends COMPOSE and compose-up, so it is included last.

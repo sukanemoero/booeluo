@@ -26,6 +26,8 @@ services:
     networks: *ext-nets
   worker-ingestion:
     networks: *ext-nets
+  worker-metadata:
+    networks: *ext-nets
 
 networks:
   ext:

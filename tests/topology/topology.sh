@@ -31,6 +31,12 @@
 #              PG=0 a separately deployed Moebooru (its own Compose project and
 #              postgres-booru, alias ext-moebooru on the external network) and
 #              the project must not contain a moebooru container
+#   metadata   (the same cases, after the storage smoke) make metadata-up
+#              (worker-metadata, Compose profile metadata), one PNG upload with
+#              ?plan=p1-storage-v2 until the job succeeded with storage stored
+#              and metadata available (version 1, snapshot booru_md5 = the
+#              verified stored booru_md5); for PG=0 worker-metadata reads the
+#              separately deployed Moebooru
 #   teardown   compose down -v of every project, external containers and
 #              network removed, state directory removed (TOPO_KEEP=1 keeps them)
 #
@@ -74,7 +80,7 @@ LOG_DIR=${TOPO_LOG_DIR:-$STATE_ROOT/logs}
 PG_IMAGE=docker.io/pgvector/pgvector:0.8.7-pg18-bookworm@sha256:38681dc6eaf55308e2a4c6de392d131652dcfac70e1263e35cd9b5ea3fe39782
 NATS_IMAGE=docker.io/library/nats:2.15.3-alpine3.22@sha256:558394a23dd3c36f2d3a64b51865fd09908010e80a542cea5e75c2af543ed62a
 ROLES=(api coordinator outbox worker-embedding)
-ALL_PROFILES=bundled-postgres,bundled-postgres-booru,bundled-nats,booru,booru-provision,ingestion,provision
+ALL_PROFILES=bundled-postgres,bundled-postgres-booru,bundled-nats,booru,booru-provision,ingestion,metadata,provision
 
 # The caller's BOOELUO_* overrides and COMPOSE_* knobs must not leak into a
 # case (only what the case sets is used).
@@ -321,6 +327,33 @@ storage_smoke() {
   return 0
 }
 
+# metadata_smoke: worker-metadata up, then a p1-storage-v2 upload is stored
+# and its source metadata becomes available (needs the storage smoke's
+# Moebooru and worker-ingestion).
+metadata_smoke() {
+  mk metadata-up || return 1
+  local tok png id r st ms
+  tok=$(secret api_client_token)
+  png="$STATE/smoke-v2.png"; make_png "$png"
+  r=$(curl -sS -m 30 -X POST "$API/v1/uploads?plan=p1-storage-v2" -H "Authorization: Bearer $tok" \
+    -H "Idempotency-Key: topo-metadata-$(date +%s%N)" -H 'Content-Type: image/png' --data-binary @"$png") || return 1
+  id=$(jq -r '.id // empty' <<<"$r")
+  [[ -n $id && $(jq -r .plan_version <<<"$r") == p1-storage-v2 ]] || { echo "    upload: $r"; return 1; }
+  for ((i = 0; i < 240; i++)); do
+    r=$(curl -sS -m 10 -H "Authorization: Bearer $tok" "$API/v1/jobs/$id")
+    st=$(jq -r .state <<<"$r")
+    [[ $st == succeeded || $st == failed || $st == canceled ]] && break
+    sleep 1
+  done
+  echo "    v2 job: $(jq -c '{state, plan_version, steps: [.steps[] | {name, state, attempt}], storage: .storage.state, metadata: (.metadata | {state, version, error_code, tags: .snapshot.tags, booru_md5: .snapshot.booru_md5})}' <<<"$r")"
+  ms=$(jq -r '.metadata.snapshot.booru_md5 // empty' <<<"$r")
+  [[ $st == succeeded && $(jq -r .storage.state <<<"$r") == stored && $(jq -r .metadata.state <<<"$r") == available &&
+    $(jq -r .metadata.version <<<"$r") == 1 && -n $ms && $ms == $(jq -r .storage.booru_md5 <<<"$r") ]] || return 1
+  [[ "$($ENGINE inspect -f '{{.State.Health.Status}}' "$PROJECT-worker-metadata-1" 2>/dev/null)" == healthy ]] ||
+    { echo "    $PROJECT-worker-metadata-1 not healthy"; return 1; }
+  return 0
+}
+
 teardown_case() {
   # Never fall back to the default project (compose.yaml names it booeluo).
   [[ -n ${PROJECT:-} && ${COMPOSE_PROJECT_NAME:-} == "$PROJECT" && $PROJECT == "$PREFIX"-p* ]] ||
@@ -373,7 +406,12 @@ run_case() {
   check "count change refused without BOOTSTRAP_TRANSITION" count_change_refused
   check "make bootstrap-check" mk bootstrap-check
   if [[ $STORAGE == 1 ]]; then
-    check "storage smoke (p1-storage-v1 upload stored)" storage_smoke
+    if storage_smoke; then
+      pass "storage smoke (p1-storage-v1 upload stored)"
+      check "metadata smoke (metadata-up; p1-storage-v2 upload stored, metadata available)" metadata_smoke
+    else
+      fail "storage smoke (p1-storage-v1 upload stored)"
+    fi
   fi
   echo "  case $c: ${#PASSES[@]} passed, ${#FAILS[@]} failed"
   [[ ${#FAILS[@]} == 0 ]]

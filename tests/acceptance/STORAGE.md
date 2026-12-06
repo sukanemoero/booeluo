@@ -1,16 +1,20 @@
 # Storage fault-matrix and topology acceptance (P1 B5 preparation)
 
-Repeatable, automated acceptance for the P1 storage plan (`p1-storage-v1`):
-the storage fault matrix and staging-retention review (prompt sections 10
-and 11) as process-level Go tests, and the deployment topology matrix
-(section 12) as a Compose runner. They replace the ad-hoc B3 QA scripts
+Repeatable, automated acceptance for the P1 storage plans (`p1-storage-v1`,
+and `p1-storage-v2` = storage then source metadata, B4): the storage fault
+matrix and staging-retention review (prompt sections 10 and 11) as
+process-level Go tests, the deployment topology matrix (section 12) as a
+Compose runner, and the TLS/authentication failure paths (section 12) as a
+process-level runner plus Go scenarios. They replace the ad-hoc B3 QA scripts
 (scripted curl/psql plus a containerised Go fault proxy).
 
 - [What runs where](#what-runs-where)
 - [How to run](#how-to-run)
 - [Scenario map](#scenario-map)
 - [Topology matrix](#topology-matrix)
+- [TLS and authentication failure paths](#tls-and-authentication-failure-paths)
 - [Results of the preparation run](#results-of-the-preparation-run)
+- [Results of the metadata/TLS run (B5-QA2)](#results-of-the-metadatatls-run-b5-qa2)
 - [Proposed Makefile targets and doc changes](#proposed-makefile-targets-and-doc-changes)
 - [Limits and open points](#limits-and-open-points)
 
@@ -20,8 +24,10 @@ and 11) as process-level Go tests, and the deployment topology matrix
 |---|---|---|
 | Storage harness | `storage_harness_test.go` | `BOOELUO_TEST_STORAGE_ACCEPTANCE=1` **and** `BOOELUO_TEST_ACCEPTANCE=1` (both set by `storage.sh`); otherwise every `TestAccStorage*` skips, also under `make test-acceptance` (`-run ^TestAcc`) |
 | Storage scenarios | `storage_faults_test.go` | same |
+| Metadata and Booru auth/TLS scenarios | `storage_metadata_test.go` | same |
 | Runner | `storage.sh` | `BOOELUO_ACC_PROJECT=booeluo-acc-<name>` (same refusal rule as `faults.sh`/`stack.sh`) |
 | Topology matrix | `tests/topology/topology.sh`, `compose.external.yaml`, `compose.external-booru.yaml` | `TOPO_PREFIX=booeluo-[acc-]<name>` (the default project `booeluo` is refused) |
+| PostgreSQL/NATS TLS and authentication failures | `tests/topology/tlsauth.sh` | `TLSAUTH_PREFIX=booeluo-[acc-]<name>` (default `booeluo-tlsauth`) |
 
 The storage harness extends the P0 harness (`harness_test.go`) without
 changing it: the same disposable PostgreSQL/NATS containers, one database per
@@ -29,8 +35,11 @@ scenario, the IMAGEGRAPH_* streams reset per scenario, the role binaries as
 real processes, fault gates (advisory-lock triggers) and the TCP proxy. It
 adds:
 
-- **worker-ingestion** built next to the P0 binaries (or taken from
-  `BOOELUO_ACC_BIN_DIR`);
+- **worker-ingestion** and **worker-metadata** built next to the P0 binaries
+  (or taken from `BOOELUO_ACC_BIN_DIR`); worker-metadata runs only in
+  scenarios that set `storageOptions.metadata` (plans `p1-storage-v2` and
+  `p1-metadata-refresh-v1`); the storage-only scenarios keep `p1-storage-v1`
+  (`mustUpload` asserts the plan);
 - a **real Moebooru** (the pinned image built by `make booru-image`), started
   by `storage.sh` as Compose project `<project>` on its own `postgres-booru`
   server (`deploy/compose.booru.yaml`, profiles `bundled-postgres-booru,booru`,
@@ -40,11 +49,16 @@ adds:
   the proxy address, so the absolute `file_url`s it reports have the
   endpoint's origin (the adapter refuses other origins) and original
   read-backs also pass through the proxy. Per request class (upload
-  `POST /post/create*`, lookup `GET /post.json`, original `GET /data/*`) it can
+  `POST /post/create*`, lookup `GET /post.json`, original `GET /data/*`,
+  metadata read `GET /post.json?...&include_tags=1` of worker-metadata) it can
   pass, drop the response after forwarding, hold the response (deliver or drop
-  later), hold the request before forwarding, refuse, answer 503, or answer
-  "not found" (`[]` / 404). A refused upstream connection (Moebooru stopped) is
-  answered 502. It never logs query strings (they carry the API key);
+  later), hold the request before forwarding, refuse, answer 503, answer
+  "not found" (`[]` / 404), or rewrite the `md5` of every post in a 200 answer
+  (a post whose content was replaced, seen at the HTTP boundary; Moebooru is
+  untouched). A refused upstream connection (Moebooru stopped) is answered
+  502. It never logs query strings (they carry the API key). For the Booru TLS
+  scenario a **TLS front** (in-test certificates) serves the same proxy over
+  HTTPS and counts refused handshakes and plaintext requests;
 - a **direct Booru client** (the Moebooru adapter pointed at the loopback port,
   bypassing the proxy) for evidence: posts per MD5, status, served bytes;
 - **real small filesystem** for staging: `storageOptions.stagingTmpfs` mounts a
@@ -86,7 +100,9 @@ seconds: lease 10s (renew 2s), `booru.http.upload_timeout` 6s,
 `request_timeout` 5s, `ingestion.visibility_window` 2s (a re-send is allowed
 8s after the recorded send), retry backoff 1s..3s, `max_sends` 3, cleanup
 interval 1s and retention 1m (the configured minimum), coordinator
-`stale_dispatch_after` 30s.
+`stale_dispatch_after` 30s. worker-metadata: lease 10s, handler timeout 30s,
+retry backoff 500ms..2s (`metadata.worker.retry_backoff_*`; the shipped
+30s..5m would stretch the step's 6 attempts over minutes).
 
 ## Scenario map
 
@@ -119,7 +135,11 @@ HTTP boundary.
 | Staging quota exhausted (reject new input without evicting accepted) | `TestAccStorageStagingQuotaExhausted` | `api.uploads.quota_bytes` (application quota) | 507 `staging_quota_exceeded`, no job/file/temp left; accepted inputs stored and kept until their verified release; still 507 while they are held; accepted after the releases |
 | Staging filesystem exhausted | `TestAccStorageStagingFilesystemFull` | real: 192 KiB tmpfs staging (user+mount namespace) with a much larger quota | 507 `insufficient_storage`; no job, no partial file; accepted inputs intact and stored |
 | Missing remote post or original (no unverified deletion inference) | `TestAccStorageMissingRemotePostOrOriginal` (`original-404`, `post-missing`) | proxy: original 404 / post lookup `[]` | never stored without evidence; post still active and serving the image; staging retained; no delete/edit request; reconcile/retry completes it |
-| Metadata acquisition fails (storage intact) | `TestAccStorageMetadataFailureKeepsStorage` | **TODO(B4)** hook | skipped until the metadata worker is integrated (see the test's comment for the intended assertions) |
+| Metadata acquisition fails (storage intact) | `TestAccStorageMetadataFailureKeepsStorage` (`booru-unavailable`) | proxy: every metadata read answered 503 (transient) through all 6 attempts | job `failed` only in its metadata step (attempt 6, `metadata_booru_unavailable`); storage `stored`, row unchanged, post and original intact; metadata `failed` with that code, no version; staging kept right after the failure; after recovery `POST /v1/jobs/{id}/metadata/refresh` → refresh job succeeded, metadata `available` v1 (snapshot MD5 = stored MD5); staging released after retention (verified storage) although the job failed; no Booru write |
+| Metadata reports different content (content conflict) | `TestAccStorageMetadataFailureKeepsStorage` (`content-conflict`) | proxy: `md5` rewritten in the 200 metadata answer (no change inside Moebooru) | metadata step fails permanently at attempt 1 (`metadata_content_conflict`); metadata `content_conflict` with `conflict_booru_md5` = the reported MD5; no snapshot version recorded; storage `stored` and unchanged; staging kept; outcome of a later refresh (proxy passing again) is logged, not asserted (content replacement is deferred in B4) |
+| p1-storage-v2 happy path (stored, then metadata) | `TestAccStorageV2HappyPath` | — | stored byte-identical (`created`); `storage.stored` before `metadata.acquired`; both steps attempt 1; owner view `available` v1, snapshot MD5/size/dimensions/status of the post; one metadata read; an idempotent refresh → `metadata.unchanged`, still v1, one version row; a `p1-storage-v1` job beside it has no metadata step/object and causes no metadata read |
+| Booru API key invalid | `TestAccStorageBooruAuthAndTLSFailure` (`invalid-api-key`) | real: worker-ingestion / worker-metadata started with a wrong `BOOELUO_BOORU_AUTH_API_KEY_FILE` | roles ready (the Booru check is optional) and log the `booru` check `degraded` / `booru_unauthorized`; ingestion fails permanently at attempt 1 (`booru_unauthorized`, storage `failed`, no post, staging kept); with ingestion fixed, metadata fails permanently at attempt 1 (`metadata_booru_unauthorized`), storage stored and unchanged; with the right key a refresh makes it `available`; neither key appears in any role log, job snapshot or event payload |
+| Booru TLS with an untrusted certificate | `TestAccStorageBooruAuthAndTLSFailure` (`untrusted-tls`) | real TLS: HTTPS front with a certificate from CA A, roles configured with `booru.tls.ca_file` = CA B (`BOOELUO_BOORU_ENDPOINT`/`BOOELUO_BOORU_TLS_CA_FILE`) | control: a client trusting CA A probes successfully through the front; roles ready with `booru` `degraded` / `booru_unavailable` and the log names `x509: certificate signed by unknown authority`; ingestion retried (transient) and failed after 8 attempts (`booru_unavailable`), storage `failed`, no post, staging kept; no request passed the front (all handshakes refused), no plaintext request on the TLS port; no key in logs/snapshots/events |
 | Two principals upload identical bytes (no ownership/information leak) | `TestAccStorageTwoPrincipalsIdenticalBytes` | — | one post; the second principal's snapshot hides `post_id`/`provenance`; admin sees the binding; cross-principal GET/cancel 404; list and SSE events do not leak the post |
 | Container and service restart (durable state, originals preserved) | `TestAccStorageRestartPersistence` | real: roles SIGTERM (exit 0), PostgreSQL, NATS and Moebooru containers stopped/started | storage rows unchanged, originals byte-identical, the accepted-but-unprocessed job stored after the restart, new uploads stored |
 | Staging cleanup races: active readers, job creation, retry, reconciliation, verification (section 11) | `TestAccStorageCleanupRaces` | upload response held and original read-back held for > retention, failed job awaiting retry, same bytes under a new key, unresolved awaiting reconcile (concurrency 3, `max_sends` 1) | for 75s (> 1m retention) no protected input released or removed; after retry/reconcile/delivery all stored; PNG inputs released only after verified storage; the transformed JPEG kept; `storage.reconcile_requested` recorded |
@@ -146,12 +166,73 @@ repetition (state, secret checksums and server containers unchanged),
 topology-change refusal without `BOOTSTRAP_TRANSITION`, `make bootstrap-check`,
 an optional storage smoke (`TOPO_STORAGE_CASES`, default `2:1 0:0`; for PG=0 a
 separately deployed Moebooru in its own project, and the Processing project
-must not contain a moebooru container), and teardown with `down -v`.
+must not contain a moebooru container) followed, in the same cases, by a
+metadata smoke (`make metadata-up`: worker-metadata healthy; a
+`p1-storage-v2` upload ends `succeeded` with storage `stored`, metadata
+`available` version 1 and snapshot `booru_md5` = storage `booru_md5`; for
+PG=0 worker-metadata reads the separately deployed Moebooru), and teardown
+with `down -v` (profile `metadata` included).
 
 ```sh
 TOPO_PREFIX=booeluo-topo TOPO_IMAGE_TAG=<tag> TOPO_MOEBOORU_IMAGE_TAG=<tag> \
   TOPO_CASES="0:0 0:1 1:0 1:1 2:0 2:1" tests/topology/topology.sh run
 ```
+
+## TLS and authentication failure paths
+
+`tests/topology/tlsauth.sh` runs the real `migrate` (`-provision-nats`) and
+`outbox` binaries on the host against four disposable containers: a
+PostgreSQL that accepts only TLS (`hostssl` scram, `hostnossl reject`,
+`log_connections`), a PostgreSQL without TLS, a NATS with TLS and password
+authentication, and a NATS without TLS. Certificates (two CAs, a server
+certificate for `127.0.0.1` only), keys and passwords are generated per run
+in `TLSAUTH_STATE_DIR` with `openssl` and removed with the containers
+(`down`, also on exit). Overrides are the documented `BOOELUO_POSTGRES_*` /
+`BOOELUO_NATS_*` variables.
+
+```sh
+TLSAUTH_PREFIX=booeluo-tlsauth TLSAUTH_PORT_BASE=56600 tests/topology/tlsauth.sh run   # all cases
+tests/topology/tlsauth.sh run pg-untrusted-ca nats-wrong-password                      # some
+```
+
+| Case | Fault | Expected and checked |
+|---|---|---|
+| `control` | PG `verify-full` + right CA, NATS `tls://` + right CA, right passwords | migrate exit 0; outbox ready; every outbox PostgreSQL session `ssl = t` (TLS 1.3, `pg_stat_ssl`); its NATS connection has a `tls_version` (`connz`) |
+| `pg-wrong-password` | wrong PostgreSQL password | both refuse (exit 1, never ready): `password authentication failed ... (SQLSTATE 28P01)` |
+| `pg-untrusted-ca` | `sslrootcert` = a CA that did not sign the server | `x509: certificate signed by unknown authority` |
+| `pg-wrong-host` | `verify-full` to host `localhost`, certificate for `127.0.0.1` | `certificate is not valid for any names, but wanted to match localhost` |
+| `pg-tls-to-plain` | `verify-full` against the server without TLS | `server refused TLS connection`; no new login and no session on that server (no plaintext fallback) |
+| `pg-disable-with-ca` | `sslmode=disable` while a CA is configured | configuration rejected at load (`postgres TLS material is configured but postgres.sslmode is disable`) |
+| `pg-plain-to-tls` | `sslmode=disable`, no TLS material, against the TLS-only server | refused by the server (`pg_hba.conf rejects connection ... no encryption`, SQLSTATE 28000) |
+| `nats-wrong-password` | wrong NATS password | `nats: Authorization Violation` |
+| `nats-untrusted-ca` | `nats.tls.ca_file` = the other CA | `tls: failed to verify certificate: x509: certificate signed by unknown authority` |
+| `nats-tls-to-plain` | `tls://` URL against the NATS without TLS | `secure connection not available ... does not offer it` (no plaintext fallback) |
+| `nats-tls-on-plain-url` | `tls.*` set with a `nats://` URL | configuration rejected at load (`nats.url does not use the tls:// scheme`) |
+
+Every failing case requires: non-zero exit (not a timeout), `/health/ready`
+never 200, the error line matching the expected text, and none of the four
+passwords (right or wrong) in the role's output. Booru authentication and
+TLS need a Moebooru and are Go scenarios (`TestAccStorageBooruAuthAndTLSFailure`,
+scenario map above).
+
+Not exercised (unsupported or out of scope, stated honestly):
+
+- **mTLS** (client certificates for PostgreSQL/NATS): implemented, not run
+  here (docs/security.md lists it as untested against real servers).
+- **`sslmode=allow/prefer`**: these fall back to plaintext by libpq
+  definition (documented in docs/security.md); not a failure path.
+  `require` without a CA does not verify the server and is not covered.
+- **API listener TLS** (`api.tls`) and the Compose TLS overlay
+  (`deploy/compose.tls.yaml`, roles in containers with `/run/tls`): not run;
+  the runner exercises the same configuration keys with host processes.
+- **Booru TLS with the right CA end to end**: only the probe is checked
+  through the TLS front (control). A full upload over HTTPS would need
+  Moebooru's `url_base` to be the HTTPS origin (the adapter refuses file URLs
+  of another origin); the acceptance Moebooru reports the plain proxy origin.
+- **Readiness body**: degraded Booru checks are visible only in the role
+  log (`health check changed ... "status":"degraded","code":...`);
+  `/health/ready` answers `{"status":"ready"}` without check details, so the
+  scenarios assert the log line.
 
 ## Results of the preparation run
 
@@ -200,6 +281,38 @@ runner bug in detecting make's exit status, fixed, re-run passed), 2:0 (12),
 2:1 (13 incl. storage smoke on postgres-booru). Logs `topo-p<pg>n<n>.log`.
 
 
+## Results of the metadata/TLS run (B5-QA2)
+
+Environment: rootless Podman on Linux, base `65748e2` (B1–B4, backup
+tooling, the B5 preparation), Moebooru image built with `make booru-image`
+from this tree (`localhost/booeluo/moebooru:b5qa2-65748e2`), Processing
+images tagged `b5qa2-65748e2` for the topology run. Logs under
+`/tmp/claude/booeluo-b5qa2/logs/`. The full storage matrix was **not** re-run
+here (the Lead runs it on the final HEAD).
+
+- **Storage scenarios** (`run-final.log`, `storage.sh test` with
+  race-instrumented binaries): `TestAccStorageHappyPathAndRelease` PASS
+  (67.9s), `TestAccStorageV2HappyPath` PASS (8.5s),
+  `TestAccStorageMetadataFailureKeepsStorage` PASS (74.2s:
+  `booru-unavailable` 66.9s, `content-conflict` 0.8s),
+  `TestAccStorageBooruAuthAndTLSFailure` PASS (27.7s: `invalid-api-key`,
+  `untrusted-tls` with 28 refused handshakes and no plaintext request); no
+  data race. Earlier development runs: `run1-v2happy.log`, `run2-meta.log`,
+  `run3-auth.log` (the first auth/TLS run failed on a test bug — the
+  readiness body has no check details — fixed by asserting the role log).
+- Observed: after the metadata failure the refresh recorded version 1; after
+  the content conflict a refresh with the proxy passing again succeeded and
+  the revision became `available` version 1 (logged only).
+- **Topology** (`topo-run1.log`, `topo-p2n1.log`, `topo-p0n0.log`): `2:1`
+  PASS (11 checks), `0:0` PASS (15 checks), both including the new metadata
+  smoke (`v2 job ... "metadata":{"state":"available","version":1,...}`);
+  teardown complete for both.
+- **TLS/auth** (`tlsauth-run3.log`, per-role logs `tlsauth-run3/`): 11/11
+  PASS. The first full run had a runner bug (random generator under
+  `pipefail`), the second showed that `sslmode=disable` with a CA is refused
+  at load — split into `pg-disable-with-ca` and `pg-plain-to-tls` (without
+  TLS material).
+
 ## Proposed Makefile targets and doc changes
 
 Not applied (the Makefile, `faults.sh`, `stack.sh` and docs are owned by the
@@ -228,6 +341,13 @@ Lead). Proposed diff for `Makefile`:
 +	@test -n "$$TOPO_PREFIX" || { echo "TOPO_PREFIX=booeluo-topo-<name> is required"; exit 1; }
 +	CONTAINER_ENGINE=$(CONTAINER_ENGINE) TOPO_MOEBOORU_IMAGE_TAG="$${TOPO_MOEBOORU_IMAGE_TAG:-$(MOEBOORU_IMAGE_TAG)}" \
 +	  tests/topology/topology.sh run
++
++# acceptance-tlsauth: PostgreSQL/NATS TLS and authentication failure paths
++# (tests/topology/tlsauth.sh): migrate and outbox against disposable TLS
++# servers with disposable certificates; CASES=<names> selects cases.
++acceptance-tlsauth:
++	@test -n "$$TLSAUTH_PREFIX" || { echo "TLSAUTH_PREFIX=booeluo-tlsauth-<name> is required"; exit 1; }
++	CONTAINER_ENGINE=$(CONTAINER_ENGINE) tests/topology/tlsauth.sh run $(CASES)
 ```
 
 `MOEBOORU_IMAGE_TAG` is defined in `deploy/moebooru/booru.mk`, included later;
@@ -241,9 +361,12 @@ matrix and topology rows with the results below), `tests/acceptance/doc.go`
 
 ## Limits and open points
 
-- **B4 metadata**: `TestAccStorageMetadataFailureKeepsStorage` is a skipped
-  TODO hook; storage scenarios do not start a metadata worker. After the B4
-  rebase: add the worker to `sstack.up` behind an option and implement the hook.
+- **B4 metadata**: covered by `storage_metadata_test.go` (v2 happy path,
+  metadata failure, content conflict via the proxy, refresh). Not covered:
+  a real content replacement inside Moebooru (deferred in B4), metadata of
+  posts shared by several principals beyond the existing storage scenario,
+  stale state (`api.metadata_stale_after`), and worker-metadata crash/lease
+  faults (the storage-side crash scenarios run without it).
 - **Simulated vs real**: Booru-side faults are injected at the HTTP proxy
   (drop/hold/503/404); process, PostgreSQL, NATS and Moebooru terminations are
   real (`SIGKILL`, `SIGSTOP`, `podman stop`); the application quota test uses
@@ -256,7 +379,8 @@ matrix and topology rows with the results below), `tests/acceptance/doc.go`
 - **Normal Compose networking** is covered by the topology runner only; the
   storage matrix runs the roles as host processes against loopback ports.
 - **Docker** not run (Podman only). TLS/custom CA/authentication-failure
-  paths are not part of these runners.
+  paths: see [TLS and authentication failure paths](#tls-and-authentication-failure-paths)
+  for what is and is not exercised.
 - **Durations**: the full storage run takes about 15 minutes (retention is at
   least 1m; AckWait 60s; stale_dispatch_after 30s).
 
@@ -280,4 +404,8 @@ matrix and topology rows with the results below), `tests/acceptance/doc.go`
    *send*; a later attempt that only reconciles by lookup does not update it
    (`TestAccStorageLeaseExpiryDuringExternalOp` asserts that). The binding's
    own `fencing_token` is the committing attempt's.
-
+4. **Degraded readiness is not visible over HTTP.** A role whose optional
+   Booru check is degraded (rejected key, untrusted certificate) answers
+   `/health/ready` 200 `{"status":"ready"}` without details; only its log
+   says `degraded` / `booru_unauthorized`. Operators need log-based alerting
+   or a detail field in the readiness body.

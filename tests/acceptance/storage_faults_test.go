@@ -1075,17 +1075,8 @@ func TestAccStorageMissingRemotePostOrOriginal(t *testing.T) {
 	s.assertNoBooruWrites()
 }
 
-// Metadata acquisition fails after verified storage (B4).
-// TODO(B4): once the metadata worker lands, start it here, make metadata
-// acquisition fail (proxy: lookup 5xx/invalid JSON after the storage
-// commit), and assert the asset_storage row stays stored and verified,
-// staging rules unchanged, job storage view stored, metadata status
-// failed/retryable, and no Booru write. Hook: storageOptions gets a
-// metadata worker flag; the proxy already classifies /post.json reads.
-func TestAccStorageMetadataFailureKeepsStorage(t *testing.T) {
-	requireStorage(t)
-	t.Skip("TODO(B4): metadata worker not integrated at this base; see the hook comment")
-}
+// Metadata acquisition fails after verified storage (B4):
+// TestAccStorageMetadataFailureKeepsStorage in storage_metadata_test.go.
 
 // Two principals upload identical bytes. Invariant: one post; each sees
 // only its own job; the second principal does not learn the post ID or

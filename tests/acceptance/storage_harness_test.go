@@ -5,7 +5,9 @@ package acceptance
 // disposable PostgreSQL/NATS, per-scenario database, real role processes,
 // fault gates and TCP proxy, plus
 //
-//   - the worker-ingestion role (built here, next to the P0 binaries);
+//   - the worker-ingestion role (built here, next to the P0 binaries) and,
+//     with storageOptions.metadata, the worker-metadata role (P1 B4; plans
+//     p1-storage-v2 and p1-metadata-refresh-v1);
 //   - a real Moebooru (pinned image, started by tests/acceptance/storage.sh)
 //     reached only through booruProxy, an HTTP fault proxy that can drop,
 //     hold, refuse or fake responses per request class (upload, post
@@ -68,10 +70,14 @@ import (
 
 const (
 	storagePlan     = "p1-storage-v1"
+	storageV2Plan   = "p1-storage-v2"          // ingestion, then metadata (B4)
+	refreshPlan     = "p1-metadata-refresh-v1" // POST /v1/jobs/{id}/metadata/refresh
 	ingestionRole   = "worker-ingestion"
 	ingestionApp    = "booeluo-worker-ingestion"
+	metadataRole    = "worker-metadata"
 	accBooruInst    = "acc-moebooru"
 	ingestionMaxAtt = 8 // jobs.P1IngestionMaxAttempts
+	metadataMaxAtt  = 6 // jobs.P1MetadataMaxAttempts
 )
 
 func storageEnabled() bool { return os.Getenv("BOOELUO_TEST_STORAGE_ACCEPTANCE") == "1" }
@@ -81,7 +87,11 @@ var (
 	ingestionBuildErr error
 )
 
-// requireStorage skips without the storage gate and builds worker-ingestion.
+// storageRoles are the roles built by requireStorage besides the P0 ones.
+var storageRoles = []string{ingestionRole, metadataRole}
+
+// requireStorage skips without the storage gate and builds worker-ingestion
+// and worker-metadata.
 func requireStorage(t *testing.T) {
 	t.Helper()
 	if !storageEnabled() {
@@ -94,19 +104,22 @@ func requireStorage(t *testing.T) {
 		}
 	}
 	ingestionBuild.Do(func() {
-		dst := filepath.Join(binDir, ingestionRole)
-		if _, err := os.Stat(dst); err == nil {
-			return
-		}
-		args := []string{"build"}
-		if os.Getenv("BOOELUO_ACC_RACE") == "1" {
-			args = append(args, "-race")
-		}
-		args = append(args, "-o", dst, "./cmd/"+ingestionRole)
-		cmd := exec.Command("go", args...)
-		cmd.Dir = repoRoot()
-		if out, err := cmd.CombinedOutput(); err != nil {
-			ingestionBuildErr = fmt.Errorf("go build %s: %v\n%s", ingestionRole, err, out)
+		for _, role := range storageRoles {
+			dst := filepath.Join(binDir, role)
+			if _, err := os.Stat(dst); err == nil {
+				continue
+			}
+			args := []string{"build"}
+			if os.Getenv("BOOELUO_ACC_RACE") == "1" {
+				args = append(args, "-race")
+			}
+			args = append(args, "-o", dst, "./cmd/"+role)
+			cmd := exec.Command("go", args...)
+			cmd.Dir = repoRoot()
+			if out, err := cmd.CombinedOutput(); err != nil {
+				ingestionBuildErr = fmt.Errorf("go build %s: %v\n%s", role, err, out)
+				return
+			}
 		}
 	})
 	if ingestionBuildErr != nil {
@@ -200,10 +213,14 @@ const (
 	classLookup                     // GET /post.json (FindByMD5, GetPosts, probe)
 	classOriginal                   // GET /data/... (stored original read-back)
 	classOther
+	// classMetadata is the worker-metadata read (GET /post.json with
+	// api_version=2&include_tags=1, GetPostMetadata); the ingestion worker
+	// never sends include_tags, so its lookups stay classLookup.
+	classMetadata
 )
 
 func (c booruClass) String() string {
-	return [...]string{"upload", "lookup", "original", "other"}[c]
+	return [...]string{"upload", "lookup", "original", "other", "metadata"}[c]
 }
 
 type booruAction int
@@ -216,7 +233,14 @@ const (
 	actRefuse                   // close the connection, nothing forwarded
 	actUnavailable              // answer 503, nothing forwarded
 	actNotFound                 // lookup: answer [], original: 404; nothing forwarded
+	// actRewriteMD5 forwards and, for a 200 JSON answer, replaces every
+	// post's "md5" with rewrittenMD5 (a post whose content was replaced in
+	// the Booru, seen at the HTTP boundary; Moebooru itself is unchanged).
+	actRewriteMD5
 )
+
+// rewrittenMD5 is the MD5 actRewriteMD5 reports (no stored image has it).
+const rewrittenMD5 = "0123456789abcdef0123456789abcdef"
 
 type booruRule struct {
 	action booruAction
@@ -347,10 +371,42 @@ func (p *booruProxy) waitHeld(c booruClass, timeout time.Duration) *heldRequest 
 	}
 }
 
+// rewriteMD5 replaces the "md5" of every post in a post.json answer (v1:
+// a list; v2: {"posts": [...], ...}) with rewrittenMD5 and returns the new
+// body and the number of posts changed. Numbers are kept verbatim.
+func rewriteMD5(body []byte) ([]byte, int, error) {
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.UseNumber()
+	var v any
+	if err := dec.Decode(&v); err != nil {
+		return nil, 0, err
+	}
+	var posts []any
+	switch t := v.(type) {
+	case []any:
+		posts = t
+	case map[string]any:
+		posts, _ = t["posts"].([]any)
+	}
+	n := 0
+	for _, p := range posts {
+		if m, ok := p.(map[string]any); ok {
+			if _, ok := m["md5"]; ok {
+				m["md5"] = rewrittenMD5
+				n++
+			}
+		}
+	}
+	out, err := json.Marshal(v)
+	return out, n, err
+}
+
 func classify(r *http.Request) booruClass {
 	switch {
 	case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/post/create"):
 		return classUpload
+	case r.Method == http.MethodGet && r.URL.Path == "/post.json" && r.URL.Query().Get("include_tags") == "1":
+		return classMetadata
 	case r.Method == http.MethodGet && r.URL.Path == "/post.json":
 		return classLookup
 	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/data/"):
@@ -453,6 +509,16 @@ func (p *booruProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		p.note("%s#%d response DROPPED", c, n)
 		hijackClose(w)
 		return
+	case actRewriteMD5:
+		if resp.StatusCode == http.StatusOK {
+			if nb, k, err := rewriteMD5(rb); err == nil {
+				rb = nb
+				resp.Header.Del("Content-Length")
+				p.note("%s#%d md5 of %d post(s) REWRITTEN", c, n, k)
+			} else {
+				p.note("%s#%d md5 rewrite failed: %v", c, n, err)
+			}
+		}
 	case actHold:
 		h := &heldRequest{class: c, release: make(chan bool, 1)}
 		p.note("%s#%d response HELD", c, n)
@@ -563,6 +629,12 @@ type storageOptions struct {
 	// handlerTimeout is ingestion.worker.handler_timeout (default 40s; it
 	// must exceed uploadTimeout + requestTimeout).
 	handlerTimeout time.Duration
+	// metadata starts worker-metadata with the other roles (plans
+	// p1-storage-v2 and p1-metadata-refresh-v1). Its retry backoff is
+	// metaBackoffBase..metaBackoffMax (default 500ms..2s instead of the
+	// shipped 30s..5m, so the step's 6 attempts end within seconds).
+	metadata                        bool
+	metaBackoffBase, metaBackoffMax time.Duration
 }
 
 type sstack struct {
@@ -644,6 +716,18 @@ ingestion:
     max_input_bytes: 16777216
   visibility_window: {{VISIBILITY}}
   max_sends: {{MAXSENDS}}
+metadata:
+  worker:
+    concurrency: 1
+    lease_duration: 10s
+    renew_interval: 2s
+    handler_timeout: 30s
+    store_timeout: 6s
+    fetch_max_wait: 2s
+    nak_delay: 1s
+    drain_deadline: 3s
+    retry_backoff_base: {{METABACKOFF}}
+    retry_backoff_max: {{METABACKOFFMAX}}
 booru:
   enabled: true
   adapter: moebooru
@@ -715,6 +799,7 @@ func newStorageStack(t *testing.T, o storageOptions) *sstack {
 	s.px = newBooruProxy(t)
 	s.bd = newBooruDirect(t)
 	s.health[ingestionRole] = freeAddr(t)
+	s.health[metadataRole] = freeAddr(t)
 	secrets := filepath.Join(s.dir, "secrets")
 	token2 := "acc0client2" + strings.Repeat("d", 40)
 	must(t, os.WriteFile(filepath.Join(secrets, "client2"), []byte(token2+"\n"), 0o600))
@@ -733,7 +818,8 @@ func newStorageStack(t *testing.T, o storageOptions) *sstack {
 		"{{UPQUOTA}}", strconv.FormatInt(o.uploadsQuota, 10), "{{RETENTION}}", dur(o.retention, time.Minute),
 		"{{RELEASETRANSFORMED}}", strconv.FormatBool(o.releaseTransformed),
 		"{{HANDLER}}", dur(o.handlerTimeout, 40*time.Second), "{{CONCURRENCY}}", strconv.Itoa(o.concurrency),
-		"{{MAXCONNS}}", strconv.Itoa(2*o.concurrency+6))
+		"{{MAXCONNS}}", strconv.Itoa(2*o.concurrency+6),
+		"{{METABACKOFF}}", dur(o.metaBackoffBase, 500*time.Millisecond), "{{METABACKOFFMAX}}", dur(o.metaBackoffMax, 2*time.Second))
 	must(t, os.WriteFile(s.cfgPath, []byte(r.Replace(storageConfigTemplate)), 0o600))
 	s.client2 = newAPIClient(t, "http://"+s.apiAddr, token2, s.tokens[1])
 	s.admin = newAPIClient(t, "http://"+s.apiAddr, s.tokens[1], s.tokens[1])
@@ -744,14 +830,19 @@ func newStorageStack(t *testing.T, o storageOptions) *sstack {
 }
 
 // up migrates and starts api, coordinator, outbox and worker-ingestion
-// (no embedding worker: the storage plan has only the ingestion step).
+// (no embedding worker: the storage plans have no embedding step), plus
+// worker-metadata with storageOptions.metadata.
 func (s *sstack) up() {
 	s.t.Helper()
 	s.migrate()
-	for _, r := range []string{"api", "coordinator", "outbox", ingestionRole} {
+	rs := []string{"api", "coordinator", "outbox", ingestionRole}
+	if s.o.metadata {
+		rs = append(rs, metadataRole)
+	}
+	for _, r := range rs {
 		s.startRole(r)
 	}
-	for _, r := range []string{"api", "coordinator", "outbox", ingestionRole} {
+	for _, r := range rs {
 		s.waitReady(r)
 	}
 }
@@ -981,6 +1072,19 @@ type storageJob struct {
 		Storage    string `json:"storage"`
 		Permanent  bool   `json:"permanent"`
 	} `json:"input"`
+	// Metadata is the source metadata object (plans p1-storage-v2 and
+	// p1-metadata-refresh-v1; absent for p1-storage-v1).
+	Metadata *struct {
+		State            string          `json:"state"`
+		Version          *int            `json:"version"`
+		LastSuccessAt    *string         `json:"last_success_at"`
+		LastAttemptAt    *string         `json:"last_attempt_at"`
+		ErrorCode        *string         `json:"error_code"`
+		Digest           *string         `json:"digest"`
+		ConflictBooruMD5 *string         `json:"conflict_booru_md5"`
+		Snapshot         json.RawMessage `json:"snapshot"`
+		SnapshotWithheld *string         `json:"snapshot_withheld"`
+	} `json:"metadata"`
 }
 
 func (j storageJob) stepCode() string {
@@ -988,6 +1092,27 @@ func (j storageJob) stepCode() string {
 		return ""
 	}
 	return j.Steps[0].Error.Code
+}
+
+// step returns the state, attempt and error code of the named step ("" when
+// the job has no such step).
+func (j storageJob) step(name string) (state string, attempt int, code string) {
+	for _, st := range j.Steps {
+		if st.Name == name {
+			if st.Error != nil {
+				code = st.Error.Code
+			}
+			return st.State, st.Attempt, code
+		}
+	}
+	return "", 0, ""
+}
+
+func (j storageJob) metadataState() string {
+	if j.Metadata == nil {
+		return ""
+	}
+	return j.Metadata.State
 }
 
 func (j storageJob) storageState() string {
@@ -1022,17 +1147,48 @@ func contentType(img []byte) string {
 // response.
 func (c *apiClient) uploadStorage(key string, img []byte) response {
 	c.t.Helper()
-	return c.do("POST", "/v1/uploads?plan="+storagePlan, contentType(img), img, map[string]string{"Idempotency-Key": key})
+	return c.uploadPlan(storagePlan, key, img)
 }
 
-// mustUpload uploads and requires 202.
+// uploadPlan posts img with the given plan and returns the raw response.
+func (c *apiClient) uploadPlan(plan, key string, img []byte) response {
+	c.t.Helper()
+	return c.do("POST", "/v1/uploads?plan="+plan, contentType(img), img, map[string]string{"Idempotency-Key": key})
+}
+
+// mustUploadV2 uploads with plan p1-storage-v2 and requires 202.
+func (c *apiClient) mustUploadV2(key string, img []byte) storageJob {
+	c.t.Helper()
+	r := c.uploadPlan(storageV2Plan, key, img)
+	if r.code != 202 {
+		c.t.Fatalf("upload %s (%s) = %d %s", key, storageV2Plan, r.code, r.body)
+	}
+	j := parseStorageJob(c.t, r)
+	if j.PlanVersion != storageV2Plan {
+		c.t.Fatalf("upload %s: plan %q, want %s", key, j.PlanVersion, storageV2Plan)
+	}
+	return j
+}
+
+// refreshMetadata requests POST /v1/jobs/{id}/metadata/refresh.
+func (c *apiClient) refreshMetadata(id, key string) response {
+	c.t.Helper()
+	return c.do("POST", "/v1/jobs/"+id+"/metadata/refresh", "", nil, map[string]string{"Idempotency-Key": key})
+}
+
+// mustUpload uploads with plan p1-storage-v1 and requires 202 (and the
+// plan: the storage-only scenarios keep p1-storage-v1).
 func (c *apiClient) mustUpload(key string, img []byte) storageJob {
 	c.t.Helper()
 	r := c.uploadStorage(key, img)
 	if r.code != 202 {
 		c.t.Fatalf("upload %s = %d %s", key, r.code, r.body)
 	}
-	return parseStorageJob(c.t, r)
+	j := parseStorageJob(c.t, r)
+	if j.PlanVersion != storagePlan {
+		c.t.Fatalf("upload %s: plan %q, want %s", key, j.PlanVersion, storagePlan)
+	}
+	return j
 }
 
 func (c *apiClient) storageJob(id string) storageJob {
