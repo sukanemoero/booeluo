@@ -19,7 +19,7 @@ A set of containers on one host, managed by Podman (or Docker) Compose. Clients 
 ```mermaid
 flowchart LR
   client([client]) -->|HTTP 127.0.0.1:8080| api
-  subgraph default[Default stack]
+  subgraph corestack["Default stack"]
     api --> pg[(PostgreSQL)]
     coordinator --> pg
     outbox --> pg
@@ -29,7 +29,7 @@ flowchart LR
     migrate([migrate, one-shot]) -.-> pg
     migrate -.-> nats
   end
-  subgraph optional[Optional: permanent storage]
+  subgraph storage["Optional: permanent storage"]
     wing[worker-ingestion] --> booru[(Moebooru)]
     wmeta[worker-metadata] --> booru
   end
