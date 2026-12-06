@@ -690,6 +690,7 @@ func defaults() Config {
 			FixtureRoot: DefaultWorkerFixtureRoot,
 		},
 		Ingestion: defaultIngestion(),
+		Metadata:  defaultMetadata(),
 		API: APIConfig{
 			ListenAddress: DefaultAPIListenAddress, MaxBodyBytes: 16 << 10,
 			ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 30 * time.Second,
@@ -783,7 +784,7 @@ func (c *Config) Validate() error {
 		errs = append(errs, c.API.validate()...)
 	}
 	if c.Role == RoleWorkerMetadata {
-		errs = append(errs, c.Metadata.validate()...)
+		errs = append(errs, c.validateMetadata()...)
 	}
 	if c.Role == RoleWorkerIngestion {
 		errs = append(errs, c.validateIngestion()...)

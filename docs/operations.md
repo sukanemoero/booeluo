@@ -6,6 +6,7 @@ How to run the booeluo stack with Compose, what the one-shot `migrate` step does
 - [Bootstrap](#bootstrap)
 - [Processing database roles](#processing-database-roles)
 - [Storage ingestion](#storage-ingestion)
+- [Source metadata](#source-metadata)
 - [Rootless Podman](#rootless-podman)
 - [Images](#images)
 - [TLS in Compose](#tls-in-compose)
@@ -47,6 +48,7 @@ The `compose-*` targets use Podman by default (`podman compose`, which delegates
 | `outbox` | outbox publisher |
 | `worker-embedding` | embedding worker |
 | `worker-ingestion` | storage ingestion worker, profile `ingestion` only (opt-in, `make ingestion-up`; [Storage ingestion](#storage-ingestion)) |
+| `worker-metadata` | source metadata worker, profile `metadata` only (opt-in, `make metadata-up`; [Source metadata](#source-metadata)) |
 
 - `make compose-up` runs `up -d --build --wait` with the profiles recorded by `make bootstrap` (see [Bootstrap](#bootstrap)) or, when nothing is recorded, `COMPOSE_PROFILES=bundled` (override with `COMPOSE_PROFILES=`, `bundled-postgres` or `bundled-nats`). Start order: `migrate` waits until the bundled `postgres` and `nats` are healthy; `api`, `coordinator`, `outbox` and `worker-embedding` wait until `migrate` exited 0 (`service_completed_successfully`) and until the bundled services they use are healthy. All dependencies on `postgres` and `nats` are `required: false`, so a disabled profile does not block anything. `--wait` accepts the exited one-shot `migrate` and returns once every long-running service reports healthy; a failed `migrate` or a role that never becomes healthy makes it fail.
 - Every long-running role has a health check that runs the role binary itself, `/app -healthcheck`, because the scratch images contain no shell or HTTP client (see [Health and metrics](#health-and-metrics)). Interval 10s, timeout 8s, 3 retries, 60s start period.
@@ -124,7 +126,7 @@ When a state file exists, `make compose-up` first runs `make bootstrap-check` (t
 
 ### Per-module PostgreSQL variables
 
-`BOOELUO_<MODULE>_POSTGRES_<FIELD>` (`HOST`, `PORT`, `DATABASE`, `USER`, `SCHEMA`, `SSLMODE`, `SSLROOTCERT`, `SSLCERT`, `SSLKEY`, their `_PEM` forms, `TLS_DIR`, `CNPG_SECRET_DIR`, `PASSWORD_FILE`, `MAX_CONNS`) is passed through only to the matching role: `API` → `api`, `COORDINATOR` → `coordinator`, `OUTBOX` → `outbox`, `EMBEDDING` → `worker-embedding`, `INGESTION` → `worker-ingestion`; `migrate` uses the top-level block only. `BOOELUO_BOORU_POSTGRES_*` and `BOOELUO_BOORU_MIGRATION_*` are never passed to a Processing role; `worker-ingestion` alone receives the Booru HTTP client variables (`BOOELUO_BOORU_ENDPOINT`, `..._AUTH_USERNAME`, ...). Nothing is set by default; see [configuration.md](configuration.md).
+`BOOELUO_<MODULE>_POSTGRES_<FIELD>` (`HOST`, `PORT`, `DATABASE`, `USER`, `SCHEMA`, `SSLMODE`, `SSLROOTCERT`, `SSLCERT`, `SSLKEY`, their `_PEM` forms, `TLS_DIR`, `CNPG_SECRET_DIR`, `PASSWORD_FILE`, `MAX_CONNS`) is passed through only to the matching role: `API` → `api`, `COORDINATOR` → `coordinator`, `OUTBOX` → `outbox`, `EMBEDDING` → `worker-embedding`, `INGESTION` → `worker-ingestion`, `METADATA` → `worker-metadata`; `migrate` uses the top-level block only. `BOOELUO_BOORU_POSTGRES_*` and `BOOELUO_BOORU_MIGRATION_*` are never passed to a Processing role; only `worker-ingestion` and `worker-metadata` receive the Booru HTTP client variables (`BOOELUO_BOORU_ENDPOINT`, `..._AUTH_USERNAME`, ...). Nothing is set by default; see [configuration.md](configuration.md).
 
 ### Disposable test projects
 
@@ -156,7 +158,7 @@ The Processing PostgreSQL uses three separate logins (implemented in [deploy/pos
 |---|---|---|---|
 | `booeluo_processing` (administrator; the image's bootstrap superuser) | the `postgres` server itself and the one-shot `db-provision` only | `postgres_password` | superuser; used for nothing else |
 | `booeluo_migrator` (migration role) | `migrate` | `postgres_migrator_password` | `LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS`; `CONNECT` and `CREATE` on the database (`CREATE` only so that `migrate -create-schema` can create a new schema); `USAGE` and `CREATE` on `public` (or owner of a non-public `postgres.schema`); owns every Processing table, sequence, trigger function and `schema_migrations` |
-| `booeluo_app` (runtime role) | `api`, `coordinator`, `outbox`, `worker-embedding`, `worker-ingestion` | `postgres_app_password` | the same attributes; `CONNECT`; `USAGE` on the schema and on `public`; `SELECT`, `INSERT`, `UPDATE`, `DELETE` on the tables, `USAGE`, `SELECT`, `UPDATE` on the sequences, `EXECUTE` on the routines; no `CREATE` anywhere, no `TRUNCATE`/`REFERENCES`/`TRIGGER`, owns nothing |
+| `booeluo_app` (runtime role) | `api`, `coordinator`, `outbox`, `worker-embedding`, `worker-ingestion`, `worker-metadata` | `postgres_app_password` | the same attributes; `CONNECT`; `USAGE` on the schema and on `public`; `SELECT`, `INSERT`, `UPDATE`, `DELETE` on the tables, `USAGE`, `SELECT`, `UPDATE` on the sequences, `EXECUTE` on the routines; no `CREATE` anywhere, no `TRUNCATE`/`REFERENCES`/`TRIGGER`, owns nothing |
 
 The runtime grants are also default privileges of the migration role (`ALTER DEFAULT PRIVILEGES FOR ROLE booeluo_migrator ... TO booeluo_app` for tables, sequences, routines and schemas), so objects created by later migrations, or a new schema created with `-create-schema`, are usable by the roles without a manual grant. The `vector` extension is created by provisioning (it needs the administrator); `0001_init`'s own `CREATE EXTENSION IF NOT EXISTS` is then a no-op. The Processing workload needs nothing else: row locks (`FOR UPDATE [SKIP LOCKED]`) are covered by `UPDATE`, the migration advisory lock needs no privilege, and nothing uses `TRUNCATE`, `LISTEN`/`NOTIFY`, temporary tables or `COPY`.
 
@@ -249,6 +251,40 @@ The exact request and response are specified in [api/openapi.yaml](../api/openap
 
 Storage-plan originals stay in the staging volume until they are stored **and verified**, no job needs them and `api.uploads.cleanup.retention` (default 24h) has passed; transformed uploads (JPEGs whose metadata Moebooru stripped) are kept indefinitely unless `api.uploads.cleanup.release_transformed: true`. Failed, canceled, uncertain and unresolved uploads, and uploads whose ingestion never opened their storage, are never released automatically and have **no expiry**: they are retained until an operator removes them deliberately. The staging volume and the staging quota therefore grow with such inputs and with transformed uploads: watch its free space, keep `api.uploads.quota_bytes` below it, resolve unresolved jobs, and remove inputs you have decided not to store. A full staging area refuses new uploads (507/503) instead of evicting anything. Back the staging volume up as long as it holds the only copy of unresolved uploads.
 
+## Source metadata
+
+P1 B4. `worker-metadata` reads the original metadata of stored posts (tags, the tag types Moebooru reports, source, rating, status, dimensions, file size and format, MD5, upstream timestamps and change sequence) through the Booru API and records versioned snapshots; the model, states and rules are in [booru.md](booru.md#source-metadata). It runs the `metadata` step of two plans:
+
+- `p1-storage-v2`: `ingestion` then `metadata` (the metadata step starts only after verified permanent storage). Select it per upload with `POST /v1/uploads?plan=p1-storage-v2`; it is the recommended storage plan. `p1-storage-v1` keeps its meaning (storage only; its jobs never gain a metadata step) and the default upload plan stays `p0-embedding-v1` (`api.uploads.default_plan`).
+- `p1-metadata-refresh-v1`: one `metadata` step for an asset revision that is already stored, created only by the explicit, authorized refresh request (owner or admin) `POST /v1/jobs/{id}/metadata/refresh`. The request, its bounds and its responses are specified in [api/openapi.yaml](../api/openapi.yaml). Nothing refreshes automatically: there is no polling of the collection and no watchdog.
+
+It is opt-in: without the Compose profile `metadata`, `p1-storage-v2` jobs store the image and then wait at the metadata step (storage stays `stored`; the step is picked up once the worker runs, or ends `redispatch_exhausted` and can be retried). AI workers are not needed for either plan.
+
+Start it after the Processing stack and Moebooru (usually together with the ingestion worker):
+
+```bash
+make compose-up                     # Processing stack (migrate provisions the JetStream consumers)
+make booru-secrets-init             # once: moebooru_service_api_key (add-only)
+make booru-up                       # Moebooru (docs/booru.md)
+make ingestion-up                   # worker-ingestion: stores the uploads
+make metadata-up                    # builds and starts worker-metadata (profiles: recorded + booru,metadata)
+make metadata-down                  # stops and removes only worker-metadata
+```
+
+`make metadata-up` adds `deploy/compose.booru.yaml` and refuses to start without `moebooru_service_api_key`. Moebooru is not a Compose dependency of the worker: with an external Booru set `BOOELUO_BOORU_ENDPOINT` (and `booru.tls.*` for https). While the Booru or PostgreSQL is unreachable the step is retried with backoff (`metadata.worker.retry_backoff_*`, at most 6 attempts); a failed metadata step never changes the storage result and never deletes or re-uploads anything.
+
+What the container gets: one replica, the hardening, limits and health check of `worker-ingestion` (read-only root, no capabilities, 256 MiB, 256 pids), **no** fixture or staging mount (it never reads image inputs), the runtime login `booeluo_app` (`postgres_app_password`), `nats_password` and **only** the Booru secret `moebooru_service_api_key`, used for reads. It never receives a Booru database or administrator secret or `BOOELUO_BOORU_POSTGRES_*` / `BOOELUO_BOORU_MIGRATION_*`. Readiness: the loopback listener `127.0.0.1:9105` (`BOOELUO_METADATA_HEALTH_ADDRESS`), probed by `/app -healthcheck`. Settings: the `metadata:` and `booru:` sections of the mounted configuration, overridable with `BOOELUO_METADATA_*`, `BOOELUO_METADATA_POSTGRES_*` and the Booru client variables ([configuration.md](configuration.md#metadata-worker-metadata-role-only)).
+
+Following a job: `GET /v1/jobs/<id>` shows a `metadata` object next to `storage` (availability state, metadata version, observation and last-success times, safe failure code and, for principals allowed to see it, the snapshot), and the event stream reports `metadata.*` events without tag or source content; the exact shapes are in [api/openapi.yaml](../api/openapi.yaml). States:
+
+| State | Meaning | What to do |
+|---|---|---|
+| `not_acquired` | no metadata attempt has succeeded yet | wait, or start `worker-metadata` |
+| `available` | a snapshot is current (it may have zero tags: an acquired empty tag list is available, not missing) | — |
+| `stale` | available, but the last success is older than `api.metadata_stale_after` (default 30 days; derived by the API when read) | request a refresh if you need current data |
+| `failed` | the last attempt failed (safe code); an earlier snapshot stays readable | fix the cause (Booru reachable, service account valid: `make booru-check`), then refresh |
+| `content_conflict` | the post's reported MD5 differs from the verified stored content: the post was replaced in Moebooru. No snapshot is applied, storage stays as verified, the step fails with `metadata_content_conflict` | inspect the post in Moebooru by hand; booeluo does not handle content replacement in P1 (deferred), so neither a refresh nor a retry resolves it while the post differs |
+
 ## Rootless Podman
 
 - Compose health checks (and therefore `up --wait`) are run by Podman through systemd user timers, and the default network's DNS (`aardvark-dns`) is started through the systemd user bus. Both need a normal logged-in systemd user session (`XDG_RUNTIME_DIR=/run/user/<uid>`). Without one, health checks never run (`up --wait` hangs until its timeout) and service names do not resolve; the acceptance runner's isolated mode exists for such environments, but it is a test setup, not a way to run the stack.
@@ -258,13 +294,13 @@ Storage-plan originals stay in the staging volume until they are stored **and ve
 
 ## Images
 
-Role images are built from the shared [Dockerfile](../Dockerfile), selected with `--build-arg SERVICE=<role>` (`api`, `coordinator`, `outbox`, `worker-embedding`, `worker-ingestion` or `migrate`). The runtime image is `scratch`: one static binary, CA certificates, no shell, a non-root user and an exec-form entrypoint.
+Role images are built from the shared [Dockerfile](../Dockerfile), selected with `--build-arg SERVICE=<role>` (`api`, `coordinator`, `outbox`, `worker-embedding`, `worker-ingestion`, `worker-metadata` or `migrate`). The runtime image is `scratch`: one static binary, CA certificates, no shell, a non-root user and an exec-form entrypoint.
 
 Compose always tags them explicitly as `localhost/booeluo/processing-<role>:${BOOELUO_IMAGE_TAG:-0.1.0-p0}`; `latest` is never used. Third-party images (pgvector, NATS, the Go build image) are pinned by version tag and digest. No credentials are baked into an image.
 
 ## TLS in Compose
 
-The overlay [deploy/compose.tls.yaml](../deploy/compose.tls.yaml) bind-mounts `BOOELUO_TLS_DIR` read-only at `/run/tls` in `api`, `migrate`, `coordinator`, `outbox` and `worker-embedding`. Reference the files by their `/run/tls/...` paths. The files, including private keys, must be readable by the container user 65532.
+The overlay [deploy/compose.tls.yaml](../deploy/compose.tls.yaml) bind-mounts `BOOELUO_TLS_DIR` read-only at `/run/tls` in `api`, `migrate`, `coordinator`, `outbox`, `worker-embedding`, `worker-ingestion` and `worker-metadata` (the opt-in workers only when their profile is enabled; a Booru CA goes into `BOOELUO_BOORU_TLS_CA_FILE=/run/tls/...`). Reference the files by their `/run/tls/...` paths. The files, including private keys, must be readable by the container user 65532.
 
 ```bash
 BOOELUO_TLS_DIR=$HOME/booeluo-tls \
@@ -361,7 +397,7 @@ The api serves on its main listener:
 - `GET /v1/system/health` (admin token): every role instance with its readiness checks and staleness, from the role heartbeats (see [System health view](#system-health-view)).
 - `GET /v1/workers` (admin token): the worker-embedding instances from their heartbeats, with the step leases each holds.
 
-The coordinator, outbox and worker have no API. When `health.listen_address` (`BOOELUO_HEALTH_LISTEN_ADDRESS`) is set, each serves `GET /health/live` and `GET /health/ready` on that loopback-only address (disabled when unset, which is the default outside Compose); Compose sets 127.0.0.1:9101 (coordinator), :9102 (outbox), :9103 (worker-embedding) and :9104 (worker-ingestion) inside each container's own network namespace, and nothing is published. These listeners serve health only, no metrics.
+The coordinator, outbox and worker have no API. When `health.listen_address` (`BOOELUO_HEALTH_LISTEN_ADDRESS`) is set, each serves `GET /health/live` and `GET /health/ready` on that loopback-only address (disabled when unset, which is the default outside Compose); Compose sets 127.0.0.1:9101 (coordinator), :9102 (outbox), :9103 (worker-embedding), :9104 (worker-ingestion) and :9105 (worker-metadata) inside each container's own network namespace, and nothing is published. These listeners serve health only, no metrics.
 
 **Live** means the role's main loop is making progress, whatever the state of its dependencies; a database or broker outage never makes a role "not live":
 
@@ -426,7 +462,7 @@ Labels are route patterns, methods, status codes, states and rejection reasons o
 
 ## System health view
 
-Every long-running role process (api, coordinator, outbox, worker-embedding, worker-ingestion) records its own readiness in PostgreSQL, table `service_heartbeats` (migration 0005, in the configured `postgres.schema`): once at startup and then every `health.heartbeat_interval` (default 10s). The heartbeat writer (`internal/runtime/heartbeat`) does not probe anything itself: it takes the role's readiness report — the same checks as `/health/ready` — and reuses the cached result when the checks already ran within the interval (for example because the container health check probed `/health/ready`), so it adds one small write per interval and at most one evaluation of the checks. Waiting for the report is bounded per beat (`min(heartbeat_interval, 5s)`): a report that takes longer (hung checks) skips the beat, so the row ages towards stale, and the next beat waits for the same pending evaluation instead of starting another. A failing write (database down, schema not migrated yet) is logged once (`heartbeat write failing`, then `heartbeat write recovered`), never ends or blocks the role, and is retried at the next beat. The heartbeat runs whether or not `health.listen_address` is set.
+Every long-running role process (api, coordinator, outbox, worker-embedding, worker-ingestion, worker-metadata) records its own readiness in PostgreSQL, table `service_heartbeats` (migration 0005, in the configured `postgres.schema`): once at startup and then every `health.heartbeat_interval` (default 10s). The heartbeat writer (`internal/runtime/heartbeat`) does not probe anything itself: it takes the role's readiness report — the same checks as `/health/ready` — and reuses the cached result when the checks already ran within the interval (for example because the container health check probed `/health/ready`), so it adds one small write per interval and at most one evaluation of the checks. Waiting for the report is bounded per beat (`min(heartbeat_interval, 5s)`): a report that takes longer (hung checks) skips the beat, so the row ages towards stale, and the next beat waits for the same pending evaluation instead of starting another. A failing write (database down, schema not migrated yet) is logged once (`heartbeat write failing`, then `heartbeat write recovered`), never ends or blocks the role, and is retried at the next beat. The heartbeat runs whether or not `health.listen_address` is set.
 
 A row holds a random per-process instance ID (a UUID, never a host name), the role, the optional `health.instance_label`, the build version when known, `ready` / `not_ready` / `stopped`, the checks as name, required, status, fixed code and duration (no error text, hosts or values; the details stay in that role's log), the writer's `health.stale_after`, and `started_at` / `last_seen_at` / `stopped_at` in database time.
 
@@ -447,7 +483,7 @@ curl -s http://127.0.0.1:8080/v1/system/health -H "Authorization: Bearer $(cat d
 
 - **Staleness.** An instance is `stale` when it is not stopped and its last heartbeat is older than its own `stale_after` (`health.stale_after`, default 3 × `heartbeat_interval`, at least 2 ×): the process was killed or crashed, hangs, or cannot reach PostgreSQL. Staleness uses database time only.
 - **Graceful shutdown.** When a role stops (SIGTERM), its writer marks the row `stopped` (bounded by 2s or half of `shutdown.timeout`), so a planned stop is not mistaken for a crash. The mark is written as soon as graceful shutdown begins, not when the process exits: a worker may still be draining in-flight attempts for up to `worker.drain_deadline`, so a `stopped` worker can show `active_steps` > 0 in `GET /v1/workers` meanwhile. The row is kept, not deleted, so the overview shows which instances went away and when.
-- **Status.** A role is `failing` when it has no fresh (not stale) ready instance, `degraded` when a fresh instance is not ready, `ok` otherwise; stale and stopped instances alone do not change it, so a restarted role is `ok` again as soon as its new instance reports ready while the old row stays listed as stale or stopped. Only `worker-ingestion` is optional (it serves only the P1 storage plan and runs in the opt-in `ingestion` Compose profile): with no recorded instance at all it is `ok` (not deployed), so a stack without the ingestion profile is not reported as failing; once an instance was recorded the rules above apply (a dead ingestion worker is `failing` until its stale row is removed after `health.retention`). `worker-embedding` stays required, as in P0: a storage-only stack that runs without the embedding worker reports `worker-embedding` as `failing` and the overall `status` as `failing`. That is expected for such a stack (it cannot run P0 embedding jobs); judge it by the other roles' entries. The overall `status` is the worst role status. The `api` entry is this API process's own readiness, evaluated at request time.
+- **Status.** A role is `failing` when it has no fresh (not stale) ready instance, `degraded` when a fresh instance is not ready, `ok` otherwise; stale and stopped instances alone do not change it, so a restarted role is `ok` again as soon as its new instance reports ready while the old row stays listed as stale or stopped. Only `worker-ingestion` and `worker-metadata` are optional (they serve only the P1 storage and metadata plans and run in the opt-in `ingestion` and `metadata` Compose profiles): with no recorded instance at all such a role is `ok` (not deployed), so a stack without those profiles is not reported as failing; once an instance was recorded the rules above apply (a dead ingestion or metadata worker is `failing` until its stale row is removed after `health.retention`). `worker-embedding` stays required, as in P0: a storage-only stack that runs without the embedding worker reports `worker-embedding` as `failing` and the overall `status` as `failing`. That is expected for such a stack (it cannot run P0 embedding jobs); judge it by the other roles' entries. The overall `status` is the worst role status. The `api` entry is this API process's own readiness, evaluated at request time.
 - **Bounds.** The counts cover every row. Each role lists at most 50 `instances` (not stopped first, then newest `last_seen_at` first), so a role with many rows, such as a crash-looping one, never hides another role's instances; a role's `truncated` says it has more, the top-level `truncated` that some role has.
 - **Retention.** Rows whose `last_seen_at` is older than `health.retention` (default 24h, at least 2 × `stale_after`) are deleted by the coordinator's heartbeat writer, at most 1000 rows per run and at most once a minute. The coordinator is the only owner of this cleanup; without a running coordinator old rows stay until it runs again.
 - **Workers.** `GET /v1/workers` lists the worker-embedding instances from the same rows (idle workers too), each with `lease_owner` (`worker-embedding-<instance_id>`), `active_steps` and, while it holds leases, `oldest_started_at` and `lease_expires_at`. Lease owners holding active steps without a recorded instance are listed under `unattributed_leases`.
@@ -502,6 +538,7 @@ What to do after common failures of a running stack. All of these keep the durab
 - **PostgreSQL was unavailable.** Every role reports unhealthy and retries; nothing is acknowledged as done while the database is down. When it returns, interrupted attempts are reclaimed after their lease expires.
 - **A job failed.** Inspect `GET /v1/jobs/<id>` (step error category and code) and retry it explicitly with `POST /v1/jobs/<id>/retry` once the cause is fixed. A storage job that is `uncertain` or `unresolved` is reconciled instead ([Reconciling uncertain or unresolved storage](#reconciling-uncertain-or-unresolved-storage)).
 - **Moebooru was unavailable or worker-ingestion crashed mid-upload.** Uploads that had not been sent are retried with backoff; a send whose outcome is unknown is recorded as `uncertain` and reconciled by md5 lookup (and, after `booru.http.upload_timeout` + `ingestion.visibility_window`, a bounded tagless re-send) on later attempts. Staged originals are kept throughout.
+- **Moebooru or PostgreSQL was unavailable during metadata acquisition, or worker-metadata crashed.** The metadata step is retried with backoff; an interrupted attempt's lease expires and the coordinator reclaims it, and a stale attempt cannot commit (fencing). Storage stays `stored` throughout; a step that exhausted its attempts leaves the metadata `failed` (an earlier snapshot stays readable) and is retried with `POST /v1/jobs/<id>/retry` or refreshed later. An unavailable or missing post is never taken as a deleted original.
 - **Restarting everything.** `make compose-down` then `make compose-up` keeps all volumes; `migrate` runs again and is idempotent.
 
 ## Known limits
@@ -515,5 +552,6 @@ What to do after common failures of a running stack. All of these keep the durab
 - There is no automatic retention for job events or results.
 - The staging volume has no size limit of its own; `api.uploads.quota_bytes` must stay below the free space of its file system. Storage-plan uploads that are transformed or unresolved stay in it until a retention policy releases them or an operator resolves them ([Staging retention](#staging-retention)).
 - Storage ingestion makes no exactly-once claim: Moebooru has no idempotency key, so a lost response is resolved by md5 lookup and a bounded tagless re-send (see [booru.md](booru.md#retries-and-reconciliation)). worker-ingestion runs as a single replica.
+- Source metadata is refreshed only on request (no polling, no watchdog). Tag types are passed through as Moebooru reports them, from its cache, so a recent type change may show up to a day late. A post replaced in Moebooru (different MD5) is recorded as `content_conflict` and not handled further: content replacement is deferred beyond P1 B4. worker-metadata runs as a single replica.
 - Running against external PostgreSQL and NATS is supported by configuration but has not yet been tested end to end (including provisioning the database roles on an external server).
 - Database password rotation is manual ([Rotating database passwords](#rotating-database-passwords)).

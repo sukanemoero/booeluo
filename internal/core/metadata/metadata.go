@@ -125,7 +125,7 @@ const (
 	// acquired empty tag list is available, not missing).
 	StateAvailable State = "available"
 	// StateStale: available, but the last success is older than
-	// metadata.stale_after (derived by readers, never stored).
+	// api.metadata_stale_after (derived by readers, never stored).
 	StateStale State = "stale"
 	// StateFailed: the last refresh failed; an earlier snapshot (if any)
 	// stays readable.

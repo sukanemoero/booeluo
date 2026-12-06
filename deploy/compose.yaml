@@ -12,9 +12,14 @@
 #   outbox           outbox publisher role
 #   worker-embedding embedding worker (shared worker runtime + mock embedder)
 #   worker-ingestion storage ingestion worker (profile `ingestion`, opt-in):
-#                    uploads storage-plan inputs (p1-storage-v1) to the Booru
+#                    uploads storage-plan inputs (p1-storage-v1/-v2) to the Booru
 #                    through its HTTP API and verifies them; needs Moebooru
 #                    (overlay deploy/compose.booru.yaml, docs/booru.md)
+#   worker-metadata  source metadata worker (profile `metadata`, opt-in):
+#                    reads the metadata of stored posts (p1-storage-v2,
+#                    p1-metadata-refresh-v1) through the Booru HTTP API,
+#                    read-only towards the Booru; needs Moebooru like
+#                    worker-ingestion
 #   api              HTTP API (PostgreSQL only), published on
 #                    127.0.0.1:${BOOELUO_API_HOST_PORT:-8080}
 #
@@ -47,6 +52,10 @@
 #                            the Moebooru service of deploy/compose.booru.yaml
 #                            or an external booru.endpoint). Without it the
 #                            stack keeps the P0 behavior.
+#   metadata                 worker-metadata (`make metadata-up`; same Booru
+#                            endpoint as worker-ingestion). Without it jobs of
+#                            p1-storage-v2 store the image and then wait at
+#                            the metadata step (storage stays stored).
 # `make bootstrap` selects these profiles from POSTGRES_INSTANCES (0|1|2) and
 # NATS_INSTANCES (0|1), records them in deploy/.bootstrap-state and
 # `make compose-up`/`compose-down` reuse them (deploy/bootstrap.sh,
@@ -71,7 +80,8 @@
 # Start order (depends_on): postgres and nats (when their profile is
 # enabled; `required: false` lets the roles start without them, against
 # external services) must be healthy before migrate runs; api, coordinator,
-# outbox, worker-embedding (and worker-ingestion) start only after migrate exited 0
+# outbox, worker-embedding (and worker-ingestion, worker-metadata) start only
+# after migrate exited 0
 # (service_completed_successfully). `up --wait` therefore accepts the exited
 # one-shot migrate and waits until every long-running role reports healthy.
 # Requires Docker Compose v2.20.2 or later as the compose provider
@@ -83,8 +93,8 @@
 # container loopback: the api's /health/ready on its own listener, and for
 # coordinator, outbox and worker-embedding a loopback-only readiness
 # listener (BOOELUO_HEALTH_LISTEN_ADDRESS, default 127.0.0.1:9101/9102/9103,
-# worker-ingestion 9104; override with
-# BOOELUO_{COORDINATOR,OUTBOX,WORKER,INGESTION}_HEALTH_ADDRESS, which must
+# worker-ingestion 9104, worker-metadata 9105; override with
+# BOOELUO_{COORDINATOR,OUTBOX,WORKER,INGESTION,METADATA}_HEALTH_ADDRESS, which must
 # stay loopback). Ready means the role's main loop is progressing and
 # PostgreSQL is reachable with a verified schema; outbox and
 # worker-embedding also need a connected NATS client, and worker-embedding
@@ -113,9 +123,10 @@
 #                               schema objects, no superuser): migrate only
 #   postgres_app_password       runtime role booeluo_app (DML only, no DDL, owns
 #                               nothing): api, coordinator, outbox, worker-embedding,
-#                               worker-ingestion
-# Booru: worker-ingestion alone mounts moebooru_service_api_key (the Moebooru
-# service account's API key); no Processing role mounts a Booru database or
+#                               worker-ingestion, worker-metadata
+# Booru: only worker-ingestion and worker-metadata (read use) mount
+# moebooru_service_api_key (the Moebooru service account's API key); no
+# Processing role mounts a Booru database or
 # administrator secret or receives BOOELUO_BOORU_POSTGRES_*.
 # The roles are created by the explicit provisioning step (make bootstrap on a
 # new volume, otherwise make processing-db-provision), never by an init script.
@@ -232,11 +243,11 @@ x-role: &role
 # internal/core/config/postgres_override.go and docs/configuration.md):
 # BOOELUO_<MODULE>_POSTGRES_* is passed through only to the matching role
 # (API -> api, COORDINATOR -> coordinator, OUTBOX -> outbox, EMBEDDING ->
-# worker-embedding, INGESTION -> worker-ingestion) and only when set in the
-# invoking shell; migrate uses the top-level postgres block only.
-# BOOELUO_BOORU_POSTGRES_* and BOOELUO_BOORU_MIGRATION_* (Booru's native
-# database) are never passed to a Processing role; worker-ingestion gets only
-# the Booru HTTP client variables (x-booru-client-env). Direct passwords and
+# worker-embedding, INGESTION -> worker-ingestion, METADATA -> worker-metadata)
+# and only when set in the invoking shell; migrate uses the top-level postgres
+# block only. BOOELUO_BOORU_POSTGRES_* and BOOELUO_BOORU_MIGRATION_* (Booru's
+# native database) are never passed to a Processing role; worker-ingestion and
+# worker-metadata get only the Booru HTTP client variables (x-booru-client-env). Direct passwords and
 # keys are not passed through (mount a file and set ..._FILE).
 x-api-postgres-env: &api-postgres-env
   BOOELUO_API_POSTGRES_HOST:
@@ -323,9 +334,26 @@ x-ingestion-postgres-env: &ingestion-postgres-env
   BOOELUO_INGESTION_POSTGRES_CNPG_SECRET_DIR:
   BOOELUO_INGESTION_POSTGRES_PASSWORD_FILE:
   BOOELUO_INGESTION_POSTGRES_MAX_CONNS:
-# Booru HTTP client settings of worker-ingestion (booru.* except the native
-# database blocks; docs/configuration.md#booru-client). The API key itself is
-# the secret moebooru_service_api_key (booru.auth.api_key_file of the mounted
+x-metadata-postgres-env: &metadata-postgres-env
+  BOOELUO_METADATA_POSTGRES_HOST:
+  BOOELUO_METADATA_POSTGRES_PORT:
+  BOOELUO_METADATA_POSTGRES_DATABASE:
+  BOOELUO_METADATA_POSTGRES_USER:
+  BOOELUO_METADATA_POSTGRES_SCHEMA:
+  BOOELUO_METADATA_POSTGRES_SSLMODE:
+  BOOELUO_METADATA_POSTGRES_SSLROOTCERT:
+  BOOELUO_METADATA_POSTGRES_SSLCERT:
+  BOOELUO_METADATA_POSTGRES_SSLKEY:
+  BOOELUO_METADATA_POSTGRES_SSLROOTCERT_PEM:
+  BOOELUO_METADATA_POSTGRES_SSLCERT_PEM:
+  BOOELUO_METADATA_POSTGRES_SSLKEY_PEM:
+  BOOELUO_METADATA_POSTGRES_TLS_DIR:
+  BOOELUO_METADATA_POSTGRES_CNPG_SECRET_DIR:
+  BOOELUO_METADATA_POSTGRES_PASSWORD_FILE:
+  BOOELUO_METADATA_POSTGRES_MAX_CONNS:
+# Booru HTTP client settings of worker-ingestion and worker-metadata (booru.*
+# except the native database blocks; docs/configuration.md#booru-client). The
+# API key itself is the secret moebooru_service_api_key (booru.auth.api_key_file of the mounted
 # config); a direct BOOELUO_BOORU_AUTH_API_KEY is not passed through.
 x-booru-client-env: &booru-client-env
   BOOELUO_BOORU_ENABLED:
@@ -835,6 +863,72 @@ services:
           memory: 256m
           pids: 256
 
+  worker-metadata:
+    <<: *role
+    # Opt-in (profile metadata): without it jobs of p1-storage-v2 wait at
+    # their metadata step after storage succeeded; p1-storage-v1 and the P0
+    # plan never need it.
+    profiles: [metadata]
+    image: localhost/booeluo/processing-worker-metadata:${BOOELUO_IMAGE_TAG:-0.1.0-p0}
+    build:
+      context: ..
+      dockerfile: Dockerfile
+      args:
+        SERVICE: worker-metadata
+    # One replica, one attempt in flight by default
+    # (metadata.worker.concurrency). Reads post metadata only through the
+    # Booru HTTP API (booru.endpoint, default http://moebooru:3000 on the
+    # backend network; Moebooru is not a Compose dependency here: while it
+    # is unreachable the step is retried and storage stays stored). Never
+    # reads image inputs: no fixture or staging mount. Metadata settings
+    # (metadata: section) can be overridden with BOOELUO_METADATA_* and the
+    # Booru client with BOOELUO_BOORU_* client variables passed through
+    # below.
+    volumes:
+      - ${BOOELUO_CONFIG_FILE:-./config/booeluo.compose.yaml}:/etc/booeluo/config.yaml:ro
+    secrets:
+      # The runtime role's password (not the administrator's), mounted at the
+      # conventional path of the container's own login (see the header).
+      - source: postgres_app_password
+        target: postgres_password
+      - nats_password
+      # The Moebooru service account's API key, used for reads only (never
+      # a Booru database secret).
+      - moebooru_service_api_key
+    environment:
+      <<: [*role-env, *metadata-postgres-env, *booru-client-env]
+      BOOELUO_POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
+      BOOELUO_NATS_PASSWORD_FILE: /run/secrets/nats_password
+      BOOELUO_METADATA_WORKER_CONCURRENCY:
+      BOOELUO_METADATA_WORKER_LEASE_DURATION:
+      BOOELUO_METADATA_WORKER_RENEW_INTERVAL:
+      BOOELUO_METADATA_WORKER_HANDLER_TIMEOUT:
+      BOOELUO_METADATA_WORKER_STORE_TIMEOUT:
+      BOOELUO_METADATA_WORKER_FETCH_MAX_WAIT:
+      BOOELUO_METADATA_WORKER_NAK_DELAY:
+      BOOELUO_METADATA_WORKER_DRAIN_DEADLINE:
+      BOOELUO_METADATA_WORKER_RETRY_BACKOFF_BASE:
+      BOOELUO_METADATA_WORKER_RETRY_BACKOFF_MAX:
+      BOOELUO_HEALTH_LISTEN_ADDRESS: ${BOOELUO_METADATA_HEALTH_ADDRESS:-127.0.0.1:9105}
+    healthcheck: *role-healthcheck
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+        required: false
+      nats:
+        condition: service_healthy
+        required: false
+    # shutdown.timeout (30s) plus margin; the process drains
+    # (metadata.worker.drain_deadline) and exits on its own first.
+    stop_grace_period: 40s
+    deploy:
+      resources:
+        limits:
+          memory: 256m
+          pids: 256
+
 # Network and volume names are project-scoped (e.g. booeluo_postgres-data), so
 # an isolated test project started with `-p <name>` never touches dev data.
 networks:
@@ -857,7 +951,7 @@ secrets:
   postgres_migrator_password:
     file: ${BOOELUO_SECRETS_DIR:-./secrets}/postgres_migrator_password
   # Runtime role (api, coordinator, outbox, worker-embedding,
-  # worker-ingestion).
+  # worker-ingestion, worker-metadata).
   postgres_app_password:
     file: ${BOOELUO_SECRETS_DIR:-./secrets}/postgres_app_password
   nats_password:
@@ -874,6 +968,6 @@ secrets:
   # API key of the Moebooru service account (created add-only by
   # `make booru-secrets-init`; the same definition as in
   # deploy/compose.booru.yaml, which hands it to moebooru-setup). Mounted only
-  # into worker-ingestion.
+  # into worker-ingestion and worker-metadata (read use).
   moebooru_service_api_key:
     file: ${BOOELUO_SECRETS_DIR:-./secrets}/moebooru_service_api_key

@@ -1,10 +1,12 @@
 # Booru (Moebooru) deployment
 
-P1 B2/B3. booeluo stores images in a self-hosted [Moebooru](https://github.com/moebooru/moebooru)
+P1 B2/B3/B4. booeluo stores images in a self-hosted [Moebooru](https://github.com/moebooru/moebooru)
 instance. This document covers the local deployment (B2): the image, its
 pins, configuration, database provisioning, accounts, exposure and
-operations, and how the storage ingestion worker (B3, `worker-ingestion`)
-uses it: [Storage ingestion](#storage-ingestion). The Booru HTTP client of
+operations, how the storage ingestion worker (B3, `worker-ingestion`)
+uses it: [Storage ingestion](#storage-ingestion), and how the metadata
+worker (B4, `worker-metadata`) reads source metadata from it:
+[Source metadata](#source-metadata). The Booru HTTP client of
 the Processing roles (adapter) is documented with the adapter.
 
 Files:
@@ -156,8 +158,8 @@ booru:
   `BOOELUO_BOORU_POSTGRES_{HOST,PORT,DATABASE,USER,SSLMODE,SSLROOTCERT,PASSWORD_FILE}`,
   `BOOELUO_BOORU_MIGRATION_POSTGRES_{USER,PASSWORD_FILE}`. TLS material
   must be files (mount them with a local override).
-* A Processing role that talks to Moebooru (adapter; today only
-  `worker-ingestion`) needs only
+* A Processing role that talks to Moebooru (adapter: `worker-ingestion`
+  and `worker-metadata`) needs only
   `booru.{enabled,adapter,instance_id,endpoint,auth,http,tls}` and the
   `moebooru_service_api_key` secret; it never resolves `booru.postgres`.
   The Processing Compose configuration (`deploy/config/booeluo.compose.yaml`)
@@ -187,7 +189,8 @@ booru:
 Created add-only by `make booru-secrets-init` in `BOOELUO_SECRETS_DIR`
 (default `deploy/secrets/`, git-ignored); an existing file is never
 overwritten. None of them is mounted into a Processing role except
-`moebooru_service_api_key`, which only `worker-ingestion` receives.
+`moebooru_service_api_key`, which only `worker-ingestion` and
+`worker-metadata` (read use) receive.
 
 | Secret | Mounted into | Notes |
 |---|---|---|
@@ -196,7 +199,7 @@ overwritten. None of them is mounted into a Processing role except
 | `moebooru_app_password` | moebooru, moebooru-setup, moebooru-provision | runtime role |
 | `moebooru_owner_password` | moebooru-setup, moebooru-provision | owner role (migrations) |
 | `moebooru_admin_password` | moebooru-setup | initial administrator (creation only) |
-| `moebooru_service_api_key` | moebooru-setup, worker-ingestion | service account API key (creation only in setup; authentication of the ingestion worker) |
+| `moebooru_service_api_key` | moebooru-setup, worker-ingestion, worker-metadata | service account API key (creation only in setup; authentication of the ingestion worker and of the metadata worker's reads) |
 | `booru_db_admin_password` | moebooru-provision | file `${BOOELUO_BOORU_DB_ADMIN_SECRET}`: `booru_postgres_password` or `postgres_password` |
 
 ## Database provisioning and privileges
@@ -282,9 +285,10 @@ POST /v1/uploads?plan=p1-storage-v1  ->  staged original (staged_upload) + job
 The worker talks to Moebooru only through its HTTP API with the service
 account (`username` + `api_key`); it never touches Moebooru's database or
 image directory. The storage plan accepts PNG and JPEG (PPM is refused).
-**No tags, rating or source are sent** in B3 (verified live at the pinned
-revision: a post created this way has no tags at all); tags and metadata
-come with B4. The worker never sends a URL for Moebooru to download.
+**No tags, rating or source are sent** (verified live at the pinned
+revision: a post created this way has no tags at all); booeluo never
+writes metadata to Moebooru. B4 only *reads* the metadata that exists in
+Moebooru ([Source metadata](#source-metadata)). The worker never sends a URL for Moebooru to download.
 
 ### One attempt
 
@@ -428,7 +432,99 @@ needed), there is no automatic retention for them.
 * The service account is Privileged (30): with its API key one can upload
   and edit posts in Moebooru. booeluo uses it only for upload, post
   lookup/read and original readback; treat `moebooru_service_api_key` as a
-  write credential for the whole collection.
+  write credential for the whole collection. `worker-metadata` uses the
+  same key for post reads only.
+* Metadata snapshots follow the same rule as `post_id`: a non-admin sees
+  the snapshot content (tags, tag types, source, rating, status,
+  dimensions, MD5) only when its own upload created the post; otherwise
+  the job shows only the metadata state, version and timestamps
+  ([Source metadata](#source-metadata)).
+
+## Source metadata
+
+P1 B4. The original metadata of a stored post is read through the Booru
+API by the opt-in role `worker-metadata` (Compose profile `metadata`,
+`make metadata-up`; running it:
+[operations.md](operations.md#source-metadata)) and recorded as versioned
+snapshots in the Processing database. It is the `metadata` step of two
+plans:
+
+* `p1-storage-v2` — `ingestion`, then `metadata`
+  (`POST /v1/uploads?plan=p1-storage-v2`; recommended for storage). The
+  metadata step runs only after verified permanent storage.
+* `p1-metadata-refresh-v1` — `metadata` only, for a job whose input is
+  already stored, created by the explicit refresh request
+  `POST /v1/jobs/{id}/metadata/refresh` (owner or admin; at most one refresh
+  per revision in progress; request and responses per
+  [api/openapi.yaml](../api/openapi.yaml)).
+
+`p1-storage-v1` keeps its meaning (storage only), and the default upload
+plan stays `p0-embedding-v1`. No AI worker is involved in either plan.
+
+```text
+worker-metadata  ->  GET <endpoint>/post.json?tags=id:<post> deleted:all&api_version=2&include_tags=1
+                     (service account, read only)
+  -> {"posts": [...], "tags": {name: type}}
+  -> md5 check against the verified stored original
+  -> snapshot digest -> new version only when the digest changed
+```
+
+**What is recorded** (as reported, bounded, never invented): Booru
+instance and post ID, tags in Moebooru's order (at most 1000, each at most
+200 bytes; an empty tag list is valid and recorded as available metadata,
+not as missing), the tag types Moebooru reports for those tags, source
+(at most 1000 bytes), rating, post status, width and height, file size and
+extension, MD5, upstream `created_at`/`updated_at` and change sequence,
+plus the observation time and the provenance of the attempt (job, step,
+attempt, fencing token). Strings are untrusted data: stored and returned
+as data, never interpreted; a source URL is never fetched.
+
+**Tag types.** Moebooru returns tag types only with `api_version=2` and
+`include_tags=1`, from its Rails cache (expiry one day). They are passed
+through exactly as reported (for example `general`, `artist`,
+`copyright`, `character`, `circle`, `faults`); a tag without a reported
+type is left untyped, never guessed. A type changed in Moebooru may
+therefore show up to a day late, and a refresh within that time can
+record the old type.
+
+**Versions and change detection.** A snapshot is identified by the
+SHA-256 of its canonical source fields (not the observation time or
+provenance). An observation identical to the post's current snapshot
+creates no new version; only its observation time and the revision's last
+success advance (repeated refreshes and duplicate deliveries are
+idempotent). Any difference — tags, tag types, rating, source, status,
+dimensions, … — creates version + 1. booeluo does **not** rely on
+Moebooru's change sequence: it is not bumped by source-only edits
+(verified in the B2 spike), and the digest still detects them. Metadata
+versions are separate from image content revisions: a tag, rating or
+source change never invalidates the verified stored original or results
+derived from it.
+
+**Availability states** per asset revision: `not_acquired`, `available`,
+`stale` (available, last success older than the configured stale
+threshold; derived when read, nothing refreshes automatically), `failed`
+(last attempt failed; an earlier snapshot stays readable) and
+`content_conflict`.
+
+**Content conflict.** If Moebooru reports an MD5 that differs from the
+revision's verified stored MD5, the post now holds different content
+(replaced in Moebooru). That is not a metadata update: no snapshot is
+applied, the revision becomes `content_conflict` (with the reported MD5),
+the storage stays as verified, and the step fails permanently with
+`metadata_content_conflict`. booeluo does **not** handle content
+replacement in P1 B4 (it would need a new content revision,
+re-verification and stale-result protection): this acceptance item is
+deferred. Inspect the post in Moebooru by hand.
+
+**Deleted, missing or unreachable posts** never imply that the stored
+original was deleted, and storage is never reset, re-uploaded or deleted
+by metadata work. An unreachable Booru is retried with backoff (at most 6
+attempts); a post whose status is `deleted` is recorded as reported.
+
+**Shared posts.** One post may back several asset revisions (identical
+bytes uploaded by different principals). The snapshots belong to the post
+and are shared; availability and access are per asset revision and
+principal ([Access and exposure](#access-and-exposure)).
 
 ## Accounts
 
@@ -520,13 +616,16 @@ Upgrades between Moebooru revisions and backup/restore are not verified.
   container command, Containerfile pinning rules.
 * `make booru-compose-config` — renders shared, `postgres-booru`, external
   and published variants; `make compose-config` also renders the
-  `ingestion` profile with and without this overlay.
+  `ingestion` and `metadata` profiles with and without this overlay.
 * `go test ./tests/bootstrap/` — `worker-ingestion` is opt-in, hardened like
   `worker-embedding`, mounts staging read-only and receives only
   `moebooru_service_api_key` plus the Booru client variables (never
-  `BOOELUO_BOORU_POSTGRES_*`); no other Processing service receives either.
-* `go test ./internal/core/config/` — ingestion defaults, bounds, env
-  overrides and the shared Compose configuration for every role.
+  `BOOELUO_BOORU_POSTGRES_*`); `worker-metadata` is opt-in, hardened like
+  `worker-ingestion`, has no staging or fixture mount and receives the same
+  key and client variables; no other Processing service receives either.
+* `go test ./internal/core/config/` — ingestion and metadata defaults,
+  bounds, env overrides and the shared Compose configuration for every
+  role.
 * Live (`BOOELUO_BOORU_LIVE=1`, disposable project; see `tests/booru/live_test.go`):
   CSRF control, signup guard matrix + user count, login, API uploads (PNG
   byte-identical; EXIF+comment JPEG stored with a different md5 because
@@ -540,7 +639,9 @@ Upgrades between Moebooru revisions and backup/restore are not verified.
 
 The storage ingestion path end to end against the real service (upload,
 duplicate, lost response, crash and outage scenarios) is covered by the B3
-and B5 acceptance runs, not by the tests above.
+and B5 acceptance runs, and the metadata path (tag/rating/source changes,
+source-only edits, tag types, outages) by the B4 acceptance run, not by the
+tests above.
 TLS to PostgreSQL from the Moebooru containers (supported by `booru-config`
 via file paths, not exercised), an external PostgreSQL server, Docker as
 the engine (only Podman 6.2 with the docker-compose provider), multi-worker

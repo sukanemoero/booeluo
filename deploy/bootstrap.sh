@@ -193,7 +193,7 @@ warn() { WARNINGS+=("$*"); }
 env_of() { local v; v="$(yget "$TMP/compose.flat" "services.$1.environment.$2")"; nonnull "$v" && printf '%s' "$v" || true; }
 cfg() { yget "$TMP/config.flat" "$1"; }
 # rendered: the service is part of the rendered stack (opt-in services such
-# as worker-ingestion appear only with their profile).
+# as worker-ingestion and worker-metadata appear only with their profile).
 rendered() { [ "$1" = migrate ] || nonnull "$(yget "$TMP/compose.flat" "services.$1.image")"; }
 
 # Hosts of a NATS URL list (user info removed).
@@ -201,10 +201,10 @@ nats_hosts() { printf '%s\n' "$1" | tr ',' '\n' | sed -E 's#^[a-z]+://##; s#^[^@
 redact_url() { printf '%s' "$1" | sed -E 's#://[^@/,]*@#://***@#g'; }
 
 # Processing PostgreSQL: baseline and module host per role.
-declare -A MODULE_OF=([api]=API [coordinator]=COORDINATOR [outbox]=OUTBOX [worker-embedding]=EMBEDDING [worker-ingestion]=INGESTION)
-declare -A CFGKEY_OF=([api]=api [coordinator]=coordinator [outbox]=outbox [worker-embedding]=embedding [worker-ingestion]=ingestion)
+declare -A MODULE_OF=([api]=API [coordinator]=COORDINATOR [outbox]=OUTBOX [worker-embedding]=EMBEDDING [worker-ingestion]=INGESTION [worker-metadata]=METADATA)
+declare -A CFGKEY_OF=([api]=api [coordinator]=coordinator [outbox]=outbox [worker-embedding]=embedding [worker-ingestion]=ingestion [worker-metadata]=metadata)
 PG_LINES=()
-for role in migrate api coordinator outbox worker-embedding worker-ingestion; do
+for role in migrate api coordinator outbox worker-embedding worker-ingestion worker-metadata; do
 	rendered "$role" || continue
 	host="$(env_of "$role" BOOELUO_POSTGRES_HOST)"; src="env BOOELUO_POSTGRES_HOST"
 	[ -n "$host" ] || { host="$(cfg postgres.host)"; src="config postgres.host"; }
@@ -248,7 +248,7 @@ done
 PG_ADMIN_USER="${BOOELUO_POSTGRES_ADMIN_USER:-booeluo_processing}"
 USER_LINES=()
 LEGACY_ROLES=()
-for role in migrate api coordinator outbox worker-embedding worker-ingestion; do
+for role in migrate api coordinator outbox worker-embedding worker-ingestion worker-metadata; do
 	rendered "$role" || continue
 	u="$(env_of "$role" BOOELUO_POSTGRES_USER)"; src="env"
 	[ -n "$u" ] || { u="$(cfg postgres.user)"; src="config postgres.user"; }
@@ -267,7 +267,7 @@ fi
 
 # NATS for the roles that use it.
 NATS_LINES=()
-for role in migrate outbox worker-embedding worker-ingestion; do
+for role in migrate outbox worker-embedding worker-ingestion worker-metadata; do
 	rendered "$role" || continue
 	url="$(env_of "$role" BOOELUO_NATS_URL)"; src="env BOOELUO_NATS_URL"
 	[ -n "$url" ] || { url="$(cfg nats.url)"; src="config nats.url"; }

@@ -4,7 +4,8 @@
 #   (or: docker build ...; base images are fully qualified for both engines)
 #
 # SERVICE must be one of the known roles and ./cmd/<role> must exist: `api`,
-# `migrate`, `coordinator`, `outbox`, `worker-embedding` and `worker-ingestion`.
+# `migrate`, `coordinator`, `outbox`, `worker-embedding`, `worker-ingestion`
+# and `worker-metadata`.
 # deploy/compose.yaml tags each image explicitly (localhost/booeluo/processing-<role>:<version>).
 #
 # The runtime image is `scratch`: a single static binary, CA certificates, no
@@ -17,8 +18,8 @@ ARG GO_IMAGE=docker.io/library/golang:1.27.4-trixie@sha256:0265811751813d84b20ec
 FROM ${GO_IMAGE} AS build
 ARG SERVICE
 RUN case "${SERVICE}" in \
-      api|coordinator|outbox|worker-embedding|worker-ingestion|migrate) ;; \
-      *) echo "invalid SERVICE '${SERVICE}': expected api|coordinator|outbox|worker-embedding|worker-ingestion|migrate" >&2; exit 1 ;; \
+      api|coordinator|outbox|worker-embedding|worker-ingestion|worker-metadata|migrate) ;; \
+      *) echo "invalid SERVICE '${SERVICE}': expected api|coordinator|outbox|worker-embedding|worker-ingestion|worker-metadata|migrate" >&2; exit 1 ;; \
     esac
 WORKDIR /src
 COPY go.mod go.sum ./
@@ -32,7 +33,8 @@ RUN --mount=type=cache,target=/go/pkg/mod \
 # Mount point of the staging volume, owned by the runtime user: a new named
 # volume is initialized from it (copy-up), so the read-only root keeps one
 # writable directory for the api role. worker-embedding and worker-ingestion
-# mount it read-only; unused by the other roles.
+# mount it read-only; unused by the other roles (worker-metadata never reads
+# image inputs).
 RUN install -d /out/staging
 
 FROM scratch AS runtime

@@ -335,6 +335,8 @@ func applyEnv(cfg *Config, lookup func(string) (string, bool)) error {
 	}
 	// BOOELUO_INGESTION_* (worker-ingestion; config_ingestion.go).
 	bindings = append(bindings, ingestionEnvBindings(&cfg.Ingestion)...)
+	// BOOELUO_METADATA_* (worker-metadata; config_metadata.go).
+	bindings = append(bindings, metadataEnvBindings(&cfg.Metadata)...)
 	// BOOELUO_API_UPLOADS_DEFAULT_PLAN, _CLEANUP_RELEASE_TRANSFORMED
 	// (config_api.go).
 	bindings = append(bindings, uploadsStorageEnv(&cfg.API.Uploads)...)

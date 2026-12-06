@@ -674,16 +674,17 @@ func TestComposeTargetsUseRecordedProfiles(t *testing.T) {
 
 // Processing roles receive only their own BOOELUO_<MODULE>_POSTGRES_* and
 // never BOOELUO_BOORU_POSTGRES_* / BOOELUO_BOORU_MIGRATION_*; migrate gets no
-// module override. worker-ingestion alone receives the Booru HTTP client
-// variables (never a direct API key).
+// module override. worker-ingestion and worker-metadata alone receive the
+// Booru HTTP client variables (never a direct API key).
 func TestProcessingEnvPassThrough(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
 	fields := []string{"HOST", "PORT", "DATABASE", "USER", "SCHEMA", "SSLMODE", "SSLROOTCERT", "SSLCERT", "SSLKEY",
 		"SSLROOTCERT_PEM", "SSLCERT_PEM", "SSLKEY_PEM", "TLS_DIR", "CNPG_SECRET_DIR", "PASSWORD_FILE", "MAX_CONNS"}
 	modules := map[string]string{"api": "API", "coordinator": "COORDINATOR", "outbox": "OUTBOX", "worker-embedding": "EMBEDDING",
-		"worker-ingestion": "INGESTION"}
-	all := []string{"API", "COORDINATOR", "OUTBOX", "EMBEDDING", "INGESTION"}
+		"worker-ingestion": "INGESTION", "worker-metadata": "METADATA"}
+	all := []string{"API", "COORDINATOR", "OUTBOX", "EMBEDDING", "INGESTION", "METADATA"}
+	booruClients := []string{"worker-ingestion", "worker-metadata"}
 	extra := map[string]string{}
 	for _, m := range append(all, "BOORU", "BOORU_MIGRATION") {
 		for _, f := range fields {
@@ -700,16 +701,18 @@ func TestProcessingEnvPassThrough(t *testing.T) {
 	}
 	extra["BOOELUO_BOORU_AUTH_API_KEY"] = "v-direct-api-key"
 	extra["BOOELUO_BOORU_TLS_CA"] = "v-direct-ca"
-	doc := renderJSON(t, e, "bundled-postgres,bundled-postgres-booru,bundled-nats,ingestion", extra)
-	if _, ok := doc["services"].(map[string]any)["worker-ingestion"]; !ok {
-		t.Fatal("worker-ingestion not rendered with the ingestion profile")
+	doc := renderJSON(t, e, "bundled-postgres,bundled-postgres-booru,bundled-nats,ingestion,metadata", extra)
+	for _, svc := range booruClients {
+		if _, ok := doc["services"].(map[string]any)[svc]; !ok {
+			t.Fatalf("%s not rendered with its profile", svc)
+		}
 	}
 	for _, svc := range services(doc) {
 		env := serviceEnv(doc, svc)
 		for k, v := range env {
 			if strings.HasPrefix(k, "BOOELUO_BOORU_") {
 				name := strings.TrimPrefix(k, "BOOELUO_BOORU_")
-				if svc != "worker-ingestion" || !slices.Contains(client, name) {
+				if !slices.Contains(booruClients, svc) || !slices.Contains(client, name) {
 					t.Errorf("%s receives %s", svc, k)
 				} else if v != "c-"+name {
 					t.Errorf("%s: %s = %v, want passed through", svc, k, v)
@@ -738,14 +741,16 @@ func TestProcessingEnvPassThrough(t *testing.T) {
 			}
 		}
 	}
-	for _, f := range client {
-		if _, ok := serviceEnv(doc, "worker-ingestion")["BOOELUO_BOORU_"+f]; !ok {
-			t.Errorf("worker-ingestion lacks BOOELUO_BOORU_%s", f)
+	for _, svc := range booruClients {
+		for _, f := range client {
+			if _, ok := serviceEnv(doc, svc)["BOOELUO_BOORU_"+f]; !ok {
+				t.Errorf("%s lacks BOOELUO_BOORU_%s", svc, f)
+			}
 		}
 	}
 	// Unset pass-through variables stay unset (null), so the loader sees no
 	// module override by default.
-	doc = renderJSON(t, e, "bundled,ingestion", nil)
+	doc = renderJSON(t, e, "bundled,ingestion,metadata", nil)
 	for svc, m := range modules {
 		if v := serviceEnv(doc, svc)["BOOELUO_"+m+"_POSTGRES_HOST"]; v != nil {
 			t.Errorf("%s: default BOOELUO_%s_POSTGRES_HOST = %v, want unset", svc, m, v)
@@ -829,6 +834,104 @@ func TestIngestionWorkerService(t *testing.T) {
 		if filepath.Base(src) != "moebooru_service_api_key" || !strings.HasPrefix(src, e.secrets) {
 			t.Errorf("%v: moebooru_service_api_key file = %s", files, src)
 		}
+	}
+}
+
+// worker-metadata: opt-in profile, one replica, the hardening, limits and
+// health check of worker-ingestion, runtime login, loopback readiness, no
+// image input mounts, and the service API key as its only Booru secret.
+// Rendering the metadata profile leaves every other service unchanged.
+func TestMetadataWorkerService(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	for _, p := range []string{"bundled", "bundled,ingestion"} {
+		if svcs := services(renderJSON(t, e, p, nil)); slices.Contains(svcs, "worker-metadata") {
+			t.Fatalf("worker-metadata rendered without its profile (%s): %v", p, svcs)
+		}
+	}
+	for _, files := range [][]string{{"deploy/compose.yaml"}, {"deploy/compose.yaml", "deploy/compose.booru.yaml"}} {
+		without := renderFiles(t, e, "bundled,booru,booru-provision,ingestion", files...)
+		doc := renderFiles(t, e, "bundled,booru,booru-provision,ingestion,metadata", files...)
+		svc := doc["services"].(map[string]any)["worker-metadata"].(map[string]any)
+		ing := doc["services"].(map[string]any)["worker-ingestion"].(map[string]any)
+		if p := fmt.Sprint(svc["profiles"]); p != "[metadata]" {
+			t.Errorf("%v: profiles = %s", files, p)
+		}
+		if img, _ := svc["image"].(string); !strings.HasPrefix(img, "localhost/booeluo/processing-worker-metadata:") || strings.HasSuffix(img, ":latest") {
+			t.Errorf("%v: image = %s", files, img)
+		}
+		if b := svc["build"].(map[string]any); fmt.Sprint(b["args"]) != "map[SERVICE:worker-metadata]" {
+			t.Errorf("%v: build args = %v", files, b["args"])
+		}
+		for _, k := range []string{"read_only", "cap_drop", "security_opt", "restart", "healthcheck", "deploy", "stop_grace_period", "networks", "depends_on", "user"} {
+			if fmt.Sprint(svc[k]) != fmt.Sprint(ing[k]) {
+				t.Errorf("%v: %s = %v, worker-ingestion has %v", files, k, svc[k], ing[k])
+			}
+		}
+		if r := svc["deploy"].(map[string]any)["replicas"]; r != nil && fmt.Sprint(r) != "1" {
+			t.Errorf("%v: replicas = %v", files, r)
+		}
+		// Only the configuration file, read-only; no staging or fixture
+		// mount (the worker never reads image inputs).
+		vols := svc["volumes"].([]any)
+		if len(vols) != 1 || vols[0].(map[string]any)["target"] != "/etc/booeluo/config.yaml" || vols[0].(map[string]any)["read_only"] != true {
+			t.Errorf("%v: volumes = %v", files, vols)
+		}
+		env := serviceEnv(doc, "worker-metadata")
+		if env["BOOELUO_HEALTH_LISTEN_ADDRESS"] != "127.0.0.1:9105" || env["BOOELUO_POSTGRES_PASSWORD_FILE"] != "/run/secrets/postgres_password" ||
+			env["BOOELUO_NATS_PASSWORD_FILE"] != "/run/secrets/nats_password" || env["BOOELUO_POSTGRES_USER"] != nil {
+			t.Errorf("%v: env = %v", files, env)
+		}
+		for _, k := range []string{"BOOELUO_METADATA_WORKER_CONCURRENCY", "BOOELUO_METADATA_WORKER_HANDLER_TIMEOUT",
+			"BOOELUO_METADATA_WORKER_RETRY_BACKOFF_BASE"} {
+			if _, ok := env[k]; !ok {
+				t.Errorf("%v: %s not passed through", files, k)
+			}
+		}
+		for k := range env {
+			if strings.HasPrefix(k, "BOOELUO_INGESTION_") || strings.HasPrefix(k, "BOOELUO_WORKER_") ||
+				strings.HasPrefix(k, "BOOELUO_BOORU_POSTGRES_") || strings.HasPrefix(k, "BOOELUO_BOORU_MIGRATION_") {
+				t.Errorf("%v: worker-metadata receives %s", files, k)
+			}
+		}
+		if got := strings.Join(secretSources(doc, "worker-metadata"), ","); got != "moebooru_service_api_key,nats_password,postgres_app_password" {
+			t.Errorf("%v: worker-metadata mounts %s", files, got)
+		}
+		if got := secretAt(doc, "worker-metadata", "postgres_password"); got != "postgres_app_password" {
+			t.Errorf("%v: /run/secrets/postgres_password comes from %q", files, got)
+		}
+		for name := range doc["services"].(map[string]any) {
+			for _, sec := range secretSources(doc, name) {
+				moebooru := strings.HasPrefix(name, "moebooru")
+				switch {
+				case name == "worker-ingestion" || name == "worker-metadata":
+				case !moebooru && (strings.HasPrefix(sec, "moebooru_") || strings.HasPrefix(sec, "booru_")) && !(name == "postgres-booru" && sec == "booru_postgres_password"):
+					t.Errorf("%v: %s mounts %s", files, name, sec)
+				case moebooru && (sec == "postgres_app_password" || sec == "postgres_migrator_password" || sec == "nats_password" || strings.HasPrefix(sec, "api_")):
+					t.Errorf("%v: %s mounts %s", files, name, sec)
+				}
+			}
+		}
+		// Every other service renders identically with and without the
+		// metadata profile.
+		for name, v := range without["services"].(map[string]any) {
+			a, _ := json.Marshal(v)
+			b, _ := json.Marshal(doc["services"].(map[string]any)[name])
+			if !bytes.Equal(a, b) {
+				t.Errorf("%v: %s changes with the metadata profile", files, name)
+			}
+		}
+	}
+	// The TLS overlay mounts the TLS directory read-only into worker-metadata.
+	e.extraEnv["BOOELUO_TLS_DIR"] = filepath.Join(e.dir, "tls")
+	doc := renderFiles(t, e, "bundled,metadata", "deploy/compose.yaml", "deploy/compose.tls.yaml")
+	var tls bool
+	for _, v := range doc["services"].(map[string]any)["worker-metadata"].(map[string]any)["volumes"].([]any) {
+		m := v.(map[string]any)
+		tls = tls || m["target"] == "/run/tls" && m["read_only"] == true
+	}
+	if !tls {
+		t.Error("compose.tls.yaml does not mount /run/tls into worker-metadata")
 	}
 }
 
