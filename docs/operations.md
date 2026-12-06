@@ -1,6 +1,6 @@
 # Operations
 
-How to run the booeluo stack with Compose, what the one-shot `migrate` step does, and how to observe a running system. Configuration keys are described in [configuration.md](configuration.md).
+How to run the booeluo stack with Compose, what the one-shot `migrate` step does, and how to observe a running system. To install the stack for the first time, follow [installation.md](installation.md); this page is the reference behind it. Configuration keys are described in [configuration.md](configuration.md).
 
 - [Running with Compose](#running-with-compose)
 - [Bootstrap](#bootstrap)
@@ -26,13 +26,7 @@ How to run the booeluo stack with Compose, what the one-shot `migrate` step does
 
 ## Running with Compose
 
-```bash
-make bootstrap      # secrets, local PostgreSQL/NATS, Processing database roles (new volume)
-make compose-up     # build the images and start everything
-make compose-down   # stop the containers, keep the volumes
-```
-
-`make compose-up` alone (without `make bootstrap`) still creates missing secrets and starts everything, but on a new database `migrate` then fails until the database roles exist: run `make processing-db-provision` once the `postgres` service is healthy and `make compose-up` again (see [Processing database roles](#processing-database-roles)).
+The install sequence (`make secrets-init`, `make bootstrap`, `make compose-up`, checks, `make compose-down`) is in [installation.md](installation.md#quick-install). Without `make bootstrap`, `make compose-up` still creates missing secrets and starts everything, but on a new database `migrate` fails until the database roles exist: run `make processing-db-provision` once the `postgres` service is healthy and `make compose-up` again (see [Processing database roles](#processing-database-roles)).
 
 The `compose-*` targets use Podman by default (`podman compose`, which delegates to the installed compose provider). Set `CONTAINER_ENGINE=docker` to use Docker Compose. The compose provider must be Docker Compose v2.20.2 or later, because the Compose file uses `depends_on.required`.
 
@@ -66,7 +60,7 @@ To use external PostgreSQL or NATS instead of the bundled containers, see [confi
 
 ## Bootstrap
 
-`make bootstrap` prepares the local infrastructure servers for the Compose stack: it validates how many local PostgreSQL and NATS servers you want, prints a redacted plan, creates missing secret files, starts only those servers, waits until they are healthy, provisions the Processing database roles when it has just initialized a new `postgres` volume (never on an existing one; see [Processing database roles](#processing-database-roles)) and records the topology. It does not run migrations or start the roles; `make compose-up` does that afterwards with the recorded profiles. The logic is in [deploy/bootstrap.sh](../deploy/bootstrap.sh).
+A step-by-step walkthrough of the choices is in [installation.md](installation.md#bootstrap-choices); this section is the full reference. `make bootstrap` prepares the local infrastructure servers for the Compose stack: it validates how many local PostgreSQL and NATS servers you want, prints a redacted plan, creates missing secret files, starts only those servers, waits until they are healthy, provisions the Processing database roles when it has just initialized a new `postgres` volume (never on an existing one; see [Processing database roles](#processing-database-roles)) and records the topology. It does not run migrations or start the roles; `make compose-up` does that afterwards with the recorded profiles. The logic is in [deploy/bootstrap.sh](../deploy/bootstrap.sh).
 
 ```bash
 make bootstrap-plan                          # show what would happen (changes nothing)
@@ -214,15 +208,7 @@ Not automated. For the migration or runtime role: generate a new value, set it i
 
 P1 B3. `worker-ingestion` stores storage-plan uploads (`POST /v1/uploads?plan=p1-storage-v1`) in Moebooru and verifies them; the algorithm, transformation and retention rules are in [booru.md](booru.md#storage-ingestion). It is opt-in: without the Compose profile `ingestion` the stack keeps the P0 behavior, and storage-plan jobs simply wait (the step is dispatched but nobody consumes it until the worker runs, then it is picked up; a step whose redispatch budget runs out ends `redispatch_exhausted` and can be retried).
 
-Start it after the Processing stack and Moebooru:
-
-```bash
-make compose-up                     # Processing stack (migrate also provisions the IMAGEGRAPH_INGESTION consumer)
-make booru-secrets-init             # once: moebooru_service_api_key (add-only)
-make booru-up                       # Moebooru (docs/booru.md: booru-image, booru-provision first)
-make ingestion-up                   # builds and starts worker-ingestion (profiles: recorded + booru,ingestion)
-make ingestion-down                 # stops and removes only worker-ingestion
-```
+Start it after the Processing stack and Moebooru; the full sequence is in [installation.md](installation.md#optional-permanent-storage-in-moebooru). `migrate` provisions its JetStream consumer (`IMAGEGRAPH_INGESTION`). `make ingestion-up` builds and starts `worker-ingestion` with the recorded profiles plus `booru,ingestion`; `make ingestion-down` stops and removes only that container.
 
 `make ingestion-up` adds `deploy/compose.booru.yaml` (where the `moebooru` service lives) and refuses to start without `moebooru_service_api_key`. Moebooru is not a Compose dependency of the worker: with an external Booru set `BOOELUO_BOORU_ENDPOINT` (and `booru.tls.*` for https), and while the Booru is unreachable uploads are retried with backoff, never dropped.
 
@@ -271,16 +257,7 @@ P1 B4. `worker-metadata` reads the original metadata of stored posts (tags, the 
 
 It is opt-in: without the Compose profile `metadata`, `p1-storage-v2` jobs store the image and then wait at the metadata step (storage stays `stored`; the step is picked up once the worker runs, or ends `redispatch_exhausted` and can be retried). AI workers are not needed for either plan.
 
-Start it after the Processing stack and Moebooru (usually together with the ingestion worker):
-
-```bash
-make compose-up                     # Processing stack (migrate provisions the JetStream consumers)
-make booru-secrets-init             # once: moebooru_service_api_key (add-only)
-make booru-up                       # Moebooru (docs/booru.md)
-make ingestion-up                   # worker-ingestion: stores the uploads
-make metadata-up                    # builds and starts worker-metadata (profiles: recorded + booru,metadata)
-make metadata-down                  # stops and removes only worker-metadata
-```
+Start it after the Processing stack and Moebooru, usually together with the ingestion worker ([installation.md](installation.md#optional-permanent-storage-in-moebooru)). `make metadata-up` builds and starts `worker-metadata` with the recorded profiles plus `booru,metadata`; `make metadata-down` stops and removes only that container.
 
 `make metadata-up` adds `deploy/compose.booru.yaml` and refuses to start without `moebooru_service_api_key`. Moebooru is not a Compose dependency of the worker: with an external Booru set `BOOELUO_BOORU_ENDPOINT` (and `booru.tls.*` for https). While the Booru or PostgreSQL is unreachable the step is retried with backoff (`metadata.worker.retry_backoff_*`, at most 6 attempts); a failed metadata step never changes the storage result and never deletes or re-uploads anything.
 

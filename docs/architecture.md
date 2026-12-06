@@ -1,6 +1,6 @@
 # Architecture
 
-This document describes how booeluo processes a job: which component owns what, the states a job and its steps go through, and how delivery, recovery and idempotency work. For configuration see [configuration.md](configuration.md); for running the stack see [operations.md](operations.md).
+This document describes how booeluo processes a job: which component owns what, the states a job and its steps go through, and how delivery, recovery and idempotency work. It is reference material for developers and operators who need to reason about behavior under failure. To install booeluo see [installation.md](installation.md); for configuration see [configuration.md](configuration.md); for running the stack see [operations.md](operations.md).
 
 - [Components](#components)
 - [Data ownership](#data-ownership)
@@ -82,9 +82,9 @@ The coordinator decides, workers execute, and the outbox publishes. Workers neve
 Code layout:
 
 - `cmd/<role>/main.go` is the composition root: it loads `internal/core/config` for its role, builds the logger (`internal/core/logging`), wires adapters and runs long-lived work under `internal/core/lifecycle` (SIGINT/SIGTERM, bounded graceful shutdown).
-- `internal/core/jobs` is the processing domain: step states and the transition table, aggregate job state, error categories, retry backoff, provider profiles, asset content references, vector validation, request hashing and execution plans. `internal/core/messaging` holds the versioned dispatch envelope and the outbox types. `internal/core/media` sniffs and header-decodes accepted image formats; `internal/core/staged` holds the staging contract types. None of these have infrastructure dependencies.
-- `internal/infrastructure/` holds adapters: `postgres` (pool, transactions, migrations, job/step/outbox/scheduler stores), `natsjs` (connection, topology provisioning, publisher, pull consumer; the only package importing nats.go), `fixturefs` (confined fixture reads and the worker's read-only input adapter) and `staging` (staged upload storage, quota, scans).
-- `internal/modules/` holds features: `api`, `outbox`, `coordinator`, `embedding` (with `embedding/mock`) and `cleanup`. A module depends on its own small interfaces and on `internal/core`.
+- `internal/core/jobs` is the processing domain: step states and the transition table, aggregate job state, error categories, retry backoff, provider profiles, asset content references, vector validation, request hashing and execution plans. `internal/core/messaging` holds the versioned dispatch envelope and the outbox types. `internal/core/media` sniffs and header-decodes accepted image formats; `internal/core/staged` holds the staging contract types; `internal/core/storage`, `internal/core/booru` and `internal/core/metadata` hold the storage, Booru and source-metadata domain types; `internal/core/secrets` resolves secret files and directories. None of these have infrastructure dependencies.
+- `internal/infrastructure/` holds adapters: `postgres` (pool, transactions, migrations, job/step/outbox/scheduler stores), `natsjs` (connection, topology provisioning, publisher, pull consumer; the only package importing nats.go), `fixturefs` (confined fixture reads and the worker's read-only input adapter), `staging` (staged upload storage, quota, scans) and `moebooru` (the Booru HTTP API client).
+- `internal/modules/` holds features: `api`, `outbox`, `coordinator`, `embedding` (with `embedding/mock`), `ingestion`, `metadata` and `cleanup`. A module depends on its own small interfaces and on `internal/core`.
 - `internal/runtime/worker` is the shared worker runtime: bounded fetch, claim, lease renewal, handler deadline, fenced commit, ack mapping and graceful drain. Step-specific work is a `worker.Handler`.
 - `internal/core/health` holds the checker contract and aggregator; `internal/runtime/health` the loopback health listener; `internal/core/heartbeat` the heartbeat records and `internal/runtime/heartbeat` the heartbeat writer every long-running role runs (see [operations.md](operations.md#system-health-view)).
 
@@ -153,6 +153,36 @@ The job's aggregate state is derived from its steps (`jobs.Aggregate`): when eve
 
 Delivery is at least once. There is no exactly-once claim anywhere; instead every consumer is idempotent and every write is guarded by database state.
 
+The happy path of one step, from submission to result:
+
+```mermaid
+sequenceDiagram
+  participant Client
+  participant API as api
+  participant DB as PostgreSQL
+  participant Coord as coordinator
+  participant Outbox as outbox
+  participant JS as JetStream
+  participant Worker as worker role
+  Client->>API: POST /v1/jobs or /v1/uploads
+  API->>DB: job + pending steps + job.accepted (one transaction)
+  API-->>Client: 202 Accepted
+  Coord->>DB: tick: step pending to queued + outbox row (one transaction)
+  Outbox->>DB: claim due outbox rows
+  Outbox->>JS: publish (Nats-Msg-Id = message_id)
+  JS-->>Outbox: PubAck
+  Outbox->>DB: mark row published
+  JS->>Worker: deliver dispatch (identities only)
+  Worker->>DB: claim step (lease, fencing token)
+  Worker->>Worker: run handler, renew lease
+  Worker->>DB: fenced commit: step succeeded + result + events
+  Worker->>JS: Ack
+  Client->>API: GET /v1/jobs/{id} or SSE events
+  API->>DB: read snapshot / job_events
+```
+
+Every arrow into PostgreSQL is a committed transaction; a crash between any two arrows is recovered from database state (outbox retry, coordinator redispatch, lease expiry), never from the broker.
+
 ### Dispatch messages
 
 Dispatch messages are published on `imagegraph.jobs.<step>` and carry the versioned envelope from `internal/core/messaging` (`schema_version` 1):
@@ -170,7 +200,7 @@ They contain identities only: no image bytes, vectors, URLs, file paths or crede
 |---|---|
 | Stream `IMAGEGRAPH_JOBS` | subjects `imagegraph.jobs.*`, WorkQueuePolicy, file storage, max 256 MiB / 1,000,000 messages / 7 days, max message 16 KiB, DiscardNew (a full stream rejects publishes; rows stay pending), duplicate window 10 minutes, 1 replica |
 | Stream `IMAGEGRAPH_EVENTS` | subjects `imagegraph.events.>`, LimitsPolicy, file storage, max 256 MiB / 1,000,000 messages / 24 hours, max message 16 KiB, DiscardOld, duplicate window 2 minutes; notifications only, SSE replay reads PostgreSQL |
-| Consumer `worker-embedding` on `IMAGEGRAPH_JOBS` | durable pull consumer, filter `imagegraph.jobs.embedding`, AckExplicit, AckWait 60s, MaxDeliver 10, MaxAckPending 64, MaxWaiting 128, max fetch batch 64, max request expiry 30s, deliver all |
+| Consumers `worker-embedding`, `worker-ingestion`, `worker-metadata` on `IMAGEGRAPH_JOBS` | one durable pull consumer per worker role, filter `imagegraph.jobs.<step>` (`embedding`, `ingestion`, `metadata`; filters never overlap, as the stream is a work queue), AckExplicit, AckWait 60s, MaxDeliver 10, MaxAckPending 64, MaxWaiting 128, max fetch batch 64, max request expiry 30s, deliver all |
 
 Provisioning is an explicit one-shot step (`migrate -provision-nats`, see [operations.md](operations.md#jetstream-provisioning)); long-running roles only verify the topology.
 
@@ -214,6 +244,8 @@ Each tick runs four phases, each bounded by a batch size. A failing phase is log
 Logs carry `job_id`, `step_id`, `trace_id`, states, attempt and dispatch generation for every change. Counters are logged at shutdown.
 
 ### Worker runtime
+
+Every worker role (`worker-embedding`, `worker-ingestion`, `worker-metadata`) runs the same shared runtime (`internal/runtime/worker`) against its own durable consumer; only the step handler differs. The description below uses `worker-embedding` as the example.
 
 `worker-embedding` consumes dispatches from the durable pull consumer `worker-embedding` with the shared runtime (`internal/runtime/worker`), the embedding handler (`internal/modules/embedding`), the mock embedder and the read-only input adapter. At startup it verifies the schema, the JetStream topology and that the provider profile `mock-embedding-v1` is registered with exactly the embedder's definition; it never migrates, provisions or registers anything.
 
@@ -277,7 +309,7 @@ The contract is [api/openapi.yaml](../api/openapi.yaml); a unit test checks that
 - **Submitting.** The `POST /v1/jobs` body is `{"asset_id": "<uuid>", "asset_revision": 1}` or `{"source_key": "images/gradient-4x4.ppm"}` (a registered fixture, resolved to its current revision). By `asset_id`, a fixture asset may be named by any principal, but a staged upload only by the principal that uploaded it (`assets.owner_principal`) or an admin; another principal's upload is 422 `asset_not_found`, the same answer as an unknown asset, and is checked before the asset's lifecycle so neither existence nor state leaks. Unknown fields, trailing data, wrong types and bodies over `api.max_body_bytes` are rejected. The job's trace ID is the request ID. 202 is sent only after the job, its steps and the `job.accepted` event committed.
 - **Snapshot.** Aggregate and step states, attempts, timestamps (UTC RFC 3339), a safe error category and code (never the stored message), `trace_id`, `last_event_seq` and `result.available` (true only when every result-producing step succeeded and its effective embedding is stored). There is no progress percentage or ETA.
 - **Listing.** Newest first with an opaque keyset cursor (`limit` 1..`api.max_page_size`, `state` filter). `next_cursor` is set whenever a page is full, so the next page may be empty. Unknown or repeated query parameters are 400.
-- **Workers and system health.** Every role process records a heartbeat (`service_heartbeats`). `/v1/system/health` shows every instance per role with its readiness checks and staleness; `/v1/workers` lists the worker-embedding instances (idle ones too) with the step leases each holds, attributed by the lease owner `worker-embedding-<instance_id>`, and lease owners without a recorded instance separately. Both add this API's readiness. Details in [operations.md](operations.md#system-health-view).
+- **Workers and system health.** Every role process records a heartbeat (`service_heartbeats`). `/v1/system/health` shows every instance per role with its readiness checks and staleness; `/v1/workers` lists the worker instances (`worker-embedding`, `worker-ingestion`, `worker-metadata`; idle ones too) with the step leases each holds, attributed by the lease owner `<role>-<instance_id>`, and lease owners without a recorded instance separately. Both add this API's readiness. Details in [operations.md](operations.md#system-health-view).
 - **Errors.** Every response has `X-Request-Id` (a client-supplied lowercase UUID is honored). Errors are `{"error": {"code", "message", "request_id"}}` without internal error text, SQL or file paths; details are logged under the request ID.
 
 ### Idempotent submission
@@ -301,7 +333,7 @@ The contract is [api/openapi.yaml](../api/openapi.yaml); a unit test checks that
 
 `POST /v1/uploads` (when `api.uploads.enabled`) stages a small image as a mock input (`staged_mock` asset) and accepts a `p0-embedding-v1` job for it, which then follows the same coordinator → outbox → worker path as a fixture job. Staging is booeluo-owned, bounded scratch storage. It is not permanent or backed-up image storage; permanent originals belong to Moebooru. Responses label the input with `"storage": "mock_staging", "permanent": false`; the internal storage key is never returned.
 
-**Request.** The raw image bytes as the body (no multipart) with `Content-Type` `image/png`, `image/jpeg` or `image/x-portable-pixmap` (as allowed by `api.uploads.allowed_formats`), `Content-Length` and `Idempotency-Key`. No query parameters.
+**Request.** The raw image bytes as the body (no multipart) with `Content-Type` `image/png`, `image/jpeg` or `image/x-portable-pixmap` (as allowed by `api.uploads.allowed_formats`), `Content-Length` and `Idempotency-Key`. The only query parameter is `plan` (see [Storage flow](#storage-flow)); any other is 400.
 
 **Checks, in order; nothing is stored for a rejected request:**
 
@@ -328,7 +360,7 @@ Only regular files that match the generated layout are touched. Symbolic links a
 
 ## Storage flow
 
-P1 B3 ("Storage First"). An upload with `?plan=p1-storage-v1` stages the original exactly like a staged upload above (same checks, durability and quota; PNG and JPEG only) but as a `staged_upload` asset and with the storage plan `p1-storage-v1`, whose single step `ingestion` is dispatched through the usual coordinator → outbox → JetStream path to `worker-ingestion` (consumer `IMAGEGRAPH_INGESTION`). Uploads without `?plan=` keep `api.uploads.default_plan` (`p0-embedding-v1`); a job stays bound to the plan it was accepted with, so later plan versions (B4 adds `p1-storage-v2` with a `metadata` step, [Source metadata flow](#source-metadata-flow)) never reinterpret it. 202 still means "durably accepted", not "stored": the response labels the input as not yet permanent, and `GET /v1/jobs/<id>` adds a `storage` object.
+Permanent storage was added in milestone P1 (B3). An upload with `?plan=p1-storage-v1` stages the original exactly like a staged upload above (same checks, durability and quota; PNG and JPEG only) but as a `staged_upload` asset and with the storage plan `p1-storage-v1`, whose single step `ingestion` is dispatched through the usual coordinator → outbox → JetStream path to `worker-ingestion` (durable consumer `worker-ingestion` on `IMAGEGRAPH_JOBS`). Uploads without `?plan=` keep `api.uploads.default_plan` (`p0-embedding-v1`); a job stays bound to the plan it was accepted with, so later plan versions (`p1-storage-v2` adds with a `metadata` step, [Source metadata flow](#source-metadata-flow)) never reinterpret it. 202 still means "durably accepted", not "stored": the response labels the input as not yet permanent, and `GET /v1/jobs/<id>` adds a `storage` object.
 
 ```text
 api: staged original + asset (staged_upload) + job p1-storage-v1      (one transaction)
@@ -356,7 +388,7 @@ Operational details: [booru.md](booru.md#storage-ingestion) and [operations.md](
 
 ## Source metadata flow
 
-P1 B4. After verified permanent storage, the `metadata` step reads the bound post's original metadata through the Booru API (Moebooru `post.json?api_version=2&include_tags=1`: the post plus the tag types Moebooru reports) and records it. It is the second step of `p1-storage-v2` and the only step of `p1-metadata-refresh-v1`, dispatched through the usual coordinator → outbox → JetStream path to `worker-metadata` (its own durable consumer on `IMAGEGRAPH_JOBS`, provisioned by `migrate -provision-nats`). No AI worker is involved.
+Added in milestone P1 (B4). After verified permanent storage, the `metadata` step reads the bound post's original metadata through the Booru API (Moebooru `post.json?api_version=2&include_tags=1`: the post plus the tag types Moebooru reports) and records it. It is the second step of `p1-storage-v2` and the only step of `p1-metadata-refresh-v1`, dispatched through the usual coordinator → outbox → JetStream path to `worker-metadata` (its own durable consumer on `IMAGEGRAPH_JOBS`, provisioned by `migrate -provision-nats`). No AI worker is involved.
 
 ```text
 worker-metadata attempt (fenced by the step lease):
@@ -373,7 +405,7 @@ The design points:
 - **Snapshots belong to the post, access to the asset.** A snapshot is stored at the Booru post identity (`booru_post_metadata`), shared by every asset revision bound to that post; each revision has its own availability row (`asset_metadata`). Who may read it is decided by the asset (owner or admin), never by the post; a non-admin sees the snapshot content only when its own upload created the post (the same rule as the storage `post_id`, [security.md](security.md)).
 - **Deterministic, idempotent versions.** The digest covers the source fields only (tags in Moebooru's order, tag types sorted, source, rating, status, dimensions, file size and extension, MD5, upstream created/updated time and change sequence), never the observation time or provenance. The same digest as the post's current snapshot creates no version (only the observation time advances; a repeated or duplicate delivery changes nothing else); a different digest creates version + 1. Change detection never relies on the change sequence alone: Moebooru does not bump it for source-only edits, and the digest still sees them.
 - **Metadata versions are not content revisions.** Tag, rating, source or status changes create metadata versions only; they never invalidate the verified stored image, the asset revision or results derived from it (embeddings).
-- **Content conflict, not replacement.** When Moebooru reports an MD5 that differs from the revision's verified stored MD5, the post now holds different content. That is not a metadata update: no snapshot is applied, the revision becomes `content_conflict` with the reported MD5, an event is recorded, the storage stays as verified, and the step fails permanently (`metadata_content_conflict`). Handling a genuine content replacement (a new content revision, re-verification, stale-result protection) needs a lifecycle redesign and is **deferred** beyond P1 B4.
+- **Content conflict, not replacement.** When Moebooru reports an MD5 that differs from the revision's verified stored MD5, the post now holds different content. That is not a metadata update: no snapshot is applied, the revision becomes `content_conflict` with the reported MD5, an event is recorded, the storage stays as verified, and the step fails permanently (`metadata_content_conflict`). Handling a genuine content replacement (a new content revision, re-verification, stale-result protection) needs a lifecycle redesign and is **deferred** beyond P1.
 - **Failures never touch storage.** A deleted, missing or unreachable post is never read as a deleted original. Transient failures (Booru or PostgreSQL unavailable) retry with the worker backoff; a failed step leaves earlier snapshots readable and the storage `stored`. A `p1-storage-v2` job whose metadata step failed ends `failed` while its `storage` is `stored`: the snapshot shows both truthfully.
 - **Availability.** `not_acquired`, `available` (also with zero tags: an acquired empty tag list is not missing metadata), `stale` (derived on read from the age of the last success; nothing refreshes automatically), `failed` and `content_conflict`.
 - **Bounded, untrusted data.** Tags (at most 1000, each at most 200 bytes), tag types (passed through exactly as reported, absent when Moebooru did not type a tag, never inferred; they come from Moebooru's cache and may lag a recent change by up to a day) and source (at most 1000 bytes) are stored and returned as data, never interpreted; attribution URLs are never fetched.

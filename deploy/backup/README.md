@@ -11,6 +11,13 @@ Tooling: [backup.sh](backup.sh), [restore.sh](restore.sh), [lib.sh](lib.sh),
 Make fragment [backup.mk](backup.mk) (included by the top-level Makefile),
 drill [tests/backup/drill.sh](../../tests/backup/drill.sh).
 
+- [What a complete backup is](#what-a-complete-backup-is)
+- [Consistency boundary (quiesce)](#consistency-boundary-quiesce)
+- [Commands and protection](#commands-and-protection)
+- [Restore (into a new project only)](#restore-into-a-new-project-only)
+- [Drill](#drill)
+- [Limitations](#limitations)
+
 ## What a complete backup is
 
 A database dump alone is not an image collection backup. The consistency
@@ -44,8 +51,9 @@ owners and extensions of every database; `make processing-db-check` and
 
 ### JetStream is reconstructed, not restored
 
-Decided with evidence (docs/architecture.md, *Delivery and recovery*) and
-exercised in the drill:
+This follows from the delivery design ([architecture.md, *Delivery and
+recovery*](../../docs/architecture.md#delivery-and-recovery)) and is exercised
+in the drill:
 
 - PostgreSQL is the source of truth. The broker holds only dispatch
   messages (identities, no data) and notifications; SSE replay reads
@@ -152,7 +160,7 @@ bk-<id>/
 | `images[]` | per container: service, state at backup, image reference, image id, repo digests |
 | `moebooru.pins` | from the image: Moebooru commit, Debian snapshot, base images |
 | `databases[]` | server, database, owner, administrator, server and pg_dump versions, dump file, **row count of every table**, **content fingerprint of every table** (`table_sha256`: sha256 of the sorted text form of all rows under fixed output settings — UTC, ISO dates, hex bytea, exact floats; streamed through `COPY`), `schema_migrations` rows (Processing: version, name, checksum; Moebooru: versions), **state summaries** (group counts of every `state`/`status` column: jobs, job_steps, outbox, asset_storage, booru_upload_operations, …), extensions, object owners |
-| `source_metadata` | B4 summary (or `null` before migration 0008): posts with metadata, snapshot versions, current versions histogram, `asset_metadata` states |
+| `source_metadata` | source metadata summary (or `null` before migration 0008): posts with metadata, snapshot versions, current versions histogram, `asset_metadata` states |
 | `volumes[]` | volume key, archive, file list and its sha256, regular file count, other entries, total bytes |
 | `not_backed_up` | the skipped volumes with the reason; secrets/config pointer |
 | `files[]` | path, sha256 and size of every dump and archive |
@@ -243,7 +251,7 @@ secrets, state and backups in a scratch directory outside the repository:
 
 ```bash
 make booru-image BOOELUO_MOEBOORU_IMAGE_TAG=<tag>
-export DRILL_PREFIX=booeluo-b5bk DRILL_DIR=/tmp/booeluo-b5bk/drill DRILL_PORT_BASE=59000 DRILL_IMAGE_TAG=<tag>
+export DRILL_PREFIX=booeluo-drill DRILL_DIR=/tmp/booeluo-drill DRILL_PORT_BASE=59000 DRILL_IMAGE_TAG=<tag>
 tests/backup/drill.sh all     # up, content, backup, restore, verify, post
 # DRILL_POSTGRES_INSTANCES=1: Moebooru on the shared postgres server (default 2: postgres-booru)
 # DRILL_POISON_LOCAL_CONFIG=1: prove the restore ignores deploy/.env and deploy/compose.override.yaml
@@ -296,7 +304,7 @@ stores images.
 - Verified topologies: `POSTGRES_INSTANCES=2` and `=1` with one bundled
   NATS, public Processing schema, committed configuration files; and a P0
   installation without the Booru (restored for a rollback, then started
-  from the P0 checkout; docs/operations.md#rollback).
+  from the P0 checkout; [operations.md, *Rollback*](../../docs/operations.md#rollback)).
 - The restore is verified into a new project on the same host and engine
   (rootless Podman); a different host, engine or PostgreSQL major version is
   not verified.

@@ -28,7 +28,7 @@ BOOELUO_PROCESSING_MK := 1
 PROCESSING_DB_SECRETS := postgres_migrator_password postgres_app_password
 
 ifeq ($(BOOELUO_LEGACY_SUPERUSER),1)
-$(warning WARNING: BOOELUO_LEGACY_SUPERUSER=1: migrate and all Processing roles log in as the PostgreSQL SUPERUSER booeluo_processing (no ownership isolation). Adopt the installation with `make processing-db-provision ADOPT_OWNER=booeluo_processing` and unset BOOELUO_LEGACY_SUPERUSER (docs/operations.md#adopting-an-existing-installation))
+$(warning WARNING: BOOELUO_LEGACY_SUPERUSER=1: migrate, api, coordinator, outbox and worker-embedding log in as the PostgreSQL SUPERUSER booeluo_processing (no ownership isolation; worker-ingestion and worker-metadata keep booeluo_app). Adopt the installation with `make processing-db-provision ADOPT_OWNER=booeluo_processing` and unset BOOELUO_LEGACY_SUPERUSER (docs/operations.md#adopting-an-existing-installation))
 COMPOSE += -f deploy/postgres/compose.legacy-superuser.yaml
 else ifneq ($(BOOELUO_LEGACY_SUPERUSER),)
 $(error BOOELUO_LEGACY_SUPERUSER must be 1 or unset)

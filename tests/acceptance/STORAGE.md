@@ -1,12 +1,16 @@
-# Storage fault-matrix and topology acceptance (P1 B5 preparation)
+# Storage fault matrix and topology acceptance
 
-Repeatable, automated acceptance for the P1 storage plans (`p1-storage-v1`,
-and `p1-storage-v2` = storage then source metadata, B4): the storage fault
-matrix and staging-retention review (prompt sections 10 and 11) as
-process-level Go tests, the deployment topology matrix (section 12) as a
-Compose runner, and the TLS/authentication failure paths (section 12) as a
-process-level runner plus Go scenarios. They replace the ad-hoc B3 QA scripts
-(scripted curl/psql plus a containerised Go fault proxy).
+This document describes the automated acceptance suites for permanent
+storage (milestone P1): the storage fault matrix for the plans
+`p1-storage-v1` and `p1-storage-v2` (storage, then source metadata) and the
+staging-retention races as process-level Go tests, the deployment topology
+matrix as a Compose runner, and the PostgreSQL/NATS TLS and authentication
+failure paths as a process-level runner plus Go scenarios. It is written for
+developers who run or extend these suites: what each part starts, how to run
+it, what every scenario injects and asserts, and what was observed in the
+recorded runs. The release status of each scenario is kept in
+[docs/acceptance.md](../../docs/acceptance.md#p1-storage-fault-matrix); the
+overview of all test suites is [docs/testing.md](../../docs/testing.md).
 
 - [What runs where](#what-runs-where)
 - [How to run](#how-to-run)
@@ -14,8 +18,8 @@ process-level runner plus Go scenarios. They replace the ad-hoc B3 QA scripts
 - [Topology matrix](#topology-matrix)
 - [TLS and authentication failure paths](#tls-and-authentication-failure-paths)
 - [Results of the preparation run](#results-of-the-preparation-run)
-- [Results of the metadata/TLS run (B5-QA2)](#results-of-the-metadatatls-run-b5-qa2)
-- [Makefile targets and doc changes (applied)](#makefile-targets-and-doc-changes-applied)
+- [Results of the pre-release run](#results-of-the-pre-release-run)
+- [Make targets](#make-targets)
 - [Limits and open points](#limits-and-open-points)
 
 ## What runs where
@@ -109,8 +113,8 @@ retry backoff 500ms..2s (`metadata.worker.retry_backoff_*`; the shipped
 
 ## Scenario map
 
-Section 10 rows, the extra broker rows and section 11, with the test that
-covers each. "Real" = real process/container termination or a real broker /
+Every required storage fault, the extra broker faults and the staging
+cleanup races, with the test that covers each. "Real" = real process/container termination or a real broker /
 filesystem condition; "proxy" = controllable failure injection at the Booru
 HTTP boundary.
 
@@ -139,13 +143,13 @@ HTTP boundary.
 | Staging filesystem exhausted | `TestAccStorageStagingFilesystemFull` | real: 192 KiB tmpfs staging (user+mount namespace) with a much larger quota | 507 `insufficient_storage`; no job, no partial file; accepted inputs intact and stored |
 | Missing remote post or original (no unverified deletion inference) | `TestAccStorageMissingRemotePostOrOriginal` (`original-404`, `post-missing`) | proxy: original 404 / post lookup `[]` | never stored without evidence; post still active and serving the image; staging retained; no delete/edit request; reconcile/retry completes it |
 | Metadata acquisition fails (storage intact) | `TestAccStorageMetadataFailureKeepsStorage` (`booru-unavailable`) | proxy: every metadata read answered 503 (transient) through all 6 attempts | job `failed` only in its metadata step (attempt 6, `metadata_booru_unavailable`); storage `stored`, row unchanged, post and original intact; metadata `failed` with that code, no version; staging kept right after the failure; after recovery `POST /v1/jobs/{id}/metadata/refresh` → refresh job succeeded, metadata `available` v1 (snapshot MD5 = stored MD5); staging released after retention (verified storage) although the job failed; no Booru write |
-| Metadata reports different content (content conflict) | `TestAccStorageMetadataFailureKeepsStorage` (`content-conflict`) | proxy: `md5` rewritten in the 200 metadata answer (no change inside Moebooru) | metadata step fails permanently at attempt 1 (`metadata_content_conflict`); metadata `content_conflict` with `conflict_booru_md5` = the reported MD5; no snapshot version recorded; storage `stored` and unchanged; staging kept; outcome of a later refresh (proxy passing again) is logged, not asserted (content replacement is deferred in B4) |
+| Metadata reports different content (content conflict) | `TestAccStorageMetadataFailureKeepsStorage` (`content-conflict`) | proxy: `md5` rewritten in the 200 metadata answer (no change inside Moebooru) | metadata step fails permanently at attempt 1 (`metadata_content_conflict`); metadata `content_conflict` with `conflict_booru_md5` = the reported MD5; no snapshot version recorded; storage `stored` and unchanged; staging kept; outcome of a later refresh (proxy passing again) is logged, not asserted (content replacement is deferred) |
 | p1-storage-v2 happy path (stored, then metadata) | `TestAccStorageV2HappyPath` | — | stored byte-identical (`created`); `storage.stored` before `metadata.acquired`; both steps attempt 1; owner view `available` v1, snapshot MD5/size/dimensions/status of the post; one metadata read; an idempotent refresh → `metadata.unchanged`, still v1, one version row; a `p1-storage-v1` job beside it has no metadata step/object and causes no metadata read |
 | Booru API key invalid | `TestAccStorageBooruAuthAndTLSFailure` (`invalid-api-key`) | real: worker-ingestion / worker-metadata started with a wrong `BOOELUO_BOORU_AUTH_API_KEY_FILE` | roles ready (the Booru check is optional) and log the `booru` check `degraded` / `booru_unauthorized`; ingestion fails permanently at attempt 1 (`booru_unauthorized`, storage `failed`, no post, staging kept); with ingestion fixed, metadata fails permanently at attempt 1 (`metadata_booru_unauthorized`), storage stored and unchanged; with the right key a refresh makes it `available`; neither key appears in any role log, job snapshot or event payload |
 | Booru TLS with an untrusted certificate | `TestAccStorageBooruAuthAndTLSFailure` (`untrusted-tls`) | real TLS: HTTPS front with a certificate from CA A, roles configured with `booru.tls.ca_file` = CA B (`BOOELUO_BOORU_ENDPOINT`/`BOOELUO_BOORU_TLS_CA_FILE`) | control: a client trusting CA A probes successfully through the front; roles ready with `booru` `degraded` / `booru_unavailable` and the log names `x509: certificate signed by unknown authority`; ingestion retried (transient) and failed after 8 attempts (`booru_unavailable`), storage `failed`, no post, staging kept; no request passed the front (all handshakes refused), no plaintext request on the TLS port; no key in logs/snapshots/events |
 | Two principals upload identical bytes (no ownership/information leak) | `TestAccStorageTwoPrincipalsIdenticalBytes` | — | one post; the second principal's snapshot hides `post_id`/`provenance`; admin sees the binding; cross-principal GET/cancel 404; list and SSE events do not leak the post |
 | Container and service restart (durable state, originals preserved) | `TestAccStorageRestartPersistence` | real: roles SIGTERM (exit 0), PostgreSQL, NATS and Moebooru containers stopped/started | storage rows unchanged, originals byte-identical, the accepted-but-unprocessed job stored after the restart, new uploads stored |
-| Staging cleanup races: active readers, job creation, retry, reconciliation, verification (section 11) | `TestAccStorageCleanupRaces` | upload response held and original read-back held for > retention, failed job awaiting retry, same bytes under a new key, unresolved awaiting reconcile (concurrency 3, `max_sends` 1) | for 75s (> 1m retention) no protected input released or removed; the failed never-sent input kept for the retention, then discarded (`staging: discarded`, file removed, retry `422 input_invalidated`, no post); after reconcile/delivery all stored; PNG inputs released only after verified storage; the transformed JPEG kept; `storage.reconcile_requested` recorded |
+| Staging cleanup races: active readers, job creation, retry, reconciliation, verification | `TestAccStorageCleanupRaces` | upload response held and original read-back held for > retention, failed job awaiting retry, same bytes under a new key, unresolved awaiting reconcile (concurrency 3, `max_sends` 1) | for 75s (> 1m retention) no protected input released or removed; the failed never-sent input kept for the retention, then discarded (`staging: discarded`, file removed, retry `422 input_invalidated`, no post); after reconcile/delivery all stored; PNG inputs released only after verified storage; the transformed JPEG kept; `storage.reconcile_requested` recorded |
 | Happy path and release (baseline) | `TestAccStorageHappyPathAndRelease` | — | stored byte-identical (`created`), one send; file kept until retention, then released and removed |
 
 Fencing vs. external side effects: the tests distinguish what the database
@@ -221,9 +225,9 @@ scenario map above).
 Not exercised (unsupported or out of scope, stated honestly):
 
 - **mTLS** (client certificates for PostgreSQL/NATS): implemented, not run
-  here (docs/security.md lists it as untested against real servers).
+  here ([security.md](../../docs/security.md#accepted-risks-and-known-gaps) lists it as untested against real servers).
 - **`sslmode=allow/prefer`**: these fall back to plaintext by libpq
-  definition (documented in docs/security.md); not a failure path.
+  definition (documented in [security.md](../../docs/security.md#transport-and-tls)); not a failure path.
   `require` without a CA does not verify the server and is not covered.
 - **API listener TLS** (`api.tls`) and the Compose TLS overlay
   (`deploy/compose.tls.yaml`, roles in containers with `/run/tls`): not run;
@@ -239,17 +243,20 @@ Not exercised (unsupported or out of scope, stated honestly):
 
 ## Results of the preparation run
 
+The first full run of these suites, before the metadata step existed.
+
 Environment: rootless Podman 6.2.1 (normal networking, engine health
-checks) on Linux, Go toolchain of go.mod, base `dev` 486b723 (B1–B3, no B4),
-Moebooru image `localhost/booeluo/moebooru:b5qa-486b723` built with
-`make booru-image` from this tree, PostgreSQL 18/pgvector 0.8.7 and NATS
-2.15.3 pinned by digest. Logs: `/tmp/claude/booeluo-b5qa/logs/`.
+checks) on Linux, Go toolchain of go.mod, base `dev` 486b723 (B1–B3, no
+metadata step yet), a Moebooru image
+built with `make booru-image` from this tree, PostgreSQL 18/pgvector 0.8.7
+and NATS 2.15.3 pinned by digest. Log file names below refer to that run's
+local log directory (not kept in the repository).
 
 **Storage matrix** — final full run from a clean state, `storage.sh run` with
 race-instrumented binaries (`BOOELUO_ACC_RACE=1`), log `full-run.log`:
 `ok ... 821.751s` — **26 tests PASS** (all subtests pass), **1 SKIP**
-(`TestAccStorageMetadataFailureKeepsStorage`, still a TODO(B4) placeholder
-at that base; it is implemented now, see the B5-QA2 run below), no data race
+(`TestAccStorageMetadataFailureKeepsStorage`, still a placeholder at that
+base; it is implemented now, see the [pre-release run](#results-of-the-pre-release-run)), no data race
 reported by any role, infrastructure removed by the runner afterwards.
 
 Every scenario had also passed individually before (logs `happy`, `batch1b`,
@@ -257,7 +264,8 @@ Every scenario had also passed individually before (logs `happy`, `batch1b`,
 development were test bugs and were fixed in the tests (fixture asset counted,
 polling another principal's job as the owner, pointer comparison of rows,
 PostgreSQL not yet ready after `podman start`, `nsenter` needing
-`--preserve-credentials`, wrong expectations listed under "Observations").
+`--preserve-credentials`, wrong expectations listed under
+[Observations](#observations-from-the-runs)).
 
 Observed outcomes worth recording:
 
@@ -275,7 +283,8 @@ Observed outcomes worth recording:
   missing during read original" and "the identified post does not exist";
   the post stayed active upstream and nothing was deleted.
 - A lost response for a transformed JPEG ended unresolved after 2 of 3
-  allowed sends with reason "attempts exhausted …" (see observations).
+  allowed sends with reason "attempts exhausted …" (see
+  [Observations](#observations-from-the-runs); fixed since).
 
 **Topology matrix** — `tests/topology/topology.sh run`, Podman 6.2.1 with
 Docker Compose 5.8.1 provider (normal Compose networking), all six cases PASS:
@@ -284,15 +293,17 @@ and storage smoke), 0:1 (13), 1:0 (12), 1:1 (9; first attempt failed on a
 runner bug in detecting make's exit status, fixed, re-run passed), 2:0 (12),
 2:1 (13 incl. storage smoke on postgres-booru). Logs `topo-p<pg>n<n>.log`.
 
+## Results of the pre-release run
 
-## Results of the metadata/TLS run (B5-QA2)
+The run that added the metadata, Booru authentication/TLS and TLS/auth
+scenarios.
 
-Environment: rootless Podman on Linux, base `65748e2` (B1–B4, backup
-tooling, the B5 preparation), Moebooru image built with `make booru-image`
-from this tree (`localhost/booeluo/moebooru:b5qa2-65748e2`), Processing
-images tagged `b5qa2-65748e2` for the topology run. Logs under
-`/tmp/claude/booeluo-b5qa2/logs/`. The full storage matrix was **not** re-run
-here (the Lead runs it on the final HEAD).
+Environment: rootless Podman on Linux, base `65748e2` (B1–B4 and the backup
+tooling), Moebooru and Processing images built from this tree (`make
+booru-image` and the topology run). Log file names refer to that run's
+local log directory. The full storage matrix was **not** re-run here; it ran
+in the final run on the release commit
+([docs/acceptance.md](../../docs/acceptance.md#p1-final-run)).
 
 - **Storage scenarios** (`run-final.log`, `storage.sh test` with
   race-instrumented binaries): `TestAccStorageHappyPathAndRelease` PASS
@@ -317,62 +328,25 @@ here (the Lead runs it on the final HEAD).
   at load — split into `pg-disable-with-ca` and `pg-plain-to-tls` (without
   TLS material).
 
-## Makefile targets and doc changes (applied)
+## Make targets
 
-Applied: the Makefile has `test-storage-acceptance`, `acceptance-topology`
-and `acceptance-tlsauth` (the latter added with the TLS/auth runner), and
-docs/testing.md, docs/acceptance.md and `tests/acceptance/doc.go` describe
-them. The diff originally proposed for `Makefile` is kept for reference:
-
-```diff
-@@ .PHONY
--.PHONY: all check ... test-acceptance acceptance acceptance-isolated ...
-+.PHONY: all check ... test-acceptance test-storage-acceptance acceptance acceptance-isolated acceptance-topology ...
-@@ after test-acceptance
-+# test-storage-acceptance: storage fault matrix (tests/acceptance/STORAGE.md):
-+# role binaries incl. worker-ingestion as processes against a dedicated
-+# PostgreSQL/NATS pair and a disposable Moebooru (image from booru-image,
-+# tag BOOELUO_ACC_MOEBOORU_IMAGE_TAG, default the booru.mk tag), all removed
-+# afterwards. RUN=<regexp> selects scenarios. Never share its broker.
-+test-storage-acceptance:
-+	@test -n "$$BOOELUO_ACC_PROJECT" || { echo "BOOELUO_ACC_PROJECT=booeluo-acc-<name> is required"; exit 1; }
-+	BOOELUO_ACC_ENGINE="$${BOOELUO_ACC_ENGINE:-$(CONTAINER_ENGINE)}" \
-+	BOOELUO_ACC_MOEBOORU_IMAGE_TAG="$${BOOELUO_ACC_MOEBOORU_IMAGE_TAG:-$(MOEBOORU_IMAGE_TAG)}" \
-+	  tests/acceptance/storage.sh run '$(or $(RUN),^TestAccStorage)'
-+
-+# acceptance-topology: POSTGRES_INSTANCES x NATS_INSTANCES matrix in
-+# disposable Compose projects (tests/topology/topology.sh); TOPO_PREFIX
-+# (booeluo-[acc-]<name>) is required, TOPO_CASES selects cases.
-+acceptance-topology:
-+	@test -n "$$TOPO_PREFIX" || { echo "TOPO_PREFIX=booeluo-topo-<name> is required"; exit 1; }
-+	CONTAINER_ENGINE=$(CONTAINER_ENGINE) TOPO_MOEBOORU_IMAGE_TAG="$${TOPO_MOEBOORU_IMAGE_TAG:-$(MOEBOORU_IMAGE_TAG)}" \
-+	  tests/topology/topology.sh run
-+
-+# acceptance-tlsauth: PostgreSQL/NATS TLS and authentication failure paths
-+# (tests/topology/tlsauth.sh): migrate and outbox against disposable TLS
-+# servers with disposable certificates; CASES=<names> selects cases.
-+acceptance-tlsauth:
-+	@test -n "$$TLSAUTH_PREFIX" || { echo "TLSAUTH_PREFIX=booeluo-tlsauth-<name> is required"; exit 1; }
-+	CONTAINER_ENGINE=$(CONTAINER_ENGINE) tests/topology/tlsauth.sh run $(CASES)
-```
-
-`MOEBOORU_IMAGE_TAG` is defined in `deploy/moebooru/booru.mk`, included later;
-recipe variables are expanded at run time, so the order is fine.
-
-The doc changes listed here at the time (testing.md acceptance table and
-gate, acceptance.md P1 matrices, doc.go) are done; the release status of
-every scenario is kept in
-[docs/acceptance.md](../../docs/acceptance.md#p1-storage-fault-matrix).
+The Makefile wraps the runners: `make test-storage-acceptance` (requires
+`BOOELUO_ACC_PROJECT=booeluo-acc-<name>`; `RUN=<regexp>` selects scenarios;
+the Moebooru image tag defaults to the tag of `deploy/moebooru/booru.mk`),
+`make acceptance-topology` (requires `TOPO_PREFIX=booeluo-[acc-]<name>`;
+`TOPO_CASES` selects cases) and `make acceptance-tlsauth` (requires
+`TLSAUTH_PREFIX`; `CASES=<names>` selects cases). Usage and defaults are in
+[docs/testing.md](../../docs/testing.md#storage-acceptance-p1).
 
 ## Limits and open points
 
-- **B4 metadata**: covered by `storage_metadata_test.go` (v2 happy path,
+- **Source metadata**: covered by `storage_metadata_test.go` (v2 happy path,
   metadata failure, content conflict via the proxy, refresh). The refresh
-  cooldown (`api.metadata_refresh_min_interval`, B5) applies to non-admins;
+  cooldown (`api.metadata_refresh_min_interval`) applies to non-admins;
   the scenario configuration disables it (`metadata_refresh_min_interval: 0s`),
   so the cooldown itself is covered by unit and integration tests only
   (`TestRefreshMetadataCooldown`, `TestIntegrationMetadataRefreshCooldown`). Not covered:
-  a real content replacement inside Moebooru (deferred in B4), metadata of
+  a real content replacement inside Moebooru (deferred), metadata of
   posts shared by several principals beyond the existing storage scenario,
   stale state (`api.metadata_stale_after`), and worker-metadata crash/lease
   faults (the storage-side crash scenarios run without it).
@@ -393,27 +367,25 @@ every scenario is kept in
 - **Durations**: the full storage run takes about 15 minutes (retention is at
   least 1m; AckWait 60s; stale_dispatch_after 30s).
 
-### Observations for the owners (not fixed here)
+### Observations from the runs
 
 1. **Reconcile waits can spend the step's attempts.** *Fixed after this
    run (c8ec02c): the reconcile wait now carries a minimum retry delay
    (`Failure.RetryAfter`) that the worker runtime honours, so each send costs
-   at most three attempts; see docs/booru.md, Retries and reconciliation.*
-   A
+   at most three attempts; see
+   [booru.md](../../docs/booru.md#retries-and-reconciliation).* Before the fix, a
    `booru_reconcile_wait` attempt logs `retry_after` (~7s here) but the next
    attempt came after the ordinary retry backoff (1–3s in this suite): in the
    lost-response JPEG case all 8 attempts were spent with 2 of 3 sends
    (`attempts_exhausted` → unresolved, reason "attempts exhausted …"). With the
    shipped defaults (backoff base 30s vs. 5m upload timeout + 30s window) the
    same can happen; it is fail-safe (unresolved, staging kept, reconcile
-   works) but means `max_sends` is often not the effective bound. Either
-   honour `retry_after` as the step's due time or document the
-   backoff/attempts sizing rule.
-2. **5xx on upload is treated as possibly sent** (now documented in
-   docs/configuration.md and docs/booru.md), so a Booru outage behind a
+   works) but meant `max_sends` was often not the effective bound.
+2. **5xx on upload is treated as possibly sent** (documented in
+   [configuration.md](../../docs/configuration.md#booru-roles-that-require-the-booru) and
+   [booru.md](../../docs/booru.md#one-attempt)), so a Booru outage behind a
    reverse proxy (502/503) ends unresolved and needs an admin reconcile rather
-   than a client retry. Fail-safe, but operators should expect it
-   (docs/operations.md).
+   than a client retry. Fail-safe, but operators should expect it.
 3. `last_fencing_token` of the upload operation is the token of the last
    *send*; a later attempt that only reconciles by lookup does not update it
    (`TestAccStorageLeaseExpiryDuringExternalOp` asserts that). The binding's

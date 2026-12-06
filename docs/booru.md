@@ -1,13 +1,32 @@
 # Booru (Moebooru) deployment
 
-P1 B2/B3/B4. booeluo stores images in a self-hosted [Moebooru](https://github.com/moebooru/moebooru)
-instance. This document covers the local deployment (B2): the image, its
-pins, configuration, database provisioning, accounts, exposure and
-operations, how the storage ingestion worker (B3, `worker-ingestion`)
-uses it: [Storage ingestion](#storage-ingestion), and how the metadata
-worker (B4, `worker-metadata`) reads source metadata from it:
-[Source metadata](#source-metadata). The Booru HTTP client of
-the Processing roles (adapter) is documented with the adapter.
+booeluo stores images permanently in a self-hosted
+[Moebooru](https://github.com/moebooru/moebooru) instance. This document is
+the reference for that Booru: how its image is built and pinned, how it is
+configured, provisioned, secured and backed up, how the storage ingestion
+worker (`worker-ingestion`) uploads to it, and how the metadata worker
+(`worker-metadata`) reads source metadata from it. It is written for
+operators who run the Booru next to the booeluo processing stack
+("Processing" below). To install booeluo itself, start with
+[installation.md](installation.md); the job-level design of storage and
+metadata is in [architecture.md](architecture.md#storage-flow).
+
+Contents:
+
+- [Quick start (local)](#quick-start-local)
+- [Image and pins](#image-and-pins)
+- [Configuration](#configuration)
+- [Secrets](#secrets)
+- [Database provisioning and privileges](#database-provisioning-and-privileges)
+- [Storage ingestion](#storage-ingestion)
+- [Source metadata](#source-metadata)
+- [Accounts](#accounts)
+- [Registration disabled](#registration-disabled)
+- [Exposure](#exposure)
+- [Operational notes and limits](#operational-notes-and-limits)
+- [Persistence and backup](#persistence-and-backup)
+- [Tests](#tests)
+- [Not verified](#not-verified)
 
 Files:
 
@@ -26,6 +45,10 @@ Files:
 | `tests/booru/` | render/plan tests and env-gated live tests |
 
 ## Quick start (local)
+
+This assumes the processing stack is already installed and running
+([installation.md](installation.md)); the first two commands are only
+repeated here for completeness.
 
 ```bash
 make bootstrap                          # or POSTGRES_INSTANCES=2 for a separate Booru server
@@ -95,8 +118,8 @@ moving the timestamp (below).
 
 ### Reproducibility
 
-Two consecutive `--no-cache --pull=always` builds are compared in the B2
-evidence (installed packages, gems, application files). Image ids differ
+Two consecutive `--no-cache --pull=always` builds were compared when the
+image was introduced (installed packages, gems, application files). Image ids differ
 (build timestamps); bit-for-bit reproducibility is not claimed.
 
 ### Refreshing pins (security updates)
@@ -257,18 +280,19 @@ Processing database. The remaining exceptions, both explicit:
   use it;
 * the **legacy superuser mode** (`BOOELUO_LEGACY_SUPERUSER=1`, for an
   installation that is not adopted yet; [security.md](security.md#accepted-risks-and-known-gaps))
-  makes `migrate` and the P0 roles log in as that superuser, which can then
-  technically read the Moebooru database. (`worker-ingestion` keeps
-  `booeluo_app` even then.)
+  makes `migrate` and the P0 roles (`api`, `coordinator`, `outbox`,
+  `worker-embedding`) log in as that superuser, which can then technically
+  read the Moebooru database. (`worker-ingestion` and `worker-metadata`
+  keep `booeluo_app` even then.)
 
 Use `POSTGRES_INSTANCES=2` or an external server where separation from the
 Processing administrator matters. Processing containers never get Moebooru
-database or administrator credentials; `worker-ingestion` gets only the
-service account's API key.
+database or administrator credentials; `worker-ingestion` and
+`worker-metadata` get only the service account's API key.
 
 ## Storage ingestion
 
-P1 B3. Storing an image permanently is a job of the storage plan
+Storing an image permanently is a job of the storage plan
 `p1-storage-v1` (one step, `ingestion`), executed by the opt-in role
 `worker-ingestion` (Compose profile `ingestion`, `make ingestion-up`;
 running it: [operations.md](operations.md#storage-ingestion)). Uploads
@@ -277,7 +301,7 @@ without `?plan=` keep the P0 plan (`api.uploads.default_plan`, default
 
 ```text
 POST /v1/uploads?plan=p1-storage-v1  ->  staged original (staged_upload) + job
-  coordinator -> outbox -> JetStream (IMAGEGRAPH_INGESTION) -> worker-ingestion
+  coordinator -> outbox -> JetStream (IMAGEGRAPH_JOBS, consumer worker-ingestion) -> worker-ingestion
     -> Moebooru HTTP API (upload, post lookup, original readback)
     -> post binding + verified stored content in the Processing database
 ```
@@ -287,17 +311,40 @@ account (`username` + `api_key`); it never touches Moebooru's database or
 image directory. The storage plan accepts PNG and JPEG (PPM is refused).
 **No tags, rating or source are sent** (verified live at the pinned
 revision: a post created this way has no tags at all); booeluo never
-writes metadata to Moebooru. B4 only *reads* the metadata that exists in
+writes metadata to Moebooru. The metadata worker only *reads* the metadata that exists in
 Moebooru ([Source metadata](#source-metadata)). The worker never sends a URL for Moebooru to download.
 
 ### One attempt
+
+```mermaid
+flowchart TD
+  A[verify staged bytes] -->|mismatch| F1[step failed, file kept]
+  A --> B[load or create upload operation]
+  B -->|already stored| R[commit recorded result again]
+  B --> C{earlier send may have reached Moebooru?}
+  C -->|yes| L[md5 lookup]
+  L -->|post found| V
+  L -->|not found| W{upload_timeout + visibility_window passed?}
+  W -->|no| T1[transient retry: booru_reconcile_wait]
+  W -->|yes| S
+  C -->|no| S{send budget max_sends left?}
+  S -->|no| U[unresolved: admin reconcile needed]
+  S -->|yes| K[committed, fenced 'sending' checkpoint]
+  K --> H[HTTP upload, no tags]
+  H -->|200 new post / 423 duplicate| V[verify: read post + original back]
+  H -->|invalid input / unauthorized| F2[failed, permanent]
+  H -->|unavailable before body sent| T2[transient retry]
+  H -->|timeout, connection loss or any other status after body sent| UC[uncertain: transient retry]
+  V -->|content matches| OK[one fenced commit: binding, storage stored, events]
+  V -->|contradicts or deleted post| U
+```
 
 1. Verify the staged input (size and SHA-256 of the asset revision) before
    anything else; a mismatch fails the step and keeps the file.
 2. Load or create the durable **upload operation** (one per asset revision
    and Booru instance; it survives attempts, retries and restarts). Already
    stored: commit the recorded result again (replay).
-3. If an earlier send may have reached Moebooru (`uploading`/`uncertain`),
+3. If an earlier send may have reached Moebooru (storage `uploading` or `uncertain`),
    **reconcile first** (below) instead of sending.
 4. Record the send (`sending`, send count, fencing token) in a committed,
    lease-fenced write **before** the HTTP request, then upload. The
@@ -502,7 +549,7 @@ them.
 
 ## Source metadata
 
-P1 B4. The original metadata of a stored post is read through the Booru
+The original metadata of a stored post is read through the Booru
 API by the opt-in role `worker-metadata` (Compose profile `metadata`,
 `make metadata-up`; running it:
 [operations.md](operations.md#source-metadata)) and recorded as versioned
@@ -570,7 +617,7 @@ idempotent). Any difference — tags, tag types, rating, source, status,
 dimensions, … — creates version + 1, also back to an earlier state
 (A → B → A records three versions). booeluo does **not** rely on
 Moebooru's change sequence for detection: it is not bumped by source-only
-edits (verified in the B2 spike), and the digest still detects them.
+edits (verified against the pinned revision), and the digest still detects them.
 
 **Stale observations.** Two attempts on the same post (for example two
 revisions bound to it, or a refresh racing another one) may commit out of
@@ -615,7 +662,7 @@ revision's verified stored MD5, the post now holds different content
 applied, the revision becomes `content_conflict` (with the reported MD5),
 the storage stays as verified, and the step fails permanently with
 `metadata_content_conflict`. booeluo does **not** handle content
-replacement in P1 B4 (it would need a new content revision,
+replacement yet (it would need a new content revision,
 re-verification and stale-result protection): this acceptance item is
 deferred. Inspect the post in Moebooru by hand.
 
@@ -754,8 +801,8 @@ duplicate, lost response, crash and outage scenarios) and the metadata path
 (v2 storage then metadata, outages, content conflict, invalid key,
 untrusted TLS) are covered by the P1 storage fault matrix
 (`make test-storage-acceptance`, [acceptance.md](acceptance.md#p1-storage-fault-matrix)),
-and tag/rating/source changes, source-only edits and tag types by the B4
-development runs and the live adapter tests, not by the tests above.
+and tag/rating/source changes, source-only edits and tag types by
+manual runs during development and the live adapter tests, not by the tests above.
 TLS to PostgreSQL from the Moebooru containers (supported by `booru-config`
 via file paths, not exercised), an external PostgreSQL server, Docker as
 the engine (only Podman 6.2 with the docker-compose provider), multi-worker
