@@ -94,6 +94,9 @@ var (
 
 // APIConfig configures the HTTP API role.
 type APIConfig struct {
+	// Postgres optionally overrides the top-level postgres baseline for this
+	// role; see PostgresOverride.
+	Postgres PostgresOverride `yaml:"postgres"`
 	// ListenAddress is host:port (default 127.0.0.1:8080).
 	ListenAddress string `yaml:"listen_address"`
 	// Principals are the callers allowed to use the API. Each has a role

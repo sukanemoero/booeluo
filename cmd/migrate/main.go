@@ -38,6 +38,12 @@
 // The configuration file may also be given with BOOELUO_CONFIG (role
 // "migrate"). Only the PostgreSQL section is used, plus the NATS section
 // when -provision-nats is given; plain migrations never need NATS.
+//
+// With -print-config the binary loads and validates the configuration for
+// its role, prints the redacted effective configuration (with the source of
+// every postgres setting) to standard output and exits 0 without connecting
+// to anything. At startup it logs the effective PostgreSQL target and the
+// sources of its settings ("postgres configuration"), never secret values.
 package main
 
 import (
@@ -80,6 +86,7 @@ func run(args []string) int {
 	seedProfiles := fs.Bool("seed-profiles", false, "also register the built-in provider profiles (idempotent)")
 	createSchema := fs.Bool("create-schema", false, "create postgres.schema if it does not exist (CREATE SCHEMA IF NOT EXISTS) before migrating")
 	provisionNATS := fs.Bool("provision-nats", false, "also provision (or with -verify, verify) the JetStream streams and consumers")
+	printConfig := fs.Bool("print-config", false, "print the redacted effective configuration with the source of each postgres setting and exit 0 (connects to nothing)")
 	var fixtures stringList
 	fs.Var(&fixtures, "register-fixture", "fixture path relative to -fixture-root to register (repeatable)")
 	if err := fs.Parse(args); err != nil {
@@ -123,6 +130,13 @@ func run(args []string) int {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
 	}
+	if *printConfig {
+		if err := cfg.WriteEffective(os.Stdout); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+		return 0
+	}
 	log, err := logging.New(os.Stderr, logging.Options{Level: cfg.Log.SlogLevel(), Format: cfg.Log.Format, Role: string(cfg.Role)})
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -133,6 +147,10 @@ func run(args []string) int {
 	for _, w := range cfg.Warnings() {
 		log.Warn("configuration warning", "warning", w)
 	}
+	// Effective PostgreSQL target and the source of each setting (no
+	// secret values). migrate always uses the top-level postgres block and
+	// its own fixed pool size (migratePoolMaxConns), not postgres.max_conns.
+	log.Info("postgres configuration", append(cfg.PostgresLogArgs(), "migrate_pool_max_conns", migratePoolMaxConns)...)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -172,6 +190,14 @@ func provision(ctx context.Context, cfg *config.Config, log *slog.Logger, verify
 	return nil
 }
 
+// migratePoolMaxConns is the fixed pool size of migrate, independent of
+// postgres.max_conns (which sizes the long-running roles' pools): a
+// one-shot command that applies migrations serially on the connection
+// holding the migration advisory lock needs only a small pool. migrate has
+// no module override block; it always connects with the top-level postgres
+// settings.
+const migratePoolMaxConns = 2
+
 // builtinProfiles are the provider profiles registered by -seed-profiles.
 func builtinProfiles() []jobs.Profile { return []jobs.Profile{mock.Profile()} }
 
@@ -180,7 +206,7 @@ func migrate(ctx context.Context, cfg *config.Config, log *slog.Logger, verifyOn
 	if err != nil {
 		return err
 	}
-	pc.MaxConns = 2
+	pc.MaxConns = migratePoolMaxConns
 	pool, err := postgres.Connect(ctx, pc)
 	if err != nil {
 		return err

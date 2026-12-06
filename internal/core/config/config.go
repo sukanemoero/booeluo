@@ -232,6 +232,12 @@ const (
 // validated and populated only for its role (RoleOutbox, RoleCoordinator,
 // RoleWorkerEmbedding, RoleAPI) and zeroed for every other role. API bearer
 // tokens are read from their token files only for RoleAPI.
+//
+// Module PostgreSQL overrides (api.postgres, coordinator.postgres,
+// outbox.postgres, embedding.postgres; see PostgresOverride) are merged by
+// Load into Postgres for the role they belong to, so Postgres is always the
+// role's effective connection; Load returns the override blocks, Embedding
+// and Booru zeroed.
 type Config struct {
 	Role     Role           `yaml:"-"`
 	Log      LogConfig      `yaml:"log"`
@@ -243,6 +249,12 @@ type Config struct {
 	Coordinator CoordinatorConfig `yaml:"coordinator"`
 	Worker      WorkerConfig      `yaml:"worker"`
 	API         APIConfig         `yaml:"api"`
+	// Embedding holds module settings of the worker-embedding role
+	// (embedding.postgres); see PostgresOverride.
+	Embedding EmbeddingConfig `yaml:"embedding"`
+	// Booru holds the Booru integration settings (booru.postgres: Moebooru's
+	// native database, used by the deployment layer only).
+	Booru BooruConfig `yaml:"booru"`
 	// Health is the heartbeat of every long-running role and the loopback
 	// readiness listener of the roles without an HTTP API (coordinator,
 	// outbox, worker-embedding). The api keeps the heartbeat settings only
@@ -258,6 +270,15 @@ type Config struct {
 	// warnings are non-fatal findings of Load (e.g. a secret configured
 	// both as a file and directly).
 	warnings []string
+	// overrideErrs holds invalid module PostgreSQL overrides found by Load
+	// (reported by Validate together with every other problem).
+	overrideErrs []error
+	// postgresSources is the provenance of each effective postgres
+	// setting and postgresModule the <module>.postgres block merged into
+	// Postgres ("" when the role used the top-level block only); see
+	// PostgresSources.
+	postgresSources PostgresSources
+	postgresModule  string
 }
 
 // Warnings returns non-fatal findings of Load, such as a secret configured
@@ -528,6 +549,9 @@ func (n NATSConfig) TLSEnabled() bool {
 // claim that still expires mid-batch only causes a republish with the same
 // message ID (deduplicated by JetStream within its duplicate window).
 type OutboxConfig struct {
+	// Postgres optionally overrides the top-level postgres baseline for this
+	// role; see PostgresOverride.
+	Postgres PostgresOverride `yaml:"postgres"`
 	// BatchSize bounds the rows claimed per iteration.
 	BatchSize int `yaml:"batch_size"`
 	// PollInterval is the idle wait when no row is due.
@@ -550,6 +574,9 @@ type OutboxConfig struct {
 
 // CoordinatorConfig configures the coordinator role (scheduling ticks).
 type CoordinatorConfig struct {
+	// Postgres optionally overrides the top-level postgres baseline for this
+	// role; see PostgresOverride.
+	Postgres PostgresOverride `yaml:"postgres"`
 	// PollInterval is the wait between ticks when no phase hit its batch
 	// limit (and after a failed tick).
 	PollInterval time.Duration `yaml:"poll_interval"`
@@ -694,6 +721,7 @@ func (c *Config) Validate() error {
 		add("role %q is not a known role", c.Role)
 	}
 	errs = append(errs, c.crossRole...)
+	errs = append(errs, c.overrideErrs...)
 
 	if _, err := parseLogLevel(c.Log.Level); err != nil {
 		add("log.level: %w", err)
@@ -734,8 +762,8 @@ func (c *Config) Validate() error {
 				c.Shutdown.Timeout, c.Worker.DrainDeadline+2*c.Worker.StoreTimeout)
 		}
 		if c.Postgres.MaxConns > 0 && c.Postgres.MaxConns < 2*c.Worker.Concurrency+1 {
-			add("postgres.max_conns %d must be at least 2 x worker.concurrency + 1 (%d): each attempt renews its lease while its handler reads",
-				c.Postgres.MaxConns, 2*c.Worker.Concurrency+1)
+			add("%s %d must be at least 2 x worker.concurrency + 1 (%d): each attempt renews its lease while its handler reads",
+				c.postgresSettingName("max_conns"), c.Postgres.MaxConns, 2*c.Worker.Concurrency+1)
 		}
 	}
 

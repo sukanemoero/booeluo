@@ -3,6 +3,7 @@
 How to run the booeluo stack with Compose, what the one-shot `migrate` step does, and how to observe a running system. Configuration keys are described in [configuration.md](configuration.md).
 
 - [Running with Compose](#running-with-compose)
+- [Bootstrap](#bootstrap)
 - [Rootless Podman](#rootless-podman)
 - [Images](#images)
 - [TLS in Compose](#tls-in-compose)
@@ -33,6 +34,7 @@ The `compose-*` targets use Podman by default (`podman compose`, which delegates
 | Service | What it is |
 |---|---|
 | `postgres` | PostgreSQL 18 with pgvector 0.8.7 (profiles `bundled`, `bundled-postgres`), volume `postgres-data`, host port `127.0.0.1:${BOOELUO_POSTGRES_HOST_PORT:-5432}` |
+| `postgres-booru` | second, independent PostgreSQL server reserved for Booru's native database (profile `bundled-postgres-booru`, only with `make bootstrap POSTGRES_INSTANCES=2`), volume `postgres-booru-data`, secret `booru_postgres_password`, host port `127.0.0.1:${BOOELUO_BOORU_POSTGRES_HOST_PORT:-5433}`; no Processing role connects to it |
 | `nats` | NATS 2.15.3 with JetStream (profiles `bundled`, `bundled-nats`), volume `nats-data`, host port `127.0.0.1:${BOOELUO_NATS_HOST_PORT:-4222}`; monitoring is not published |
 | `migrate` | one-shot: migrations, profile seeding, fixture registration, JetStream provisioning |
 | `api` | HTTP API, published on `127.0.0.1:${BOOELUO_API_HOST_PORT:-8080}` |
@@ -40,17 +42,105 @@ The `compose-*` targets use Podman by default (`podman compose`, which delegates
 | `outbox` | outbox publisher |
 | `worker-embedding` | embedding worker |
 
-- `make compose-up` runs `up -d --build --wait` with `COMPOSE_PROFILES=bundled` (override with `COMPOSE_PROFILES=`, `bundled-postgres` or `bundled-nats`). Start order: `migrate` waits until the bundled `postgres` and `nats` are healthy; `api`, `coordinator`, `outbox` and `worker-embedding` wait until `migrate` exited 0 (`service_completed_successfully`) and until the bundled services they use are healthy. All dependencies on `postgres` and `nats` are `required: false`, so a disabled profile does not block anything. `--wait` accepts the exited one-shot `migrate` and returns once every long-running service reports healthy; a failed `migrate` or a role that never becomes healthy makes it fail.
+- `make compose-up` runs `up -d --build --wait` with the profiles recorded by `make bootstrap` (see [Bootstrap](#bootstrap)) or, when nothing is recorded, `COMPOSE_PROFILES=bundled` (override with `COMPOSE_PROFILES=`, `bundled-postgres` or `bundled-nats`). Start order: `migrate` waits until the bundled `postgres` and `nats` are healthy; `api`, `coordinator`, `outbox` and `worker-embedding` wait until `migrate` exited 0 (`service_completed_successfully`) and until the bundled services they use are healthy. All dependencies on `postgres` and `nats` are `required: false`, so a disabled profile does not block anything. `--wait` accepts the exited one-shot `migrate` and returns once every long-running service reports healthy; a failed `migrate` or a role that never becomes healthy makes it fail.
 - Every long-running role has a health check that runs the role binary itself, `/app -healthcheck`, because the scratch images contain no shell or HTTP client (see [Health and metrics](#health-and-metrics)). Interval 10s, timeout 8s, 3 retries, 60s start period.
 - Host ports are bound to `127.0.0.1` only. Do not publish PostgreSQL, NATS or the API on other interfaces without TLS and a reason.
 - `BOOELUO_FIXTURE_DIR` (default `testdata/fixtures`, a small generated synthetic image) is mounted read-only at `/var/lib/booeluo/fixtures` into `migrate`, which registers `BOOELUO_FIXTURE_REF` (default `images/gradient-4x4.ppm`), and into `worker-embedding`.
 - The named volume `staging` is mounted at `/var/lib/booeluo/staging`, read-write in `api` and read-only in `worker-embedding`. Uploads are enabled in [deploy/config/booeluo.compose.yaml](../deploy/config/booeluo.compose.yaml).
 - Role containers run as one replica each with a read-only root file system, no capabilities, `no-new-privileges`, as a non-root user (UID/GID 65532), with memory and PID limits and `restart: unless-stopped`. The bundled PostgreSQL and NATS containers also run with `no-new-privileges`, a PID limit and all capabilities dropped; PostgreSQL keeps only `CHOWN`, `DAC_OVERRIDE`, `SETUID` and `SETGID`, which its entrypoint needs to prepare the data directory before it drops to the `postgres` user (the server itself then has no effective capabilities), and NATS keeps none. Every stop grace period exceeds the configured `shutdown.timeout` (30s): 40s for the four roles, `migrate` and NATS, 60s for PostgreSQL. Configuration is mounted at `/etc/booeluo/config.yaml` (`BOOELUO_CONFIG_FILE` selects another host file) and passwords and tokens as Compose secrets under `/run/secrets/`.
-- `make compose-down` stops and removes the containers with the same profiles and keeps the volumes. `podman compose -f deploy/compose.yaml down -v` deletes all data, including the database; use it only on purpose.
+- `make compose-down` stops and removes the containers with the same profiles (the recorded ones when present, so a second PostgreSQL server is not left running) and keeps the volumes. `podman compose -f deploy/compose.yaml down -v` deletes all data, including the database; use it only on purpose.
 - Use `podman compose -p <name> -f deploy/compose.yaml ...` for an isolated project. Volume and network names are project-scoped, so a test project never touches the default project's data. The acceptance runner does this for you (see [Acceptance test stack](#acceptance-test-stack)).
-- `make compose-config` validates the Compose file without profiles, with `bundled`, with a non-default schema, with the TLS overlay plus TLS variables, with the committed `deploy/.env.example` and `deploy/compose.override.example.yaml`, and with the acceptance overlays (a local `deploy/compose.override.yaml` is included when present); it starts nothing.
+- `make compose-config` validates the Compose file without profiles, with `bundled`, with a non-default schema, with the TLS overlay plus TLS variables, with the committed `deploy/.env.example` and `deploy/compose.override.example.yaml`, and with the acceptance overlays, and then every bootstrap topology (`POSTGRES_INSTANCES` 0/1/2 × `NATS_INSTANCES` 0/1, through `deploy/bootstrap.sh render` with placeholder external hosts) (a local `deploy/compose.override.yaml` is included when present); it starts nothing.
 
 To use external PostgreSQL or NATS instead of the bundled containers, see [configuration.md](configuration.md#external-services-and-compose-profiles).
+
+## Bootstrap
+
+`make bootstrap` prepares the local infrastructure servers for the Compose stack: it validates how many local PostgreSQL and NATS servers you want, prints a redacted plan, creates missing secret files, starts only those servers, waits until they are healthy and records the topology. It does not run migrations or start the roles; `make compose-up` does that afterwards with the recorded profiles. The logic is in [deploy/bootstrap.sh](../deploy/bootstrap.sh).
+
+```bash
+make bootstrap-plan                          # show what would happen (changes nothing)
+make bootstrap                               # default: 1 PostgreSQL, 1 NATS
+make bootstrap POSTGRES_INSTANCES=2          # Processing and Booru PostgreSQL servers
+make bootstrap POSTGRES_INSTANCES=0 NATS_INSTANCES=0   # external services only
+make compose-up                              # migrate + roles, with the recorded profiles
+```
+
+### Counts
+
+Counts are **local servers**, not databases, schemas, replicas or HA members.
+
+| Count | Local servers | Compose profiles | Processing roles use | Booru (native DB, B2) uses |
+|---|---|---|---|---|
+| `POSTGRES_INSTANCES=0` | none | — | the configured external server (required) | an external server (configured when B2 enables Moebooru) |
+| `POSTGRES_INSTANCES=1` (default) | `postgres` | `bundled-postgres` | `postgres:5432` | the same server, a separate database `moebooru` (B2), or an explicit external host |
+| `POSTGRES_INSTANCES=2` | `postgres`, `postgres-booru` | `bundled-postgres`, `bundled-postgres-booru` | `postgres:5432` | `postgres-booru:5432`, database `moebooru` (B2) |
+| `NATS_INSTANCES=0` | none | — | the configured external broker (required) | — |
+| `NATS_INSTANCES=1` (default) | `nats` | `bundled-nats` | `nats://nats:4222` | — |
+
+Only these values are accepted; anything else (`3`, `-1`, `one`, empty) is rejected before anything is read from the engine or created. `bundled` keeps meaning exactly `postgres` + `nats` and stays the default of `make compose-up` when nothing is recorded.
+
+`postgres-booru` uses the same pinned image as `postgres`, its own volume `postgres-booru-data`, its own secret `booru_postgres_password` and its own loopback port `BOOELUO_BOORU_POSTGRES_HOST_PORT` (default 5433). Its image creates only the administrative superuser `booru_admin` with its maintenance database. Moebooru's own database `moebooru` and its non-superuser owner role are **not** created in B1: that provisioning is a separate, explicitly authorized step added with the Moebooru deployment (B2; the hook point is marked in `deploy/bootstrap.sh`), never an init script that only runs on an empty volume.
+
+### Precedence
+
+For each count, highest first: make command line > process environment > recorded state > default (1/1). `deploy/.env` is **not** read for counts: Make does not load it, and it is Compose's interpolation file, so reading it as well would create a second, hidden source of topology decisions that differs between `make` and direct `compose` calls. The plan shows the source of each count.
+
+### Plan
+
+`make bootstrap-plan` (and the first part of `make bootstrap`) prints: the counts and their source, the Compose project, the profiles, the state file, each local server with its loopback port and volume (existing or new), the effective PostgreSQL endpoint of every Processing role (baseline and `BOOELUO_<MODULE>_POSTGRES_HOST` overrides, with where each came from), the NATS URL of every role that uses it (credentials in URLs redacted), the Booru database endpoint, and the secret files by name (exists / will be created / missing external credential). Values are read from `compose config` of the selected profiles and from the mounted application config file (`BOOELUO_CONFIG_FILE`). Secret values are never printed.
+
+Exit status: 0 ok, 2 invalid input, 3 refused (the plan then says `apply would be refused`).
+
+### State and repeat safety
+
+`make bootstrap` records the applied topology in `deploy/.bootstrap-state` (git-ignored, mode 0600; `BOOELUO_BOOTSTRAP_STATE` selects another file, relative to the repository root): project, counts, profiles, secrets directory and volume names. Rerunning with the same counts is idempotent: existing secrets are kept (never rotated or overwritten), `up --wait` leaves running servers and their volumes as they are, and the state file is not rewritten.
+
+`make bootstrap` refuses, and changes nothing, when:
+
+- the counts differ from the recorded state, or — with no state recorded — from what the project's existing volumes imply (`<project>_postgres-data`, `<project>_postgres-booru-data`, `<project>_nats-data`; volumes of other projects are never considered);
+- a recorded server's volume has disappeared (starting it would create an empty database under existing clients);
+- the state file belongs to another Compose project or another secrets directory;
+- `POSTGRES_INSTANCES=0` but a Processing role's effective host is still a bundled service name (`postgres`, `postgres-booru`) or not configured; `NATS_INSTANCES=0` but a NATS URL still names `nats` or is missing;
+- `POSTGRES_INSTANCES>=1` but the Processing baseline host is not the local `postgres` (use 0 for an external Processing database), or `NATS_INSTANCES=1` but the NATS URL points elsewhere; a module host override that differs only gets a warning (it must be an alias of the same logical database);
+- a Processing role would connect to `postgres-booru`, or the Booru host (`BOOELUO_BOORU_POSTGRES_HOST` / `booru.postgres.host`) contradicts the count (an external Booru host with `POSTGRES_INSTANCES=2` would leave the local Booru server unused; `postgres-booru` without `POSTGRES_INSTANCES=2`);
+- two selected servers (or the api) would publish the same host port, or a port is not on 127.0.0.1.
+
+A deliberate topology change needs `BOOTSTRAP_TRANSITION=1` after you have made your own transition and backup plan. It only records the new topology and starts newly selected servers: no data is migrated, no volume is deleted, and servers that are no longer selected are not stopped (stop them with `make compose-down` **before** the change, while the old profiles are still recorded). Bootstrap never contacts external services, and an unreachable external server is never a reason to start a local replacement; `depends_on` with `required: false` does not start a service of a disabled profile.
+
+### Secrets
+
+For each selected local server, the secret file is created when missing with the same generator as `make secrets-init` (`postgres_password`, `nats_password`, and `booru_postgres_password` for `POSTGRES_INSTANCES=2`). For an external server bootstrap generates nothing and reports a missing file: put the external server's password there before `make compose-up` (note that `make secrets-init`, run by `compose-up`, still creates any missing file of its fixed list, as before). `BOOELUO_SECRETS_DIR` (absolute path; default `deploy/secrets`) moves the whole set; Compose, `make secrets-init` and `make bootstrap` all honor it. Export it in the shell rather than in `deploy/.env`, which `make` does not read.
+
+### Compose targets with a recorded topology
+
+When a state file exists, `make compose-up` first runs `make bootstrap-check` (the recorded topology is validated against the current environment exactly like a bootstrap rerun; e.g. an external-only topology whose roles still point at `postgres` is refused) and then uses the recorded profiles; `make compose-down` uses them too, so `postgres-booru` is stopped with the rest. An explicit `COMPOSE_PROFILES` still wins (with a warning when it differs). Without a state file every target behaves as before.
+
+### Per-module PostgreSQL variables
+
+`BOOELUO_<MODULE>_POSTGRES_<FIELD>` (`HOST`, `PORT`, `DATABASE`, `USER`, `SCHEMA`, `SSLMODE`, `SSLROOTCERT`, `SSLCERT`, `SSLKEY`, their `_PEM` forms, `TLS_DIR`, `CNPG_SECRET_DIR`, `PASSWORD_FILE`, `MAX_CONNS`) is passed through only to the matching role: `API` → `api`, `COORDINATOR` → `coordinator`, `OUTBOX` → `outbox`, `EMBEDDING` → `worker-embedding`; `migrate` uses the top-level block only. `BOOELUO_BOORU_*` is never passed to a Processing role. Nothing is set by default; see [configuration.md](configuration.md).
+
+### Disposable test projects
+
+Every input can be redirected, so a bootstrap can run beside a real stack without touching it: `COMPOSE_PROJECT_NAME` (volumes, networks and containers are project-scoped), the host ports `BOOELUO_POSTGRES_HOST_PORT`, `BOOELUO_BOORU_POSTGRES_HOST_PORT`, `BOOELUO_NATS_HOST_PORT`, `BOOELUO_SECRETS_DIR` and `BOOELUO_BOOTSTRAP_STATE`. For example:
+
+```bash
+export COMPOSE_PROJECT_NAME=booeluo-boot-test BOOELUO_SECRETS_DIR=/tmp/booeluo-boot-test/secrets \
+  BOOELUO_BOOTSTRAP_STATE=/tmp/booeluo-boot-test/state \
+  BOOELUO_POSTGRES_HOST_PORT=56432 BOOELUO_BOORU_POSTGRES_HOST_PORT=56433 BOOELUO_NATS_HOST_PORT=56422
+make bootstrap POSTGRES_INSTANCES=2
+make bootstrap                       # idempotent rerun
+make bootstrap POSTGRES_INSTANCES=1  # refused: count change
+COMPOSE_PROFILES=bundled-postgres,bundled-postgres-booru,bundled-nats \
+  podman compose -f deploy/compose.yaml down -v   # removes only this project's volumes
+rm -rf /tmp/booeluo-boot-test
+```
+
+The automated tests in [tests/bootstrap](../tests/bootstrap) do the same: `go test ./tests/bootstrap/` renders and plans all six topologies against the real `compose config` with a fake engine (nothing is started), and `BOOELUO_BOOTSTRAP_LIVE=1 go test -run TestBootstrapLive ./tests/bootstrap/` runs `make bootstrap` for real in projects `<BOOELUO_BOOTSTRAP_LIVE_PROJECT>-pg1`/`-pg2` (default `booeluo-b1boot`; the default project `booeluo` is refused) on loopback ports from `BOOELUO_BOOTSTRAP_LIVE_PORT_BASE` (default 56400), with state and secrets in `BOOELUO_BOOTSTRAP_LIVE_DIR`, and removes both projects with their volumes at the end.
+
+### Cleanup
+
+`make compose-down` stops everything of the recorded topology and keeps all volumes. Removing data (`down -v`) and deleting the state file are deliberate, manual steps; delete the state file only together with the volumes it describes; otherwise the next bootstrap adopts the remaining volumes (same counts) or refuses (different counts).
 
 ## Rootless Podman
 

@@ -88,12 +88,21 @@ func Load(opts LoadOptions) (*Config, error) {
 	if err != nil {
 		return nil, fmt.Errorf("config: parse %s: %w", opts.Path, err)
 	}
+	// booru.postgres belongs to the deployment layer (ResolveBooruPostgres):
+	// only its shape is checked here; its environment variables and secret
+	// sources are never looked up or read by any role.
+	cfg.overrideErrs = append(cfg.overrideErrs, validateBooruShape(cfg.Booru.Postgres, explicit.modules[booruPostgresPath])...)
 	res := &secrets.Resolver{ReadFile: opts.ReadFile, LookupEnv: opts.LookupEnv}
-	err = resolveSecrets(&cfg, res, explicit)
+	err = resolveSecrets(&cfg, res, explicit, opts.LookupEnv)
 	cfg.warnings = res.Warnings()
 	if err != nil {
 		return nil, fmt.Errorf("config: %w", err)
 	}
+	// Module overrides are merged into cfg.Postgres (see
+	// resolveRolePostgres); the declared blocks are dropped so cfg.Postgres
+	// is the only PostgreSQL setting a role can use.
+	cfg.API.Postgres, cfg.Coordinator.Postgres, cfg.Outbox.Postgres = PostgresOverride{}, PostgresOverride{}, PostgresOverride{}
+	cfg.Embedding, cfg.Booru = EmbeddingConfig{}, BooruConfig{}
 	// Cross-role rules are checked while both sections are still present
 	// (a shared file such as the Compose configuration holds both).
 	cfg.crossRole = crossRoleErrors(&cfg)
@@ -101,6 +110,7 @@ func Load(opts LoadOptions) (*Config, error) {
 	// dependency can never be used by the role.
 	if !cfg.Requires(DependencyPostgres) {
 		cfg.Postgres = PostgresConfig{}
+		cfg.postgresSources, cfg.postgresModule = nil, ""
 	}
 	if !cfg.Requires(DependencyNATS) {
 		cfg.NATS = NATSConfig{}
@@ -337,15 +347,30 @@ const (
 
 // postgresExplicit records which connection settings the YAML file or the
 // environment set explicitly; a CloudNativePG secret directory fills only
-// the others.
-type postgresExplicit struct{ host, port, database, user bool }
+// the others. yaml holds the keys present in the top-level postgres block
+// and modules those of each <module>.postgres block (by path, e.g.
+// "api.postgres"; a key with a null value is present).
+type postgresExplicit struct {
+	host, port, database, user bool
+
+	yaml    map[string]bool
+	modules map[string]map[string]bool
+}
 
 // explicitPostgres inspects the raw YAML (already validated by
 // decodeStrict) and the environment for explicitly configured PostgreSQL
 // connection settings.
 func explicitPostgres(raw []byte, lookup func(string) (string, bool)) (postgresExplicit, error) {
-	var probe struct {
+	type module struct {
 		Postgres map[string]any `yaml:"postgres"`
+	}
+	var probe struct {
+		Postgres    map[string]any `yaml:"postgres"`
+		API         module         `yaml:"api"`
+		Coordinator module         `yaml:"coordinator"`
+		Outbox      module         `yaml:"outbox"`
+		Embedding   module         `yaml:"embedding"`
+		Booru       module         `yaml:"booru"`
 	}
 	if err := yaml.Unmarshal(raw, &probe); err != nil {
 		return postgresExplicit{}, err
@@ -357,9 +382,22 @@ func explicitPostgres(raw []byte, lookup func(string) (string, bool)) (postgresE
 		_, ok := lookup(EnvPrefix + env)
 		return ok
 	}
+	keys := func(m map[string]any) map[string]bool {
+		out := make(map[string]bool, len(m))
+		for k := range m {
+			out[k] = true
+		}
+		return out
+	}
 	return postgresExplicit{
 		host: has("host", "POSTGRES_HOST"), port: has("port", "POSTGRES_PORT"),
 		database: has("database", "POSTGRES_DATABASE"), user: has("user", "POSTGRES_USER"),
+		yaml: keys(probe.Postgres),
+		modules: map[string]map[string]bool{
+			"api.postgres": keys(probe.API.Postgres), "coordinator.postgres": keys(probe.Coordinator.Postgres),
+			"outbox.postgres": keys(probe.Outbox.Postgres), "embedding.postgres": keys(probe.Embedding.Postgres),
+			booruPostgresPath: keys(probe.Booru.Postgres),
+		},
 	}, nil
 }
 
@@ -367,9 +405,9 @@ func explicitPostgres(raw []byte, lookup func(string) (string, bool)) (postgresE
 // so a role never needs (or reads) credentials for services it does not use.
 // Every secret is resolved by package secrets: file > directory key > direct
 // value, environment over YAML within each kind.
-func resolveSecrets(cfg *Config, r *secrets.Resolver, explicit postgresExplicit) error {
+func resolveSecrets(cfg *Config, r *secrets.Resolver, explicit postgresExplicit, lookup func(string) (string, bool)) error {
 	if cfg.Requires(DependencyPostgres) {
-		if err := resolvePostgres(&cfg.Postgres, r, explicit); err != nil {
+		if err := resolveRolePostgres(cfg, r, explicit, lookup); err != nil {
 			return err
 		}
 	}
@@ -399,48 +437,63 @@ func resolveSecrets(cfg *Config, r *secrets.Resolver, explicit postgresExplicit)
 	return nil
 }
 
-// resolvePostgres resolves the password and TLS material and applies a
-// CloudNativePG-style secret directory. Precedence for each connection
-// setting: environment > YAML > secret directory > default; for the
-// password: password_file > password (environment over YAML in each) >
-// secret directory.
-func resolvePostgres(p *PostgresConfig, r *secrets.Resolver, explicit postgresExplicit) error {
-	pw, err := r.Resolve(secrets.Source{Name: "postgres.password", Value: p.Password, Env: EnvPrefix + envPostgresPassword,
-		File: p.PasswordFile}, secrets.ModeLine)
-	if err != nil {
-		return err
-	}
-	p.Password = pw
-	if p.CNPGSecretDir != "" {
-		app, err := secrets.ReadCNPGAppSecret(p.CNPGSecretDir)
+// postgresFilled records which settings of the top-level baseline a
+// CloudNativePG-style secret directory supplied (for provenance).
+type postgresFilled struct{ host, port, database, user, password bool }
+
+// resolvePostgres resolves the password and TLS material of the top-level
+// baseline and applies a CloudNativePG-style secret directory. Precedence
+// for each connection setting: environment > YAML > secret directory >
+// default; for the password: password_file > password (environment over
+// YAML in each) > secret directory.
+//
+// withCred and withTLS select the setting groups to resolve: a module
+// override that replaces a group (see PostgresOverride) passes false, and
+// then no source of that group (file, directory, environment variable) is
+// read. A role without an override resolves both groups, exactly as before
+// module overrides existed.
+func resolvePostgres(p *PostgresConfig, r *secrets.Resolver, explicit postgresExplicit, withCred, withTLS bool) (postgresFilled, error) {
+	var filled postgresFilled
+	if withCred {
+		pw, err := r.Resolve(secrets.Source{Name: "postgres.password", Value: p.Password, Env: EnvPrefix + envPostgresPassword,
+			File: p.PasswordFile}, secrets.ModeLine)
 		if err != nil {
-			return fmt.Errorf("postgres.cnpg_secret_dir: %w", err)
+			return filled, err
 		}
-		if !explicit.host && app.Host != "" {
-			p.Host = app.Host
-		}
-		if !explicit.port && app.Port != 0 {
-			p.Port = app.Port
-		}
-		if !explicit.database && app.DBName != "" {
-			p.Database = app.DBName
-		}
-		if !explicit.user {
-			p.User = app.Username
-		}
-		if p.Password.Empty() {
-			p.Password = app.Password
+		p.Password = pw
+		if p.CNPGSecretDir != "" {
+			app, err := secrets.ReadCNPGAppSecret(p.CNPGSecretDir)
+			if err != nil {
+				return filled, fmt.Errorf("postgres.cnpg_secret_dir: %w", err)
+			}
+			if !explicit.host && app.Host != "" {
+				p.Host, filled.host = app.Host, true
+			}
+			if !explicit.port && app.Port != 0 {
+				p.Port, filled.port = app.Port, true
+			}
+			if !explicit.database && app.DBName != "" {
+				p.Database, filled.database = app.DBName, true
+			}
+			if !explicit.user {
+				p.User, filled.user = app.Username, true
+			}
+			if p.Password.Empty() {
+				p.Password, filled.password = app.Password, true
+			}
 		}
 	}
-	m, err := resolveTLS(r, "postgres TLS", p.TLSDir,
-		tlsItem{name: "postgres.sslrootcert", file: p.SSLRootCert, value: p.SSLRootCertPEM, env: "POSTGRES_SSLROOTCERT_PEM", dirKey: secrets.TLSKeyCA},
-		tlsItem{name: "postgres.sslcert", file: p.SSLCert, value: p.SSLCertPEM, env: "POSTGRES_SSLCERT_PEM", dirKey: secrets.TLSKeyCert},
-		tlsItem{name: "postgres.sslkey", file: p.SSLKey, value: p.SSLKeyPEM, env: "POSTGRES_SSLKEY_PEM", dirKey: secrets.TLSKeyKey})
-	if err != nil {
-		return err
+	if withTLS {
+		m, err := resolveTLS(r, "postgres TLS", p.TLSDir,
+			tlsItem{name: "postgres.sslrootcert", file: p.SSLRootCert, value: p.SSLRootCertPEM, env: "POSTGRES_SSLROOTCERT_PEM", dirKey: secrets.TLSKeyCA},
+			tlsItem{name: "postgres.sslcert", file: p.SSLCert, value: p.SSLCertPEM, env: "POSTGRES_SSLCERT_PEM", dirKey: secrets.TLSKeyCert},
+			tlsItem{name: "postgres.sslkey", file: p.SSLKey, value: p.SSLKeyPEM, env: "POSTGRES_SSLKEY_PEM", dirKey: secrets.TLSKeyKey})
+		if err != nil {
+			return filled, err
+		}
+		p.TLS = m
 	}
-	p.TLS = m
-	return nil
+	return filled, nil
 }
 
 // readFileLimited reads a regular file (never blocking on a FIFO or

@@ -30,6 +30,9 @@ coverage.*
 /configs/*.local.yaml
 /deploy/config/*.local.yaml
 /deploy/compose.override.yaml
+# Topology recorded by `make bootstrap` (deploy/bootstrap.sh).
+/deploy/.bootstrap-state
+/deploy/.bootstrap-state.tmp.*
 
 # Editors / OS
 .idea/
