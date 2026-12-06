@@ -75,7 +75,7 @@ func Load(opts LoadOptions) (*Config, error) {
 		return nil, fmt.Errorf("config: role %q is not a known role", cfg.Role)
 	}
 	for _, d := range opts.AlsoRequire {
-		if d != DependencyPostgres && d != DependencyNATS {
+		if d != DependencyPostgres && d != DependencyNATS && d != DependencyBooru {
 			return nil, fmt.Errorf("config: unknown dependency %q", d)
 		}
 	}
@@ -102,7 +102,19 @@ func Load(opts LoadOptions) (*Config, error) {
 	// resolveRolePostgres); the declared blocks are dropped so cfg.Postgres
 	// is the only PostgreSQL setting a role can use.
 	cfg.API.Postgres, cfg.Coordinator.Postgres, cfg.Outbox.Postgres = PostgresOverride{}, PostgresOverride{}, PostgresOverride{}
-	cfg.Embedding, cfg.Booru = EmbeddingConfig{}, BooruConfig{}
+	// The Booru client settings survive only for a role that requires
+	// them; the native database blocks never do.
+	booruClient := BooruConfig{}
+	if cfg.Requires(DependencyBooru) {
+		booruClient = cfg.Booru
+		booruClient.Postgres, booruClient.Migration = PostgresOverride{}, BooruMigrationConfig{}
+		err := resolveBooruClient(&booruClient, res, opts.LookupEnv)
+		cfg.warnings = res.Warnings()
+		if err != nil {
+			return nil, fmt.Errorf("config: %w", err)
+		}
+	}
+	cfg.Embedding, cfg.Booru = EmbeddingConfig{}, booruClient
 	// Cross-role rules are checked while both sections are still present
 	// (a shared file such as the Compose configuration holds both).
 	cfg.crossRole = crossRoleErrors(&cfg)

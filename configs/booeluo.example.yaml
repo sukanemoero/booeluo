@@ -26,7 +26,11 @@ postgres:
   host: 127.0.0.1
   port: 5432
   database: booeluo_processing
-  user: booeluo_processing
+  # Runtime login of the long-running roles (booeluo_app: DML only; see
+  # docs/operations.md#processing-database-roles). Run migrate with the
+  # migration login instead: BOOELUO_POSTGRES_USER=booeluo_migrator
+  # BOOELUO_POSTGRES_PASSWORD_FILE=deploy/secrets/postgres_migrator_password.
+  user: booeluo_app
   # Schema (namespace) of the processing tables; default public. Use one
   # schema per environment to share a database (env BOOELUO_POSTGRES_SCHEMA).
   # Lowercase letters, digits and _ only; create it beforehand or run
@@ -49,7 +53,7 @@ postgres:
   max_conns: 10 # 1 .. 100
   # Password: password_file (BOOELUO_POSTGRES_PASSWORD_FILE) wins over a
   # direct password (BOOELUO_POSTGRES_PASSWORD).
-  password_file: deploy/secrets/postgres_password
+  password_file: deploy/secrets/postgres_app_password
   # Optional CloudNativePG-style secret directory (one file per key:
   # username, password, host, port, dbname). It fills host, port, database,
   # user and password only where they are not set above or in the

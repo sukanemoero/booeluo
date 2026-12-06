@@ -1,6 +1,6 @@
 # booeluo
 
-booeluo is an event-driven image processing engine, written in Go, for a personal illustration collection. The idea is to keep the images themselves in a [Moebooru](https://github.com/moebooru/moebooru) instance and let booeluo build everything derived from them: image embeddings first, and later AI observations and a knowledge graph that can be used to explore visual and semantic relationships between pictures. booeluo never writes to the Booru; it only keeps its own derived data.
+booeluo is an event-driven image processing engine, written in Go, for a personal illustration collection. The idea is to keep the images themselves in a [Moebooru](https://github.com/moebooru/moebooru) instance and let booeluo build everything derived from them: image embeddings first, and later AI observations and a knowledge graph that can be used to explore visual and semantic relationships between pictures. booeluo writes to the Booru only through its authorized HTTP API (uploads), never into Moebooru's database or image directory, and keeps its own derived data separately. The Moebooru deployment and client are described in [docs/booru.md](docs/booru.md); no Processing role uploads yet.
 
 ## Status
 

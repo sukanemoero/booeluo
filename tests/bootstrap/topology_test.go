@@ -55,7 +55,7 @@ compose)
   for a in "$@"; do
     case "$a" in
     config) echo "compose config" >>"$FAKE_LOG"; exec "$FAKE_REAL" compose "$@" ;;
-    up|down|stop|rm|start|restart|create|kill|pull)
+    up|down|stop|rm|start|restart|create|kill|pull|run)
       echo "compose $* profiles=$COMPOSE_PROFILES" >>"$FAKE_LOG"
       if [ "$a" = up ]; then
         for s in "$@"; do case "$s" in
@@ -290,8 +290,8 @@ func TestPlanAllTopologies(t *testing.T) {
 		{"0", "1", "bundled-nats", []string{"nats"}, "external, not configured"},
 		{"1", "0", "bundled-postgres", []string{"postgres"}, "postgres:5432 (shared local server"},
 		{"1", "1", "bundled-postgres,bundled-nats", []string{"nats", "postgres"}, "postgres:5432 (shared local server"},
-		{"2", "0", "bundled-postgres,bundled-postgres-booru", []string{"postgres", "postgres-booru"}, "NOT SET: set booru.postgres.host"},
-		{"2", "1", "bundled-postgres,bundled-postgres-booru,bundled-nats", []string{"nats", "postgres", "postgres-booru"}, "NOT SET: set booru.postgres.host"},
+		{"2", "0", "bundled-postgres,bundled-postgres-booru", []string{"postgres", "postgres-booru"}, "postgres-booru:5432 (the make booru-* targets select it"},
+		{"2", "1", "bundled-postgres,bundled-postgres-booru,bundled-nats", []string{"nats", "postgres", "postgres-booru"}, "postgres-booru:5432 (the make booru-* targets select it"},
 	}
 	for _, c := range cases {
 		t.Run("pg"+c.pg+"_nats"+c.nats, func(t *testing.T) {

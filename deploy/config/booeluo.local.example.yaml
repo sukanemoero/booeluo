@@ -27,12 +27,19 @@ postgres:
   host: postgres
   port: 5432
   database: booeluo_processing
-  user: booeluo_processing
+  # Runtime role (least privilege: DML only, owns nothing; created by
+  # `make processing-db-provision`). migrate overrides user and password file
+  # with the migration role (BOOELUO_MIGRATE_POSTGRES_USER, default
+  # booeluo_migrator; deploy/compose.yaml). No role uses the administrator.
+  user: booeluo_app
   # Override with BOOELUO_POSTGRES_SCHEMA (all roles); a new schema needs
   # BOOELUO_MIGRATE_CREATE_SCHEMA=true once (see docs/configuration.md).
   schema: public
   sslmode: disable
   max_conns: 4
+  # The container's own login password: the runtime role's in the roles,
+  # the migration role's in migrate (deploy/compose.yaml mounts each role's
+  # secret here; never the administrator's).
   password_file: /run/secrets/postgres_password
   # Alternative: a CloudNativePG-style secret directory (username, password,
   # host, port, dbname) mounted by compose.override.yaml. It fills only the

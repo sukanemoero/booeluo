@@ -4,6 +4,7 @@ How to run the booeluo stack with Compose, what the one-shot `migrate` step does
 
 - [Running with Compose](#running-with-compose)
 - [Bootstrap](#bootstrap)
+- [Processing database roles](#processing-database-roles)
 - [Rootless Podman](#rootless-podman)
 - [Images](#images)
 - [TLS in Compose](#tls-in-compose)
@@ -22,10 +23,12 @@ How to run the booeluo stack with Compose, what the one-shot `migrate` step does
 ## Running with Compose
 
 ```bash
-make secrets-init   # create random local secrets and API tokens in deploy/secrets/
+make bootstrap      # secrets, local PostgreSQL/NATS, Processing database roles (new volume)
 make compose-up     # build the images and start everything
 make compose-down   # stop the containers, keep the volumes
 ```
+
+`make compose-up` alone (without `make bootstrap`) still creates missing secrets and starts everything, but on a new database `migrate` then fails until the database roles exist: run `make processing-db-provision` once the `postgres` service is healthy and `make compose-up` again (see [Processing database roles](#processing-database-roles)).
 
 The `compose-*` targets use Podman by default (`podman compose`, which delegates to the installed compose provider). Set `CONTAINER_ENGINE=docker` to use Docker Compose. The compose provider must be Docker Compose v2.20.2 or later, because the Compose file uses `depends_on.required`.
 
@@ -36,7 +39,8 @@ The `compose-*` targets use Podman by default (`podman compose`, which delegates
 | `postgres` | PostgreSQL 18 with pgvector 0.8.7 (profiles `bundled`, `bundled-postgres`), volume `postgres-data`, host port `127.0.0.1:${BOOELUO_POSTGRES_HOST_PORT:-5432}` |
 | `postgres-booru` | second, independent PostgreSQL server reserved for Booru's native database (profile `bundled-postgres-booru`, only with `make bootstrap POSTGRES_INSTANCES=2`), volume `postgres-booru-data`, secret `booru_postgres_password`, host port `127.0.0.1:${BOOELUO_BOORU_POSTGRES_HOST_PORT:-5433}`; no Processing role connects to it |
 | `nats` | NATS 2.15.3 with JetStream (profiles `bundled`, `bundled-nats`), volume `nats-data`, host port `127.0.0.1:${BOOELUO_NATS_HOST_PORT:-4222}`; monitoring is not published |
-| `migrate` | one-shot: migrations, profile seeding, fixture registration, JetStream provisioning |
+| `db-provision` | one-shot, profile `provision` only (never started by `up`): explicit privileged provisioning of the Processing database roles; run by `make processing-db-provision` / `make processing-db-check` and by `make bootstrap` on a new `postgres` volume |
+| `migrate` | one-shot, as the migration role `booeluo_migrator`: migrations, profile seeding, fixture registration, JetStream provisioning |
 | `api` | HTTP API, published on `127.0.0.1:${BOOELUO_API_HOST_PORT:-8080}` |
 | `coordinator` | scheduling role |
 | `outbox` | outbox publisher |
@@ -56,7 +60,7 @@ To use external PostgreSQL or NATS instead of the bundled containers, see [confi
 
 ## Bootstrap
 
-`make bootstrap` prepares the local infrastructure servers for the Compose stack: it validates how many local PostgreSQL and NATS servers you want, prints a redacted plan, creates missing secret files, starts only those servers, waits until they are healthy and records the topology. It does not run migrations or start the roles; `make compose-up` does that afterwards with the recorded profiles. The logic is in [deploy/bootstrap.sh](../deploy/bootstrap.sh).
+`make bootstrap` prepares the local infrastructure servers for the Compose stack: it validates how many local PostgreSQL and NATS servers you want, prints a redacted plan, creates missing secret files, starts only those servers, waits until they are healthy, provisions the Processing database roles when it has just initialized a new `postgres` volume (never on an existing one; see [Processing database roles](#processing-database-roles)) and records the topology. It does not run migrations or start the roles; `make compose-up` does that afterwards with the recorded profiles. The logic is in [deploy/bootstrap.sh](../deploy/bootstrap.sh).
 
 ```bash
 make bootstrap-plan                          # show what would happen (changes nothing)
@@ -110,7 +114,7 @@ A deliberate topology change needs `BOOTSTRAP_TRANSITION=1` after you have made 
 
 ### Secrets
 
-For each selected local server, the secret file is created when missing with the same generator as `make secrets-init` (`postgres_password`, `nats_password`, and `booru_postgres_password` for `POSTGRES_INSTANCES=2`). For an external server bootstrap generates nothing and reports a missing file: put the external server's password there before `make compose-up` (note that `make secrets-init`, run by `compose-up`, still creates any missing file of its fixed list, as before). `BOOELUO_SECRETS_DIR` (absolute path; default `deploy/secrets`) moves the whole set; Compose, `make secrets-init` and `make bootstrap` all honor it. Export it in the shell rather than in `deploy/.env`, which `make` does not read.
+For each selected local server, the secret file is created when missing with the same generator as `make secrets-init` (`postgres_password`, `nats_password`, and `booru_postgres_password` for `POSTGRES_INSTANCES=2`). With a local Processing server, the passwords of the migration and runtime roles (`postgres_migrator_password`, `postgres_app_password`) are created too, also next to an existing volume (a role that does not exist yet is created with them; an existing role is never given a new password, see [Processing database roles](#processing-database-roles)). For an external server bootstrap generates nothing and reports a missing file: put the external server's password there before `make compose-up` (note that `make secrets-init`, run by `compose-up`, still creates any missing file of its fixed list, as before). `BOOELUO_SECRETS_DIR` (absolute path; default `deploy/secrets`) moves the whole set; Compose, `make secrets-init` and `make bootstrap` all honor it. Export it in the shell rather than in `deploy/.env`, which `make` does not read.
 
 ### Compose targets with a recorded topology
 
@@ -141,6 +145,64 @@ The automated tests in [tests/bootstrap](../tests/bootstrap) do the same: `go te
 ### Cleanup
 
 `make compose-down` stops everything of the recorded topology and keeps all volumes. Removing data (`down -v`) and deleting the state file are deliberate, manual steps; delete the state file only together with the volumes it describes; otherwise the next bootstrap adopts the remaining volumes (same counts) or refuses (different counts).
+
+## Processing database roles
+
+The Processing PostgreSQL uses three separate logins (implemented in [deploy/postgres/provision.sql](../deploy/postgres/provision.sql)):
+
+| Login | Used by | Secret (host file / Compose secret) | Privileges |
+|---|---|---|---|
+| `booeluo_processing` (administrator; the image's bootstrap superuser) | the `postgres` server itself and the one-shot `db-provision` only | `postgres_password` | superuser; used for nothing else |
+| `booeluo_migrator` (migration role) | `migrate` | `postgres_migrator_password` | `LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS`; `CONNECT` and `CREATE` on the database (`CREATE` only so that `migrate -create-schema` can create a new schema); `USAGE` and `CREATE` on `public` (or owner of a non-public `postgres.schema`); owns every Processing table, sequence, trigger function and `schema_migrations` |
+| `booeluo_app` (runtime role) | `api`, `coordinator`, `outbox`, `worker-embedding` | `postgres_app_password` | the same attributes; `CONNECT`; `USAGE` on the schema and on `public`; `SELECT`, `INSERT`, `UPDATE`, `DELETE` on the tables, `USAGE`, `SELECT`, `UPDATE` on the sequences, `EXECUTE` on the routines; no `CREATE` anywhere, no `TRUNCATE`/`REFERENCES`/`TRIGGER`, owns nothing |
+
+The runtime grants are also default privileges of the migration role (`ALTER DEFAULT PRIVILEGES FOR ROLE booeluo_migrator ... TO booeluo_app` for tables, sequences, routines and schemas), so objects created by later migrations, or a new schema created with `-create-schema`, are usable by the roles without a manual grant. The `vector` extension is created by provisioning (it needs the administrator); `0001_init`'s own `CREATE EXTENSION IF NOT EXISTS` is then a no-op. The Processing workload needs nothing else: row locks (`FOR UPDATE [SKIP LOCKED]`) are covered by `UPDATE`, the migration advisory lock needs no privilege, and nothing uses `TRUNCATE`, `LISTEN`/`NOTIFY`, temporary tables or `COPY`.
+
+Inside every container `/run/secrets/postgres_password` is the password of that container's own login: the administrator's in `postgres`, the migration role's in `migrate`, the runtime role's in the four roles (Compose mounts the matching host file there). So the mounted configuration (`postgres.user: booeluo_app`, `postgres.password_file: /run/secrets/postgres_password`) is shared, `migrate` overrides the user (`BOOELUO_MIGRATE_POSTGRES_USER`, default `booeluo_migrator`), and no Processing role ever receives the administrator password or a Booru credential.
+
+### Provisioning
+
+```bash
+make processing-db-provision                                   # create/enforce roles, grants, pgvector; verify; test both logins
+make processing-db-provision ADOPT_OWNER=booeluo_processing    # also adopt an existing installation (below)
+make processing-db-check                                       # read-only: verify the model and both logins
+```
+
+These targets come from the Make fragment [deploy/postgres/processing.mk](../deploy/postgres/processing.mk). They run the one-shot service `db-provision` (the pinned PostgreSQL image, `psql`, [deploy/postgres/provision.sh](../deploy/postgres/provision.sh)) against the server the roles use (`BOOELUO_POSTGRES_HOST/PORT/DATABASE/SCHEMA`, default the bundled `postgres`, which must already be running; `--no-deps` never starts a server). `make processing-db-provision` first creates missing `postgres_migrator_password` / `postgres_app_password` files (add-only).
+
+- **Explicit and idempotent.** Everything runs in one transaction (all or nothing) under the migration advisory lock, so it never overlaps a `migrate` run. Rerunning changes nothing. It never drops, resets or deletes anything.
+- **Passwords are never rotated.** A role is created with its secret file's password; an existing role keeps its password (its attributes are still enforced). Both logins are tested at the end; a mismatch (exit status 4) means the secret file is not the one the role was created with.
+- **Existing objects are never taken over implicitly.** When Processing objects belong to another role, provisioning refuses (exit status 3, nothing changed) and names the owner; see [Adopting an existing installation](#adopting-an-existing-installation).
+- **Verification.** Every expectation in the table above is checked and printed (`ok` / `FAILED`); `make processing-db-check` does only that.
+- **`make bootstrap`** runs the same provisioning automatically only when its apply initialized a **new** `postgres` volume (nothing to adopt, administrator secret just created). On an existing volume it never provisions implicitly and prints the explicit command instead; for `POSTGRES_INSTANCES=0` it prints the external variant.
+- **`make compose-up` preflight.** With the fragment included, `make compose-up` first runs `processing-db-preflight`: when the bundled `postgres` is already running, the read-only check must pass before any container is recreated; otherwise it stops with the next step and changes nothing. It is skipped in legacy mode, with `PROCESSING_DB_PREFLIGHT=0`, and when `postgres` is not running.
+- **External PostgreSQL.** Run `make processing-db-provision` with `BOOELUO_POSTGRES_HOST` (and `_PORT`, `_DATABASE`), `BOOELUO_POSTGRES_ADMIN_USER` and that server's administrator password in `postgres_password`, or run the script on a host with `psql` (`PROVISION_HOST=... PROVISION_ADMIN_PASSWORD_FILE=... deploy/postgres/provision.sh apply`; the variables are listed in its header), or have a DBA apply the equivalent of `provision.sql`. The administrator needs to create roles and the `vector` extension and to grant on the database (a superuser is simplest). Libpq TLS variables (`PGSSLMODE`, `PGSSLROOTCERT`, ...) apply.
+- The role names follow the configuration: `BOOELUO_MIGRATE_POSTGRES_USER` (migration role) and `BOOELUO_POSTGRES_USER` (runtime role, default `booeluo_app` from the mounted config); they must differ from each other and from the administrator. Provisioning creates one runtime role: a per-module user override (`<module>.postgres.user`) needs the same grants applied by hand.
+
+### Adopting an existing installation
+
+An installation created before these roles existed (P0) has every object owned by the superuser `booeluo_processing`, and its roles log in with it. Updating such a checkout changes nothing in the database by itself; the new wiring cannot log in until the installation is adopted, and `make compose-up` refuses at its preflight (above). Choose one:
+
+1. **Adopt (recommended).** Back up the database first. Then:
+
+   ```bash
+   make processing-db-provision ADOPT_OWNER=booeluo_processing   # creates the roles, moves ownership, grants
+   make processing-db-check
+   make compose-up                                               # migrate as booeluo_migrator, roles as booeluo_app
+   ```
+
+   Stop the four roles first (`podman compose -f deploy/compose.yaml stop api coordinator outbox worker-embedding`; `postgres` keeps running), as the tested procedure does: adoption takes the migration lock and short `ACCESS EXCLUSIVE` locks for the ownership changes. Adoption moves exactly the objects of the Processing schema owned by `ADOPT_OWNER` (tables with their indexes and identity sequences, standalone sequences, views, routines, types; extension members such as pgvector's are left alone) to `booeluo_migrator` with `ALTER ... OWNER TO`; nothing is copied, dropped or rewritten, and data stays as it is. It refuses when objects belong to any other role. `make compose-up` then recreates the roles with `booeluo_app`. `booeluo_processing` stays the administrator (it is the server's bootstrap superuser and cannot be removed).
+2. **Legacy superuser mode (temporary).** `BOOELUO_LEGACY_SUPERUSER=1 make compose-up` (or `-f deploy/postgres/compose.legacy-superuser.yaml` on a direct compose command) keeps the old wiring: `migrate` and every role log in as `booeluo_processing` with `postgres_password`. Every `make` invocation then prints a warning, `make bootstrap-check`/`plan` report `LEGACY SUPERUSER MODE`, and there is **no** ownership isolation. Use it only until the adoption is done.
+
+The adoption path is tested end to end by [tests/dbprivileges/adopt.sh](../tests/dbprivileges/adopt.sh) on a disposable project: P0 shape through the legacy wiring with real jobs, refused `make compose-up` and refused provisioning without `ADOPT_OWNER` (nothing changed), adoption, idempotent rerun and check, normal wiring with the earlier jobs intact, and the privilege tests against the live stack.
+
+### Rotating database passwords
+
+Not automated. For the migration or runtime role: generate a new value, set it in PostgreSQL as the administrator (`ALTER ROLE booeluo_app PASSWORD '...'`, e.g. through `psql` in the `postgres` container), replace the secret file, and recreate the containers that use it (`make compose-up`; roles read secrets at startup). For the administrator, change it in PostgreSQL first, then `postgres_password`. Provisioning never does this for you.
+
+### Privilege tests
+
+[tests/dbprivileges](../tests/dbprivileges) checks a provisioned, migrated database: the runtime role is no superuser, owns nothing and is denied `CREATE`/`ALTER`/`DROP`/`TRUNCATE`, triggers, schemas, extensions, roles, `SET ROLE`, `pg_authid`, `COPY ... PROGRAM` and `ALTER SYSTEM`, but can read and lock every table and verify the schema; the migration role owns every object, migrates and verifies, creates and migrates a new schema whose tables the runtime role can use at once through the default privileges, and is denied roles, databases and administration; in a live stack every long-running role is connected as the runtime role. The acceptance runner ([Acceptance test stack](#acceptance-test-stack)) provisions with `db-provision` and runs these tests after each end-to-end check.
 
 ## Rootless Podman
 
@@ -194,8 +256,8 @@ make migrate                                                        # build bin/
 - Each migration runs in its own transaction together with its `schema_migrations` record (version, name, SHA-256 checksum). A database-wide advisory lock serializes concurrent runs; re-running is a no-op. A migrator waits at most `-lock-timeout` (default 60s) for a concurrent run and then fails without applying anything.
 - The migrator refuses to run (and `-verify` fails) when an applied migration's checksum differs from the embedded file, when the database records a migration the binary does not know, or when applied versions have a gap. Never edit an applied migration; add a new, higher-numbered file.
 - Long-running roles verify the schema at startup. The api reports not ready until it passes; the other roles refuse to start.
-- Migrations apply to the configured schema, `postgres.schema` (`BOOELUO_POSTGRES_SCHEMA`, default `public`; see [configuration.md](configuration.md#database-schema)), where `schema_migrations` lives as well. `0001_init` runs `CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public`, so the first run in a database must be allowed to create the extension in `public` (the Compose database owner is). A role without `CREATE` on `public` (the PostgreSQL 15+ default for non-owners) needs an administrator to create pgvector in `public` beforehand; see [configuration.md](configuration.md#database-schema).
-- A schema that does not exist makes `migrate` fail with exit status 1 without changing anything (also with `-verify`). `-create-schema` (default off) creates it first with `CREATE SCHEMA IF NOT EXISTS`, under the migration lock; this needs the `CREATE` privilege on the database, and an existing schema is used as is. If a later migration fails, the new schema stays behind empty; that is harmless, and a retry uses it and applies the migrations. `-create-schema` cannot be combined with `-verify` (exit status 2). In Compose, set `BOOELUO_MIGRATE_CREATE_SCHEMA=true` for the run that creates a new schema; the `migrate` service always passes `-create-schema=${BOOELUO_MIGRATE_CREATE_SCHEMA:-false}`.
+- Migrations apply to the configured schema, `postgres.schema` (`BOOELUO_POSTGRES_SCHEMA`, default `public`; see [configuration.md](configuration.md#database-schema)), where `schema_migrations` lives as well. `0001_init` runs `CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public`, which is a no-op once the extension exists. In Compose the migration role `booeluo_migrator` is no superuser, so the extension is created beforehand by provisioning ([Processing database roles](#processing-database-roles)); elsewhere an administrator creates pgvector in `public` before the first run; see [configuration.md](configuration.md#database-schema).
+- A schema that does not exist makes `migrate` fail with exit status 1 without changing anything (also with `-verify`). `-create-schema` (default off) creates it first with `CREATE SCHEMA IF NOT EXISTS`, under the migration lock; this needs the `CREATE` privilege on the database, and an existing schema is used as is. If a later migration fails, the new schema stays behind empty; that is harmless, and a retry uses it and applies the migrations. `-create-schema` cannot be combined with `-verify` (exit status 2). In Compose, set `BOOELUO_MIGRATE_CREATE_SCHEMA=true` for the run that creates a new schema; the `migrate` service always passes `-create-schema=${BOOELUO_MIGRATE_CREATE_SCHEMA:-false}`. The migration role has `CREATE` on the database for this; `make processing-db-provision` with `BOOELUO_POSTGRES_SCHEMA` set also creates the schema itself, owned by `booeluo_migrator`, so `-create-schema` is then not needed.
 - `migrate -h` prints all flags.
 
 The tables are summarized in [architecture.md](architecture.md#database-schema).
@@ -355,7 +417,7 @@ Not implemented. Today every role writes structured JSON logs to stdout, and the
 
 [tests/acceptance/](../tests/acceptance) holds two runners. Both need an explicit test project name, `BOOELUO_ACC_PROJECT=booeluo-acc-<name>`, refuse any other name (including the default project `booeluo`) and remove only what they created. The results of the latest runs are recorded in [acceptance.md](acceptance.md).
 
-**Compose stack** ([stack.sh](../tests/acceptance/stack.sh)): builds the images under their own tag (`0.1.0-p0-acc`), starts `deploy/compose.yaml` as project `<name>` with test-only random secrets in `${TMPDIR:-/tmp}/booeluo-acc/<name>/secrets` (never `deploy/secrets/`), runs the end-to-end check, restarts the roles and re-runs `migrate`, checks again (earlier jobs must still be there), and removes the project with `down -v`, which deletes only that project's volumes. BOOELUO_* variables of your shell are ignored.
+**Compose stack** ([stack.sh](../tests/acceptance/stack.sh)): builds the images under their own tag (`0.1.0-p0-acc`), starts `deploy/compose.yaml` as project `<name>` with test-only random secrets in `${TMPDIR:-/tmp}/booeluo-acc/<name>/secrets` (never `deploy/secrets/`), starts PostgreSQL and NATS, provisions the database roles with the one-shot `db-provision` (as `make bootstrap` does on a new volume), starts the rest, runs the end-to-end check followed by `db-provision check` and the privilege tests ([tests/dbprivileges](../tests/dbprivileges)), restarts the roles and re-runs `migrate`, checks again (earlier jobs must still be there), and removes the project with `down -v`, which deletes only that project's volumes. BOOELUO_* variables of your shell are ignored.
 
 ```bash
 # Normal environment: service DNS and engine health checks (`up --wait`).
@@ -406,4 +468,5 @@ What to do after common failures of a running stack. All of these keep the durab
 - Authentication attempts are not rate limited.
 - There is no automatic retention for job events or results.
 - The staging volume has no size limit of its own; `api.uploads.quota_bytes` must stay below the free space of its file system.
-- Running against external PostgreSQL and NATS is supported by configuration but has not yet been tested end to end.
+- Running against external PostgreSQL and NATS is supported by configuration but has not yet been tested end to end (including provisioning the database roles on an external server).
+- Database password rotation is manual ([Rotating database passwords](#rotating-database-passwords)).

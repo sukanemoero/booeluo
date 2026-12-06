@@ -1,0 +1,199 @@
+# booeluo Booru (Moebooru) services — overlay for deploy/compose.yaml (P1 B2).
+#
+#   podman compose -f deploy/compose.yaml -f deploy/compose.booru.yaml ...
+#   (or the make targets of deploy/moebooru/booru.mk; docs/booru.md)
+#
+# Opt-in: every service here has a profile, so the existing profiles
+# (bundled, bundled-postgres, bundled-nats, bundled-postgres-booru) and the
+# Processing roles are unchanged when this file is added.
+#
+#   moebooru-provision  profile booru-provision. Explicit one-shot
+#                       (`compose run --rm moebooru-provision`): creates the
+#                       database `moebooru`, its owner role and its runtime
+#                       role with the PostgreSQL server's administrative
+#                       credential (secret booru_db_admin_password). Never
+#                       started by `up`.
+#   moebooru-setup      profile booru. One-shot on every start: native
+#                       migrations (rails db:prepare) as the owner role, then
+#                       the account task (administrator + service account)
+#                       as the runtime role. Idempotent; never resets accounts.
+#   moebooru            profile booru. Puma as the runtime role (DML only),
+#                       after moebooru-setup exited 0. Internal only: no
+#                       published port (loopback publish: the optional
+#                       overlay deploy/moebooru/compose.publish.yaml).
+#
+# Image: localhost/booeluo/moebooru:${BOOELUO_MOEBOORU_IMAGE_TAG}, built by
+# `make booru-image` (deploy/moebooru/Containerfile needs a second build
+# context, which the Compose classic builder cannot pass; pull_policy never
+# keeps Compose from pulling a same-named image from elsewhere).
+#
+# Configuration: ${BOOELUO_BOORU_CONFIG_FILE} (default
+# moebooru/booeluo.booru.compose.yaml) mounted read-only at
+# /etc/booeluo/config.yaml; booru-config hands booru.postgres (runtime) or
+# booru.migration.postgres (owner) to Rails as MB_DATABASE_URL in the process
+# environment only.
+#
+# Secrets (files under BOOELUO_SECRETS_DIR, created add-only by
+# `make booru-secrets-init`; never mounted into a Processing role):
+#   moebooru_secret_key_base, moebooru_password_salt  Rails/Moebooru (never rotate the salt:
+#                                                     it invalidates every password)
+#   moebooru_owner_password, moebooru_app_password    database roles
+#   moebooru_admin_password                           initial administrator
+#   moebooru_service_api_key                          booeluo service account API key
+#   booru_db_admin_password                           only moebooru-provision; file
+#                                                     ${BOOELUO_BOORU_DB_ADMIN_SECRET}
+#                                                     (booru_postgres_password for
+#                                                     postgres-booru, postgres_password
+#                                                     for the shared bundled server)
+#
+# Originals are NOT access-controlled by Moebooru: everything under /data/
+# (active, pending, deleted and orphaned files) is served to anyone who can
+# reach the service. Keep it on the private backend network (docs/booru.md).
+
+x-moebooru: &moebooru
+  image: localhost/booeluo/moebooru:${BOOELUO_MOEBOORU_IMAGE_TAG:-fc5b4e28-b2}
+  pull_policy: never
+  networks:
+    - backend
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  tmpfs:
+    - /tmp:size=64m,mode=1777
+    - /app/tmp/cache:size=128m,mode=1777
+    - /app/tmp/pids:size=1m,mode=1777
+  volumes:
+    - ${BOOELUO_BOORU_CONFIG_FILE:-./moebooru/booeluo.booru.compose.yaml}:/etc/booeluo/config.yaml:ro
+  environment: &moebooru-env
+    BOOELUO_CONFIG: /etc/booeluo/config.yaml
+    MB_APP_NAME: ${BOOELUO_MOEBOORU_APP_NAME:-booeluo}
+    MB_SERVER_HOST: ${BOOELUO_MOEBOORU_SERVER_HOST:-moebooru:3000}
+    MB_URL_BASE: ${BOOELUO_MOEBOORU_URL_BASE:-http://moebooru:3000}
+    RAILS_LOG_LEVEL: ${BOOELUO_MOEBOORU_LOG_LEVEL:-info}
+    # Pass-through overrides of the native database settings (only when set
+    # in the invoking shell; never passed to a Processing role).
+    BOOELUO_BOORU_POSTGRES_HOST:
+    BOOELUO_BOORU_POSTGRES_PORT:
+    BOOELUO_BOORU_POSTGRES_DATABASE:
+    BOOELUO_BOORU_POSTGRES_USER:
+    BOOELUO_BOORU_POSTGRES_SSLMODE:
+    BOOELUO_BOORU_POSTGRES_SSLROOTCERT:
+    BOOELUO_BOORU_POSTGRES_PASSWORD_FILE:
+    BOOELUO_BOORU_MIGRATION_POSTGRES_USER:
+    BOOELUO_BOORU_MIGRATION_POSTGRES_PASSWORD_FILE:
+  depends_on: &moebooru-db
+    # Not required: the server that is not selected (or an external one) is
+    # simply not started.
+    postgres:
+      condition: service_healthy
+      required: false
+    postgres-booru:
+      condition: service_healthy
+      required: false
+
+services:
+  moebooru-provision:
+    <<: *moebooru
+    profiles: [booru-provision]
+    command: ["provision"]
+    restart: "no"
+    secrets:
+      - booru_db_admin_password
+      - moebooru_owner_password
+      - moebooru_app_password
+    environment:
+      <<: *moebooru-env
+      MB_PROVISION_ADMIN_USER: ${BOOELUO_BOORU_DB_ADMIN_USER:-booru_admin}
+      MB_PROVISION_ADMIN_DATABASE: ${BOOELUO_BOORU_DB_ADMIN_DATABASE:-postgres}
+      MB_PROVISION_ADMIN_PASSWORD_FILE: /run/secrets/booru_db_admin_password
+    deploy:
+      resources:
+        limits:
+          memory: 512m
+          pids: 128
+
+  moebooru-setup:
+    <<: *moebooru
+    profiles: [booru]
+    command: ["setup"]
+    restart: "no"
+    secrets:
+      - moebooru_owner_password
+      - moebooru_app_password
+      - moebooru_admin_password
+      - moebooru_service_api_key
+      - moebooru_password_salt
+      - moebooru_secret_key_base
+    environment:
+      <<: *moebooru-env
+      MB_ADMIN_NAME: ${BOOELUO_MOEBOORU_ADMIN_NAME:-booeluo_admin}
+      # Privileged (30): uploads are active and not subject to the Member
+      # daily limit. 33 (Contributor) is also accepted; nothing higher.
+      MB_SERVICE_LEVEL: ${BOOELUO_MOEBOORU_SERVICE_LEVEL:-30}
+    # db:prepare on an empty database loads db/structure.sql with psql.
+    stop_grace_period: 60s
+    deploy:
+      resources:
+        limits:
+          memory: 768m
+          pids: 128
+
+  moebooru:
+    <<: *moebooru
+    profiles: [booru]
+    command: ["server"]
+    restart: unless-stopped
+    secrets:
+      - moebooru_app_password
+      - moebooru_password_salt
+      - moebooru_secret_key_base
+    environment:
+      <<: *moebooru-env
+      RAILS_MAX_THREADS: ${BOOELUO_MOEBOORU_THREADS:-3}
+    volumes:
+      - ${BOOELUO_BOORU_CONFIG_FILE:-./moebooru/booeluo.booru.compose.yaml}:/etc/booeluo/config.yaml:ro
+      # Originals/previews (public/data -> /var/lib/moebooru/data) and the
+      # upload work directory (tmp/work -> /var/lib/moebooru/work) on one
+      # file system: uploads are renamed from work into data.
+      - moebooru-data:/var/lib/moebooru
+    depends_on:
+      <<: *moebooru-db
+      moebooru-setup:
+        condition: service_completed_successfully
+    expose:
+      - "3000"
+    # Readiness touches the database (500 while it is unreachable);
+    # /favicon.ico would stay 200 without a database.
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "--max-time", "5", "http://127.0.0.1:3000/post.json?limit=1"]
+      interval: 10s
+      timeout: 8s
+      retries: 3
+      start_period: 60s
+    stop_grace_period: 40s
+    deploy:
+      resources:
+        limits:
+          memory: 1g
+          pids: 256
+
+volumes:
+  # Moebooru originals, previews and upload work directory. Back it up
+  # together with the moebooru database (docs/booru.md#backup).
+  moebooru-data: {}
+
+secrets:
+  moebooru_secret_key_base:
+    file: ${BOOELUO_SECRETS_DIR:-./secrets}/moebooru_secret_key_base
+  moebooru_password_salt:
+    file: ${BOOELUO_SECRETS_DIR:-./secrets}/moebooru_password_salt
+  moebooru_owner_password:
+    file: ${BOOELUO_SECRETS_DIR:-./secrets}/moebooru_owner_password
+  moebooru_app_password:
+    file: ${BOOELUO_SECRETS_DIR:-./secrets}/moebooru_app_password
+  moebooru_admin_password:
+    file: ${BOOELUO_SECRETS_DIR:-./secrets}/moebooru_admin_password
+  moebooru_service_api_key:
+    file: ${BOOELUO_SECRETS_DIR:-./secrets}/moebooru_service_api_key
+  booru_db_admin_password:
+    file: ${BOOELUO_SECRETS_DIR:-./secrets}/${BOOELUO_BOORU_DB_ADMIN_SECRET:-booru_postgres_password}

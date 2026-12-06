@@ -11,6 +11,10 @@
 secrets:
   postgres_password:
     file: ${BOOELUO_ACC_SECRETS_DIR:?run through tests/acceptance/stack.sh}/postgres_password
+  postgres_migrator_password:
+    file: ${BOOELUO_ACC_SECRETS_DIR:?run through tests/acceptance/stack.sh}/postgres_migrator_password
+  postgres_app_password:
+    file: ${BOOELUO_ACC_SECRETS_DIR:?run through tests/acceptance/stack.sh}/postgres_app_password
   nats_password:
     file: ${BOOELUO_ACC_SECRETS_DIR:?run through tests/acceptance/stack.sh}/nats_password
   api_admin_token:

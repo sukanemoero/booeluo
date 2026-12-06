@@ -165,9 +165,10 @@ func TestBootstrapLive(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			applyOut := out
 			containers := []string{l.project + "-postgres-1", l.project + "-nats-1"}
 			volumes := []string{l.project + "_postgres-data", l.project + "_nats-data"}
-			secrets := []string{"postgres_password", "nats_password"}
+			secrets := []string{"postgres_password", "postgres_migrator_password", "postgres_app_password", "nats_password"}
 			if pg == "2" {
 				containers = append(containers, l.project+"-postgres-booru-1")
 				volumes = append(volumes, l.project+"_postgres-booru-data")
@@ -186,6 +187,10 @@ func TestBootstrapLive(t *testing.T) {
 			t.Logf("rerun:\n%s", out)
 			if err != nil {
 				t.Fatal(err)
+			}
+			// The rerun finds an existing volume: no implicit provisioning.
+			if strings.Contains(out, "provision: apply") || !strings.Contains(out, "not provisioned implicitly") {
+				t.Errorf("rerun provisioned implicitly or gave no hint")
 			}
 			l.waitHealthy(containers)
 			after := l.snapshot(secrets, volumes, containers)
@@ -227,12 +232,17 @@ func TestBootstrapLive(t *testing.T) {
 				}
 				return strings.TrimSpace(string(out))
 			}
-			q := "SELECT string_agg(rolname, ',' ORDER BY rolname) FROM pg_roles WHERE rolname IN ('booeluo_processing','booru_admin','moebooru')"
-			if got := psql(l.project+"-postgres-1", "booeluo_processing", "booeluo_processing", q); got != "booeluo_processing" {
+			// The new postgres volume was provisioned by bootstrap: the
+			// migration and runtime roles exist and are no superusers.
+			q := "SELECT string_agg(rolname || ':' || rolsuper, ',' ORDER BY rolname) FROM pg_roles WHERE rolname IN ('booeluo_processing','booeluo_migrator','booeluo_app','booru_admin','moebooru')"
+			if got := psql(l.project+"-postgres-1", "booeluo_processing", "booeluo_processing", q); got != "booeluo_app:false,booeluo_migrator:false,booeluo_processing:true" {
 				t.Errorf("roles on postgres = %q", got)
 			}
+			if !strings.Contains(applyOut, "provision: apply complete") {
+				t.Errorf("first apply did not provision the roles")
+			}
 			if pg == "2" {
-				if got := psql(l.project+"-postgres-booru-1", "booru_admin", "booru_admin", q); got != "booru_admin" {
+				if got := psql(l.project+"-postgres-booru-1", "booru_admin", "booru_admin", q); got != "booru_admin:true" {
 					t.Errorf("roles on postgres-booru = %q", got)
 				}
 				if got := psql(l.project+"-postgres-booru-1", "booru_admin", "booru_admin", "SELECT count(*) FROM pg_database WHERE datname='moebooru'"); got != "0" {

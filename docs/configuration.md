@@ -105,6 +105,9 @@ Single files can also be Compose secrets (`secrets:` with `file:`), mounted at `
 
 ### Local secret files
 
+Processing PostgreSQL credentials are three separate files ([operations.md](operations.md#processing-database-roles)): `postgres_password` (the bundled server's administrator, used only by the server and the provisioning step), `postgres_migrator_password` (`migrate`, role `booeluo_migrator`) and `postgres_app_password` (`api`, `coordinator`, `outbox`, `worker-embedding`, role `booeluo_app`). `make bootstrap` and `make processing-db-secrets` (also run by `make processing-db-provision` and, with the Make fragment, by `make compose-up`) create the two role files add-only. Compose mounts each container's own file at `/run/secrets/postgres_password`, which is why the mounted configuration uses that path with `user: booeluo_app`; `migrate` overrides the user with `BOOELUO_MIGRATE_POSTGRES_USER` (default `booeluo_migrator`). `BOOELUO_POSTGRES_USER` (passed to the long-running roles) and `BOOELUO_MIGRATE_POSTGRES_USER` also name the roles that provisioning creates; `BOOELUO_POSTGRES_ADMIN_USER` (default `booeluo_processing`) names the administrator it logs in as.
+
+
 `make secrets-init` creates `deploy/secrets/postgres_password`, `nats_password`, `api_admin_token` and `api_client_token` with random alphanumeric values (starting with a letter, as NATS variable resolution requires). It never overwrites an existing file. The directory is made private to your user, while the files are world-readable so the container users can read the bind-mounted secrets. Only the `*.example` templates in that directory are committed.
 
 ## Sections
@@ -149,16 +152,18 @@ Sharing one database across environments: give each environment its own schema (
 - the migration advisory lock, which is database-wide, so `migrate` runs of different schemas run one after the other;
 - connection limits, resources and backups of the database. The JetStream streams are not separated by schema: environments sharing a database still need separate NATS servers (or accounts).
 
-A missing schema is never silently replaced by `public` (PostgreSQL itself skips missing schemas, and schemas the user has no `USAGE` on, on the search path): `migrate` fails with exit status 1, `migrate -verify` and role startup fail, and the `schema` health check reports `schema_missing`. Create the schema beforehand (`CREATE SCHEMA booeluo_staging AUTHORIZATION booeluo_processing;`) or run `migrate -create-schema` once (see [operations.md](operations.md#database-migrations)).
+A missing schema is never silently replaced by `public` (PostgreSQL itself skips missing schemas, and schemas the user has no `USAGE` on, on the search path): `migrate` fails with exit status 1, `migrate -verify` and role startup fail, and the `schema` health check reports `schema_missing`. Create the schema beforehand (`make processing-db-provision` with `BOOELUO_POSTGRES_SCHEMA=booeluo_staging` creates it owned by the migration role, or `CREATE SCHEMA booeluo_staging AUTHORIZATION booeluo_migrator;`) or run `migrate -create-schema` once (see [operations.md](operations.md#database-migrations)).
 
 Required privileges:
 
 | Who | Needs |
 |---|---|
 | `migrate` | `CREATE` on the database for `-create-schema` (only when the schema is missing); `USAGE` and `CREATE` on the schema (owning it is simplest); once per database, the right to create the `vector` extension in `public` (see below) |
-| roles (`api`, `coordinator`, `outbox`, `worker-embedding`) | `USAGE` on the schema and on `public`; `SELECT`, `INSERT`, `UPDATE`, `DELETE` on its tables and `USAGE` on its sequences. The Compose setup uses one database owner for everything. |
+| roles (`api`, `coordinator`, `outbox`, `worker-embedding`) | `USAGE` on the schema and on `public`; `SELECT`, `INSERT`, `UPDATE`, `DELETE` on its tables and `USAGE` on its sequences. No DDL, no `TRUNCATE`, no ownership. |
 
-pgvector: migration `0001_init` runs `CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public` in every schema it migrates. Once the extension exists this is a no-op, but the first run needs the right to create the extension and `CREATE` on `public`. Since PostgreSQL 15, ordinary roles no longer have `CREATE` on `public` by default, so unless `migrate` runs as the database owner (as in Compose), an administrator creates the extension beforehand: `CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public;`.
+Compose provisions exactly this: the migration role `booeluo_migrator` (no superuser) owns the schema objects, and the runtime role `booeluo_app` gets the role privileges through default privileges of the migration role, so later migrations need no manual grants (see [operations.md](operations.md#processing-database-roles)).
+
+pgvector: migration `0001_init` runs `CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public` in every schema it migrates. Once the extension exists this is a no-op, but the first run needs the right to create the extension and `CREATE` on `public`. Since PostgreSQL 15, ordinary roles no longer have `CREATE` on `public` by default, so an administrator creates the extension beforehand: `CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public;` (in Compose the provisioning step does).
 
 A failed `migrate -create-schema` run can leave the newly created schema empty (the schema is created before the migrations run, and a failing migration rolls back only its own transaction). That is harmless: a retry finds the schema, uses it as is and applies the migrations.
 
@@ -206,7 +211,7 @@ Rules:
 postgres:
   host: postgres
   database: booeluo_processing
-  user: booeluo_processing
+  user: booeluo_app
   password_file: /run/secrets/postgres_password
 api:
   postgres:
@@ -341,6 +346,37 @@ Staged uploads (`POST /v1/uploads`) and the staging cleanup loop. See [architect
 | `cleanup.batch_size` | `100` | 1 .. 1000 removals and releases per tick |
 
 The staging volume is not size-limited by Compose; keep `quota_bytes` below the free space of its file system.
+
+### `booru` (roles that require the Booru)
+
+The Booru (Moebooru) HTTP client. Its settings are resolved and validated only for a role that requires the Booru dependency; no P0 role does, so for every current role the block is ignored: no `BOOELUO_BOORU_*` variable is looked up and no Booru secret file is read. `booru.postgres` and `booru.migration.postgres` are Moebooru's own database settings, used only by the deployment layer (`booru-config`, see [`postgres`](#postgres)); no role ever resolves them, whether or not it requires the Booru.
+
+| Key | Environment | Default | Allowed |
+|---|---|---|---|
+| `enabled` | `BOOELUO_BOORU_ENABLED` | `false` | when false nothing else is read or validated and the client refuses to start |
+| `adapter` | `BOOELUO_BOORU_ADAPTER` | `moebooru` | `moebooru` only |
+| `instance_id` | `BOOELUO_BOORU_INSTANCE_ID` | none | required; `^[a-z][a-z0-9_-]{0,62}$`; the stable collection identity: external post IDs are scoped by it, so never change it when the endpoint changes |
+| `endpoint` | `BOOELUO_BOORU_ENDPOINT` | none | required; internal base URL for server-to-server calls: absolute `http` or `https`, optional path prefix, no credentials, query or fragment |
+| `public_url` | `BOOELUO_BOORU_PUBLIC_URL` | empty | optional browser-facing origin, same rules; never used for server-to-server calls and not evidence that a file is public |
+| `auth.username` | `BOOELUO_BOORU_AUTH_USERNAME` | none | required; the service account (no whitespace, at most 100 bytes) |
+| `auth.api_key_file`, `auth.api_key` | `BOOELUO_BOORU_AUTH_API_KEY_FILE`, `BOOELUO_BOORU_AUTH_API_KEY` | none | required; see [Secrets](#secrets) (file > direct value, environment over YAML in each); no whitespace |
+| `http.connect_timeout` | `BOOELUO_BOORU_HTTP_CONNECT_TIMEOUT` | `5s` | 100ms .. 1m, TCP connect and TLS handshake |
+| `http.request_timeout` | `BOOELUO_BOORU_HTTP_REQUEST_TIMEOUT` | `30s` | 1s .. 10m per read, including reading an original to the end |
+| `http.upload_timeout` | `BOOELUO_BOORU_HTTP_UPLOAD_TIMEOUT` | `5m` | 1s .. 1h per upload, including the response |
+| `http.max_upload_bytes` | `BOOELUO_BOORU_HTTP_MAX_UPLOAD_BYTES` | `67108864` (64 MiB) | 1 .. 1 GiB; larger uploads are refused before anything is sent |
+| `http.max_original_bytes` | `BOOELUO_BOORU_HTTP_MAX_ORIGINAL_BYTES` | `134217728` (128 MiB) | 1 .. 1 GiB per original read back |
+| `http.max_response_bytes` | `BOOELUO_BOORU_HTTP_MAX_RESPONSE_BYTES` | `4194304` (4 MiB) | 4 KiB .. 64 MiB per JSON response |
+| `tls.ca_file`, `tls.ca` | `BOOELUO_BOORU_TLS_CA_FILE`, `BOOELUO_BOORU_TLS_CA` | system roots | PEM CA bundle (file > inline); only with an `https` endpoint |
+| `tls.server_name` | `BOOELUO_BOORU_TLS_SERVER_NAME` | endpoint host | only with an `https` endpoint |
+
+Unset or zero timeouts and limits take the default. A variable that is set but empty is an error.
+
+Behavior of the client (verified against the pinned Moebooru revision):
+
+- **Authentication.** The account name and API key are sent as the request parameters `username` and `api_key`: multipart form fields on uploads, query parameters on reads (Moebooru's `post.json` is GET-only). Moebooru filters `api_key` from its own log (`[FILTERED]`), but a reverse proxy in front of it may log query strings: do not log them there, or reach Moebooru directly on the private network. The account needs level 30 (Privileged) or higher, otherwise uploads stay pending. The client never logs, and its errors never contain, the key, a credentialed URL or request/response bodies.
+- **Transport.** TLS verification is always on. `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` are ignored: the client always connects directly to `endpoint`. API requests never follow redirects. Originals are read only from the endpoint's origin (scheme, host and port): a reported file URL or redirect to any other origin is refused, and no credentials are sent with original reads. Moebooru serves originals without any access control, which is why it must stay on a private network.
+- **Uploads** go to `POST <endpoint>/post/create.json`, always with the file (a source URL is only an attribution string; empty files are refused because Moebooru would otherwise download an `http(s)` source itself). Tags must not contain whitespace and must not be Moebooru metatags (`pool:`, `-pool:`, `rating:`, `parent:`, `child:`, bare `q`/`s`/`e`). `md5=` is never sent (Moebooru deletes the new post when it differs, which JPEG metadata stripping causes). Outcomes: new post; duplicate (HTTP 423, the existing post, whose tags Moebooru merges with the submitted ones); invalid input (420, 424); throttled (421); unauthorized (403); unavailable (nothing sent: connection refused, DNS, TLS handshake); **uncertain** (anything after the request body may have reached Moebooru: timeout, connection loss, 5xx, an unexpected or unparsable answer). An uncertain upload may still create a post, possibly visible only a moment later; it is never retried blindly.
+- **Stored content.** Moebooru strips JPEG comment/IPTC/XMP segments and the EXIF thumbnail before storing, so the reported MD5 (and the bytes served) can differ from the uploaded bytes; other formats are stored unchanged. Lookups by content use the stored MD5.
 
 ## Cross-section rules
 

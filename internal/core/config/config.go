@@ -60,6 +60,10 @@ type Dependency string
 const (
 	DependencyPostgres Dependency = "postgres"
 	DependencyNATS     Dependency = "nats"
+	// DependencyBooru is the Booru HTTP client (booru.* except the native
+	// database blocks). No P0 role requires it; roles that talk to the
+	// Booru (and tools via LoadOptions.AlsoRequire) do.
+	DependencyBooru Dependency = "booru"
 )
 
 // roleDependencies lists, per role, the infrastructure it requires. Only these
@@ -738,6 +742,9 @@ func (c *Config) Validate() error {
 
 	if c.Requires(DependencyPostgres) {
 		errs = append(errs, c.Postgres.validate()...)
+	}
+	if c.Requires(DependencyBooru) {
+		errs = append(errs, c.Booru.validateClient()...)
 	}
 	if c.Requires(DependencyNATS) {
 		errs = append(errs, c.NATS.validate()...)
