@@ -43,35 +43,16 @@ Every port is published on `127.0.0.1` only. Nothing is reachable from other hos
 
 ### Required
 
-Every installation needs these:
-
-| What | Version / amount | How to check |
-|---|---|---|
-| Operating system | Linux. The stack is tested with rootless Podman. | `uname -sm` |
-| Container engine | Podman with `podman compose`, or Docker | `podman --version` / `docker --version` |
-| Compose provider | Docker Compose **v2.20.2 or later**. `podman compose` hands off to an installed provider, and that provider must be Docker Compose. | `podman compose version` (shows `Executing external compose provider ".../docker-compose"` and a Docker Compose version) / `docker compose version` |
-| systemd user session (rootless Podman only) | a normal login session; health checks and container name resolution need it | `echo $XDG_RUNTIME_DIR` prints `/run/user/<uid>` |
-| GNU make, bash, git, curl | any current version; `deploy/bootstrap.sh` needs bash 4 or later | `make --version`, `bash --version`, `git --version`, `curl --version` |
-| Memory | The containers' memory limits add up to about 2.2 GiB for the default stack. Plan on 4 GB of RAM. | `free -h` |
-| Disk | about 1.5 GB of base images (the Go build image and PostgreSQL), plus your data | `df -h` |
-| Free loopback ports | `8080` (API), `5432` (PostgreSQL), `4222` (NATS) | `ss -ltn` |
-
-You do not need Go or openssl. The images are built inside containers, and the secrets are generated from `/dev/urandom`.
+- Linux with 4 GB of RAM
+- Podman or Docker, with Docker Compose v2.20.2 or later
+- GNU make, bash 4 or later, git and curl
+- Free local ports 8080, 5432 and 4222
 
 ### Optional
 
-Only some installations need these:
-
-| What | When you need it | What to prepare |
-|---|---|---|
-| jq | to read the JSON answers in the checks below | `jq --version`; without it, read the raw output |
-| Your own image tag | recommended for every install. The role images are built as `localhost/booeluo/processing-<role>:<tag>`; the default tag `0.1.0-p0` has not changed since P0, so a later version would overwrite the images you need to roll back. | a tag such as `0.2.0-p1` for `BOOELUO_IMAGE_TAG` |
-| Custom secrets directory | to keep passwords and API tokens outside the checkout (default `deploy/secrets/`: git-ignored, private to your user, existing files never overwritten) | an absolute path for `BOOELUO_SECRETS_DIR`, exported in your shell before every `make` command. Not in `deploy/.env`: make does not read that file. |
-| Docker instead of Podman | Docker is your engine | `CONTAINER_ENGINE=docker` on every `make` command, or exported once in your shell |
-| External PostgreSQL | you already run PostgreSQL with pgvector | host and port; an existing database (default name `booeluo_processing`; provisioning does not create it); the pgvector extension available on the server; an administrator login that can create roles and the `vector` extension and grant on the database (a superuser is simplest) and its password; for TLS, the sslmode and CA certificate |
-| External NATS | you already run NATS with JetStream | the URL (`nats://host:4222`, or `tls://host:4222` for TLS); JetStream enabled; a user (default `processing`) and its password; for TLS, the CA certificate |
-| Second local PostgreSQL server | Moebooru should get its own PostgreSQL server (`POSTGRES_INSTANCES=2`) | free loopback port `5433`; 1 GiB more memory |
-| Permanent storage in Moebooru | uploads must be kept permanently (otherwise they live only in a bounded scratch area) | an x86_64 host (the Moebooru image is built for `linux/amd64`); memory limits of about 3.7 GiB in total with Moebooru and both storage workers, so plan on 8 GB of RAM; about 2.5 GB more disk to build Moebooru (Ruby base image and the result). Moebooru publishes no port unless you ask it to. |
+- `jq`, to read the JSON output of the checks
+- An existing PostgreSQL with pgvector, or NATS with JetStream, if you do not want the bundled servers (step 5)
+- For permanent storage in Moebooru: an x86_64 host and 8 GB of RAM (step 11)
 
 ## Quick install
 
