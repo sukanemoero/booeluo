@@ -148,78 +148,96 @@ func (s *VectorStore) ImportEmbedding(ctx context.Context, e vectors.Embedding) 
 }
 
 func (s *VectorStore) putEmbedding(ctx context.Context, l *jobs.Lease, e vectors.Embedding) (id string, created bool, err error) {
-	sp, fp, err := s.Space(ctx, e.SpaceID)
+	sp, err := s.prepareEmbedding(ctx, e)
 	if err != nil {
 		return "", false, err
 	}
-	if sp.Fingerprint() != fp {
-		return "", false, fmt.Errorf("%w: stored fingerprint of space %q does not verify", jobs.ErrConflict, sp.ID)
-	}
-	if err := e.Validate(sp); err != nil {
-		return "", false, err
-	}
-	m, err := s.Member(ctx, e.SpaceID, e.ProfileID)
-	if err != nil {
-		return "", false, err
-	}
-	if !slices.Contains(m.Scopes, e.Input.Scope) {
-		return "", false, fmt.Errorf("%w: profile %q may not embed scope %s in space %q", knowledge.ErrIncompatibleSpace,
-			e.ProfileID, e.Input.Scope, e.SpaceID)
-	}
-	key := e.Input.Key()
-	vec := FormatVector(e.Vector)
 	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		var job, step *string
-		var attempt *int
-		var token *int64
 		if l != nil {
 			if _, err := checkLease(ctx, tx, *l); err != nil {
 				return err
 			}
-			job, step, attempt, token = &l.JobID, &l.StepID, &l.Attempt, &l.FencingToken
 		}
-		var asset *string
-		var rev *int
-		var sum, text []byte
-		if src := e.Input.Source; src != nil {
-			if err := lockStoredRevision(ctx, tx, *src); err != nil {
-				return err
-			}
-			asset, rev, sum = &src.AssetID, &src.Revision, src.StoredSHA256[:]
-		}
-		if e.Input.TextDigest != ([32]byte{}) {
-			text = e.Input.TextDigest[:]
-		}
-		err := tx.QueryRow(ctx, `
-			INSERT INTO embedding_vectors (space_id, profile_id, dimension, input_scope, input_key, asset_id, asset_revision,
-			    source_sha256, artifact_id, semantic_snapshot_id, text_digest, text_kind, embedding,
-			    job_id, step_id, attempt, fencing_token)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NULLIF($9, '')::uuid, NULLIF($10, '')::uuid, $11, NULLIF($12, ''),
-			    $13::text::public.vector, $14, $15, $16, $17)
-			ON CONFLICT (space_id, profile_id, input_key) DO NOTHING
-			RETURNING id::text`,
-			e.SpaceID, e.ProfileID, sp.Dimension, e.Input.Scope, key[:], asset, rev, sum, e.Input.ArtifactID,
-			e.Input.SnapshotID, text, string(e.Input.TextKind), vec, job, step, attempt, token).Scan(&id)
-		if err == nil {
-			created = true
-			return nil
-		}
-		if !errors.Is(err, pgx.ErrNoRows) {
-			return mapVectorErr(err)
-		}
-		var same bool
-		if err := tx.QueryRow(ctx, `
-			SELECT id::text, embedding = $4::text::public.vector FROM embedding_vectors
-			WHERE space_id = $1 AND profile_id = $2 AND input_key = $3`, e.SpaceID, e.ProfileID, key[:], vec).
-			Scan(&id, &same); err != nil {
-			return mapErr(err)
-		}
-		if !same {
-			return fmt.Errorf("%w: a different vector exists for this input", jobs.ErrConflict)
-		}
-		return nil
+		id, created, err = insertEmbedding(ctx, tx, l, sp, e)
+		return err
 	})
 	return id, created, mapErr(err)
+}
+
+// prepareEmbedding verifies the space fingerprint, the embedding against
+// the space and the profile's membership and scope.
+func (s *VectorStore) prepareEmbedding(ctx context.Context, e vectors.Embedding) (vectors.Space, error) {
+	sp, fp, err := s.Space(ctx, e.SpaceID)
+	if err != nil {
+		return vectors.Space{}, err
+	}
+	if sp.Fingerprint() != fp {
+		return vectors.Space{}, fmt.Errorf("%w: stored fingerprint of space %q does not verify", jobs.ErrConflict, sp.ID)
+	}
+	if err := e.Validate(sp); err != nil {
+		return vectors.Space{}, err
+	}
+	m, err := s.Member(ctx, e.SpaceID, e.ProfileID)
+	if err != nil {
+		return vectors.Space{}, err
+	}
+	if !slices.Contains(m.Scopes, e.Input.Scope) {
+		return vectors.Space{}, fmt.Errorf("%w: profile %q may not embed scope %s in space %q", knowledge.ErrIncompatibleSpace,
+			e.ProfileID, e.Input.Scope, e.SpaceID)
+	}
+	return sp, nil
+}
+
+// insertEmbedding writes e in tx (the caller checked the lease when l is
+// set). Idempotent on (space, profile, input key).
+func insertEmbedding(ctx context.Context, tx pgx.Tx, l *jobs.Lease, sp vectors.Space, e vectors.Embedding) (id string, created bool, err error) {
+	key := e.Input.Key()
+	vec := FormatVector(e.Vector)
+	var job, step *string
+	var attempt *int
+	var token *int64
+	if l != nil {
+		job, step, attempt, token = &l.JobID, &l.StepID, &l.Attempt, &l.FencingToken
+	}
+	var asset *string
+	var rev *int
+	var sum, text []byte
+	if src := e.Input.Source; src != nil {
+		if err := lockStoredRevision(ctx, tx, *src); err != nil {
+			return "", false, err
+		}
+		asset, rev, sum = &src.AssetID, &src.Revision, src.StoredSHA256[:]
+	}
+	if e.Input.TextDigest != ([32]byte{}) {
+		text = e.Input.TextDigest[:]
+	}
+	err = tx.QueryRow(ctx, `
+		INSERT INTO embedding_vectors (space_id, profile_id, dimension, input_scope, input_key, asset_id, asset_revision,
+		    source_sha256, artifact_id, semantic_snapshot_id, text_digest, text_kind, embedding,
+		    job_id, step_id, attempt, fencing_token)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NULLIF($9, '')::uuid, NULLIF($10, '')::uuid, $11, NULLIF($12, ''),
+		    $13::text::public.vector, $14, $15, $16, $17)
+		ON CONFLICT (space_id, profile_id, input_key) DO NOTHING
+		RETURNING id::text`,
+		e.SpaceID, e.ProfileID, sp.Dimension, e.Input.Scope, key[:], asset, rev, sum, e.Input.ArtifactID,
+		e.Input.SnapshotID, text, string(e.Input.TextKind), vec, job, step, attempt, token).Scan(&id)
+	if err == nil {
+		return id, true, nil
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return "", false, mapVectorErr(err)
+	}
+	var same bool
+	if err := tx.QueryRow(ctx, `
+		SELECT id::text, embedding = $4::text::public.vector FROM embedding_vectors
+		WHERE space_id = $1 AND profile_id = $2 AND input_key = $3`, e.SpaceID, e.ProfileID, key[:], vec).
+		Scan(&id, &same); err != nil {
+		return "", false, mapErr(err)
+	}
+	if !same {
+		return "", false, fmt.Errorf("%w: a different vector exists for this input", jobs.ErrConflict)
+	}
+	return id, false, nil
 }
 
 // lockStoredRevision verifies, under a share lock on the asset row, that

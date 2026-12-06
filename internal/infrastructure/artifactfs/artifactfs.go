@@ -36,6 +36,10 @@ func Open(dir string) (*Store, error) {
 // Close releases the root.
 func (s *Store) Close() error { return s.root.Close() }
 
+// ErrDigestMismatch reports stored bytes that no longer hash to their
+// content-addressed reference.
+var ErrDigestMismatch = errors.New("artifactfs: artifact does not match its digest")
+
 var refRe = regexp.MustCompile(`^([0-9a-f]{2})/([0-9a-f]{64})\.(jpg|png|webp)$`)
 
 // Ext returns the file extension of a supported media type.
@@ -117,7 +121,7 @@ func (s *Store) Read(ref string, max int64) ([]byte, error) {
 	}
 	sum := sha256.Sum256(b)
 	if hex.EncodeToString(sum[:]) != m[2] {
-		return nil, fmt.Errorf("artifactfs: %s does not match its digest", ref)
+		return nil, fmt.Errorf("%w: %s", ErrDigestMismatch, ref)
 	}
 	return b, nil
 }

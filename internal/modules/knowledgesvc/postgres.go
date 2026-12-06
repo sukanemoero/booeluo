@@ -43,3 +43,15 @@ func NewPostgres(pool *pgxpool.Pool, ports Ports, policy semantic.Policy, gopts 
 		graph.New(graphStore{vs, postgres.NewGraphStore(pool)}, gopts),
 	), nil
 }
+
+// NewGraphService returns the graph service over pool (similarity
+// generations, neighborhoods, Atlas), for the index step.
+func NewGraphService(pool *pgxpool.Pool, gopts graph.Options) *graph.Service {
+	return graph.New(graphStore{postgres.NewVectorStore(pool), postgres.NewGraphStore(pool)}, gopts)
+}
+
+// NewSemanticService returns the semantic service over pool, for the
+// snapshot step.
+func NewSemanticService(pool *pgxpool.Pool, policy semantic.Policy) (*semantic.Service, error) {
+	return semantic.New(postgres.NewSemanticStore(pool), policy)
+}

@@ -1,0 +1,148 @@
+package aiwire
+
+import (
+	"context"
+	"errors"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sukanemoero/booeluo/internal/core/config"
+	"github.com/sukanemoero/booeluo/internal/core/content"
+	"github.com/sukanemoero/booeluo/internal/core/jobs"
+	"github.com/sukanemoero/booeluo/internal/infrastructure/budget"
+	"github.com/sukanemoero/booeluo/internal/infrastructure/providers/providermock"
+	"github.com/sukanemoero/booeluo/internal/modules/rerank"
+)
+
+func ledgerDir(t *testing.T) string {
+	t.Helper()
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skip("python3 not available")
+	}
+	pol, err := os.ReadFile(filepath.Join(filepath.Dir(budget.DefaultLedgerScript), "policy.json"))
+	if err != nil {
+		t.Skip("campaign ledger not available")
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "policy.json"), pol, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+func providerFile(t *testing.T, baseURL, keyFile string) string {
+	t.Helper()
+	y := `connection:
+  name: openrouter
+  dialect: openrouter
+  target: openrouter
+  base_url: ` + baseURL + `
+  api_key_file: ` + keyFile + `
+  allow_loopback_http: true
+  request_timeout: 10s
+vision:
+  model: qwen/qwen4-35b-a3b
+  routing: {only: [featherless], require_parameters: true, data_collection: deny, zdr: true}
+  max_tokens: 768
+  temperature: 0.2
+  reasoning_effort: none
+  prices: {prompt_per_m: "0.06", completion_per_m: "0.36", snapshot: openrouter-2026-12-07}
+embedding:
+  model: google/gemini-embedding-2
+  routing: {only: [google-ai-studio], data_collection: deny}
+  dimensions: 1536
+  prices: {prompt_per_m: "0.20", image_per_m: "0.45", snapshot: openrouter-2026-12-07}
+rerank:
+  model: nvidia/nemotron-3.5-rerank-8b:free
+  routing: {only: [nvidia]}
+`
+	p := filepath.Join(t.TempDir(), "providers.yaml")
+	if err := os.WriteFile(p, []byte(y), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func TestOpenQueryEmbedderAndTextReranker(t *testing.T) {
+	dir := ledgerDir(t)
+	key := filepath.Join(t.TempDir(), "key")
+	if err := os.WriteFile(key, []byte("mock-key\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m := &providermock.Server{Key: "mock-key"}
+	srv := httptest.NewServer(m)
+	defer srv.Close()
+	pc := config.ProvidersConfig{ConfigFile: providerFile(t, srv.URL+"/api/v1", key),
+		Ledger: config.LedgerConfig{Script: budget.DefaultLedgerScript, Dir: dir, Python: "python3", Phase: "smoke", Timeout: 30 * time.Second}}
+	ctx := context.Background()
+	p, err := Open(ctx, pc, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !p.Loopback {
+		t.Fatal("loopback not detected")
+	}
+	// Pinned profiles equal the profiles derived from this config (only
+	// endpoint and key differ, which are not part of the identity).
+	pinned, err := PinnedProfiles()
+	if err != nil || len(pinned) != 3 {
+		t.Fatalf("%v", err)
+	}
+	ep, _ := EmbeddingProfile(p.Config, p.Adapters)
+	vp, _ := VisionProfile(p.Config, p.Adapters)
+	rp, _ := RerankProfile(p.Config, p.Adapters)
+	for i, want := range []jobs.Profile{vp, ep, rp} {
+		if pinned[i].Fingerprint() != want.Fingerprint() {
+			t.Fatalf("profile %s differs from the pinned definition", want.ID)
+		}
+	}
+	q := &QueryEmbedder{P: p, Profile: ep}
+	vec, err := q.EmbedQuery(ctx, ep.ID, "red square")
+	if err != nil || len(vec) != 1536 {
+		t.Fatalf("embed query: %d %v", len(vec), err)
+	}
+	if _, err := q.EmbedQuery(ctx, "other", "x"); !errors.Is(err, jobs.ErrInvalidArgument) {
+		t.Fatalf("other profile: %v", err)
+	}
+	rr := &TextReranker{P: p, Profile: rp}
+	caps, err := rr.Capabilities(ctx, rp.ID)
+	if err != nil || !caps.TextToText || caps.TextToImage || caps.TextToMixed || caps.ImageToImage {
+		t.Fatalf("caps %+v %v", caps, err)
+	}
+	res, err := rr.Rerank(ctx, rerank.Request{ProfileID: rp.ID, Query: "red", TopN: 2,
+		Documents: []rerank.Document{{Text: "a red square Tags: red_square"}, {Text: ""}}})
+	if err != nil || len(res.Results) != 2 || res.Results[0].Index != 0 {
+		t.Fatalf("rerank %+v %v", res, err)
+	}
+	ref := content.RevisionRef{AssetID: "a", Revision: 1, Generation: 1}
+	_, err = rr.Rerank(ctx, rerank.Request{ProfileID: rp.ID, Query: "red", TopN: 1, Documents: []rerank.Document{{Text: "x", Image: &ref}}})
+	var re *rerank.Error
+	if !errors.As(err, &re) || re.Code != "image_documents_refused" {
+		t.Fatalf("image document: %v", err)
+	}
+	c := m.Snapshot()
+	if c.Embeddings != 1 || c.Rerank != 1 || c.RerankImageParts != 0 || c.Rejected != 0 {
+		t.Fatalf("mock counts %+v", c)
+	}
+	st, err := p.Ledger.Status(ctx)
+	if err != nil || st.Attempts != 2 || !st.TestLedger {
+		t.Fatalf("ledger %+v %v", st, err)
+	}
+}
+
+func TestOpenRefusesTestLedgerForRemoteEndpoint(t *testing.T) {
+	key := filepath.Join(t.TempDir(), "key")
+	if err := os.WriteFile(key, []byte("k\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	pc := config.ProvidersConfig{ConfigFile: providerFile(t, "https://openrouter.ai/api/v1", key),
+		Ledger: config.LedgerConfig{Script: budget.DefaultLedgerScript, Dir: t.TempDir(), Python: "python3", Phase: "smoke", Timeout: time.Second}}
+	if _, err := Open(context.Background(), pc, nil, nil); err == nil || !strings.Contains(err.Error(), "loopback") {
+		t.Fatalf("remote endpoint with test ledger: %v", err)
+	}
+}

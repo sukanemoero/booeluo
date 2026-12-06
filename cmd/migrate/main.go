@@ -64,6 +64,7 @@ import (
 	"github.com/sukanemoero/booeluo/internal/infrastructure/fixturefs"
 	"github.com/sukanemoero/booeluo/internal/infrastructure/natsjs"
 	"github.com/sukanemoero/booeluo/internal/infrastructure/postgres"
+	"github.com/sukanemoero/booeluo/internal/modules/aiwire"
 	"github.com/sukanemoero/booeluo/internal/modules/embedding/mock"
 )
 
@@ -217,7 +218,15 @@ func provisionBackend(ctx context.Context, nc config.NATSConfig, name string, lo
 const migratePoolMaxConns = 2
 
 // builtinProfiles are the provider profiles registered by -seed-profiles.
-func builtinProfiles() []jobs.Profile { return []jobs.Profile{mock.Profile()} }
+// builtinProfiles are the P0 mock profile and the pinned p2 profiles
+// (vision, whole-image embedding, text rerank; aiwire.PinnedProfiles).
+func builtinProfiles() ([]jobs.Profile, error) {
+	p2, err := aiwire.PinnedProfiles()
+	if err != nil {
+		return nil, err
+	}
+	return append([]jobs.Profile{mock.Profile()}, p2...), nil
+}
 
 func migrate(ctx context.Context, cfg *config.Config, log *slog.Logger, verifyOnly, createSchema bool, lockTimeout time.Duration, seedProfiles bool, fixtureRoot string, fixtureMax int64, fixtures []string) error {
 	pc, err := postgres.PoolConfig(cfg.Postgres, "booeluo-migrate")
@@ -252,7 +261,11 @@ func migrate(ctx context.Context, cfg *config.Config, log *slog.Logger, verifyOn
 
 	if seedProfiles {
 		profiles := postgres.NewProfileStore(pool)
-		for _, p := range builtinProfiles() {
+		builtin, err := builtinProfiles()
+		if err != nil {
+			return err
+		}
+		for _, p := range builtin {
 			created, err := profiles.Register(ctx, p)
 			if err != nil {
 				return fmt.Errorf("seed profile %q: %w", p.ID, err)
@@ -260,6 +273,17 @@ func migrate(ctx context.Context, cfg *config.Config, log *slog.Logger, verifyOn
 			log.Info("provider profile registered", "profile_id", p.ID, "dimension", p.Dimension,
 				"fingerprint", fmt.Sprintf("%x", p.Fingerprint()), "created", created)
 		}
+		// The p2 visual vector space and its (document + text query) member.
+		vs := postgres.NewVectorStore(pool)
+		created, err := vs.CreateSpace(ctx, aiwire.VisualSpace())
+		if err != nil {
+			return fmt.Errorf("seed vector space: %w", err)
+		}
+		mcreated, err := vs.AddMember(ctx, aiwire.VisualMember())
+		if err != nil {
+			return fmt.Errorf("seed vector space member: %w", err)
+		}
+		log.Info("vector space registered", "space_id", aiwire.VisualSpace().ID, "created", created, "member_created", mcreated)
 	}
 
 	if len(fixtures) == 0 {

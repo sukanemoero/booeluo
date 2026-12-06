@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/sukanemoero/booeluo/internal/infrastructure/providers"
+	"github.com/sukanemoero/booeluo/internal/modules/aiwire"
 )
 
 const cfgYAML = `connection:
@@ -58,7 +59,7 @@ func TestPrintPlanAndProfile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	prof, err := Profile("or-qwen4-vision-v1", cfg, ad)
+	prof, err := aiwire.VisionProfile(cfg, ad)
 	if err != nil || prof.Params == "" || prof.ContractVersion != providers.VisionPromptID {
 		t.Fatalf("%+v %v", prof, err)
 	}

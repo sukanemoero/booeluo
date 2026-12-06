@@ -1,5 +1,5 @@
 // Command worker-attributes is the attributes worker role (S2, plan
-// p2-semantic-v1): it consumes attributes dispatches from the
+// p2-semantic-v1/v2): it consumes attributes dispatches from the
 // durable JetStream pull consumer worker-attributes, runs the shared worker
 // runtime (claim, lease renewal, fenced commit, ack after durable outcome)
 // with the attributes handler (internal/modules/attributes), reads each
@@ -21,6 +21,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -45,6 +46,9 @@ import (
 	"github.com/sukanemoero/booeluo/internal/infrastructure/natsjs"
 	"github.com/sukanemoero/booeluo/internal/infrastructure/postgres"
 	"github.com/sukanemoero/booeluo/internal/modules/attributes"
+	"github.com/sukanemoero/booeluo/internal/modules/knowledgesvc"
+	"github.com/sukanemoero/booeluo/internal/modules/semantic"
+	"github.com/sukanemoero/booeluo/internal/modules/semanticsteps"
 	"github.com/sukanemoero/booeluo/internal/runtime/health"
 	"github.com/sukanemoero/booeluo/internal/runtime/heartbeat"
 	"github.com/sukanemoero/booeluo/internal/runtime/worker"
@@ -266,8 +270,26 @@ func serve(ctx context.Context, cfg *config.Config, log *slog.Logger) (err error
 	if err != nil {
 		return err
 	}
+	// snapshot (p2 semantic plans) is hosted by this role: it fuses the
+	// revision's observations into the next semantic snapshot (no
+	// provider, no Booru), fenced by the attempt's lease.
+	sem, err := knowledgesvc.NewSemanticService(pool, semantic.DefaultPolicy())
+	if err != nil {
+		return err
+	}
+	ssrc, err := natsjs.NewPullConsumer(startCtx, conn.JetStream(), natsjs.JobsStream, natsjs.SnapshotConsumer)
+	if err != nil {
+		return err
+	}
+	steps := postgres.NewStepStore(pool)
+	srt, err := worker.New(ssrc, steps, postgres.NewJobStore(pool), &semanticsteps.SnapshotHandler{
+		Revisions: store, Semantic: sem, Complete: stepCompleter{steps}, Log: log}, opts)
+	if err != nil {
+		return err
+	}
 	tasks := []lifecycle.Task{
 		{Name: "worker-runtime", Run: rt.Run},
+		{Name: "snapshot-runtime", Run: srt.Run},
 		{Name: "nats-connection", Run: conn.Wait},
 	}
 	schema, err := postgres.NewSchemaCheck(pool, cfg.Postgres.Schema)
@@ -282,7 +304,8 @@ func serve(ctx context.Context, cfg *config.Config, log *slog.Logger) (err error
 		{Checker: booruCheck(client), Required: false},
 	}
 	liveAgg, readyAgg, err := health.RoleAggregators(log,
-		[]corehealth.Checker{corehealth.Progress("worker_slots", rt.OldestSlotProgress, workerLiveness(w), nil)}, ready)
+		[]corehealth.Checker{corehealth.Progress("worker_slots", rt.OldestSlotProgress, workerLiveness(w), nil),
+			corehealth.Progress("snapshot_slots", srt.OldestSlotProgress, workerLiveness(w), nil)}, ready)
 	if err != nil {
 		return err
 	}
@@ -334,4 +357,12 @@ func booruCheck(c prober) corehealth.Checker {
 // store calls around it and slack.
 func workerLiveness(w config.WorkerConfig) time.Duration {
 	return w.FetchMaxWait + w.HandlerTimeout + 4*w.StoreTimeout + 30*time.Second + time.Minute
+}
+
+// stepCompleter adapts StepStore.CompleteStep to semanticsteps.Completer.
+type stepCompleter struct{ s *postgres.StepStore }
+
+func (c stepCompleter) Complete(ctx context.Context, l jobs.Lease, out json.RawMessage) error {
+	_, err := c.s.CompleteStep(ctx, l, postgres.StepResult{Output: out})
+	return err
 }

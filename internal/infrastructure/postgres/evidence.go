@@ -113,47 +113,63 @@ func (s *SemanticStore) ImportObservation(ctx context.Context, o evidence.Observ
 }
 
 func (s *SemanticStore) putObservation(ctx context.Context, l *jobs.Lease, o evidence.Observation, links []evidence.Link) (id string, err error) {
-	if err := o.Validate(); err != nil {
+	if err := validateObservation(o, links); err != nil {
 		return "", err
 	}
-	for _, k := range links {
-		if err := k.Validate(); err != nil {
-			return "", err
-		}
-	}
 	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		var job, step *string
-		var attempt *int
-		var token *int64
 		if l != nil {
 			if _, err := checkLease(ctx, tx, *l); err != nil {
 				return err
 			}
-			job, step, attempt, token = &l.JobID, &l.StepID, &l.Attempt, &l.FencingToken
 		}
 		if err := lockStoredRevision(ctx, tx, o.Subject); err != nil {
 			return err
 		}
-		if err := tx.QueryRow(ctx, `
-			INSERT INTO observations (id, asset_id, asset_revision, source_sha256, artifact_id, kind, source_kind, source_ref,
-			    request_ref, value, score_kind, raw_score, job_id, step_id, attempt, fencing_token)
-			VALUES (coalesce(NULLIF($1, '')::uuid, gen_random_uuid()), $2, $3, $4, NULLIF($5, '')::uuid, $6, $7, $8,
-			    NULLIF($9, ''), $10, $11, $12, $13, $14, $15, $16)
-			RETURNING id::text`,
-			o.ID, o.Subject.AssetID, o.Subject.Revision, o.Subject.StoredSHA256[:], o.ArtifactID, o.Kind, o.SourceKind,
-			o.SourceRef, o.RequestRef, []byte(o.Value), o.ScoreKind, o.RawScore, job, step, attempt, token).Scan(&id); err != nil {
-			return err
-		}
-		for _, k := range links {
-			if _, err := tx.Exec(ctx, `
-				INSERT INTO observation_evidence (observation_id, relation, ref_kind, ref_id, note)
-				VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING`, id, k.Relation, k.RefKind, k.RefID, k.Note); err != nil {
-				return err
-			}
-		}
-		return nil
+		id, err = insertObservation(ctx, tx, l, o, links)
+		return err
 	})
 	return id, mapErr(err)
+}
+
+func validateObservation(o evidence.Observation, links []evidence.Link) error {
+	if err := o.Validate(); err != nil {
+		return err
+	}
+	for _, k := range links {
+		if err := k.Validate(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// insertObservation writes o and its links in tx (the caller checked the
+// lease and locked the stored revision).
+func insertObservation(ctx context.Context, tx pgx.Tx, l *jobs.Lease, o evidence.Observation, links []evidence.Link) (id string, err error) {
+	var job, step *string
+	var attempt *int
+	var token *int64
+	if l != nil {
+		job, step, attempt, token = &l.JobID, &l.StepID, &l.Attempt, &l.FencingToken
+	}
+	if err := tx.QueryRow(ctx, `
+		INSERT INTO observations (id, asset_id, asset_revision, source_sha256, artifact_id, kind, source_kind, source_ref,
+		    request_ref, value, score_kind, raw_score, job_id, step_id, attempt, fencing_token)
+		VALUES (coalesce(NULLIF($1, '')::uuid, gen_random_uuid()), $2, $3, $4, NULLIF($5, '')::uuid, $6, $7, $8,
+		    NULLIF($9, ''), $10, $11, $12, $13, $14, $15, $16)
+		RETURNING id::text`,
+		o.ID, o.Subject.AssetID, o.Subject.Revision, o.Subject.StoredSHA256[:], o.ArtifactID, o.Kind, o.SourceKind,
+		o.SourceRef, o.RequestRef, []byte(o.Value), o.ScoreKind, o.RawScore, job, step, attempt, token).Scan(&id); err != nil {
+		return "", err
+	}
+	for _, k := range links {
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO observation_evidence (observation_id, relation, ref_kind, ref_id, note)
+			VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING`, id, k.Relation, k.RefKind, k.RefID, k.Note); err != nil {
+			return "", err
+		}
+	}
+	return id, nil
 }
 
 // ActiveObservations returns every active observation of a revision.
