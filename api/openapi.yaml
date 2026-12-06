@@ -1781,7 +1781,62 @@ components:
                         description: False when an earlier job's effective result for the same revision and profile was reused.
             storage: {$ref: '#/components/schemas/Storage'}
             metadata: {$ref: '#/components/schemas/Metadata'}
+            dimensions: {$ref: '#/components/schemas/JobDimensions'}
         - $ref: '#/components/schemas/JobRuntime'
+    JobDimensions:
+      type: object
+      description: |
+        Separate status dimensions of an upload job whose plan stores its
+        input permanently (absent otherwise). None is folded into another
+        or into a percentage.
+      required: [acceptance, ai]
+      properties:
+        acceptance: {type: string, enum: [staged]}
+        security:
+          type: object
+          required: [state, code, message, decided_at, engine, signature_version, preview_available]
+          properties:
+            state: {type: string, description: '`pending` until the gate decided, then the latest verdict state (passed, rejected_*, blocked_*).'}
+            code: {type: [string, 'null']}
+            message: {type: string}
+            decided_at: {oneOf: [{$ref: '#/components/schemas/Timestamp'}, {type: 'null'}]}
+            engine: {type: [string, 'null']}
+            signature_version: {type: [integer, 'null'], format: int64}
+            preview_available: {type: boolean}
+        ingestion:
+          type: string
+          enum: [queued, running, retry_wait, needs_reconciliation, duplicate, failed, stored, canceled]
+        attributes: {$ref: '#/components/schemas/State'}
+        ai:
+          type: string
+          description: |
+            `disabled` when the plan has no AI step. P0 embedding plans:
+            the embedding step state. Semantic plans (p2-semantic-v1/v2):
+            a summary of `ai_capabilities` — `pending` while any capability
+            is pending, `succeeded` when all succeeded, `failed` when none
+            succeeded, `partial` otherwise.
+        ai_capabilities:
+          type: object
+          description: |
+            Semantic plans only: the state of each AI capability step.
+            `missing` means not in the plan, canceled, superseded, or never
+            finished in a terminal job.
+          required: [vision, embed_image, index, snapshot]
+          properties:
+            vision: {$ref: '#/components/schemas/AICapabilityState'}
+            embed_image: {$ref: '#/components/schemas/AICapabilityState'}
+            index: {$ref: '#/components/schemas/AICapabilityState'}
+            snapshot: {$ref: '#/components/schemas/AICapabilityState'}
+      example:
+        acceptance: staged
+        security: {state: passed, code: passed, message: the upload passed the security check, decided_at: '2026-12-06T19:15:29Z', engine: ClamAV 1.5.5, signature_version: 28203, preview_available: true}
+        ingestion: stored
+        attributes: succeeded
+        ai: partial
+        ai_capabilities: {vision: failed, embed_image: succeeded, index: succeeded, snapshot: succeeded}
+    AICapabilityState:
+      type: string
+      enum: [succeeded, failed, missing, pending]
     Metadata:
       type: object
       description: |

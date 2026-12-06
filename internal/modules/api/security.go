@@ -38,8 +38,65 @@ type dimensionsView struct {
 	Ingestion *string `json:"ingestion,omitempty"`
 	// Attributes is the computed-attributes step state (attributes plans).
 	Attributes *string `json:"attributes,omitempty"`
-	// AI is "disabled" when the plan has no AI step, else the AI step state.
+	// AI is "disabled" when the plan has no AI step. For the P0 embedding
+	// plan it is the embedding step state. For the semantic plans it
+	// summarizes AICapabilities: "pending" while any capability is
+	// pending, else "succeeded" when all succeeded, "failed" when none
+	// succeeded, "partial" otherwise.
 	AI string `json:"ai"`
+	// AICapabilities is the per-capability state of a semantic plan
+	// (vision, embed_image, index, snapshot): succeeded, failed, missing
+	// (not in the plan, canceled, superseded, or never finished in a
+	// terminal job) or pending (not yet terminal). Absent for other plans.
+	AICapabilities map[string]string `json:"ai_capabilities,omitempty"`
+}
+
+// aiCapabilitySteps are the AI-related steps of the semantic plans.
+var aiCapabilitySteps = []string{jobs.P2VisionStep, jobs.P2EmbedImageStep, jobs.P2IndexStep, jobs.P2SnapshotStep}
+
+// aiCapabilityState maps a step state to a capability state.
+func aiCapabilityState(s jobs.State) string {
+	switch s {
+	case jobs.StateSucceeded:
+		return "succeeded"
+	case jobs.StateFailed:
+		return "failed"
+	case jobs.StateCanceled, jobs.StateSuperseded:
+		return "missing"
+	}
+	return "pending"
+}
+
+// semanticAI fills the AI dimension of a semantic plan job. When the job is
+// terminal, a capability that never reached a terminal state is missing.
+func semanticAI(d *dimensionsView, steps []jobs.Step, jobTerminal bool) {
+	caps := map[string]string{}
+	for _, name := range aiCapabilitySteps {
+		caps[name] = "missing"
+	}
+	for _, st := range steps {
+		if _, ok := caps[st.Name]; ok && st.ParentStepID == "" {
+			caps[st.Name] = aiCapabilityState(st.State)
+			if jobTerminal && caps[st.Name] == "pending" {
+				caps[st.Name] = "missing"
+			}
+		}
+	}
+	n := map[string]int{}
+	for _, v := range caps {
+		n[v]++
+	}
+	switch {
+	case n["pending"] > 0:
+		d.AI = "pending"
+	case n["succeeded"] == len(caps):
+		d.AI = "succeeded"
+	case n["succeeded"] == 0:
+		d.AI = "failed"
+	default:
+		d.AI = "partial"
+	}
+	d.AICapabilities = caps
 }
 
 func (s *Server) jobDimensions(ctx context.Context, j jobs.Job, steps []jobs.Step, rec *storage.Record) (*dimensionsView, error) {
@@ -60,6 +117,9 @@ func (s *Server) jobDimensions(ctx context.Context, j jobs.Job, steps []jobs.Ste
 		case jobs.P0EmbeddingStep:
 			d.AI = state
 		}
+	}
+	if jobs.IsSemanticPlan(j.PlanVersion) {
+		semanticAI(d, steps, j.State.Terminal())
 	}
 	if s.st.Security != nil {
 		v, err := s.st.Security.Latest(ctx, j.AssetID, j.AssetRevision)

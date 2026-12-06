@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"maps"
 	"net/http"
 	"strings"
 	"sync"
@@ -81,5 +82,40 @@ func TestJobSecurityDimensions(t *testing.T) {
 	sec.previews["v2"] = true
 	if sv := get().Dimensions.Security; sv.State != "passed" || !sv.PreviewAvailable {
 		t.Fatalf("passed = %+v", sv)
+	}
+}
+
+// TestSemanticAIDimension (C1 finding 2): semantic plans report the AI
+// dimension per capability instead of "disabled".
+func TestSemanticAIDimension(t *testing.T) {
+	st := func(name string, s jobs.State) jobs.Step { return jobs.Step{Name: name, State: s} }
+	cases := []struct {
+		name     string
+		steps    []jobs.Step
+		terminal bool
+		ai       string
+		caps     map[string]string
+	}{
+		{"live run 1", []jobs.Step{st("vision", jobs.StateFailed), st("embed_image", jobs.StateSucceeded), st("index", jobs.StateSucceeded),
+			st("snapshot", jobs.StateSucceeded), st("attributes", jobs.StateSucceeded)}, true, "partial",
+			map[string]string{"vision": "failed", "embed_image": "succeeded", "index": "succeeded", "snapshot": "succeeded"}},
+		{"all ok", []jobs.Step{st("vision", jobs.StateSucceeded), st("embed_image", jobs.StateSucceeded), st("index", jobs.StateSucceeded),
+			st("snapshot", jobs.StateSucceeded)}, true, "succeeded",
+			map[string]string{"vision": "succeeded", "embed_image": "succeeded", "index": "succeeded", "snapshot": "succeeded"}},
+		{"running", []jobs.Step{st("vision", jobs.StateRunning), st("embed_image", jobs.StateQueued), st("index", jobs.StatePending),
+			st("snapshot", jobs.StatePending)}, false, "pending",
+			map[string]string{"vision": "pending", "embed_image": "pending", "index": "pending", "snapshot": "pending"}},
+		{"job failed early", []jobs.Step{st("vision", jobs.StatePending), st("embed_image", jobs.StateCanceled), st("index", jobs.StatePending),
+			st("snapshot", jobs.StatePending)}, true, "failed",
+			map[string]string{"vision": "missing", "embed_image": "missing", "index": "missing", "snapshot": "missing"}},
+		{"no index step", []jobs.Step{st("vision", jobs.StateSucceeded), st("embed_image", jobs.StateFailed), st("snapshot", jobs.StateSucceeded)},
+			true, "partial", map[string]string{"vision": "succeeded", "embed_image": "failed", "index": "missing", "snapshot": "succeeded"}},
+	}
+	for _, tc := range cases {
+		d := &dimensionsView{AI: "disabled"}
+		semanticAI(d, tc.steps, tc.terminal)
+		if d.AI != tc.ai || !maps.Equal(d.AICapabilities, tc.caps) {
+			t.Errorf("%s: ai=%s caps=%v", tc.name, d.AI, d.AICapabilities)
+		}
 	}
 }
