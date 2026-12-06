@@ -621,6 +621,15 @@ func (s *StorageStore) Unresolved(ctx context.Context, l jobs.Lease, opID, code,
 // kept; c.Provenance applies only when none was observed.
 // StoredContent.PostStatus may be empty (only deleted is refused).
 //
+// A PNG record (media_type image/png) is bound only with stored content
+// equal to the upload (Moebooru stores PNG byte-identical); otherwise
+// jobs.ErrConflict and nothing changes.
+//
+// The operation must have observed the post (state uploaded, Observe) —
+// or be verified for the idempotent replay of a stored record; any other
+// state (pending, sending, uncertain, failed) is jobs.ErrInvalidTransition
+// and an unresolved one storage.ErrReconcileRequired.
+//
 // One revision has at most one binding: a record already stored with the
 // same post is a replay (the step succeeds, nothing is rebound); a record
 // stored with a different post, or an operation that observed a different
@@ -668,8 +677,17 @@ func (s *StorageStore) CompleteStored(ctx context.Context, l jobs.Lease, opID st
 				if r.op.PostID != c.PostID {
 					return fmt.Errorf("%w: upload operation observed post %d, not %d", jobs.ErrConflict, r.op.PostID, c.PostID)
 				}
+			default:
+				// pending, sending, uncertain: no post was observed (Observe
+				// uploaded) for this operation, so nothing may be bound.
+				return fmt.Errorf("%w: upload operation is %s; a post must be observed before it is bound",
+					jobs.ErrInvalidTransition, r.op.State)
 			}
 		} else {
+			if r.op.State != storage.OpVerified && r.op.State != storage.OpUploaded {
+				return fmt.Errorf("%w: upload operation is %s; the stored binding cannot be replayed through it",
+					jobs.ErrInvalidTransition, r.op.State)
+			}
 			if sr.postID != c.PostID {
 				return fmt.Errorf("%w: asset revision is already bound to post %d of %s; refusing to rebind it to post %d",
 					jobs.ErrConflict, sr.postID, sr.instance, c.PostID)
@@ -685,6 +703,12 @@ func (s *StorageStore) CompleteStored(ctx context.Context, l jobs.Lease, opID st
 			c.Provenance = r.provenance
 		}
 		transformed := c.StoredSHA256 != sr.uploadSHA
+		if transformed && sr.mediaType == "image/png" {
+			// Moebooru stores PNG byte-identical: different content is
+			// another image, never a transformation (the handler reports it
+			// unresolved before committing).
+			return fmt.Errorf("%w: stored PNG content differs from the submitted bytes", jobs.ErrConflict)
+		}
 		if !replay {
 			var postRow string
 			if err := tx.QueryRow(ctx, `
@@ -891,6 +915,25 @@ func storageNeedsReconcile(state storage.State, sendCount int) bool {
 	return state != storage.StateStored && state != storage.StateFailed && sendCount > 0
 }
 
+// reconcileApplicable reports whether an operator reconcile applies to a
+// storage record (raw state, recorded sends, whether an operation already
+// observed its post) of a storage job whose ingestion step has ended: the
+// effective state is uncertain or unresolved, or the record is neither
+// stored nor failed after a send (a send may have created a post), or the
+// post is known but not yet verified. A failed or pending storage without
+// any recorded send, or no record at all, has nothing to reconcile (plain
+// retry).
+func reconcileApplicable(raw storage.State, sendCount int, postKnown bool) bool {
+	switch EffectiveState(raw, sendCount, false) {
+	case storage.StateUncertain, storage.StateUnresolved:
+		return true
+	}
+	if raw == "" || raw == storage.StateStored {
+		return false
+	}
+	return postKnown || (raw != storage.StateFailed && sendCount > 0)
+}
+
 // storageGate refuses (storage.ErrReconcileRequired) an explicit retry of a
 // p1-storage-v1 job whose storage may hide a created post.
 func storageGate(ctx context.Context, tx pgx.Tx, j jobs.Job) error {
@@ -940,11 +983,20 @@ func stagingReleased(ctx context.Context, tx pgx.Tx, assetID string, revision in
 // cumulative), sets the operation and storage record back to uncertain
 // when a send was ever recorded (the next attempt reconciles before any
 // send) or pending otherwise, and appends storage.reconcile_requested
-// {actor}.
+// {actor}. An operation that already observed its post (uploaded) and
+// its verification_pending record are left unchanged, so the next attempt
+// only verifies and binds that post.
+//
+// It applies only when the storage may hide a created post
+// (reconcileApplicable): a failed or pending storage without any recorded
+// send, or a job whose ingestion never opened its storage, is
+// jobs.ErrInvalidTransition (use a plain retry). The cancel request is
+// cleared only once every check passed.
 //
 // Refusals (nothing changes): jobs.ErrNotFound (unknown job),
 // jobs.ErrInvalidTransition (not a p1-storage-v1 job, step not
-// failed/canceled, storage already stored, retry limit),
+// failed/canceled, storage already stored, reconcile not applicable,
+// retry limit),
 // jobs.ErrInputInvalidated (superseded step, inactive input), and
 // jobs.ErrInvalidArgument only for an invalid actor (a caller bug).
 func (s *JobStore) ReconcileStorage(ctx context.Context, jobID, actor string) (jobs.Job, error) {
@@ -996,7 +1048,7 @@ func (s *JobStore) ReconcileStorage(ctx context.Context, jobID, actor string) (j
 			return fmt.Errorf("%w: bound input revision is no longer active", jobs.ErrInputInvalidated)
 		}
 		// Operation(s) first, then the storage record (store lock order).
-		rows, err = tx.Query(ctx, `SELECT id::text, send_count FROM booru_upload_operations
+		rows, err = tx.Query(ctx, `SELECT id::text, send_count, state FROM booru_upload_operations
 			WHERE asset_id = $1 AND asset_revision = $2 ORDER BY id FOR UPDATE`, j.AssetID, j.AssetRevision)
 		if err != nil {
 			return err
@@ -1004,10 +1056,11 @@ func (s *JobStore) ReconcileStorage(ctx context.Context, jobID, actor string) (j
 		type opSends struct {
 			id    string
 			sends int
+			state storage.OperationState
 		}
 		ops, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (opSends, error) {
 			var o opSends
-			err := r.Scan(&o.id, &o.sends)
+			err := r.Scan(&o.id, &o.sends, &o.state)
 			return o, err
 		})
 		if err != nil {
@@ -1015,6 +1068,13 @@ func (s *JobStore) ReconcileStorage(ctx context.Context, jobID, actor string) (j
 		}
 		prev := storage.State("")
 		sends := 0
+		postKnown := false
+		for _, o := range ops {
+			sends += o.sends
+			if o.state == storage.OpUploaded || o.state == storage.OpVerified {
+				postKnown = true
+			}
+		}
 		var st string
 		err = tx.QueryRow(ctx, `SELECT state FROM asset_storage WHERE asset_id = $1 AND asset_revision = $2 FOR UPDATE`,
 			j.AssetID, j.AssetRevision).Scan(&st)
@@ -1028,21 +1088,34 @@ func (s *JobStore) ReconcileStorage(ctx context.Context, jobID, actor string) (j
 		if prev == storage.StateStored {
 			return fmt.Errorf("%w: storage is already stored", jobs.ErrInvalidTransition)
 		}
+		if !reconcileApplicable(prev, sends, postKnown) {
+			return fmt.Errorf("%w: storage is %s after %d recorded sends; nothing may hide a created post (use a plain retry)",
+				jobs.ErrInvalidTransition, EffectiveState(prev, sends, false), sends)
+		}
+		// An operation whose post is already known (uploaded) keeps its
+		// state and post: the next attempt only verifies and binds it
+		// (never looks up or sends again). Every other operation goes back
+		// to uncertain when a send was ever recorded (the next attempt
+		// reconciles before any send), pending otherwise.
 		for _, o := range ops {
-			sends += o.sends
 			if _, err := tx.Exec(ctx, `
 				UPDATE booru_upload_operations
-				SET state = CASE WHEN send_count > 0 THEN 'uncertain' ELSE 'pending' END,
-				    sends_since_reconcile = 0, reconcile_count = reconcile_count + 1, error_code = NULL, updated_at = now()
+				SET state = CASE WHEN state IN ('uploaded', 'verified') THEN state
+				                 WHEN send_count > 0 THEN 'uncertain' ELSE 'pending' END,
+				    error_code = CASE WHEN state IN ('uploaded', 'verified') THEN error_code END,
+				    sends_since_reconcile = 0, reconcile_count = reconcile_count + 1, updated_at = now()
 				WHERE id = $1`, o.id); err != nil {
 				return mapErr(err)
 			}
 		}
 		next := storage.StatePending
-		if sends > 0 {
+		switch {
+		case postKnown && prev == storage.StateVerificationPending:
+			next = prev // left as is: the verify-only path runs next
+		case sends > 0:
 			next = storage.StateUncertain
 		}
-		if prev != "" {
+		if prev != "" && next != prev {
 			if _, err := tx.Exec(ctx, `UPDATE asset_storage SET state = $3, unresolved_reason = NULL, updated_at = now()
 				WHERE asset_id = $1 AND asset_revision = $2`, j.AssetID, j.AssetRevision, next); err != nil {
 				return mapErr(err)

@@ -31,15 +31,15 @@ import (
 // order. The one-shot migrate never does.
 var Roles = []string{"api", "coordinator", "outbox", "worker-embedding", "worker-ingestion"}
 
-// OptionalRoles are the worker roles a deployment may leave out: each
-// serves only the plans that need it (worker-embedding the P0 embedding
-// plan, worker-ingestion the P1 storage plan, an opt-in Compose profile).
-// A role without any recorded instance is "not deployed" and does not make
-// the system failing; once an instance was recorded (ready, not ready,
-// stale or stopped) the normal rules apply. Stale rows are deleted after
+// OptionalRoles are the roles a deployment may leave out: only
+// worker-ingestion (the P1 storage plan, an opt-in Compose profile). A role
+// without any recorded instance is "not deployed" and does not make the
+// system failing; once an instance was recorded (ready, not ready, stale or
+// stopped) the normal rules apply. Stale rows are deleted after
 // health.retention, after which a long-dead optional worker reads as not
-// deployed again.
-var OptionalRoles = []string{"worker-embedding", "worker-ingestion"}
+// deployed again. worker-embedding stays required (P0 behavior): a stack
+// without it reports worker-embedding failing.
+var OptionalRoles = []string{"worker-ingestion"}
 
 // Optional reports whether role is in OptionalRoles.
 func Optional(role string) bool {

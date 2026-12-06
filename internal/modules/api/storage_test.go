@@ -324,6 +324,17 @@ func TestJobStorageView(t *testing.T) {
 	if rec.Code != 200 || snap.Storage == nil || *snap.Storage != (storageView{State: "pending", Staging: "retained"}) {
 		t.Fatalf("pending = %d %s", rec.Code, rec.Body)
 	}
+	// Still no record but the job is terminal (its ingestion never opened
+	// the storage, nothing was sent): failed, not pending.
+	for _, st := range []jobs.State{jobs.StateFailed, jobs.StateCanceled} {
+		h.store.setJob(j.ID, func(x *jobs.Job) { x.State = st })
+		rec = h.do("GET", "/v1/jobs/"+j.ID, clientToken, "", nil)
+		snap = jobSnapshot{}
+		decode(t, rec, &snap)
+		if rec.Code != 200 || snap.Storage == nil || *snap.Storage != (storageView{State: "failed", Staging: "retained"}) {
+			t.Fatalf("terminal %s without record = %d %s", st, rec.Code, rec.Body)
+		}
+	}
 
 	up := sha256.Sum256([]byte("up"))
 	stored := sha256.Sum256([]byte("stored"))
@@ -344,11 +355,21 @@ func TestJobStorageView(t *testing.T) {
 		snap = jobSnapshot{}
 		decode(t, rec, &snap)
 		s := snap.Storage
-		if rec.Code != 200 || s == nil || s.State != "stored" || *s.BooruInstance != "main" || *s.PostID != 42 ||
+		if rec.Code != 200 || s == nil || s.State != "stored" || *s.BooruInstance != "main" ||
 			*s.UploadSHA256 != hex.EncodeToString(up[:]) || *s.StoredSHA256 != hex.EncodeToString(stored[:]) ||
-			*s.BooruMD5 != "0123456789abcdef0123456789abcdef" || !*s.Transformed || *s.Provenance != "duplicate_existing" ||
+			*s.BooruMD5 != "0123456789abcdef0123456789abcdef" || !*s.Transformed ||
 			*s.VerifiedAt != "2026-12-06T11:00:00Z" || s.Staging != "released" || s.UnresolvedReason != nil {
 			t.Fatalf("stored view = %d %s", rec.Code, rec.Body)
+		}
+		// A duplicate_existing binding names a post an earlier upload
+		// (possibly another principal's) created: only an admin sees the
+		// post ID and the provenance; the owner sees the state.
+		if tok == adminToken {
+			if s.PostID == nil || *s.PostID != 42 || s.Provenance == nil || *s.Provenance != "duplicate_existing" {
+				t.Fatalf("admin view = %s", rec.Body)
+			}
+		} else if s.PostID != nil || s.Provenance != nil {
+			t.Fatalf("owner view reveals the duplicate's post: %s", rec.Body)
 		}
 		// Storage jobs produce no embedding: result is never available.
 		if snap.Result.Available || len(snap.Result.Embeddings) != 0 {
@@ -359,6 +380,32 @@ func TestJobStorageView(t *testing.T) {
 		if strings.Contains(rec.Body.String(), a.Content.StorageRef) || strings.Contains(rec.Body.String(), "http") {
 			t.Fatalf("storage view leaks a path or URL: %s", rec.Body)
 		}
+	}
+	// A post the owner's own upload created is shown to the owner.
+	fst.set(j.AssetID, j.AssetRevision, storage.Record{State: storage.StateStored, Instance: "main", PostID: 43,
+		UploadSHA256: up, StoredSHA256: &up, StoredSize: &size, Provenance: storage.ProvenanceCreated, VerifiedAt: &verified})
+	rec = h.do("GET", "/v1/jobs/"+j.ID, clientToken, "", nil)
+	snap = jobSnapshot{}
+	decode(t, rec, &snap)
+	if s := snap.Storage; s == nil || s.PostID == nil || *s.PostID != 43 || s.Provenance == nil || *s.Provenance != "created" {
+		t.Fatalf("created view = %s", rec.Body)
+	}
+	// A reconciled binding (found by lookup or a re-send answered 423) may
+	// also name another principal's post: hidden from the owner, shown to
+	// an admin.
+	fst.set(j.AssetID, j.AssetRevision, storage.Record{State: storage.StateStored, Instance: "main", PostID: 44,
+		UploadSHA256: up, StoredSHA256: &up, StoredSize: &size, Provenance: storage.ProvenanceReconciled, VerifiedAt: &verified})
+	rec = h.do("GET", "/v1/jobs/"+j.ID, clientToken, "", nil)
+	snap = jobSnapshot{}
+	decode(t, rec, &snap)
+	if s := snap.Storage; s == nil || s.State != "stored" || s.PostID != nil || s.Provenance != nil {
+		t.Fatalf("owner view reveals a reconciled post: %s", rec.Body)
+	}
+	rec = h.do("GET", "/v1/jobs/"+j.ID, adminToken, "", nil)
+	snap = jobSnapshot{}
+	decode(t, rec, &snap)
+	if s := snap.Storage; s == nil || s.PostID == nil || *s.PostID != 44 || *s.Provenance != "reconciled" {
+		t.Fatalf("admin reconciled view = %s", rec.Body)
 	}
 	// Another client: 404 like an unknown job.
 	if rec = h.do("GET", "/v1/jobs/"+j.ID, client2Token, "", nil); rec.Code != 404 || errCode(t, rec) != "job_not_found" ||
@@ -400,7 +447,7 @@ func TestJobStorageAbsentForP0(t *testing.T) {
 	// Without the storage store, a storage-plan job has no storage object
 	// either (and none can be created through this server).
 	h, _ := storageHarness(t, nil, nil)
-	if v, err := h.srv.jobStorage(context.Background(), jobs.Job{PlanVersion: jobs.P1StoragePlanVersion}); v != nil || err != nil {
+	if v, err := h.srv.jobStorage(context.Background(), jobs.Job{PlanVersion: jobs.P1StoragePlanVersion}, &principal{name: "client"}); v != nil || err != nil {
 		t.Fatalf("jobStorage = %v %v", v, err)
 	}
 }
@@ -457,7 +504,7 @@ func TestReconcileStorage(t *testing.T) {
 		code   string
 	}{
 		{jobs.ErrNotFound, 404, "job_not_found"},
-		{jobs.ErrCanceled, 409, "job_canceled"},
+		{jobs.ErrInvalidTransition, 409, "reconcile_not_applicable"},
 		{jobs.ErrInputInvalidated, 422, "input_invalidated"},
 		{jobs.ErrConflict, 409, "reconcile_not_applicable"},
 		{errors.New("db down"), 500, "internal_error"},
@@ -533,8 +580,12 @@ func TestRequestHashUsesJobPlan(t *testing.T) {
 }
 
 func TestStorageEventsStream(t *testing.T) {
-	h, _ := storageHarness(t, newFakeStorage(), nil)
+	fs := newFakeStorage()
+	h, _ := storageHarness(t, fs, nil)
 	j := storageJob(t, h, "ev")
+	// The owner's own upload created the post, so the owner sees it.
+	fs.set(j.AssetID, j.AssetRevision, storage.Record{AssetID: j.AssetID, AssetRevision: j.AssetRevision,
+		State: storage.StateStored, PostID: 42, Provenance: storage.ProvenanceCreated})
 	big := `{"x":"` + strings.Repeat("a", maxEventDataBytes) + `"}`
 	payloads := []struct{ typ, data string }{
 		{storage.EventUploading, `{"send_count": 1}`},
@@ -581,5 +632,88 @@ func TestStorageEventsStream(t *testing.T) {
 	}
 	if f := c.next(); f.event != "end" {
 		t.Fatalf("end frame %+v", f)
+	}
+}
+
+// A non-admin stream of a storage job bound as duplicate_existing never
+// carries the post ID (nor the duplicate provenance); an admin's does.
+func TestStorageEventsHideDuplicatePost(t *testing.T) {
+	fst := newFakeStorage()
+	h, _ := storageHarness(t, fst, nil)
+	j := storageJob(t, h, "evdup")
+	payloads := []struct{ typ, data string }{
+		{"storage.uploaded", `{"post_id":42,"provenance":"duplicate_existing","send_count":1}`},
+		{storage.EventStored, `{"post_id":42,"provenance":"duplicate_existing","booru_instance":"main"}`},
+		{"step.succeeded", `{"post_id":42,"step":"ingestion"}`},
+		{storage.EventUncertain, `{"code":"booru_uncertain"}`},
+	}
+	h.store.mu.Lock()
+	for _, p := range payloads {
+		x := h.store.jobs[j.ID]
+		x.LastEventSeq++
+		h.store.jobs[j.ID] = x
+		h.store.events[j.ID] = append(h.store.events[j.ID], jobs.Event{JobID: j.ID, Seq: x.LastEventSeq, Type: p.typ,
+			Payload: json.RawMessage(p.data), CreatedAt: h.store.base})
+	}
+	x := h.store.jobs[j.ID]
+	x.State = jobs.StateSucceeded
+	h.store.jobs[j.ID] = x
+	h.store.mu.Unlock()
+	fst.set(j.AssetID, j.AssetRevision, storage.Record{State: storage.StateStored, Instance: "main", PostID: 42,
+		Provenance: storage.ProvenanceDuplicate})
+
+	srv := h.server(nil)
+	for _, tok := range []string{clientToken, adminToken} {
+		c := h.openStream(srv, tok, "/v1/jobs/"+j.ID+"/events", nil)
+		if f := c.next(); f.retry == "" {
+			t.Fatalf("first frame %+v", f)
+		}
+		c.expectEvents(1)
+		for _, p := range payloads {
+			f := c.next()
+			if f.event != p.typ {
+				t.Fatalf("frame %+v", f)
+			}
+			hasPost := strings.Contains(f.data, `"post_id"`) || strings.Contains(f.data, "duplicate_existing")
+			wantPost := tok == adminToken && strings.Contains(p.data, "post_id")
+			if hasPost != wantPost {
+				t.Fatalf("token %s, %s: %s", tok[:4], p.typ, f.data)
+			}
+			if p.typ == storage.EventStored && !strings.Contains(f.data, `"booru_instance":"main"`) {
+				t.Fatalf("redaction dropped other fields: %s", f.data)
+			}
+		}
+		if f := c.next(); f.event != "end" {
+			t.Fatalf("end frame %+v", f)
+		}
+	}
+
+	// An event recording duplicate_existing is redacted even when the
+	// record no longer shows the provenance (e.g. unresolved afterwards).
+	fst.set(j.AssetID, j.AssetRevision, storage.Record{State: storage.StateUnresolved, Instance: "main"})
+	c := h.openStream(srv, clientToken, "/v1/jobs/"+j.ID+"/events", nil)
+	c.next()
+	c.expectEvents(1)
+	if f := c.next(); strings.Contains(f.data, "post_id") {
+		t.Fatalf("uploaded event leaks the post: %s", f.data)
+	}
+}
+
+// POST /v1/jobs creates P0 jobs only: binding an input uploaded for
+// permanent storage (staged_upload) is refused with a clear code.
+func TestCreateJobRefusesStagedUpload(t *testing.T) {
+	h, _ := storageHarness(t, newFakeStorage(), nil)
+	j := storageJob(t, h, "src")
+	body := `{"asset_id":"` + j.AssetID + `","asset_revision":1}`
+	for _, tok := range []string{clientToken, adminToken} {
+		rec := h.do("POST", "/v1/jobs", tok, body, map[string]string{"Idempotency-Key": "p0-on-upload-" + tok[:4]})
+		if rec.Code != http.StatusUnprocessableEntity || errCode(t, rec) != "plan_source_mismatch" {
+			t.Fatalf("P0 job on staged_upload = %d %s", rec.Code, rec.Body)
+		}
+	}
+	// Another client still sees an unknown asset (nothing revealed).
+	rec := h.do("POST", "/v1/jobs", client2Token, body, map[string]string{"Idempotency-Key": "p0-other"})
+	if rec.Code != http.StatusUnprocessableEntity || errCode(t, rec) != "asset_not_found" {
+		t.Fatalf("other client = %d %s", rec.Code, rec.Body)
 	}
 }

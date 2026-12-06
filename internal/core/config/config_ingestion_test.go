@@ -45,18 +45,18 @@ func TestIngestionDefaults(t *testing.T) {
 	}
 	want := IngestionConfig{
 		Worker: WorkerConfig{Concurrency: 1, LeaseDuration: 30 * time.Second, RenewInterval: 10 * time.Second,
-			HandlerTimeout: 5 * time.Minute, StoreTimeout: 5 * time.Second, FetchMaxWait: 10 * time.Second,
-			NakDelay: 5 * time.Second, DrainDeadline: 15 * time.Second, RetryBackoffBase: 2 * time.Second,
+			HandlerTimeout: 6 * time.Minute, StoreTimeout: 5 * time.Second, FetchMaxWait: 10 * time.Second,
+			NakDelay: 5 * time.Second, DrainDeadline: 15 * time.Second, RetryBackoffBase: 30 * time.Second,
 			RetryBackoffMax: 5 * time.Minute, StagingRoot: "/var/lib/booeluo/staging", MaxInputBytes: 64 << 20},
 		VisibilityWindow: 30 * time.Second, MaxSends: 3,
 	}
 	if cfg.Ingestion != want {
 		t.Fatalf("ingestion = %+v", cfg.Ingestion)
 	}
-	// The embedding worker's runtime defaults apply except handler_timeout
-	// and fixture_root.
+	// The embedding worker's runtime defaults apply except handler_timeout,
+	// retry_backoff_base and fixture_root.
 	emb, ing := defaults().Worker, defaultIngestion().Worker
-	emb.HandlerTimeout, emb.FixtureRoot = ing.HandlerTimeout, ""
+	emb.HandlerTimeout, emb.RetryBackoffBase, emb.FixtureRoot = ing.HandlerTimeout, ing.RetryBackoffBase, ""
 	if emb != ing {
 		t.Fatalf("ingestion worker defaults diverge from the embedding worker: %+v vs %+v", ing, emb)
 	}

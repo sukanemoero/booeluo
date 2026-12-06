@@ -254,6 +254,11 @@ func (s *Server) createJob(w http.ResponseWriter, r *http.Request, p *principal)
 	// event are committed (or the existing job for a replay).
 	job, created, err := s.st.Jobs.Create(r.Context(), nj)
 	switch {
+	case errors.Is(err, jobs.ErrPlanSourceMismatch):
+		// POST /v1/jobs creates p0-embedding-v1 jobs only; an input
+		// uploaded for permanent storage belongs to its storage job.
+		s.writeError(w, r, errPlanSourceMismatch)
+		return
 	case errors.Is(err, jobs.ErrConflict):
 		// A concurrent request with the same key and different content
 		// committed first.
@@ -280,6 +285,10 @@ func (s *Server) createJob(w http.ResponseWriter, r *http.Request, p *principal)
 	s.log.Info("job accepted", "request_id", traceID, "job_id", job.ID, "trace_id", job.TraceID, "principal", p.name)
 	s.writeJSON(w, r, http.StatusAccepted, summarize(job))
 }
+
+var errPlanSourceMismatch = newError(http.StatusUnprocessableEntity, "plan_source_mismatch",
+	"POST /v1/jobs creates "+jobs.P0PlanVersion+" jobs, which accept only fixture and staged_mock inputs; "+
+		"a staged_upload input is stored by the job created with its upload (POST /v1/uploads?plan="+jobs.P1StoragePlanVersion+")")
 
 func (s *Server) conflict(w http.ResponseWriter, r *http.Request) {
 	s.metrics.idempotencyConflicts.Add(1)
@@ -394,7 +403,7 @@ func (s *Server) getJob(w http.ResponseWriter, r *http.Request, p *principal) {
 			ProfileID: e.ProfileID, Dimension: e.Dimension, CreatedAt: timestamp(e.CreatedAt), ProducedByThisJob: e.JobID == j.ID})
 	}
 	snap.Result.Available = producing > 0 && stored == producing
-	if snap.Storage, err = s.jobStorage(r.Context(), j); err != nil {
+	if snap.Storage, err = s.jobStorage(r.Context(), j, p); err != nil {
 		s.storeError(w, r, "get storage", err)
 		return
 	}

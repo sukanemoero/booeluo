@@ -295,23 +295,23 @@ Additional rules for the worker role:
 
 The storage ingestion worker (P1 B3, Compose service `worker-ingestion`, profile `ingestion`): it uploads storage-plan inputs to the Booru, reads them back and binds them ([booru.md](booru.md#storage-ingestion)). It also requires the [`booru`](#booru-roles-that-require-the-booru) client block, PostgreSQL and NATS; its own PostgreSQL refinement is `ingestion.postgres` ([Module overrides](#module-overrides-modulepostgres)). Every other role ignores the section, and worker-ingestion ignores the `worker` section.
 
-`ingestion.worker` has the keys, bounds and rules of [`worker`](#worker-worker-embedding-role-only) (same JetStream consumer contract), reported as `ingestion.worker.*`, with these differences: `staging_root` is **required** (the staging volume, read-only), `fixture_root` is unused (accepted and ignored), and `handler_timeout` defaults to `5m` because one attempt may upload (`booru.http.upload_timeout`, default 5m) and then read the original back.
+`ingestion.worker` has the keys, bounds and rules of [`worker`](#worker-worker-embedding-role-only) (same JetStream consumer contract), reported as `ingestion.worker.*`, with these differences: `staging_root` is **required** (the staging volume, read-only), `fixture_root` is unused (accepted and ignored), `handler_timeout` defaults to `6m` because one attempt may upload (`booru.http.upload_timeout`, default 5m) and then read the post and its original back (`booru.http.request_timeout`, default 30s), and `retry_backoff_base` defaults to `30s` because an uncertain upload may be re-sent only after `booru.http.upload_timeout` + `visibility_window`: the attempts that wait for it (`booru_reconcile_wait`) must not use up the step's 8 attempts first.
 
 | Key | Environment | Default | Allowed |
 |---|---|---|---|
 | `worker.concurrency` | `BOOELUO_INGESTION_WORKER_CONCURRENCY` | `1` | 1 .. 64 |
 | `worker.lease_duration` | `BOOELUO_INGESTION_WORKER_LEASE_DURATION` | `30s` | 5s .. 10m |
 | `worker.renew_interval` | `BOOELUO_INGESTION_WORKER_RENEW_INTERVAL` | `10s` | 500ms .. 30s and at most `lease_duration` / 2 |
-| `worker.handler_timeout` | `BOOELUO_INGESTION_WORKER_HANDLER_TIMEOUT` | `5m` | 1s .. 10m |
+| `worker.handler_timeout` | `BOOELUO_INGESTION_WORKER_HANDLER_TIMEOUT` | `6m` | 1s .. 10m; must exceed `booru.http.upload_timeout` + `booru.http.request_timeout` |
 | `worker.store_timeout` | `BOOELUO_INGESTION_WORKER_STORE_TIMEOUT` | `5s` | 500ms .. 1m; at most `lease_duration` − `renew_interval` |
 | `worker.fetch_max_wait` | `BOOELUO_INGESTION_WORKER_FETCH_MAX_WAIT` | `10s` | 500ms .. 30s |
 | `worker.nak_delay` | `BOOELUO_INGESTION_WORKER_NAK_DELAY` | `5s` | 100ms .. 5m |
 | `worker.drain_deadline` | `BOOELUO_INGESTION_WORKER_DRAIN_DEADLINE` | `15s` | 1s .. 5m |
-| `worker.retry_backoff_base` | `BOOELUO_INGESTION_WORKER_RETRY_BACKOFF_BASE` | `2s` | 100ms .. 1h (full jitter) |
+| `worker.retry_backoff_base` | `BOOELUO_INGESTION_WORKER_RETRY_BACKOFF_BASE` | `30s` | 100ms .. 1h (full jitter) |
 | `worker.retry_backoff_max` | `BOOELUO_INGESTION_WORKER_RETRY_BACKOFF_MAX` | `5m` | `retry_backoff_base` .. 24h |
 | `worker.staging_root` | `BOOELUO_INGESTION_WORKER_STAGING_ROOT` | none | **required**; the api's `api.uploads.staging_root` volume, mounted read-only |
 | `worker.max_input_bytes` | `BOOELUO_INGESTION_WORKER_MAX_INPUT_BYTES` | `67108864` (64 MiB) | 1 .. 1 GiB per input read |
-| `visibility_window` | `BOOELUO_INGESTION_VISIBILITY_WINDOW` | `30s` | 1s .. 10m; after an uncertain send, only look the post up for this long before a tagless re-send of the identical bytes is allowed |
+| `visibility_window` | `BOOELUO_INGESTION_VISIBILITY_WINDOW` | `30s` | 1s .. 10m; after an uncertain send, the post is only looked up until `booru.http.upload_timeout` + `visibility_window` after that send; then a tagless re-send of the identical bytes is allowed |
 | `max_sends` | `BOOELUO_INGESTION_MAX_SENDS` | `3` | 1 .. 10 sends of one upload operation across all attempts; then the storage becomes `unresolved` |
 
 Additional rules (reported for worker-ingestion):
@@ -320,6 +320,7 @@ Additional rules (reported for worker-ingestion):
 - `shutdown.timeout` must exceed `ingestion.worker.drain_deadline` + 2 × `ingestion.worker.store_timeout`.
 - `postgres.max_conns` (or `ingestion.postgres.max_conns`) must be at least 2 × `ingestion.worker.concurrency` + 1.
 - `booru.enabled` must be true (the role cannot run without the Booru).
+- `ingestion.worker.handler_timeout` must exceed `booru.http.upload_timeout` + `booru.http.request_timeout` (checked by worker-ingestion at startup; it refuses to start otherwise): an attempt must have room to verify after a full-length upload.
 
 The Compose configuration sets the whole section explicitly. The worker's loopback readiness address is `health.listen_address` (Compose: `127.0.0.1:9104`, `BOOELUO_INGESTION_HEALTH_ADDRESS`).
 

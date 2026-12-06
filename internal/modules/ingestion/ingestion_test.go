@@ -28,6 +28,11 @@ import (
 const (
 	assetID = "00000000-0000-4000-8000-000000000001"
 	window  = 30 * time.Second
+	// uploadTimeout is the handler's Options.UploadTimeout.
+	uploadTimeout = time.Minute
+	// resendAt is the earliest re-send after an uncertain send: the send
+	// may be in flight for uploadTimeout, then the visibility window.
+	resendAt = uploadTimeout + window
 )
 
 // spy wraps the mock: it records every upload request (without the body),
@@ -39,6 +44,18 @@ type spy struct {
 	ctxErrs  []error
 	onUpload func(ctx context.Context)
 	tamper   bool
+	// posts, when set, edits every post GetPosts returns.
+	posts func(*booru.Post)
+}
+
+func (s *spy) GetPosts(ctx context.Context, ids []int64) ([]booru.Post, error) {
+	ps, err := s.Mock.GetPosts(ctx, ids)
+	if s.posts != nil {
+		for i := range ps {
+			s.posts(&ps[i])
+		}
+	}
+	return ps, err
 }
 
 func (s *spy) Upload(ctx context.Context, req booru.UploadRequest) (booru.UploadResult, error) {
@@ -117,7 +134,7 @@ func newEnv(t *testing.T, data []byte, opts mock.Options, maxSends int) *env {
 			StorageRef: "ab/cd.png", Size: int64(len(data)), SHA256: sha256.Sum256(data)}}}
 	e.input = &input{data: data}
 	h, err := ingestion.New(e.assets, e.input, e.store, e.client, ingestion.Options{VisibilityWindow: window,
-		MaxSends: maxSends, UploadTimeout: time.Minute, Now: e.clock, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+		MaxSends: maxSends, UploadTimeout: uploadTimeout, Now: e.clock, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -363,7 +380,7 @@ func TestUncertainNoHitAfterWindowResendsTagless(t *testing.T) {
 	e := newEnv(t, clienttest.PNG(t, 8, 8), mock.Options{VisibilityDelay: 100}, 3)
 	e.mock.FailNext(mock.OpUpload, mock.FaultUncertain)
 	failure(t, e.attempt(context.Background(), 1), jobs.CategoryTransient, ingestion.CodeUncertain)
-	e.advance(window)
+	e.advance(resendAt)
 	if err := e.attempt(context.Background(), 2); err != nil {
 		t.Fatal(err)
 	}
@@ -376,11 +393,35 @@ func TestUncertainNoHitAfterWindowResendsTagless(t *testing.T) {
 	}
 }
 
-func TestUncertainNoEffectResendCreates(t *testing.T) {
+func TestResendNotBeforeUploadTimeoutPlusWindow(t *testing.T) {
+	// The first send may still be in flight for up to the upload timeout:
+	// once the visibility window alone has passed the attempt still only
+	// waits; the re-send happens only after upload_timeout + window.
 	e := newEnv(t, clienttest.PNG(t, 8, 8), mock.Options{}, 3)
 	e.mock.FailNext(mock.OpUpload, mock.FaultUncertainNoEffect)
 	failure(t, e.attempt(context.Background(), 1), jobs.CategoryTransient, ingestion.CodeUncertain)
 	e.advance(window + time.Second)
+	failure(t, e.attempt(context.Background(), 2), jobs.CategoryTransient, ingestion.CodeReconcileWait)
+	e.advance(resendAt - window - 2*time.Second) // 1s before the earliest re-send
+	failure(t, e.attempt(context.Background(), 3), jobs.CategoryTransient, ingestion.CodeReconcileWait)
+	if e.uploads() != 1 || e.op().SendCount != 1 {
+		t.Fatalf("re-sent before upload_timeout + window: uploads %d sends %d", e.uploads(), e.op().SendCount)
+	}
+	e.advance(time.Second)
+	if err := e.attempt(context.Background(), 4); err != nil {
+		t.Fatal(err)
+	}
+	assertStored(t, e, storage.ProvenanceReconciled, false)
+	if e.uploads() != 2 {
+		t.Fatalf("uploads %d", e.uploads())
+	}
+}
+
+func TestUncertainNoEffectResendCreates(t *testing.T) {
+	e := newEnv(t, clienttest.PNG(t, 8, 8), mock.Options{}, 3)
+	e.mock.FailNext(mock.OpUpload, mock.FaultUncertainNoEffect)
+	failure(t, e.attempt(context.Background(), 1), jobs.CategoryTransient, ingestion.CodeUncertain)
+	e.advance(resendAt + time.Second)
 	if err := e.attempt(context.Background(), 2); err != nil {
 		t.Fatal(err)
 	}
@@ -391,7 +432,7 @@ func TestSendLimitUnresolved(t *testing.T) {
 	e := newEnv(t, clienttest.PNG(t, 8, 8), mock.Options{}, 1)
 	e.mock.FailNext(mock.OpUpload, mock.FaultUncertainNoEffect)
 	failure(t, e.attempt(context.Background(), 1), jobs.CategoryTransient, ingestion.CodeUncertain)
-	e.advance(window)
+	e.advance(resendAt)
 	failure(t, e.attempt(context.Background(), 2), jobs.CategoryPermanent, ingestion.CodeUnresolved)
 	if e.uploads() != 1 || e.rec().State != storage.StateUnresolved || e.op().ErrorCode != ingestion.CodeSendLimit {
 		t.Fatalf("uploads %d record %+v op %+v", e.uploads(), e.rec(), e.op())
@@ -465,7 +506,7 @@ func TestUnavailableWithoutPendingObservation(t *testing.T) {
 		t.Fatalf("op %+v", op)
 	}
 	failure(t, e.attempt(context.Background(), 2), jobs.CategoryTransient, ingestion.CodeReconcileWait)
-	e.advance(window)
+	e.advance(resendAt)
 	if err := e.attempt(context.Background(), 3); err != nil {
 		t.Fatal(err)
 	}
@@ -492,7 +533,7 @@ func TestUnresolvedOperationNeedsOperator(t *testing.T) {
 	e := newEnv(t, clienttest.PNG(t, 8, 8), mock.Options{}, 1)
 	e.mock.FailNext(mock.OpUpload, mock.FaultUncertainNoEffect)
 	failure(t, e.attempt(context.Background(), 1), jobs.CategoryTransient, ingestion.CodeUncertain)
-	e.advance(window)
+	e.advance(resendAt)
 	failure(t, e.attempt(context.Background(), 2), jobs.CategoryPermanent, ingestion.CodeUnresolved)
 	calls := len(e.mock.Calls())
 	failure(t, e.attempt(context.Background(), 3), jobs.CategoryPermanent, ingestion.CodeUnresolved)
@@ -610,7 +651,7 @@ func TestResendRejectedIsUnresolved(t *testing.T) {
 	e := newEnv(t, clienttest.PNG(t, 8, 8), mock.Options{}, 3)
 	e.mock.FailNext(mock.OpUpload, mock.FaultUncertainNoEffect, mock.FaultUnauthorized)
 	failure(t, e.attempt(context.Background(), 1), jobs.CategoryTransient, ingestion.CodeUncertain)
-	e.advance(window)
+	e.advance(resendAt)
 	failure(t, e.attempt(context.Background(), 2), jobs.CategoryPermanent, ingestion.CodeUnresolved)
 	if e.rec().State != storage.StateUnresolved || e.op().ErrorCode != ingestion.CodeUnauthorized {
 		t.Fatalf("record %+v op %+v", e.rec(), e.op())
@@ -729,5 +770,101 @@ func TestNewValidates(t *testing.T) {
 	}
 	if h, _ := ingestion.New(&assets{}, &input{}, storetest.New(), m, ok); h.Step() != jobs.P1IngestionStep {
 		t.Fatal("step name")
+	}
+}
+
+// jpegOf encodes a w×h grayscale JPEG with a fill value (distinct bytes).
+func jpegOf(t *testing.T, w, h int, fill uint8) []byte {
+	t.Helper()
+	img := image.NewGray(image.Rect(0, 0, w, h))
+	for i := range img.Pix {
+		img.Pix[i] = fill
+	}
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, img, nil); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func assertUnresolved(t *testing.T, e *env, code string) {
+	t.Helper()
+	if e.rec().State != storage.StateUnresolved || e.op().ErrorCode != code || e.store.Succeeded() != 0 {
+		t.Fatalf("record %+v op %+v succeeded %d, want unresolved/%s", e.rec(), e.op(), e.store.Succeeded(), code)
+	}
+}
+
+// Moebooru stores PNG byte-identical: a PNG post whose original reads
+// back with other bytes (here: another image of the same size) is not the
+// submitted image.
+func TestPNGStoredContentMismatchUnresolved(t *testing.T) {
+	data := clienttest.PNG(t, 8, 8)
+	other := clienttest.PNG(t, 8, 8)
+	e := newEnv(t, data, mock.Options{Transform: func([]byte) []byte { return bytes.Clone(other) }}, 3)
+	failure(t, e.attempt(context.Background(), 1), jobs.CategoryPermanent, ingestion.CodeUnresolved)
+	assertUnresolved(t, e, ingestion.CodeContentMismatch)
+}
+
+// The post's dimensions must be the staged image's: a PNG accepts no
+// swap; a JPEG with other dimensions is another image.
+func TestDimensionMismatchUnresolved(t *testing.T) {
+	t.Run("png swapped", func(t *testing.T) {
+		e := newEnv(t, clienttest.PNG(t, 4, 6), mock.Options{}, 3)
+		e.client.posts = func(p *booru.Post) { p.Width, p.Height = p.Height, p.Width }
+		failure(t, e.attempt(context.Background(), 1), jobs.CategoryPermanent, ingestion.CodeUnresolved)
+		assertUnresolved(t, e, ingestion.CodeContentMismatch)
+	})
+	t.Run("jpeg other size", func(t *testing.T) {
+		data, stored := jpegOf(t, 4, 6, 10), jpegOf(t, 5, 5, 10)
+		e := newEnv(t, data, mock.Options{Transform: func([]byte) []byte { return bytes.Clone(stored) }}, 3)
+		failure(t, e.attempt(context.Background(), 1), jobs.CategoryPermanent, ingestion.CodeUnresolved)
+		assertUnresolved(t, e, ingestion.CodeContentMismatch)
+	})
+}
+
+// Moebooru reports a JPEG with EXIF orientation 5-8 with width and height
+// swapped: accepted (transformed).
+func TestJPEGSwappedDimensionsAccepted(t *testing.T) {
+	data, stored := jpegOf(t, 4, 6, 10), jpegOf(t, 6, 4, 10)
+	e := newEnv(t, data, mock.Options{Transform: func([]byte) []byte { return bytes.Clone(stored) }}, 3)
+	if err := e.attempt(context.Background(), 1); err != nil {
+		t.Fatal(err)
+	}
+	r := assertStored(t, e, storage.ProvenanceCreated, true)
+	posts, _ := e.mock.GetPosts(context.Background(), []int64{r.PostID})
+	if posts[0].Width != 6 || posts[0].Height != 4 {
+		t.Fatalf("post dims %dx%d", posts[0].Width, posts[0].Height)
+	}
+}
+
+// An uncertain send of a JPEG that Moebooru transforms: the lookup by the
+// submitted MD5 misses (the post has the stored MD5), the attempt waits
+// upload_timeout + window, the identical re-send answers 423 with the
+// existing post, and the binding is verified against the stored MD5.
+func TestUncertainTransformedJPEGResendBinds(t *testing.T) {
+	withCOM, plain := jpegWithComment(t)
+	e := newEnv(t, withCOM, mock.Options{Transform: func(b []byte) []byte {
+		if bytes.Equal(b, withCOM) {
+			return bytes.Clone(plain)
+		}
+		return b
+	}}, 3)
+	e.mock.FailNext(mock.OpUpload, mock.FaultUncertain) // the post is created
+	failure(t, e.attempt(context.Background(), 1), jobs.CategoryTransient, ingestion.CodeUncertain)
+	e.advance(2 * time.Second)
+	failure(t, e.attempt(context.Background(), 2), jobs.CategoryTransient, ingestion.CodeReconcileWait)
+	if e.uploads() != 1 {
+		t.Fatalf("uploads %d", e.uploads())
+	}
+	e.advance(resendAt)
+	if err := e.attempt(context.Background(), 3); err != nil {
+		t.Fatal(err)
+	}
+	r := assertStored(t, e, storage.ProvenanceReconciled, true)
+	if r.PostID != 1 || r.BooruMD5 != clienttest.MD5(plain) || r.BooruMD5 == clienttest.MD5(withCOM) {
+		t.Fatalf("record %+v", r)
+	}
+	if _, ok := e.mock.Stored(2); ok || e.uploads() != 2 || e.op().SendCount != 2 {
+		t.Fatalf("second post or wrong sends: uploads %d sends %d", e.uploads(), e.op().SendCount)
 	}
 }

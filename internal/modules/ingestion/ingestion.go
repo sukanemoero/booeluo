@@ -23,8 +23,10 @@
 //  4. an operation that may have sent before (sending, uncertain; an
 //     operator reconcile turns an unresolved operation back into one of
 //     them) is reconciled first: a lookup by the MD5 of the submitted bytes binds a visible post; with no hit
-//     the attempt waits (transient booru_reconcile_wait) until the
-//     visibility window after the last send has passed, and then re-sends
+//     the attempt waits (transient booru_reconcile_wait) until the upload
+//     timeout plus the visibility window after the last send have passed
+//     (the earlier send may still be in flight for up to the upload
+//     timeout), and then re-sends
 //     the identical bytes without tags. Moebooru's unique index on the
 //     stored MD5 makes that re-send identify the post: 200 (created now) or
 //     423 (it already exists), and a tagless duplicate changes nothing on
@@ -35,7 +37,12 @@
 //  6. verification reads the post (GetPosts) and its original
 //     (OpenOriginal): a deleted, flagged or missing post, an MD5 of the
 //     served bytes that differs from the reported MD5, or a size that
-//     differs from the reported size is contradictory evidence: unresolved;
+//     differs from the reported size is contradictory evidence:
+//     unresolved. The post must also hold the submitted image
+//     (booru_content_mismatch otherwise): a PNG must read back
+//     byte-identical (SHA-256 equal to the upload's), and the post's
+//     width/height must equal the staged image's (for JPEG also swapped,
+//     EXIF orientations 5-8);
 //  7. the Commit is the fenced CompleteStored transaction.
 //
 // Outcomes that may hide a created post are never reported as "not
@@ -104,24 +111,29 @@ const (
 	CodeStoreUnavailable  = "store_unavailable"
 
 	// Booru outcomes.
-	CodeUploaded        = "booru_uploaded"
-	CodeDuplicate       = "booru_duplicate"
-	CodeReconciled      = "booru_reconciled"
-	CodeUncertain       = "booru_uncertain"
-	CodeUnavailable     = "booru_unavailable"
-	CodeThrottled       = "booru_throttled"
-	CodeInvalid         = "booru_invalid"
-	CodeUnauthorized    = "booru_unauthorized"
-	CodeTooLarge        = "booru_too_large"
-	CodeReconcileWait   = "booru_reconcile_wait"
-	CodeSendSkipped     = "booru_send_skipped"
-	CodeSendLimit       = "booru_send_limit"
-	CodeLookupConflict  = "booru_lookup_conflict"
-	CodePostMissing     = "booru_post_missing"
-	CodePostDeleted     = "booru_post_deleted"
-	CodePostFlagged     = "booru_post_flagged"
-	CodeMD5Mismatch     = "booru_md5_mismatch"
-	CodeSizeMismatch    = "booru_size_mismatch"
+	CodeUploaded       = "booru_uploaded"
+	CodeDuplicate      = "booru_duplicate"
+	CodeReconciled     = "booru_reconciled"
+	CodeUncertain      = "booru_uncertain"
+	CodeUnavailable    = "booru_unavailable"
+	CodeThrottled      = "booru_throttled"
+	CodeInvalid        = "booru_invalid"
+	CodeUnauthorized   = "booru_unauthorized"
+	CodeTooLarge       = "booru_too_large"
+	CodeReconcileWait  = "booru_reconcile_wait"
+	CodeSendSkipped    = "booru_send_skipped"
+	CodeSendLimit      = "booru_send_limit"
+	CodeLookupConflict = "booru_lookup_conflict"
+	CodePostMissing    = "booru_post_missing"
+	CodePostDeleted    = "booru_post_deleted"
+	CodePostFlagged    = "booru_post_flagged"
+	CodeMD5Mismatch    = "booru_md5_mismatch"
+	CodeSizeMismatch   = "booru_size_mismatch"
+	// CodeContentMismatch: the identified post's content does not match the
+	// submitted image (a PNG whose stored bytes differ — Moebooru stores
+	// PNG byte-identical — or dimensions that differ from the staged
+	// image's).
+	CodeContentMismatch = "booru_content_mismatch"
 	CodeOriginalInvalid = "booru_original_unverifiable"
 	CodeAttemptsSpent   = "attempts_exhausted"
 
@@ -132,14 +144,16 @@ const (
 // Options configures a Handler.
 type Options struct {
 	// VisibilityWindow is ingestion.visibility_window: after an uncertain
-	// send the handler only reconciles by lookup until this long after the
-	// last send.
+	// send the handler only reconciles by lookup until UploadTimeout +
+	// VisibilityWindow after the last send (the send may still be in
+	// flight for up to UploadTimeout).
 	VisibilityWindow time.Duration
 	// MaxSends is ingestion.max_sends (sends of one operation across all
 	// attempts).
 	MaxSends int
 	// UploadTimeout bounds the detached upload (booru.http.upload_timeout;
-	// the adapter applies the same bound itself).
+	// the adapter applies the same bound itself). It is also part of the
+	// re-send wait (see VisibilityWindow).
 	UploadTimeout time.Duration
 	// Now is the clock compared with Operation.LastSendAt (default
 	// time.Now).
@@ -214,7 +228,8 @@ func (h *Handler) Handle(ctx context.Context, t worker.Task) (worker.Commit, err
 		log = h.log
 	}
 	at := &attempt{
-		h: h, lease: t.Lease, data: data, format: info.Format, md5: hex.EncodeToString(sum[:]),
+		h: h, lease: t.Lease, data: data, format: info.Format, width: info.Width, height: info.Height,
+		md5:  hex.EncodeToString(sum[:]),
 		last: t.Step.MaxAttempts > 0 && t.Lease.Attempt >= t.Step.MaxAttempts,
 		log:  log.With("booru_instance", string(h.client.Instance())),
 		in: storage.Input{AssetID: a.ID, AssetRevision: a.Revision, Instance: h.client.Instance(),
@@ -246,7 +261,9 @@ type attempt struct {
 	in     storage.Input
 	data   []byte
 	format media.Format
-	md5    string
+	// width and height are parsed from the staged bytes (media header).
+	width, height int
+	md5           string
 	// last is true on the step's last attempt: an outcome that may hide a
 	// created post becomes unresolved instead of a retry.
 	last bool
@@ -321,7 +338,10 @@ func (a *attempt) reconcile(ctx context.Context) (worker.Commit, error) {
 		return nil, a.unresolved(ctx, CodeLookupConflict, "lookup by digest returned several posts", nil)
 	}
 	if ls := a.op.LastSendAt; ls != nil {
-		if wait := a.h.opts.VisibilityWindow - a.h.opts.Now().Sub(*ls); wait > 0 {
+		// The earlier send may still be in flight for up to the upload
+		// timeout, and a post it creates becomes visible only after that:
+		// no re-send before last_send_at + upload_timeout + visibility_window.
+		if wait := a.h.opts.UploadTimeout + a.h.opts.VisibilityWindow - a.h.opts.Now().Sub(*ls); wait > 0 {
 			a.log.Info("earlier send not visible yet; waiting before any re-send", "retry_after", wait)
 			return nil, a.retry(ctx, CodeReconcileWait, "waiting for an earlier send to become visible", nil)
 		}
@@ -471,9 +491,29 @@ func (a *attempt) verify(ctx context.Context, postID int64, prov storage.Provena
 	}
 	c := storage.StoredContent{PostID: p.ID, Provenance: prov, StoredSize: n, BooruMD5: got, PostStatus: p.Status}
 	copy(c.StoredSHA256[:], sh.Sum(nil))
+	// The post must hold the submitted image, not merely some image:
+	// Moebooru stores PNG byte-identical (verified live at the pinned
+	// revision), so a PNG must read back with the upload's SHA-256; a JPEG
+	// may be rewritten (metadata stripped) but keeps its pixel dimensions —
+	// Moebooru reports them swapped for EXIF orientations 5-8.
+	if a.format == media.PNG && c.StoredSHA256 != a.in.UploadSHA256 {
+		return nil, a.unresolved(ctx, CodeContentMismatch, "the stored PNG differs from the submitted bytes", nil)
+	}
+	if !a.dimensionsMatch(p.Width, p.Height) {
+		return nil, a.unresolved(ctx, CodeContentMismatch, "the identified post's dimensions differ from the submitted image", nil)
+	}
 	a.log.Info("stored original verified", "post_id", p.ID, "post_status", p.Status,
 		"transformed", c.StoredSHA256 != a.in.UploadSHA256)
 	return a.commit(c), nil
+}
+
+// dimensionsMatch reports whether a post's reported dimensions fit the
+// staged image: equal, or for JPEG also swapped (EXIF orientation).
+func (a *attempt) dimensionsMatch(w, h int) bool {
+	if w == a.width && h == a.height {
+		return true
+	}
+	return a.format == media.JPEG && w == a.height && h == a.width
 }
 
 // booruReadErr classifies a lookup or verification read error. Unavailable

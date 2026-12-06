@@ -39,6 +39,17 @@ const (
 	P1IngestionMaxAttempts = 8
 )
 
+// PlanAcceptsSource reports whether a job of plan version planVersion may
+// be bound to an input of source type t: p1-storage-v1 only to a
+// staged_upload input (the only input stored permanently), every other
+// plan (p0-embedding-v1) only to fixture and staged_mock inputs.
+func PlanAcceptsSource(planVersion string, t SourceType) bool {
+	if planVersion == P1StoragePlanVersion {
+		return t == SourceStagedUpload
+	}
+	return t == SourceFixture || t == SourceStagedMock
+}
+
 // P1StoragePlan returns the fixed P1 storage plan (one ingestion step, no
 // provider profile).
 func P1StoragePlan() Plan {

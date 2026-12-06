@@ -189,6 +189,12 @@ func checkSettings(cfg *config.Config) error {
 	if !cfg.Booru.Enabled {
 		return errors.New("booru.enabled must be true for worker-ingestion")
 	}
+	// One attempt may run a full-length upload and then read the post and
+	// its original back (each read bounded by the request timeout).
+	if h := cfg.Booru.HTTP; w.HandlerTimeout <= h.UploadTimeout+h.RequestTimeout {
+		return fmt.Errorf("ingestion.worker.handler_timeout %s must exceed booru.http.upload_timeout + booru.http.request_timeout (%s)",
+			w.HandlerTimeout, h.UploadTimeout+h.RequestTimeout)
+	}
 	return nil
 }
 
@@ -207,13 +213,6 @@ func serve(ctx context.Context, cfg *config.Config, log *slog.Logger) (err error
 	opts := runtimeOptions(w, owner, log)
 	if err := opts.Validate(); err != nil {
 		return err
-	}
-	if w.HandlerTimeout <= cfg.Booru.HTTP.UploadTimeout+cfg.Booru.HTTP.RequestTimeout {
-		// Not fatal: an attempt cut off after its upload resumes with
-		// verification next time (the post is recorded first).
-		log.Warn("ingestion.worker.handler_timeout does not leave room for verification after a full-length upload",
-			"handler_timeout", w.HandlerTimeout, "upload_timeout", cfg.Booru.HTTP.UploadTimeout,
-			"request_timeout", cfg.Booru.HTTP.RequestTimeout)
 	}
 	log.Info("worker-ingestion starting", "worker_owner", owner, "booru_instance", cfg.Booru.InstanceID,
 		"visibility_window", cfg.Ingestion.VisibilityWindow, "max_sends", cfg.Ingestion.MaxSends)

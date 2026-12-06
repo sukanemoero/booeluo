@@ -95,6 +95,13 @@ func TestServe(t *testing.T) {
 		"booru disabled":   {func(c *config.Config) { c.Booru.Enabled = false }, "booru.enabled"},
 		"bad runtime":      {func(c *config.Config) { c.Ingestion.Worker.RenewInterval = time.Minute }, "renew interval"},
 		"booru incomplete": {func(c *config.Config) { c.Booru.Auth.Username = "" }, "booru.auth.username"},
+		// No room to verify after a full-length upload: a startup error.
+		"handler timeout equals upload + request": {func(c *config.Config) {
+			c.Ingestion.Worker.HandlerTimeout = c.Booru.HTTP.UploadTimeout + c.Booru.HTTP.RequestTimeout
+		}, "ingestion.worker.handler_timeout"},
+		"handler timeout below upload": {func(c *config.Config) {
+			c.Booru.HTTP.UploadTimeout = 10 * time.Minute
+		}, "booru.http.upload_timeout + booru.http.request_timeout"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			c := validConfig(t)

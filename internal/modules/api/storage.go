@@ -20,13 +20,16 @@ type StorageStore interface {
 	// ingestion step has not opened its record yet).
 	storage.Reader
 	// ReconcileStorage re-queues the ingestion step of a storage job whose
-	// upload outcome is uncertain or unresolved, with the duplicate-risk
-	// acknowledgement, and records a storage.reconcile_requested job event
-	// naming actor. It returns the updated job, or jobs.ErrNotFound (no
-	// such job), jobs.ErrInvalidTransition or jobs.ErrConflict (not
-	// applicable: already stored, not a storage job, or the step is still
-	// active), jobs.ErrCanceled (cancellation requested) or
-	// jobs.ErrInputInvalidated (the input is no longer active).
+	// upload may have created a post (effective state uncertain or
+	// unresolved, or a send recorded without a confirmed outcome), with
+	// the duplicate-risk acknowledgement, clears a cancel request and
+	// records a storage.reconcile_requested job event naming actor. It
+	// returns the updated job, or jobs.ErrNotFound (no such job),
+	// jobs.ErrInvalidTransition or jobs.ErrConflict (not applicable:
+	// already stored, not a storage job, the step is still active, or a
+	// failed/pending storage without any send, which a plain retry
+	// handles) or jobs.ErrInputInvalidated (the input is no longer
+	// active).
 	ReconcileStorage(ctx context.Context, jobID, actor string) (jobs.Job, error)
 }
 
@@ -64,7 +67,23 @@ func optString(s string) *string {
 	return &s
 }
 
-func viewStorage(rec storage.Record) *storageView {
+// hideDuplicate reports whether p must not see which post a record is bound
+// to. A non-admin sees the post only when its own upload created it
+// (provenance created): a duplicate_existing or reconciled binding may name
+// a post that an earlier upload — possibly another principal's — created,
+// so its post ID (and that provenance) would tell a non-admin that someone
+// already stored the same image. Administrators see everything.
+func hideDuplicate(p *principal, prov storage.Provenance) bool {
+	return !p.admin && prov != storage.ProvenanceCreated
+}
+
+// viewStorage renders rec for p (see hideDuplicate: post_id and provenance
+// are null for a non-admin's duplicate_existing binding; the state is
+// still shown).
+func viewStorage(rec storage.Record, p *principal) *storageView {
+	if hideDuplicate(p, rec.Provenance) {
+		rec.PostID, rec.Provenance = 0, ""
+	}
 	v := &storageView{State: string(rec.State), BooruInstance: optString(string(rec.Instance)),
 		BooruMD5: optString(rec.BooruMD5), Provenance: optString(string(rec.Provenance)),
 		VerifiedAt: optTimestamp(rec.VerifiedAt), Staging: stagingRetained}
@@ -91,24 +110,30 @@ func viewStorage(rec storage.Record) *storageView {
 	return v
 }
 
-// jobStorage returns the storage object of a visible job: the record of
-// its asset revision when there is one, a pending placeholder for a
-// storage-plan job whose record does not exist yet, and nil otherwise.
-func (s *Server) jobStorage(ctx context.Context, j jobs.Job) (*storageView, error) {
+// jobStorage returns the storage object of a visible job for p: the record
+// of its asset revision when there is one; for a storage-plan job whose
+// record does not exist (its ingestion never opened it) a placeholder —
+// pending while the job runs, failed once the job is terminal (nothing
+// was sent) — and nil otherwise.
+func (s *Server) jobStorage(ctx context.Context, j jobs.Job, p *principal) (*storageView, error) {
 	if s.st.Storage == nil {
 		return nil, nil
 	}
 	rec, err := s.st.Storage.ForRevision(ctx, j.AssetID, j.AssetRevision)
 	switch {
 	case errors.Is(err, jobs.ErrNotFound):
-		if j.PlanVersion == jobs.P1StoragePlanVersion {
-			return &storageView{State: string(storage.StatePending), Staging: stagingRetained}, nil
+		if j.PlanVersion != jobs.P1StoragePlanVersion {
+			return nil, nil
 		}
-		return nil, nil
+		st := storage.StatePending
+		if j.State.Terminal() {
+			st = storage.StateFailed
+		}
+		return &storageView{State: string(st), Staging: stagingRetained}, nil
 	case err != nil:
 		return nil, err
 	}
-	return viewStorage(rec), nil
+	return viewStorage(rec, p), nil
 }
 
 // --- POST /v1/jobs/{id}/storage/reconcile ----------------------------------
@@ -127,7 +152,7 @@ var (
 	errAlreadyStored = newError(http.StatusConflict, "storage_already_stored",
 		"the input of this job is already stored and verified; nothing to reconcile")
 	errReconcileNotApplicable = newError(http.StatusConflict, "reconcile_not_applicable",
-		"only a storage job whose upload outcome is uncertain or unresolved, and whose ingestion step is not active, can be reconciled")
+		"only a storage job whose upload may have created a post (storage uncertain or unresolved, or a send recorded without a confirmed outcome) and whose ingestion step has ended can be reconciled; a failed or pending storage without any send is retried with POST /v1/jobs/{id}/retry")
 	errReconcileRequired = newError(http.StatusConflict, "reconcile_required",
 		"the upload outcome of this storage job is uncertain or unresolved; an admin must reconcile it with POST /v1/jobs/{id}/storage/reconcile")
 )
@@ -171,8 +196,6 @@ func (s *Server) reconcileStorage(w http.ResponseWriter, r *http.Request, p *pri
 	switch {
 	case errors.Is(err, jobs.ErrNotFound):
 		s.writeError(w, r, errJobNotFound)
-	case errors.Is(err, jobs.ErrCanceled):
-		s.writeError(w, r, newError(http.StatusConflict, "job_canceled", "cancellation of this job was requested; it cannot be reconciled"))
 	case errors.Is(err, jobs.ErrInputInvalidated):
 		s.writeError(w, r, newError(http.StatusUnprocessableEntity, "input_invalidated",
 			"the job's bound asset revision is no longer active"))

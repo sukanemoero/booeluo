@@ -57,6 +57,12 @@ func NewJobStore(pool *pgxpool.Pool) *JobStore { return &JobStore{pool: pool} }
 // replay with the same request hash returns the existing job with
 // created=false (even if the asset was invalidated since); a different hash
 // returns jobs.ErrConflict. Concurrent identical requests create one job.
+// The plan must accept the input's source type (jobs.PlanAcceptsSource:
+// p0-embedding-v1 binds fixture and staged_mock inputs, p1-storage-v1 only
+// staged_upload); otherwise jobs.ErrPlanSourceMismatch (with
+// jobs.ErrInvalidArgument), checked after access so it reveals nothing
+// about another principal's input.
+//
 // A new job requires an active asset revision; otherwise
 // jobs.ErrInputInvalidated (or jobs.ErrNotFound) is returned.
 //
@@ -81,14 +87,19 @@ func (s *JobStore) Create(ctx context.Context, nj jobs.NewJob) (job jobs.Job, cr
 
 		var gen int64
 		var assetLC, revLC string
+		var source jobs.SourceType
 		err = tx.QueryRow(ctx, `
-			SELECT a.generation, a.lifecycle, r.lifecycle
+			SELECT a.generation, a.lifecycle, r.lifecycle, a.source_type
 			FROM assets a JOIN asset_revisions r ON r.asset_id = a.id
 			WHERE a.id = $1 AND r.revision = $2
 			  AND (a.source_type = 'fixture' OR $3::boolean OR a.owner_principal = $4)
-			FOR SHARE OF a, r`, nj.AssetID, nj.AssetRevision, nj.AnyStagedOwner, nj.Principal).Scan(&gen, &assetLC, &revLC)
+			FOR SHARE OF a, r`, nj.AssetID, nj.AssetRevision, nj.AnyStagedOwner, nj.Principal).Scan(&gen, &assetLC, &revLC, &source)
 		if err != nil {
 			return mapErr(wrapNotFound(err, "asset revision"))
+		}
+		if !jobs.PlanAcceptsSource(nj.PlanVersion, source) {
+			return fmt.Errorf("%w: %w: plan %s cannot be bound to a %s input", jobs.ErrInvalidArgument,
+				jobs.ErrPlanSourceMismatch, nj.PlanVersion, source)
 		}
 		if assetLC != string(jobs.AssetActive) || revLC != string(jobs.RevisionActive) {
 			return fmt.Errorf("%w: asset revision is not active", jobs.ErrInputInvalidated)

@@ -82,6 +82,15 @@ func (f *storageFixture) lease(t *testing.T, st jobs.Step) jobs.Lease {
 	return f.claim(t, f.queue(t, st.ID), heartbeat.LeaseOwner("worker-ingestion", "00000000-0000-4000-8000-000000000001"), time.Minute)
 }
 
+// observed records Observe(uploaded) of post, which CompleteStored requires.
+func (f *storageFixture) observed(t *testing.T, l jobs.Lease, opID string, post int64) {
+	t.Helper()
+	if _, err := f.store.Observe(testCtx(t), l, opID, storage.Observation{State: storage.OpUploaded, PostID: post,
+		Provenance: storage.ProvenanceCreated, Code: "booru_uploaded"}); err != nil {
+		t.Fatalf("observe uploaded %d: %v", post, err)
+	}
+}
+
 func stored(post int64, data string) storage.StoredContent {
 	return storage.StoredContent{PostID: post, Provenance: storage.ProvenanceCreated, StoredSHA256: sha256.Sum256([]byte(data)),
 		StoredSize: int64(len(data)), BooruMD5: strings.Repeat("ab", 16), PostStatus: booru.PostActive}
@@ -215,8 +224,11 @@ func TestIntegrationStorageTransformed(t *testing.T) {
 	if _, err := f.store.MarkSending(ctx, l, op.ID, 3); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := f.store.Observe(ctx, l, op.ID, storage.Observation{State: storage.OpUploaded, PostID: 7,
+		Provenance: storage.ProvenanceDuplicate}); err != nil {
+		t.Fatal(err)
+	}
 	c := stored(7, "jpeg-stripped")
-	c.Provenance = storage.ProvenanceDuplicate
 	rec, err := f.store.CompleteStored(ctx, l, op.ID, c)
 	if err != nil || rec.Transformed == nil || !*rec.Transformed || *rec.StoredSHA256 == rec.UploadSHA256 ||
 		rec.Provenance != storage.ProvenanceDuplicate {
@@ -586,6 +598,11 @@ func TestIntegrationStorageConcurrentComplete(t *testing.T) {
 			t.Fatal(err)
 		}
 		samePost := round%2 == 1
+		observedPost := int64(1000*round + 1)
+		if samePost {
+			observedPost = int64(1000 * round)
+		}
+		f.observed(t, l1, op.ID, observedPost)
 		var wg sync.WaitGroup
 		errs := make([]error, 2)
 		for i, l := range []jobs.Lease{l1, l2} {
@@ -757,6 +774,7 @@ func TestIntegrationStorageRetryAndReconcile(t *testing.T) {
 	// Running: neither reconciled nor retried.
 	_, err = f.jobs.ReconcileStorage(ctx, j.ID, "admin")
 	wantErr(t, err, jobs.ErrInvalidTransition)
+	f.observed(t, l, op.ID, 5)
 	if _, err := f.store.CompleteStored(ctx, l, op.ID, stored(5, "rec-bytes")); err != nil {
 		t.Fatal(err)
 	}
@@ -847,6 +865,9 @@ func (f *storageFixture) storeInput(t *testing.T, key, data, storedData string, 
 	t.Helper()
 	ctx := testCtx(t)
 	j, st, in := f.upload(t, key, data)
+	if data != storedData {
+		in.MediaType = "image/jpeg" // only a JPEG may be stored transformed
+	}
 	l := f.lease(t, st)
 	op, _, err := f.store.Open(ctx, l, in)
 	if err != nil {
@@ -855,6 +876,7 @@ func (f *storageFixture) storeInput(t *testing.T, key, data, storedData string, 
 	if _, err := f.store.MarkSending(ctx, l, op.ID, 3); err != nil {
 		t.Fatal(err)
 	}
+	f.observed(t, l, op.ID, post)
 	if _, err := f.store.CompleteStored(ctx, l, op.ID, stored(post, storedData)); err != nil {
 		t.Fatal(err)
 	}
@@ -1232,5 +1254,186 @@ func TestIntegrationStorageProvenanceFirstWins(t *testing.T) {
 	}
 	if rec, err := f.store.CompleteStored(ctx, l2, op.ID, c); err != nil || rec.Provenance != storage.ProvenanceCreated {
 		t.Fatalf("replay = %+v %v", rec, err)
+	}
+}
+
+// failStep fails the attempt's step permanently (the ingestion step ended).
+func (f *storageFixture) failStep(t *testing.T, l jobs.Lease, code string) {
+	t.Helper()
+	if _, err := f.steps.Fail(testCtx(t), l, jobs.Failure{Category: jobs.CategoryPermanent, Code: code}, 0); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// An operator reconcile never resets an operation whose post is known
+// (uploaded) nor its verification_pending record: the next attempt only
+// verifies and binds that post.
+func TestIntegrationStorageReconcileKeepsUploaded(t *testing.T) {
+	f := newStorageFixture(t)
+	ctx := testCtx(t)
+	j, st, in := f.upload(t, "keep", "keep-bytes")
+	l := f.lease(t, st)
+	op, _, err := f.store.Open(ctx, l, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.store.MarkSending(ctx, l, op.ID, 3); err != nil {
+		t.Fatal(err)
+	}
+	f.observed(t, l, op.ID, 77)
+	// The step ends before verification (e.g. a store outage on its last
+	// attempt).
+	f.failStep(t, l, "store_unavailable")
+	if _, err := f.jobs.ReconcileStorage(ctx, j.ID, "admin"); err != nil {
+		t.Fatalf("reconcile = %v", err)
+	}
+	got, err := f.store.OperationFor(ctx, j.AssetID, 1, testInstance)
+	if err != nil || got.State != storage.OpUploaded || got.PostID != 77 || got.SendCount != 1 {
+		t.Fatalf("operation after reconcile = %+v %v", got, err)
+	}
+	if s, _, budget := f.rawState(t, j.AssetID); s != string(storage.StateVerificationPending) || budget != 0 {
+		t.Fatalf("storage after reconcile = %s (budget %d)", s, budget)
+	}
+	// A different post is still refused; the known one is bound.
+	l = f.lease(t, st)
+	if _, _, err := f.store.Open(ctx, l, in); err != nil {
+		t.Fatal(err)
+	}
+	_, err = f.store.Observe(ctx, l, op.ID, storage.Observation{State: storage.OpUploaded, PostID: 78,
+		Provenance: storage.ProvenanceReconciled})
+	wantErr(t, err, jobs.ErrConflict)
+	rec, err := f.store.CompleteStored(ctx, l, op.ID, stored(77, "keep-bytes"))
+	if err != nil || rec.State != storage.StateStored || rec.PostID != 77 || rec.Provenance != storage.ProvenanceCreated {
+		t.Fatalf("complete after reconcile = %+v %v", rec, err)
+	}
+}
+
+// Reconcile applies only where a send may have created a post; a failed or
+// pending storage without any send (or no record at all) is refused, and
+// nothing changes — including the cancel request.
+func TestIntegrationStorageReconcileNotApplicable(t *testing.T) {
+	f := newStorageFixture(t)
+	ctx := testCtx(t)
+
+	// Opened, never sent, step failed: effective failed, zero sends.
+	j, st, in := f.upload(t, "zero", "zero-bytes")
+	l := f.lease(t, st)
+	if _, _, err := f.store.Open(ctx, l, in); err != nil {
+		t.Fatal(err)
+	}
+	f.failStep(t, l, "input_format_unsupported")
+	before := f.snapshot(t, j.ID)
+	_, err := f.jobs.ReconcileStorage(ctx, j.ID, "admin")
+	wantErr(t, err, jobs.ErrInvalidTransition)
+	if f.snapshot(t, j.ID) != before {
+		t.Fatal("refused reconcile changed state")
+	}
+	// A plain retry is the way.
+	if _, err := f.jobs.Retry(ctx, j.ID); err != nil {
+		t.Fatalf("retry = %v", err)
+	}
+
+	// Rejected by the Booru (operation failed after one send): nothing was
+	// created; refused too.
+	jf, stf, inf := f.upload(t, "rejected", "rejected-bytes")
+	lf := f.lease(t, stf)
+	opf, _, _ := f.store.Open(ctx, lf, inf)
+	if _, err := f.store.MarkSending(ctx, lf, opf.ID, 3); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.store.Observe(ctx, lf, opf.ID, storage.Observation{State: storage.OpFailed, Code: "booru_invalid"}); err != nil {
+		t.Fatal(err)
+	}
+	f.failStep(t, lf, "booru_invalid")
+	_, err = f.jobs.ReconcileStorage(ctx, jf.ID, "admin")
+	wantErr(t, err, jobs.ErrInvalidTransition)
+
+	// Canceled before the ingestion opened its storage (no record): refused
+	// and the cancel request stays.
+	jc, stc, _ := f.upload(t, "never", "never-bytes")
+	lc := f.lease(t, stc)
+	if _, err := f.jobs.RequestCancel(ctx, jc.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.steps.Fail(ctx, lc, jobs.Failure{Category: jobs.CategoryTransient, Code: "aborted"}, 0); err != nil {
+		t.Fatal(err)
+	}
+	before = f.snapshot(t, jc.ID)
+	_, err = f.jobs.ReconcileStorage(ctx, jc.ID, "admin")
+	wantErr(t, err, jobs.ErrInvalidTransition)
+	if f.snapshot(t, jc.ID) != before || f.job(t, jc.ID).CancelRequestedAt == nil {
+		t.Fatal("refused reconcile changed state or cleared the cancel request")
+	}
+}
+
+// CompleteStored binds only a post the operation observed (uploaded), or
+// replays through a verified operation; a PNG is bound only byte-identical.
+func TestIntegrationStorageCompleteRequiresObservedPost(t *testing.T) {
+	f := newStorageFixture(t)
+	ctx := testCtx(t)
+	j, st, in := f.upload(t, "unobserved", "unobserved-bytes")
+	l := f.lease(t, st)
+	op, _, err := f.store.Open(ctx, l, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := f.snapshot(t, j.ID)
+	_, err = f.store.CompleteStored(ctx, l, op.ID, stored(9, "unobserved-bytes")) // pending
+	wantErr(t, err, jobs.ErrInvalidTransition)
+	if _, err := f.store.MarkSending(ctx, l, op.ID, 3); err != nil {
+		t.Fatal(err)
+	}
+	before = f.snapshot(t, j.ID)
+	_, err = f.store.CompleteStored(ctx, l, op.ID, stored(9, "unobserved-bytes")) // sending
+	wantErr(t, err, jobs.ErrInvalidTransition)
+	if _, err := f.store.Observe(ctx, l, op.ID, storage.Observation{State: storage.OpUncertain, Code: "booru_uncertain"}); err != nil {
+		t.Fatal(err)
+	}
+	before = f.snapshot(t, j.ID)
+	_, err = f.store.CompleteStored(ctx, l, op.ID, stored(9, "unobserved-bytes")) // uncertain
+	wantErr(t, err, jobs.ErrInvalidTransition)
+	if f.snapshot(t, j.ID) != before {
+		t.Fatal("refused complete changed state")
+	}
+	f.observed(t, l, op.ID, 9)
+	// A PNG record with other stored bytes is never bound.
+	_, err = f.store.CompleteStored(ctx, l, op.ID, stored(9, "other-bytes"))
+	wantErr(t, err, jobs.ErrConflict)
+	if _, err := f.store.CompleteStored(ctx, l, op.ID, stored(9, "unobserved-bytes")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// POST /v1/jobs semantics: a P0 job never binds a staged_upload input and
+// a p1-storage-v1 job only a staged_upload input.
+func TestIntegrationStorageCreatePlanSourceMismatch(t *testing.T) {
+	f := newStorageFixture(t)
+	ctx := testCtx(t)
+	j, _, in := f.upload(t, "src", "src-bytes")
+	_ = j
+	p0 := f.newJobRequest("p0-on-upload", 3)
+	p0.Principal, p0.AssetID, p0.AssetRevision = "client", in.AssetID, 1
+	before := f.count(t, "SELECT count(*) FROM jobs")
+	_, _, err := f.jobs.Create(ctx, p0)
+	wantErr(t, err, jobs.ErrPlanSourceMismatch)
+	wantErr(t, err, jobs.ErrInvalidArgument)
+	// Another principal still gets not found (access before the source).
+	p0.Principal, p0.IdempotencyKey = "other", "p0-other"
+	_, _, err = f.jobs.Create(ctx, p0)
+	wantErr(t, err, jobs.ErrNotFound)
+
+	p1, err := jobs.P1StoragePlan().NewJob(jobs.Submission{Principal: "dev", Scope: "POST/v1/jobs", IdempotencyKey: "p1-on-fixture",
+		AssetID: f.asset.ID, AssetRevision: f.asset.Revision})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, err = f.jobs.Create(ctx, p1)
+	wantErr(t, err, jobs.ErrPlanSourceMismatch)
+	if n := f.count(t, "SELECT count(*) FROM jobs"); n != before {
+		t.Fatalf("jobs = %d, want %d", n, before)
+	}
+	// The matching plan is accepted.
+	if _, _, err := f.jobs.Create(ctx, f.newJobRequest("p0-on-fixture", 3)); err != nil {
+		t.Fatalf("P0 on fixture = %v", err)
 	}
 }

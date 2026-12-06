@@ -348,3 +348,22 @@ func TestNewJobValidate(t *testing.T) {
 		t.Error("ValidateLeaseDuration")
 	}
 }
+
+func TestPlanAcceptsSource(t *testing.T) {
+	for _, tc := range []struct {
+		plan string
+		src  SourceType
+		want bool
+	}{
+		{P0PlanVersion, SourceFixture, true},
+		{P0PlanVersion, SourceStagedMock, true},
+		{P0PlanVersion, SourceStagedUpload, false},
+		{P1StoragePlanVersion, SourceStagedUpload, true},
+		{P1StoragePlanVersion, SourceFixture, false},
+		{P1StoragePlanVersion, SourceStagedMock, false},
+	} {
+		if got := PlanAcceptsSource(tc.plan, tc.src); got != tc.want {
+			t.Errorf("PlanAcceptsSource(%s, %s) = %v, want %v", tc.plan, tc.src, got, tc.want)
+		}
+	}
+}

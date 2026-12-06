@@ -344,6 +344,10 @@ func (s *Store) CompleteStored(_ context.Context, l jobs.Lease, opID string, c s
 		switch {
 		case c.PostID <= 0 || c.StoredSize <= 0 || len(c.BooruMD5) != 32 || c.Provenance == "":
 			err = fmt.Errorf("storetest complete: %w: content", jobs.ErrInvalidArgument)
+		case op.State != storage.OpUploaded && op.State != storage.OpVerified:
+			// As in PostgreSQL: a post must be observed (or the record
+			// replayed through a verified operation).
+			err = fmt.Errorf("storetest complete: %w: operation is %s", jobs.ErrInvalidTransition, op.State)
 		case op.PostID > 0 && op.PostID != c.PostID:
 			err = fmt.Errorf("storetest complete: %w: a different post is bound", jobs.ErrConflict)
 		case r.State == storage.StateStored && (r.PostID != c.PostID || *r.StoredSHA256 != c.StoredSHA256):

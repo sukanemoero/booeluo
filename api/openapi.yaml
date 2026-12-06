@@ -120,7 +120,16 @@ paths:
         '413': {$ref: '#/components/responses/TooLarge'}
         '415': {$ref: '#/components/responses/UnsupportedMediaType'}
         '422':
-          description: The asset is unknown or not accessible to the caller (`asset_not_found`), or no longer active (`asset_inactive`).
+          description: |
+            The asset is unknown or not accessible to the caller
+            (`asset_not_found`), no longer active (`asset_inactive`), or of a
+            source type this endpoint's plan does not accept
+            (`plan_source_mismatch`): `POST /v1/jobs` creates
+            `p0-embedding-v1` jobs, which bind only fixture and `staged_mock`
+            inputs. A `staged_upload` input (uploaded with
+            `?plan=p1-storage-v1`) is stored by the job created with its
+            upload and can never be bound here. The access check comes
+            first, so another principal's upload is still `asset_not_found`.
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Error'}
@@ -407,7 +416,12 @@ paths:
         `storage.transformed`, `storage.unresolved`, `storage.failed`,
         `storage.reconcile_requested` and `staging.released`. Event payloads
         never contain secrets, file paths or Booru URLs; a payload larger
-        than 16 KiB is replaced by `{"payload_omitted": true}`.
+        than 16 KiB is replaced by `{"payload_omitted": true}`. For a
+        non-admin caller, `post_id` and `provenance` are removed from every
+        payload of a storage job whose binding is not `created` (and from
+        any payload recording such a provenance): the post may have been
+        created by an earlier upload, possibly another principal's (see
+        `Storage`).
 
         Resume with `Last-Event-ID` (sent by EventSource on reconnect) or
         `?after=<seq>`; the header wins. Events with `seq > cursor` are sent
@@ -508,7 +522,16 @@ paths:
       summary: Reconcile an uncertain or unresolved storage job (admin)
       description: |
         Admin only. Re-queues the ingestion step of a `p1-storage-v1` job
-        whose upload outcome is uncertain or unresolved. The step first
+        whose ingestion step has ended (failed or canceled) and whose upload
+        may have created a post: storage `uncertain` or `unresolved`
+        (including the effective `unresolved` of a job that ended after a
+        send), or any state other than `stored`/`failed` with a recorded
+        send. A `failed` or `pending` storage without any send, or a job
+        whose ingestion never opened its storage, has nothing to reconcile
+        (`409 reconcile_not_applicable`; use `POST /v1/jobs/{id}/retry`).
+        Only an applicable reconcile clears a pending cancel request. An
+        upload whose post is already known (`verification_pending`) is
+        only verified and bound, never sent again. Otherwise the step first
         looks the upload up in the Booru and binds an existing post; if it
         finds none it may re-send the identical bytes without tags (bounded
         by `ingestion.max_sends`), which can create a duplicate post if the
@@ -539,7 +562,7 @@ paths:
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NotFound'}
         '409':
-          description: '`not_a_storage_job`, `storage_already_stored`, `reconcile_not_applicable` (not uncertain or unresolved, or the step is still active), `job_canceled` or `storage_unavailable` (permanent storage not enabled).'
+          description: '`not_a_storage_job`, `storage_already_stored`, `reconcile_not_applicable` (the ingestion step is still active, the retry limit is reached, or the storage cannot hide a created post: failed or pending without any send — use a plain retry) or `storage_unavailable` (permanent storage not enabled).'
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Error'}
@@ -1005,14 +1028,26 @@ components:
             storage: {$ref: '#/components/schemas/Storage'}
     Storage:
       type: object
-      description: Permanent storage of the job's asset revision (shared by every job bound to that revision). No file path, Booru URL or credential.
+      description: |
+        Permanent storage of the job's asset revision (shared by every job
+        bound to that revision). No file path, Booru URL or credential.
+        A storage job whose ingestion has not opened its storage yet reports
+        `pending` while it runs and `failed` once the job is terminal
+        (nothing was sent).
+
+        Cross-principal privacy: a `duplicate_existing` or `reconciled`
+        binding may name a post that an earlier upload — possibly another
+        principal's — created. For a non-admin caller `post_id` and
+        `provenance` are therefore `null` unless the binding is `created`
+        (the `state`, hashes and `transformed` are still shown);
+        administrators see both.
       required: [state, booru_instance, post_id, upload_sha256, stored_sha256, booru_md5, transformed, provenance, verified_at, staging, unresolved_reason]
       properties:
         state:
           type: string
           enum: [pending, uploading, uncertain, verification_pending, stored, failed, unresolved]
         booru_instance: {type: [string, 'null'], description: Logical Booru instance (booru.instance_id).}
-        post_id: {type: [integer, 'null'], minimum: 1, description: Post ID within the instance once known.}
+        post_id: {type: [integer, 'null'], minimum: 1, description: 'Post ID within the instance once known; `null` for a non-admin unless the binding is `created` (its own upload created the post).'}
         upload_sha256: {type: [string, 'null'], pattern: '^[0-9a-f]{64}$', description: SHA-256 of the submitted bytes.}
         stored_sha256: {type: [string, 'null'], pattern: '^[0-9a-f]{64}$', description: SHA-256 of the bytes read back from the Booru.}
         booru_md5: {type: [string, 'null'], pattern: '^[0-9a-f]{32}$', description: MD5 reported by the Booru (verified against the bytes read back).}
@@ -1022,6 +1057,7 @@ components:
         provenance:
           type: [string, 'null']
           enum: [created, duplicate_existing, reconciled, null]
+          description: 'How the post was identified; `null` until known, and for a non-admin unless it is `created` (only administrators see `duplicate_existing` and `reconciled`).'
         verified_at: {oneOf: [{$ref: '#/components/schemas/Timestamp'}, {type: 'null'}]}
         staging:
           type: string

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/sukanemoero/booeluo/internal/core/jobs"
+	"github.com/sukanemoero/booeluo/internal/core/storage"
 )
 
 // Server-sent events for one job, replayed from PostgreSQL.
@@ -173,7 +175,7 @@ func (s *Server) jobEvents(w http.ResponseWriter, r *http.Request, p *principal)
 	defer s.releaseStream()
 
 	st := &stream{s: s, w: w, rc: http.NewResponseController(w), r: r, job: job, cursor: cursor,
-		lastWrite: s.opts.Now()}
+		lastWrite: s.opts.Now(), p: p}
 	// The server-wide write and read deadlines do not apply to a stream;
 	// each write sets its own deadline instead. Errors mean the writer
 	// does not support deadlines (e.g. a test recorder), which is fine.
@@ -204,6 +206,9 @@ type stream struct {
 	job       jobs.Job
 	cursor    int64
 	lastWrite time.Time
+	// p is the streaming principal: a non-admin does not receive the post
+	// ID of a duplicate_existing binding (hideDuplicate).
+	p *principal
 }
 
 func (st *stream) write(chunk string) error {
@@ -329,6 +334,14 @@ func (st *stream) poll() error {
 				return err
 			}
 		}
+		dup, err := st.duplicateBinding(evs)
+		if err != nil {
+			if st.r.Context().Err() != nil {
+				return st.r.Context().Err()
+			}
+			st.s.log.Warn("event stream: reading storage failed", "request_id", requestID(st.r.Context()), "job_id", st.job.ID, "error", err)
+			return nil
+		}
 		for _, e := range evs {
 			data := e.Payload
 			switch {
@@ -336,6 +349,8 @@ func (st *stream) poll() error {
 				data = json.RawMessage("{}")
 			case len(data) > maxEventDataBytes:
 				data = omittedPayload
+			default:
+				data = st.redact(data, dup)
 			}
 			if err := st.frame(e.Seq, e.Type, eventData{JobID: e.JobID, Seq: e.Seq, Type: e.Type,
 				CreatedAt: timestamp(e.CreatedAt), Data: data}); err != nil {
@@ -349,6 +364,66 @@ func (st *stream) poll() error {
 		}
 	}
 	return nil
+}
+
+// duplicateBinding reports whether the job's storage record is bound as
+// duplicate_existing, for a non-admin stream of a storage job whose batch
+// names a post (read after the events, so it is at least as new as them;
+// the first recorded provenance never changes).
+func (st *stream) duplicateBinding(evs []jobs.Event) (bool, error) {
+	if st.p == nil || st.p.admin || st.job.PlanVersion != jobs.P1StoragePlanVersion || st.s.st.Storage == nil {
+		return false, nil
+	}
+	named := false
+	for _, e := range evs {
+		if bytes.Contains(e.Payload, []byte(`"post_id"`)) {
+			named = true
+			break
+		}
+	}
+	if !named {
+		return false, nil
+	}
+	ctx, cancel := st.dbCtx()
+	defer cancel()
+	rec, err := st.s.st.Storage.ForRevision(ctx, st.job.AssetID, st.job.AssetRevision)
+	if errors.Is(err, jobs.ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return rec.Provenance != storage.ProvenanceCreated, nil
+}
+
+// redact removes post_id and provenance from an event payload for a
+// non-admin stream when the binding is duplicate_existing (dup) or the
+// event itself records that provenance (hideDuplicate). Other payloads are
+// returned unchanged.
+func (st *stream) redact(data json.RawMessage, dup bool) json.RawMessage {
+	if st.p == nil || st.p.admin || !bytes.Contains(data, []byte(`"post_id"`)) {
+		return data
+	}
+	var m map[string]json.RawMessage
+	if json.Unmarshal(data, &m) != nil {
+		return omittedPayload
+	}
+	var prov storage.Provenance
+	if raw, ok := m["provenance"]; ok {
+		_ = json.Unmarshal(raw, &prov)
+	}
+	// dup covers the bound record; an event that records its own
+	// provenance is judged by it as well.
+	if !dup && (prov == "" || !hideDuplicate(st.p, prov)) {
+		return data
+	}
+	delete(m, "post_id")
+	delete(m, "provenance")
+	out, err := json.Marshal(m)
+	if err != nil {
+		return omittedPayload
+	}
+	return out
 }
 
 func (st *stream) end() error {

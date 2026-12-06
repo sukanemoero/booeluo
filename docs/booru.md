@@ -304,11 +304,18 @@ text are passed on, never a URL to download.
    | 423 duplicate with the existing post id | existing post (`duplicate_existing`); with no tags sent, the existing post is not changed |
    | invalid input / unauthorized | `failed` (nothing was created; permanent step failure) |
    | unavailable / throttled before the body was sent | transient retry with backoff (`ingestion.worker.retry_backoff_*`) |
-   | timeout or connection loss after the body was sent | `uncertain`: transient retry after at least `ingestion.visibility_window` |
+   | timeout or connection loss after the body was sent | `uncertain`: transient retry; reconciled (lookup) first, re-sent only after `booru.http.upload_timeout` + `ingestion.visibility_window` |
 
-5. **Verify:** read the post (md5, size, status), read the stored original
-   back through the internal endpoint, compute its SHA-256 and md5, and
-   require the md5 to equal the one Moebooru reports.
+5. **Verify:** read the post (md5, size, status, width, height), read the
+   stored original back through the internal endpoint, compute its SHA-256
+   and md5, and require the md5 to equal the one Moebooru reports. The post
+   must also hold the submitted image, not merely some image (otherwise
+   `unresolved`, code `booru_content_mismatch`): a PNG must read back
+   byte-identical (`stored_sha256` = `upload_sha256`; Moebooru stores PNG
+   unchanged), and the post's width and height must equal those parsed from
+   the staged bytes — for a JPEG they may also be swapped (Moebooru reports
+   swapped dimensions for EXIF orientations 5-8). A post found by md5
+   lookup must have exactly the submitted md5.
 6. Commit in one fenced transaction: post binding, storage `stored`,
    operation verified, job events (`storage.stored`, plus
    `storage.transformed` when applicable). The job then completes.
@@ -320,10 +327,16 @@ claim**. Instead an uncertain send is never repeated blindly:
 
 * the next attempt looks the post up by the md5 of the submitted bytes; a
   hit is verified and bound (`reconciled`);
-* while the last send is younger than `ingestion.visibility_window`
-  (default 30s; Moebooru commits an in-flight upload about a second later)
-  the attempt only looks up and retries later;
-* after the window, the worker re-sends the **identical bytes without
+* until `booru.http.upload_timeout` (default 5m) **plus**
+  `ingestion.visibility_window` (default 30s) have passed since the last
+  send, the attempt only looks up and retries later (transient
+  `booru_reconcile_wait`): the earlier send may still be in flight for up
+  to the upload timeout, and Moebooru commits an in-flight upload about a
+  second after it completes. The ingestion worker's
+  `ingestion.worker.retry_backoff_base` defaults to 30s (max 5m) so these
+  waiting attempts do not spend the step's 8 attempts before the re-send
+  is allowed;
+* after that, the worker re-sends the **identical bytes without
   tags**. Moebooru's unique index on the stored md5 and its deterministic
   transformation make this safe: it either creates the post once or answers
   423 with the existing post id, and without tags it changes nothing on an
@@ -340,7 +353,22 @@ claim**. Instead an uncertain send is never repeated blindly:
 `unresolved`; an administrator resolves it with
 `POST /v1/jobs/<id>/storage/reconcile` and `acknowledge_duplicate_risk`
 ([operations.md](operations.md#storage-ingestion), `api/openapi.yaml`). The
-reconcile is audited as a job event. Cancellation never deletes a Moebooru
+reconcile applies only when a send may have created a post (storage
+`uncertain`/`unresolved`, or not `stored`/`failed` after a recorded send);
+a `failed` or `pending` storage without any send answers `409
+reconcile_not_applicable` and is retried with the plain retry. An upload
+whose post is already known (`verification_pending`) keeps that post: the
+reconciled attempt only verifies and binds it. The reconcile is audited as
+a job event.
+
+**Deleted post (dead end).** Moebooru keeps the md5 of a deleted post in its
+unique index. If a post with the same stored content was deleted in
+Moebooru, a new upload of that image is answered with the deleted post, so
+verification ends `unresolved` (`booru_post_deleted`), and reconciling only
+reaches the same post again. booeluo never undeletes or edits posts: the
+operator either restores (undeletes) the post in Moebooru and then
+reconciles, or disposes of the input (the job stays failed and its staged
+original is retained until removed deliberately, see below). Cancellation never deletes a Moebooru
 post; a binding that was confirmed is still recorded when the job ends
 canceled.
 
@@ -371,12 +399,25 @@ not delete the asset (it lives on as a Booru-backed asset). A full staging
 area answers 507/503 and never evicts a retained input; plan
 `api.uploads.quota_bytes` accordingly.
 
+**Unreleased inputs have no expiry.** Every `staged_upload` input that is
+not released — failed, canceled, uncertain or unresolved uploads, inputs
+whose ingestion never opened their storage, and transformed uploads while
+`release_transformed` is false — is retained indefinitely and counts
+against `api.uploads.quota_bytes`. Staging use therefore grows with them;
+operators remove such inputs deliberately (after deciding the upload is not
+needed), there is no automatic retention for them.
+
 ### Access and exposure
 
 * Access to a stored image through booeluo is decided by the booeluo asset
   and its owner, never by the post: the same bytes uploaded by two
   principals bind two assets to one post, and neither sees the other's
   asset.
+* A `duplicate_existing` binding (Moebooru answered 423) would tell the
+  uploader that someone uploaded the same image before. For non-admin
+  callers the API therefore omits `post_id` and `provenance` of such a
+  binding (job snapshot and event stream); the storage state is still
+  shown. Administrators see both.
 * **Moebooru itself has no such boundary.** Every stored original lies
   under `/data/` at an md5-derived path that Moebooru serves to anyone who
   can reach it ([Exposure](#exposure)), and posts are listed to anonymous

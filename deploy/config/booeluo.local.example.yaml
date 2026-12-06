@@ -108,20 +108,25 @@ ingestion:
     lease_duration: 30s
     renew_interval: 10s
     # One attempt may upload (booru.http.upload_timeout) and then read the
-    # stored original back.
-    handler_timeout: 5m
+    # post and its stored original back: must exceed
+    # booru.http.upload_timeout + booru.http.request_timeout (startup error).
+    handler_timeout: 6m
     store_timeout: 5s
     fetch_max_wait: 10s
     nak_delay: 5s
     drain_deadline: 15s
-    retry_backoff_base: 2s
+    # Larger than the embedding worker's: an uncertain upload is re-sent
+    # only after booru.http.upload_timeout + visibility_window; the waiting
+    # attempts must not spend the step's 8 attempts before that.
+    retry_backoff_base: 30s
     retry_backoff_max: 5m
     # The staging volume, mounted read-only (written by the api role).
     # Required. max_input_bytes must be at least api.uploads.max_bytes.
     staging_root: /var/lib/booeluo/staging
     max_input_bytes: 67108864
-  # After an uncertain send, only look the post up for this long before a
-  # tagless re-send of the identical bytes is allowed (1s..10m).
+  # After an uncertain send, only look the post up until
+  # booru.http.upload_timeout + this window after that send; then a tagless
+  # re-send of the identical bytes is allowed (1s..10m).
   visibility_window: 30s
   # Sends of one upload operation across all attempts (1..10); afterwards
   # the storage becomes unresolved (operator reconcile, docs/operations.md).

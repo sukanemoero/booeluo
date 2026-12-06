@@ -21,10 +21,12 @@ type IngestionConfig struct {
 	// keys, defaults and rules as the embedding worker section; fixture_root
 	// is unused; staging_root is required).
 	Worker WorkerConfig `yaml:"worker"`
-	// VisibilityWindow is how long after an uncertain send the worker only
-	// reconciles by lookup before it may re-send the identical bytes
-	// (Moebooru commits a post that was still in flight about a second
-	// later).
+	// VisibilityWindow is how long, after the upload timeout of an
+	// uncertain send has passed, the worker still only reconciles by
+	// lookup before it may re-send the identical bytes (Moebooru commits a
+	// post that was still in flight about a second later). A re-send never
+	// happens before last_send_at + booru.http.upload_timeout +
+	// visibility_window.
 	VisibilityWindow time.Duration `yaml:"visibility_window"`
 	// MaxSends bounds the sends of one upload operation across all
 	// attempts (first send + tagless re-sends); afterwards the storage
@@ -45,20 +47,29 @@ const (
 	MaxIngestionMaxSends             = 10
 	// DefaultIngestionHandlerTimeout is longer than the embedding worker's
 	// (2m): one attempt may upload (booru.http.upload_timeout, default 5m)
-	// and then read the stored original back.
-	DefaultIngestionHandlerTimeout = 5 * time.Minute
+	// and then read the post and its stored original back
+	// (booru.http.request_timeout, default 30s). worker-ingestion refuses
+	// to start unless handler_timeout > upload_timeout + request_timeout.
+	DefaultIngestionHandlerTimeout = 6 * time.Minute
+	// DefaultIngestionRetryBackoffBase is larger than the embedding
+	// worker's (2s): an uncertain upload is re-sent only after
+	// booru.http.upload_timeout + ingestion.visibility_window, and the
+	// waiting attempts (booru_reconcile_wait) must not spend the step's
+	// attempts before that.
+	DefaultIngestionRetryBackoffBase = 30 * time.Second
 )
 
 // defaultIngestion returns the ingestion defaults applied before the YAML
-// file: the embedding worker's runtime defaults except handler_timeout and
-// fixture_root (unused), no staging_root (required, deployment specific).
+// file: the embedding worker's runtime defaults except handler_timeout,
+// retry_backoff_base and fixture_root (unused), no staging_root (required,
+// deployment specific).
 func defaultIngestion() IngestionConfig {
 	return IngestionConfig{
 		Worker: WorkerConfig{
 			Concurrency: 1, LeaseDuration: 30 * time.Second, RenewInterval: 10 * time.Second,
 			HandlerTimeout: DefaultIngestionHandlerTimeout, StoreTimeout: 5 * time.Second, FetchMaxWait: 10 * time.Second,
 			NakDelay: 5 * time.Second, DrainDeadline: 15 * time.Second,
-			RetryBackoffBase: 2 * time.Second, RetryBackoffMax: 5 * time.Minute, MaxInputBytes: 64 << 20,
+			RetryBackoffBase: DefaultIngestionRetryBackoffBase, RetryBackoffMax: 5 * time.Minute, MaxInputBytes: 64 << 20,
 		},
 		VisibilityWindow: DefaultIngestionVisibilityWindow,
 		MaxSends:         DefaultIngestionMaxSends,

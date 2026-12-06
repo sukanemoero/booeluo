@@ -74,9 +74,9 @@ func (s *JobStore) CreateStaged(ctx context.Context, c jobs.AssetContent, build 
 		if nj.AssetID != id || nj.AssetRevision != 1 {
 			return fmt.Errorf("%w: staged job must be bound to the new asset revision", jobs.ErrInvalidArgument)
 		}
-		if (c.SourceType == jobs.SourceStagedUpload) != (nj.PlanVersion == jobs.P1StoragePlanVersion) {
-			return fmt.Errorf("%w: plan %s cannot be bound to a %s input (staged_upload requires %s)",
-				jobs.ErrInvalidArgument, nj.PlanVersion, c.SourceType, jobs.P1StoragePlanVersion)
+		if !jobs.PlanAcceptsSource(nj.PlanVersion, c.SourceType) {
+			return fmt.Errorf("%w: %w: plan %s cannot be bound to a %s input (staged_upload requires %s)",
+				jobs.ErrInvalidArgument, jobs.ErrPlanSourceMismatch, nj.PlanVersion, c.SourceType, jobs.P1StoragePlanVersion)
 		}
 		// The uploading principal owns the input: only it (or an admin)
 		// may bind it to further jobs (JobStore.Create).
