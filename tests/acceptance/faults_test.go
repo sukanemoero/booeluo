@@ -324,9 +324,10 @@ func TestAccNATSOutage(t *testing.T) {
 		  AND attempts >= 2 AND last_error IS NOT NULL`, j.ID) == 1
 	})
 	for _, r := range []string{"outbox", "worker-embedding"} {
-		if err := s.healthcheck(r); err == nil {
-			t.Fatalf("%s reports ready without NATS", r)
-		}
+		// Readiness is cached for a second (and the heartbeat keeps the
+		// cache warm), so a report from just before the outage may still
+		// be served: wait for the health check to fail.
+		waitFor(t, r+" health check failing without NATS", 15*time.Second, func() bool { return s.healthcheck(r) != nil })
 		s.waitReadyBody(r, 503, "nats", "jetstream")
 	}
 	if err := s.healthcheck("coordinator"); err != nil {
@@ -347,6 +348,73 @@ func TestAccNATSOutage(t *testing.T) {
 		s.waitReady(r)
 		s.waitReadyBody(r, 200)
 	}
+}
+
+// System health view (GET /v1/system/health, role heartbeats).
+// Invariant: all four roles appear ready; with NATS stopped the outbox and
+// worker instances are not ready naming exactly nats and jetstream while
+// api and coordinator stay ready; after NATS returns everything is ready
+// again; a killed role turns stale (and its role failing) until a new
+// instance reports ready; a gracefully stopped role is shown as stopped.
+func TestAccSystemHealth(t *testing.T) {
+	c := containerControl(t, "nats")
+	s := newStack(t, stackOptions{})
+	s.up()
+	s.client.waitSystem("all roles ready", 30*time.Second, systemView.allReady)
+
+	c.stop(t, c.nats)
+	stopped := true
+	t.Cleanup(func() {
+		if stopped {
+			c.start(t, c.nats)
+		}
+	})
+	v := s.client.waitSystem("outbox and worker failing nats/jetstream", 60*time.Second, func(v systemView) bool {
+		for _, r := range []string{"outbox", "worker-embedding"} {
+			x := v.role(r)
+			if x.NotReady != 1 || len(x.Fresh) != 1 || strings.Join(x.Fresh[0], ",") != "nats,jetstream" {
+				return false
+			}
+		}
+		return true
+	})
+	for _, r := range []string{"api", "coordinator"} {
+		if x := v.role(r); x.Ready != 1 || x.NotReady != 0 || x.Status != "ok" {
+			t.Fatalf("%s during the NATS outage: %+v", r, x)
+		}
+	}
+	if v.Status != "failing" || v.role("outbox").Status != "failing" {
+		t.Fatalf("overall during the NATS outage: %+v", v)
+	}
+	c.start(t, c.nats)
+	stopped = false
+	s.client.waitSystem("recovered after NATS restart", 90*time.Second, systemView.allReady)
+
+	// A killed coordinator stops writing: stale, role failing.
+	s.kill("coordinator")
+	s.client.waitSystem("killed coordinator stale", 30*time.Second, func(v systemView) bool {
+		x := v.role("coordinator")
+		return x.Stale == 1 && x.Ready == 0 && x.Status == "failing" && v.Status == "failing"
+	})
+	// A new instance makes the role ok again; the stale row stays listed.
+	s.start("coordinator")
+	s.waitReady("coordinator")
+	s.client.waitSystem("restarted coordinator ready", 30*time.Second, func(v systemView) bool {
+		x := v.role("coordinator")
+		return x.Ready == 1 && x.Stale == 1 && v.Status == "ok"
+	})
+	// A graceful shutdown is recorded as stopped, not stale.
+	if code, _ := s.term("worker-embedding", 30*time.Second); code != 0 {
+		t.Fatalf("worker exit code %d", code)
+	}
+	s.client.waitSystem("stopped worker", 30*time.Second, func(v systemView) bool {
+		x := v.role("worker-embedding")
+		return x.Stopped == 1 && x.Stale == 0 && x.Ready == 0 && x.Status == "failing"
+	})
+	if n := s.count(`SELECT count(*) FROM service_heartbeats WHERE role = 'worker-embedding' AND status = 'stopped' AND stopped_at IS NOT NULL`); n != 1 {
+		t.Fatalf("stopped worker rows = %d", n)
+	}
+	s.alive("api", "coordinator", "outbox")
 }
 
 // Fault: PostgreSQL stopped (container) while the worker commits a result.

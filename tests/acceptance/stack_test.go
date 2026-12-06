@@ -89,6 +89,9 @@ func TestStackEndToEnd(t *testing.T) {
 		t.Fatalf("unauthenticated list = %d %v", r.code, err)
 	}
 	cancel()
+	// System health view: every role has a fresh ready instance (earlier
+	// instances of a restart are listed as stopped).
+	c.waitSystem("all roles ready", 90*time.Second, systemView.allReady)
 
 	// The roles idle longer than the worker drain deadline before work
 	// arrives (regression guard: work must still be processed).

@@ -289,12 +289,16 @@ func newStack(t *testing.T, o stackOptions) *stack {
 
 // configTemplate uses short, valid timings so recovery paths complete in
 // seconds: lease 10s, renew 2s, store timeout 6s, drain 3s, coordinator
-// and worker retry backoff 200ms-1s, outbox claim TTL 10s.
+// and worker retry backoff 200ms-1s, outbox claim TTL 10s, heartbeat
+// every second (stale after 3s).
 const configTemplate = `log:
   level: info
   format: json
 shutdown:
   timeout: 20s
+health:
+  heartbeat_interval: 1s
+  stale_after: 3s
 postgres:
   host: %s
   port: %s

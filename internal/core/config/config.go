@@ -243,9 +243,10 @@ type Config struct {
 	Coordinator CoordinatorConfig `yaml:"coordinator"`
 	Worker      WorkerConfig      `yaml:"worker"`
 	API         APIConfig         `yaml:"api"`
-	// Health is the loopback readiness listener of the roles without an
-	// HTTP API (coordinator, outbox, worker-embedding); zeroed for the
-	// other roles (the api serves /health/* on its own listener).
+	// Health is the heartbeat of every long-running role and the loopback
+	// readiness listener of the roles without an HTTP API (coordinator,
+	// outbox, worker-embedding). The api keeps the heartbeat settings only
+	// (it serves /health/* on its own listener); migrate gets a zero value.
 	Health HealthConfig `yaml:"health"`
 
 	// extra holds dependencies required in addition to the role's own
@@ -302,34 +303,89 @@ func (c *Config) Requires(d Dependency) bool {
 
 // HealthConfig configures the readiness listener of the coordinator,
 // outbox and worker-embedding roles (GET /health/live and /health/ready,
-// used by the container health check `<role> -healthcheck`).
+// used by the container health check `<role> -healthcheck`) and the
+// heartbeat every long-running role (also the api) records in PostgreSQL
+// for the admin system health view (GET /v1/system/health). Each role
+// process reads its own values, so roles may differ (e.g. per-container
+// BOOELUO_HEALTH_* variables).
 type HealthConfig struct {
 	// ListenAddress is a loopback host:port (127.0.0.0/8, ::1 or
 	// localhost). Empty (the default) disables the listener. Non-loopback
-	// addresses are rejected: the endpoints are unauthenticated.
+	// addresses are rejected: the endpoints are unauthenticated. Not used
+	// by the api, which serves /health/* on its own listener.
 	ListenAddress string `yaml:"listen_address"`
+	// HeartbeatInterval is how often the role records its readiness
+	// (default 10s, MinHeartbeatInterval..MaxHeartbeatInterval).
+	HeartbeatInterval time.Duration `yaml:"heartbeat_interval"`
+	// StaleAfter is how long a heartbeat may age before the instance is
+	// shown as stale. Zero (the default) means 3 x heartbeat_interval; it
+	// must be at least 2 x heartbeat_interval and at most MaxStaleAfter.
+	StaleAfter time.Duration `yaml:"stale_after"`
+	// Retention is how long rows of instances that stopped or went stale
+	// are kept (default 24h, MinHeartbeatRetention..MaxHeartbeatRetention,
+	// at least 2 x stale_after). The coordinator deletes older rows.
+	Retention time.Duration `yaml:"retention"`
+	// InstanceLabel is an optional operator-provided label recorded with
+	// the heartbeat (InstanceLabelPattern). Host names are never recorded
+	// by default.
+	InstanceLabel string `yaml:"instance_label"`
 }
 
-// usesHealthListener reports whether r uses HealthConfig.
+// Heartbeat bounds of HealthConfig.
+const (
+	DefaultHeartbeatInterval  = 10 * time.Second
+	MinHeartbeatInterval      = time.Second
+	MaxHeartbeatInterval      = 5 * time.Minute
+	MaxStaleAfter             = time.Hour
+	DefaultHeartbeatRetention = 24 * time.Hour
+	MinHeartbeatRetention     = 10 * time.Minute
+	MaxHeartbeatRetention     = 30 * 24 * time.Hour
+)
+
+// InstanceLabelPattern is the form of health.instance_label.
+var InstanceLabelPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$`)
+
+// usesHealthListener reports whether r uses HealthConfig.ListenAddress.
 func (r Role) usesHealthListener() bool {
 	return r == RoleCoordinator || r == RoleOutbox || r == RoleWorkerEmbedding
 }
 
+// writesHeartbeat reports whether r records heartbeats (HealthConfig
+// heartbeat settings).
+func (r Role) writesHeartbeat() bool {
+	return r == RoleAPI || r.usesHealthListener()
+}
+
 func (h HealthConfig) validate() []error {
+	var errs []error
+	add := func(format string, args ...any) { errs = append(errs, fmt.Errorf(format, args...)) }
+	if h.HeartbeatInterval < MinHeartbeatInterval || h.HeartbeatInterval > MaxHeartbeatInterval {
+		add("health.heartbeat_interval %s must be between %s and %s", h.HeartbeatInterval, MinHeartbeatInterval, MaxHeartbeatInterval)
+	} else if h.StaleAfter < 2*h.HeartbeatInterval || h.StaleAfter > MaxStaleAfter {
+		add("health.stale_after %s must be between 2 x health.heartbeat_interval (%s) and %s", h.StaleAfter, 2*h.HeartbeatInterval, MaxStaleAfter)
+	}
+	if h.Retention < MinHeartbeatRetention || h.Retention > MaxHeartbeatRetention {
+		add("health.retention %s must be between %s and %s", h.Retention, MinHeartbeatRetention, MaxHeartbeatRetention)
+	} else if h.Retention < 2*h.StaleAfter {
+		add("health.retention %s must be at least 2 x health.stale_after (%s)", h.Retention, 2*h.StaleAfter)
+	}
+	if h.InstanceLabel != "" && !InstanceLabelPattern.MatchString(h.InstanceLabel) {
+		add("health.instance_label must match %s", InstanceLabelPattern)
+	}
 	if h.ListenAddress == "" {
-		return nil
+		return errs
 	}
 	host, port, err := net.SplitHostPort(h.ListenAddress)
 	if err != nil {
-		return []error{fmt.Errorf("health.listen_address %q must be host:port", h.ListenAddress)}
+		return append(errs, fmt.Errorf("health.listen_address %q must be host:port", h.ListenAddress))
 	}
 	if p, err := strconv.Atoi(port); err != nil || p < 1 || p > 65535 {
-		return []error{fmt.Errorf("health.listen_address %q must have a port between 1 and 65535", h.ListenAddress)}
+		return append(errs, fmt.Errorf("health.listen_address %q must have a port between 1 and 65535", h.ListenAddress))
 	}
 	if ip := net.ParseIP(host); host != "localhost" && (ip == nil || !ip.IsLoopback()) {
-		return []error{fmt.Errorf("health.listen_address %q must use a loopback host (127.0.0.1, ::1 or localhost): the endpoints are unauthenticated", h.ListenAddress)}
+		return append(errs, fmt.Errorf("health.listen_address %q must use a loopback host (127.0.0.1, ::1 or localhost): the endpoints are unauthenticated", h.ListenAddress))
 	}
-	return nil
+	return errs
 }
 
 // LogConfig controls structured logging.
@@ -564,6 +620,7 @@ func defaults() Config {
 	return Config{
 		Log:      LogConfig{Level: "info", Format: "json"},
 		Shutdown: ShutdownConfig{Timeout: 30 * time.Second},
+		Health:   HealthConfig{HeartbeatInterval: DefaultHeartbeatInterval, Retention: DefaultHeartbeatRetention},
 		Postgres: PostgresConfig{Port: 5432, Schema: DefaultPostgresSchema, MaxConns: 10, SSLMode: "disable"},
 		NATS:     NATSConfig{ConnectTimeout: 5 * time.Second, ReconnectWait: 2 * time.Second, MaxReconnects: 60},
 		Outbox: OutboxConfig{
@@ -663,7 +720,7 @@ func (c *Config) Validate() error {
 	if c.Role == RoleCoordinator {
 		errs = append(errs, c.Coordinator.validate()...)
 	}
-	if c.Role.usesHealthListener() {
+	if c.Role.writesHeartbeat() {
 		errs = append(errs, c.Health.validate()...)
 	}
 	if c.Role == RoleAPI {

@@ -6,11 +6,13 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"os"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/sukanemoero/booeluo/internal/core/config"
+	coreheartbeat "github.com/sukanemoero/booeluo/internal/core/heartbeat"
 	"github.com/sukanemoero/booeluo/internal/core/jobs"
 	"github.com/sukanemoero/booeluo/internal/modules/embedding/mock"
 )
@@ -35,14 +37,19 @@ func TestRunFlags(t *testing.T) {
 	}
 }
 
+// The lease owner is derived from a random instance ID (no host name).
 func TestWorkerOwner(t *testing.T) {
-	a, err := workerOwner()
+	ia, err := coreheartbeat.NewInstanceID()
 	if err != nil {
 		t.Fatal(err)
 	}
-	b, _ := workerOwner()
-	if a == b || !strings.HasPrefix(a, "worker-embedding-") || jobs.ValidateOwner(a) != nil {
+	ib, _ := coreheartbeat.NewInstanceID()
+	a, b := coreheartbeat.LeaseOwner("worker-embedding", ia), coreheartbeat.LeaseOwner("worker-embedding", ib)
+	if a == b || a != "worker-embedding-"+ia || jobs.ValidateOwner(a) != nil {
 		t.Fatalf("owners %q %q", a, b)
+	}
+	if host, _ := os.Hostname(); host != "" && strings.Contains(a, host) {
+		t.Fatalf("owner %q contains the host name", a)
 	}
 }
 
@@ -50,6 +57,7 @@ func validConfig() *config.Config {
 	return &config.Config{
 		Role:     config.RoleWorkerEmbedding,
 		Shutdown: config.ShutdownConfig{Timeout: 30 * time.Second},
+		Health:   config.HealthConfig{HeartbeatInterval: 10 * time.Second, StaleAfter: 30 * time.Second, Retention: 24 * time.Hour},
 		Postgres: config.PostgresConfig{Host: "127.0.0.1", Port: 1, Database: "x", User: "x", Schema: "public", SSLMode: "disable",
 			MaxConns: 3, Password: config.NewSecret("x")},
 		Worker: config.WorkerConfig{Concurrency: 1, LeaseDuration: 30 * time.Second, RenewInterval: 10 * time.Second,

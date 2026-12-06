@@ -173,7 +173,7 @@ func uploadHarness(t *testing.T, quota int64, mut func(*Options)) (*harness, *fa
 	if mut != nil {
 		mut(&opts)
 	}
-	srv, err := New(Stores{Jobs: h.store, Assets: h.store, Results: h.store, Status: h.store, Readiness: h.store,
+	srv, err := New(Stores{Jobs: h.store, Assets: h.store, Results: h.store, Status: h.store, Readiness: h.store, Heartbeats: h.store,
 		Uploads: h.store, Staging: fs}, opts)
 	if err != nil {
 		t.Fatal(err)
@@ -468,7 +468,7 @@ func TestUploadOptionsValidation(t *testing.T) {
 	st := newFakeStore()
 	o := testOptions()
 	o.Uploads = UploadOptions{Enabled: true, MaxBytes: 1, MaxPixels: 1, AllowedFormats: []media.Format{media.PNG}}
-	if _, err := New(Stores{Jobs: st, Assets: st, Results: st, Status: st, Readiness: st}, o); err == nil {
+	if _, err := New(Stores{Jobs: st, Assets: st, Results: st, Status: st, Readiness: st, Heartbeats: st}, o); err == nil {
 		t.Error("enabled uploads without staging accepted")
 	}
 }

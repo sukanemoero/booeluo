@@ -36,6 +36,7 @@ func validConfig() *config.Config {
 	return &config.Config{
 		Role:     config.RoleCoordinator,
 		Shutdown: config.ShutdownConfig{Timeout: 30 * time.Second},
+		Health:   config.HealthConfig{HeartbeatInterval: 10 * time.Second, StaleAfter: 30 * time.Second, Retention: 24 * time.Hour},
 		Postgres: config.PostgresConfig{Host: "127.0.0.1", Port: 1, Database: "x", User: "x", Schema: "public", SSLMode: "disable",
 			MaxConns: 1, Password: config.NewSecret("x")},
 		Coordinator: config.CoordinatorConfig{PollInterval: time.Second, BatchSize: 8, ReclaimBatchSize: 4,

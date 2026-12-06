@@ -10,8 +10,8 @@ info:
       per principal from secret files. A missing or unknown token is `401`;
       a valid token without the required role is `403`.
     * Roles: `client` principals submit jobs and see only their own jobs;
-      `admin` principals see every job and may call `/v1/workers` and
-      `/metrics`. Another principal's job is reported as `404`.
+      `admin` principals see every job and may call `/v1/workers`,
+      `/v1/system/health` and `/metrics`. Another principal's job is reported as `404`.
     * Every response carries `X-Request-Id` (a UUID; a client-supplied
       canonical lowercase UUID is honored and becomes the trace ID of a job
       created by that request). Errors are JSON objects with a stable `code`,
@@ -472,22 +472,133 @@ paths:
       operationId: listWorkers
       summary: Worker status (admin)
       description: |
-        P0 has no worker heartbeat registry. Workers are derived from the
-        durable step leases they hold: idle workers are not listed, and an
-        owner whose lease expired stays listed until the coordinator
-        reclaims the step. Also reports this API process's readiness.
+        The worker-embedding instances recorded by their heartbeats
+        (`service_heartbeats`; every role process records its readiness
+        every `health.heartbeat_interval`): not stopped first, newest first,
+        at most 100. Each carries its heartbeat fields (as in
+        `GET /v1/system/health`) and the step leases it holds (lease owner
+        `worker-embedding-<instance_id>`); `oldest_started_at` and
+        `lease_expires_at` are present only while it holds leases. An idle
+        worker is listed with `active_steps: 0`. Lease owners holding active
+        steps without a recorded instance (for example a row already
+        removed by retention) are listed under `unattributed_leases`. Also
+        reports this API process's readiness.
+
+        A worker is marked `stopped` as soon as its graceful shutdown
+        begins; it may still be draining in-flight attempts for up to
+        `worker.drain_deadline`, so a stopped worker can show
+        `active_steps` > 0 meanwhile.
       responses:
         '200':
-          description: Workers holding leases.
+          description: Worker instances.
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Workers'}
               example:
-                source: active_step_leases
-                note: derived from durable step leases; there is no heartbeat registry in P0, so idle workers are not listed and an expired lease is listed until the coordinator reclaims it
+                source: heartbeats
+                note: worker-embedding instances from their heartbeats (stale when not refreshed within stale_after_ms; stopped after a graceful shutdown), with the step leases each holds
                 workers:
-                  - {owner: worker-embedding-host-1a2b3c4d5e6f, active_steps: 1, oldest_started_at: '2026-12-06T10:00:02Z', lease_expires_at: '2026-12-06T10:00:32Z'}
+                  - instance_id: 0b6f2c1e-8a4d-4f3b-9c2e-5d7a1b3c4e5f
+                    role: worker-embedding
+                    status: ready
+                    stale: false
+                    stale_after_ms: 30000
+                    started_at: '2026-12-06T09:58:00Z'
+                    last_seen_at: '2026-12-06T10:00:30Z'
+                    checks:
+                      - {name: worker_slots, required: true, status: ok, code: ok, duration_ms: 0}
+                      - {name: postgres, required: true, status: ok, code: ok, duration_ms: 2}
+                      - {name: nats, required: true, status: ok, code: ok, duration_ms: 0}
+                    lease_owner: worker-embedding-0b6f2c1e-8a4d-4f3b-9c2e-5d7a1b3c4e5f
+                    active_steps: 1
+                    oldest_started_at: '2026-12-06T10:00:02Z'
+                    lease_expires_at: '2026-12-06T10:00:32Z'
+                unattributed_leases: []
                 api: {role: api, ready: true}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '500': {$ref: '#/components/responses/Internal'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /v1/system/health:
+    get:
+      tags: [operations]
+      operationId: systemHealth
+      summary: System health view (admin)
+      description: |
+        Every role instance (api, coordinator, outbox, worker-embedding)
+        from the role heartbeats, grouped by role, with each instance's
+        readiness checks as recorded by the instance itself (fixed names
+        and codes and the check duration only; error details stay in that
+        role's logs). All times are database time.
+
+        * An instance is `stale` when it is not stopped and its last
+          heartbeat is older than its own `stale_after_ms`
+          (`health.stale_after`, default 3 x `health.heartbeat_interval`):
+          the process died, hangs or cannot reach PostgreSQL.
+        * `stopped` instances shut down gracefully. Rows of stopped and
+          stale instances are deleted after `health.retention` (default
+          24h) by the coordinator.
+        * Role `status`: `failing` without a fresh (not stale) ready
+          instance, `degraded` when a fresh instance is not ready, `ok`
+          otherwise. The overall `status` is the worst role status.
+        * The counts cover every recorded instance. Each role lists at
+          most 50 `instances` (not stopped first, then newest
+          `last_seen_at` first), so a role with many rows (for example a
+          crash-looping one) never hides another role's instances; the
+          role's `truncated` reports when it has more, the top-level
+          `truncated` when any role does.
+        * A role is marked `stopped` as soon as its graceful shutdown
+          begins; a stopping worker may still drain in-flight attempts for
+          up to `worker.drain_deadline`.
+        * `api` is this API process's own readiness, evaluated now.
+      responses:
+        '200':
+          description: System health.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SystemHealth'}
+              example:
+                status: degraded
+                generated_at: '2026-12-06T10:00:31Z'
+                truncated: false
+                roles:
+                  - role: outbox
+                    status: degraded
+                    ready_instances: 1
+                    not_ready_instances: 1
+                    stale_instances: 0
+                    stopped_instances: 0
+                    truncated: false
+                    instances:
+                      - instance_id: 5c3a9d2e-1f4b-4e6a-8b7c-9d0e1f2a3b4c
+                        role: outbox
+                        status: not_ready
+                        stale: false
+                        stale_after_ms: 30000
+                        started_at: '2026-12-06T09:58:00Z'
+                        last_seen_at: '2026-12-06T10:00:29Z'
+                        checks:
+                          - {name: outbox_loop, required: true, status: ok, code: ok, duration_ms: 0}
+                          - {name: postgres, required: true, status: ok, code: ok, duration_ms: 1}
+                          - {name: schema, required: true, status: ok, code: ok, duration_ms: 3}
+                          - {name: nats, required: true, status: failing, code: nats_disconnected, duration_ms: 0}
+                          - {name: jetstream, required: true, status: failing, code: jetstream_unavailable, duration_ms: 0}
+                      - instance_id: 7e1d4c2b-3a5f-4b6c-8d9e-0f1a2b3c4d5e
+                        role: outbox
+                        label: outbox-b
+                        status: ready
+                        stale: false
+                        stale_after_ms: 30000
+                        started_at: '2026-12-06T09:58:01Z'
+                        last_seen_at: '2026-12-06T10:00:30Z'
+                        checks:
+                          - {name: outbox_loop, required: true, status: ok, code: ok, duration_ms: 0}
+                api:
+                  role: api
+                  status: ready
+                  checks:
+                    - {name: postgres, required: true, status: ok, code: ok, duration_ms: 1}
+                    - {name: schema, required: true, status: ok, code: ok, duration_ms: 2}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '500': {$ref: '#/components/responses/Internal'}
@@ -803,14 +914,89 @@ components:
       properties:
         state: {$ref: '#/components/schemas/State'}
         last_seq: {type: integer}
+    HealthCheck:
+      type: object
+      required: [name, required, status, code, duration_ms]
+      properties:
+        name: {type: string, pattern: '^[a-z][a-z0-9_]{0,63}$'}
+        required: {type: boolean, description: A failing required check makes the instance not ready.}
+        status: {type: string, enum: [ok, degraded, failing]}
+        code: {type: string, pattern: '^[a-z][a-z0-9_]{0,63}$', description: 'Fixed result code, e.g. ok, database_unavailable, nats_disconnected.'}
+        duration_ms: {type: integer, minimum: 0}
+    Instance:
+      type: object
+      required: [instance_id, role, status, stale, stale_after_ms, started_at, last_seen_at, checks]
+      properties:
+        instance_id: {type: string, format: uuid, description: Random per-process ID (no host name).}
+        role: {type: string, enum: [api, coordinator, outbox, worker-embedding]}
+        label: {type: string, description: Optional operator-provided label (health.instance_label).}
+        version: {type: string, description: Build version of the binary when known.}
+        status: {type: string, enum: [ready, not_ready, stopped]}
+        stale: {type: boolean, description: Not stopped and not refreshed within stale_after_ms.}
+        stale_after_ms: {type: integer}
+        started_at: {$ref: '#/components/schemas/Timestamp'}
+        last_seen_at: {$ref: '#/components/schemas/Timestamp'}
+        stopped_at: {$ref: '#/components/schemas/Timestamp'}
+        checks:
+          type: array
+          maxItems: 32
+          items: {$ref: '#/components/schemas/HealthCheck'}
+    SystemHealth:
+      type: object
+      required: [status, generated_at, roles, truncated, api]
+      properties:
+        status: {type: string, enum: [ok, degraded, failing]}
+        generated_at: {$ref: '#/components/schemas/Timestamp'}
+        truncated: {type: boolean, description: Some role has more instances than listed.}
+        roles:
+          type: array
+          description: Always the four roles api, coordinator, outbox, worker-embedding, in this order.
+          items:
+            type: object
+            required: [role, status, ready_instances, not_ready_instances, stale_instances, stopped_instances, truncated, instances]
+            properties:
+              role: {type: string, enum: [api, coordinator, outbox, worker-embedding]}
+              status: {type: string, enum: [ok, degraded, failing]}
+              ready_instances: {type: integer, description: Fresh ready instances.}
+              not_ready_instances: {type: integer, description: Fresh instances that are not ready.}
+              stale_instances: {type: integer}
+              stopped_instances: {type: integer}
+              truncated: {type: boolean, description: The role has more instances than listed (at most 50 are).}
+              instances:
+                type: array
+                maxItems: 50
+                items: {$ref: '#/components/schemas/Instance'}
+        api:
+          type: object
+          required: [role, status, checks]
+          properties:
+            role: {type: string, enum: [api]}
+            status: {type: string, enum: [ready, not_ready]}
+            checks:
+              type: array
+              items: {$ref: '#/components/schemas/HealthCheck'}
     Workers:
       type: object
-      required: [source, note, workers, api]
+      required: [source, note, workers, unattributed_leases, api]
       properties:
-        source: {type: string, enum: [active_step_leases]}
+        source: {type: string, enum: [heartbeats]}
         note: {type: string}
         workers:
           type: array
+          maxItems: 100
+          items:
+            allOf:
+              - {$ref: '#/components/schemas/Instance'}
+              - type: object
+                required: [lease_owner, active_steps]
+                properties:
+                  lease_owner: {type: string}
+                  active_steps: {type: integer}
+                  oldest_started_at: {$ref: '#/components/schemas/Timestamp'}
+                  lease_expires_at: {$ref: '#/components/schemas/Timestamp'}
+        unattributed_leases:
+          type: array
+          maxItems: 100
           items:
             type: object
             required: [owner, active_steps, oldest_started_at, lease_expires_at]

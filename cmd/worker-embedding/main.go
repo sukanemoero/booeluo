@@ -23,25 +23,27 @@
 // have no shell or HTTP client). The worker serves the readiness
 // endpoint on health.listen_address (BOOELUO_HEALTH_LISTEN_ADDRESS, loopback
 // only; disabled when empty): ready means PostgreSQL reachable with a
-// verified schema and the NATS connection established.
+// verified schema and the NATS connection established. Like every role it
+// records its readiness as a heartbeat (internal/runtime/heartbeat) every
+// health.heartbeat_interval; its step lease owner is
+// "worker-embedding-<instance id>" (a random per-process UUID, no host
+// name), so GET /v1/workers attributes leases to heartbeats.
 package main
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"errors"
 	"flag"
 	"fmt"
 	"log/slog"
 	"os"
 	"os/signal"
-	"strings"
 	"syscall"
 	"time"
 
 	"github.com/sukanemoero/booeluo/internal/core/config"
 	corehealth "github.com/sukanemoero/booeluo/internal/core/health"
+	coreheartbeat "github.com/sukanemoero/booeluo/internal/core/heartbeat"
 	"github.com/sukanemoero/booeluo/internal/core/jobs"
 	"github.com/sukanemoero/booeluo/internal/core/lifecycle"
 	"github.com/sukanemoero/booeluo/internal/core/logging"
@@ -51,6 +53,7 @@ import (
 	"github.com/sukanemoero/booeluo/internal/modules/embedding"
 	"github.com/sukanemoero/booeluo/internal/modules/embedding/mock"
 	"github.com/sukanemoero/booeluo/internal/runtime/health"
+	"github.com/sukanemoero/booeluo/internal/runtime/heartbeat"
 	"github.com/sukanemoero/booeluo/internal/runtime/worker"
 )
 
@@ -145,10 +148,11 @@ func serve(ctx context.Context, cfg *config.Config, log *slog.Logger) (err error
 	if need := cfg.Worker.DrainDeadline + 2*cfg.Worker.StoreTimeout; cfg.Shutdown.Timeout <= need {
 		return fmt.Errorf("shutdown.timeout %s must exceed worker.drain_deadline + 2 x worker.store_timeout (%s)", cfg.Shutdown.Timeout, need)
 	}
-	owner, err := workerOwner()
+	instanceID, err := coreheartbeat.NewInstanceID()
 	if err != nil {
 		return err
 	}
+	owner := coreheartbeat.LeaseOwner(string(cfg.Role), instanceID)
 	// Validate the runtime options before touching any dependency.
 	opts := runtimeOptions(cfg.Worker, owner, log)
 	if err := opts.Validate(); err != nil {
@@ -231,25 +235,29 @@ func serve(ctx context.Context, cfg *config.Config, log *slog.Logger) (err error
 	// schema, NATS is connected, the JetStream topology including the
 	// durable consumer is present and compatible, the pinned provider
 	// profile is registered, and the input roots are readable.
+	schema, err := postgres.NewSchemaCheck(pool, cfg.Postgres.Schema)
+	if err != nil {
+		return err
+	}
+	ready := []corehealth.Registration{
+		{Checker: postgres.NewDatabaseCheck(pool), Required: true},
+		{Checker: schema, Required: true},
+		{Checker: natsjs.NewConnectionCheck(conn), Required: true},
+		{Checker: natsjs.NewTopologyCheck(conn, natsjs.DefaultTopology()), Required: true},
+		{Checker: postgres.NewProfileCheck(profiles, embedder.Profile()), Required: true},
+		{Checker: fixturefs.NewDirCheck(fixturefs.CheckFixtures, cfg.Worker.FixtureRoot, fixturefs.CodeFixturesUnreadable), Required: true},
+	}
+	if cfg.Worker.StagingRoot != "" {
+		ready = append(ready, corehealth.Registration{Required: true,
+			Checker: fixturefs.NewDirCheck(fixturefs.CheckStaging, cfg.Worker.StagingRoot, fixturefs.CodeStagingUnreadable)})
+	}
+	liveAgg, readyAgg, err := health.RoleAggregators(log,
+		[]corehealth.Checker{corehealth.Progress("worker_slots", rt.OldestSlotProgress, workerLiveness(cfg.Worker), nil)}, ready)
+	if err != nil {
+		return err
+	}
 	if cfg.Health.ListenAddress != "" {
-		schema, err := postgres.NewSchemaCheck(pool, cfg.Postgres.Schema)
-		if err != nil {
-			return err
-		}
-		ready := []corehealth.Registration{
-			{Checker: postgres.NewDatabaseCheck(pool), Required: true},
-			{Checker: schema, Required: true},
-			{Checker: natsjs.NewConnectionCheck(conn), Required: true},
-			{Checker: natsjs.NewTopologyCheck(conn, natsjs.DefaultTopology()), Required: true},
-			{Checker: postgres.NewProfileCheck(profiles, embedder.Profile()), Required: true},
-			{Checker: fixturefs.NewDirCheck(fixturefs.CheckFixtures, cfg.Worker.FixtureRoot, fixturefs.CodeFixturesUnreadable), Required: true},
-		}
-		if cfg.Worker.StagingRoot != "" {
-			ready = append(ready, corehealth.Registration{Required: true,
-				Checker: fixturefs.NewDirCheck(fixturefs.CheckStaging, cfg.Worker.StagingRoot, fixturefs.CodeStagingUnreadable)})
-		}
-		hs, err := health.ListenRole(cfg.Health.ListenAddress, log,
-			[]corehealth.Checker{corehealth.Progress("worker_slots", rt.OldestSlotProgress, workerLiveness(cfg.Worker), nil)}, ready)
+		hs, err := health.Listen(health.Options{Address: cfg.Health.ListenAddress, Live: liveAgg, Ready: readyAgg})
 		if err != nil {
 			return err
 		}
@@ -257,6 +265,13 @@ func serve(ctx context.Context, cfg *config.Config, log *slog.Logger) (err error
 		log.Info("health listener started", "address", hs.Addr())
 		tasks = append(tasks, lifecycle.Task{Name: "health", Run: hs.Run})
 	}
+	// Heartbeat (service_heartbeats) with the same readiness report.
+	hb, err := heartbeat.New(heartbeat.RoleOptions(cfg.Health, cfg.Role, instanceID, cfg.Shutdown.Timeout, readyAgg,
+		postgres.NewHeartbeatStore(pool), log))
+	if err != nil {
+		return err
+	}
+	tasks = append(tasks, lifecycle.Task{Name: "heartbeat", Run: hb.Run})
 	// lifecycle.Run registers its own signal handler too; ctx (canceled by a
 	// signal) covers the instant before it does. Connections are closed by
 	// the deferred calls after the runtime has drained.
@@ -283,30 +298,6 @@ func verifyProfile(ctx context.Context, profiles profileGetter, want jobs.Profil
 		return fmt.Errorf("%w: registered provider profile %q differs from this worker's pinned profile", jobs.ErrConflict, want.ID)
 	}
 	return nil
-}
-
-// workerOwner returns a per-process lease owner: role, host name and a
-// random suffix, so a restarted process never resumes a predecessor's
-// leases.
-func workerOwner() (string, error) {
-	host, err := os.Hostname()
-	if err != nil || host == "" {
-		host = "unknown"
-	}
-	host = strings.Map(func(r rune) rune {
-		if r < 0x21 || r > 0x7e {
-			return '_'
-		}
-		return r
-	}, host)
-	if len(host) > 64 {
-		host = host[:64]
-	}
-	var b [6]byte
-	if _, err := rand.Read(b[:]); err != nil {
-		return "", err
-	}
-	return "worker-embedding-" + host + "-" + hex.EncodeToString(b[:]), nil
 }
 
 // workerLiveness is how long a slot loop may go without starting a fetch

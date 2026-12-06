@@ -191,12 +191,24 @@ api:
       retention: 24h # 1m .. 90d after the last job activity before an unreferenced input is released
       batch_size: 100 # 1 .. 1000 removals + releases per tick
 
-# Readiness listener of the coordinator, outbox and worker-embedding roles
-# (GET /health/live and /health/ready; used by `<role> -healthcheck`, the
-# container health check). Loopback addresses only (127.0.0.0/8, ::1,
-# localhost); empty or absent disables it. The api serves /health/* on its
-# own listener and ignores this section. Override per process with
-# BOOELUO_HEALTH_LISTEN_ADDRESS (each role needs its own port when they share
-# a network namespace).
-# health:
-#   listen_address: 127.0.0.1:9101
+# Health: the readiness listener of the coordinator, outbox and
+# worker-embedding roles, and the heartbeat of every long-running role.
+#
+# listen_address: GET /health/live and /health/ready (used by
+# `<role> -healthcheck`, the container health check). Loopback addresses
+# only (127.0.0.0/8, ::1, localhost); empty or absent disables it. The api
+# serves /health/* on its own listener and ignores this key. Override per
+# process with BOOELUO_HEALTH_LISTEN_ADDRESS (each role needs its own port
+# when they share a network namespace).
+#
+# Heartbeat (api, coordinator, outbox, worker-embedding): each process
+# records its readiness report in PostgreSQL (service_heartbeats) for the
+# admin view GET /v1/system/health. Each process reads its own values
+# (BOOELUO_HEALTH_HEARTBEAT_INTERVAL, _STALE_AFTER, _RETENTION,
+# _INSTANCE_LABEL), so roles may differ.
+health:
+  # listen_address: 127.0.0.1:9101
+  heartbeat_interval: 10s # 1s .. 5m between heartbeats
+  # stale_after: 30s      # default 3 x heartbeat_interval; 2 x heartbeat_interval .. 1h
+  retention: 24h          # 10m .. 30d (>= 2 x stale_after); old rows are deleted by the coordinator
+  # instance_label: blue-1 # optional, ^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$; host names are never recorded

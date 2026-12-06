@@ -1,6 +1,6 @@
 // Command api is the HTTP API role: fixture-backed job submission, job
 // status, server-sent event streams, explicit retry/cancel, worker status,
-// health and metrics (see internal/modules/api). It requires PostgreSQL
+// the system health view, health and metrics (see internal/modules/api). It requires PostgreSQL
 // only; status reads keep working while the broker is down.
 //
 //	api -config configs/booeluo.example.yaml
@@ -11,6 +11,8 @@
 // (BOOELUO_API_LISTEN_ADDRESS); TLS is optional (api.tls). The process
 // starts even when the database is unreachable or not migrated: liveness
 // stays up and /health/ready reports not ready until the schema verifies.
+// Like every role it records its readiness as a heartbeat
+// (internal/runtime/heartbeat) every health.heartbeat_interval.
 // SIGINT/SIGTERM close event streams, stop accepting connections and
 // drain in-flight requests within shutdown.timeout.
 //
@@ -45,6 +47,7 @@ import (
 
 	"github.com/sukanemoero/booeluo/internal/core/config"
 	corehealth "github.com/sukanemoero/booeluo/internal/core/health"
+	coreheartbeat "github.com/sukanemoero/booeluo/internal/core/heartbeat"
 	"github.com/sukanemoero/booeluo/internal/core/lifecycle"
 	"github.com/sukanemoero/booeluo/internal/core/logging"
 	"github.com/sukanemoero/booeluo/internal/infrastructure/postgres"
@@ -52,6 +55,7 @@ import (
 	"github.com/sukanemoero/booeluo/internal/modules/api"
 	"github.com/sukanemoero/booeluo/internal/modules/cleanup"
 	"github.com/sukanemoero/booeluo/internal/runtime/health"
+	"github.com/sukanemoero/booeluo/internal/runtime/heartbeat"
 )
 
 // startupReadinessTimeout bounds the informational readiness check logged
@@ -239,6 +243,7 @@ func serve(ctx context.Context, cfg *config.Config, log *slog.Logger) (err error
 		return err
 	}
 	stores.Readiness = ready
+	stores.Heartbeats = postgres.NewHeartbeatStore(pool)
 	srv, err := api.New(stores, opts)
 	if err != nil {
 		return err
@@ -260,6 +265,19 @@ func serve(ctx context.Context, cfg *config.Config, log *slog.Logger) (err error
 	}
 	cancel()
 	log.Info("api listening", "address", ln.Addr().String(), "tls", tlsConfig != nil, "principals", len(opts.Principals))
+
+	// Heartbeat (service_heartbeats) with the readiness report. Writes
+	// fail (logged once) until the database is reachable and migrated.
+	instanceID, err := coreheartbeat.NewInstanceID()
+	if err != nil {
+		return err
+	}
+	hb, err := heartbeat.New(heartbeat.RoleOptions(cfg.Health, cfg.Role, instanceID, cfg.Shutdown.Timeout, ready,
+		postgres.NewHeartbeatStore(pool), log))
+	if err != nil {
+		return err
+	}
+	tasks = append(tasks, lifecycle.Task{Name: "heartbeat", Run: hb.Run})
 
 	running = true
 	tasks = append(tasks, lifecycle.Task{Name: "http", Run: func(taskCtx context.Context) error {

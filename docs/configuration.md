@@ -225,13 +225,19 @@ Additional rules for the worker role:
 - `shutdown.timeout` must exceed `drain_deadline` + 2 × `store_timeout`.
 - `postgres.max_conns` must be at least 2 × `concurrency` + 1.
 
-### `health` (coordinator, outbox and worker-embedding)
+### `health`
 
-| Key | Default | Allowed |
-|---|---|---|
-| `listen_address` | empty (disabled) | loopback `host:port` only: `127.0.0.0/8`, `::1` or `localhost`, port 1..65535 |
+| Key | Roles | Default | Allowed |
+|---|---|---|---|
+| `listen_address` | coordinator, outbox, worker-embedding | empty (disabled) | loopback `host:port` only: `127.0.0.0/8`, `::1` or `localhost`, port 1..65535 |
+| `heartbeat_interval` | api, coordinator, outbox, worker-embedding | `10s` | 1s .. 5m |
+| `stale_after` | same | 3 × `heartbeat_interval` | 2 × `heartbeat_interval` .. 1h |
+| `retention` | same (applied by the coordinator) | `24h` | 10m .. 30d, at least 2 × `stale_after` |
+| `instance_label` | same | empty | `^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$` |
 
-A small HTTP listener with `GET /health/live` (200 while the role's main loop makes progress, independent of dependencies) and `GET /health/ready` (200 when the role is live and its dependencies are available; otherwise 503 with the name of the failed check; cached for one second). The exact conditions per role are in [operations.md](operations.md#health-and-metrics). It exists for the container health check: `<role> -healthcheck` loads the same configuration, probes this endpoint and exits 0 or 1. The endpoints are unauthenticated, so non-loopback addresses are rejected. The api ignores this section; its `-healthcheck` probes `/health/ready` on its own `api.listen_address`. Compose sets `BOOELUO_HEALTH_LISTEN_ADDRESS` per role (127.0.0.1:9101 coordinator, :9102 outbox, :9103 worker-embedding); processes that share a network namespace need distinct ports.
+`listen_address` is a small HTTP listener with `GET /health/live` (200 while the role's main loop makes progress, independent of dependencies) and `GET /health/ready` (200 when the role is live and its dependencies are available; otherwise 503 with the name of the failed check; cached for one second). The exact conditions per role are in [operations.md](operations.md#health-and-metrics). It exists for the container health check: `<role> -healthcheck` loads the same configuration, probes this endpoint and exits 0 or 1. The endpoints are unauthenticated, so non-loopback addresses are rejected. The api ignores this key; its `-healthcheck` probes `/health/ready` on its own `api.listen_address`. Compose sets `BOOELUO_HEALTH_LISTEN_ADDRESS` per role (127.0.0.1:9101 coordinator, :9102 outbox, :9103 worker-embedding); processes that share a network namespace need distinct ports.
+
+The other keys configure the heartbeat every long-running role records in PostgreSQL for the admin view `GET /v1/system/health` (see [operations.md](operations.md#system-health-view)): how often (`heartbeat_interval`), when an instance that stopped refreshing is shown as stale (`stale_after`, recorded with each row, so roles may use different values), how long rows of stopped and stale instances are kept (`retention`; the coordinator deletes older rows) and an optional label shown with the instance (`instance_label`; host names are never recorded, the instance ID is a random UUID). Environment overrides: `BOOELUO_HEALTH_HEARTBEAT_INTERVAL`, `BOOELUO_HEALTH_STALE_AFTER`, `BOOELUO_HEALTH_RETENTION`, `BOOELUO_HEALTH_INSTANCE_LABEL`. `migrate` ignores the section.
 
 ### `api` (api role only)
 
@@ -255,7 +261,7 @@ A small HTTP listener with `GET /health/live` (200 while the role's main loop ma
 | `sse.max_connections` | `64` | 1 .. 10000 concurrent streams |
 | `sse.batch_size` | `100` | 1 .. 1000 events per poll |
 
-Tokens must be 32 .. 1024 printable ASCII characters and unique per principal. A `client` submits and sees its own jobs; an `admin` sees all jobs and may call `/v1/workers` and `/metrics`.
+Tokens must be 32 .. 1024 printable ASCII characters and unique per principal. A `client` submits and sees its own jobs; an `admin` sees all jobs and may call `/v1/workers`, `/v1/system/health` and `/metrics`.
 
 #### `api.uploads`
 
@@ -331,7 +337,7 @@ The bundled PostgreSQL and NATS containers are optional and selected with Compos
 
 The role containers mount [deploy/config/booeluo.compose.yaml](../deploy/config/booeluo.compose.yaml), which targets the bundled services. To use external ones, start without the corresponding profile and point the roles at them with environment variables. Compose passes each supported variable through only when it is set in the invoking shell; otherwise the value from the mounted file applies.
 
-Pass-through variables for every role container (`migrate` included): `BOOELUO_LOG_LEVEL`, `BOOELUO_LOG_FORMAT`, `BOOELUO_POSTGRES_HOST`, `BOOELUO_POSTGRES_PORT`, `BOOELUO_POSTGRES_DATABASE`, `BOOELUO_POSTGRES_USER`, `BOOELUO_POSTGRES_SCHEMA`, `BOOELUO_POSTGRES_SSLMODE`, `BOOELUO_POSTGRES_SSLROOTCERT`, `BOOELUO_POSTGRES_SSLCERT`, `BOOELUO_POSTGRES_SSLKEY`, `BOOELUO_POSTGRES_SSLROOTCERT_PEM`, `BOOELUO_POSTGRES_SSLCERT_PEM`, `BOOELUO_POSTGRES_SSLKEY_PEM`, `BOOELUO_POSTGRES_TLS_DIR`, `BOOELUO_POSTGRES_CNPG_SECRET_DIR`, `BOOELUO_NATS_URL`, `BOOELUO_NATS_USER`, `BOOELUO_NATS_TLS_CA_FILE`, `BOOELUO_NATS_TLS_CERT_FILE`, `BOOELUO_NATS_TLS_KEY_FILE`, `BOOELUO_NATS_TLS_CA`, `BOOELUO_NATS_TLS_CERT`, `BOOELUO_NATS_TLS_KEY`, `BOOELUO_NATS_TLS_DIR`, `BOOELUO_NATS_TLS_SERVER_NAME`. Passwords are not passed through: Compose sets `BOOELUO_*_PASSWORD_FILE` to its secrets, and a file wins over a direct value anyway. In addition, the `api` service passes the `BOOELUO_API_*` settings (including TLS, inline TLS and the TLS directory, and uploads, but not `BOOELUO_API_UPLOADS_STAGING_ROOT`), the `coordinator` the `BOOELUO_COORDINATOR_*` settings and `worker-embedding` the `BOOELUO_WORKER_*` timing and size settings (not the fixture or staging roots, which are fixed by the volume mounts). The outbox section can only be changed through the mounted file. `BOOELUO_HEALTH_LISTEN_ADDRESS` is set by Compose itself for `coordinator`, `outbox` and `worker-embedding` (see below).
+Pass-through variables for every role container (`migrate` included): `BOOELUO_LOG_LEVEL`, `BOOELUO_LOG_FORMAT`, `BOOELUO_POSTGRES_HOST`, `BOOELUO_POSTGRES_PORT`, `BOOELUO_POSTGRES_DATABASE`, `BOOELUO_POSTGRES_USER`, `BOOELUO_POSTGRES_SCHEMA`, `BOOELUO_POSTGRES_SSLMODE`, `BOOELUO_POSTGRES_SSLROOTCERT`, `BOOELUO_POSTGRES_SSLCERT`, `BOOELUO_POSTGRES_SSLKEY`, `BOOELUO_POSTGRES_SSLROOTCERT_PEM`, `BOOELUO_POSTGRES_SSLCERT_PEM`, `BOOELUO_POSTGRES_SSLKEY_PEM`, `BOOELUO_POSTGRES_TLS_DIR`, `BOOELUO_POSTGRES_CNPG_SECRET_DIR`, `BOOELUO_NATS_URL`, `BOOELUO_NATS_USER`, `BOOELUO_NATS_TLS_CA_FILE`, `BOOELUO_NATS_TLS_CERT_FILE`, `BOOELUO_NATS_TLS_KEY_FILE`, `BOOELUO_NATS_TLS_CA`, `BOOELUO_NATS_TLS_CERT`, `BOOELUO_NATS_TLS_KEY`, `BOOELUO_NATS_TLS_DIR`, `BOOELUO_NATS_TLS_SERVER_NAME`, `BOOELUO_HEALTH_HEARTBEAT_INTERVAL`, `BOOELUO_HEALTH_STALE_AFTER`, `BOOELUO_HEALTH_RETENTION`, `BOOELUO_HEALTH_INSTANCE_LABEL`. Passwords are not passed through: Compose sets `BOOELUO_*_PASSWORD_FILE` to its secrets, and a file wins over a direct value anyway. In addition, the `api` service passes the `BOOELUO_API_*` settings (including TLS, inline TLS and the TLS directory, and uploads, but not `BOOELUO_API_UPLOADS_STAGING_ROOT`), the `coordinator` the `BOOELUO_COORDINATOR_*` settings and `worker-embedding` the `BOOELUO_WORKER_*` timing and size settings (not the fixture or staging roots, which are fixed by the volume mounts). The outbox section can only be changed through the mounted file. `BOOELUO_HEALTH_LISTEN_ADDRESS` is set by Compose itself for `coordinator`, `outbox` and `worker-embedding` (see below).
 
 Compose-level variables (put them in `deploy/.env`, see [Local Compose files](#local-compose-files)): `BOOELUO_CONFIG_FILE` (host configuration file to mount instead of the default), `BOOELUO_IMAGE_TAG`, `BOOELUO_API_HOST_PORT`, `BOOELUO_POSTGRES_HOST_PORT`, `BOOELUO_NATS_HOST_PORT`, `BOOELUO_FIXTURE_DIR`, `BOOELUO_FIXTURE_REF`, `BOOELUO_TLS_DIR`, `BOOELUO_MIGRATE_CREATE_SCHEMA` (`true` makes the `migrate` service run with `-create-schema=true`; default `false`), and `BOOELUO_COORDINATOR_HEALTH_ADDRESS`, `BOOELUO_OUTBOX_HEALTH_ADDRESS`, `BOOELUO_WORKER_HEALTH_ADDRESS` (each role's loopback readiness listener, default `127.0.0.1:9101`, `:9102`, `:9103`; they must stay loopback addresses).
 

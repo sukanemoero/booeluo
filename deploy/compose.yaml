@@ -138,6 +138,13 @@ x-role: &role
     BOOELUO_NATS_TLS_KEY:
     BOOELUO_NATS_TLS_DIR:
     BOOELUO_NATS_TLS_SERVER_NAME:
+    # Role heartbeats (GET /v1/system/health): interval, staleness,
+    # retention (applied by the coordinator) and an optional instance
+    # label. Host names are never recorded.
+    BOOELUO_HEALTH_HEARTBEAT_INTERVAL:
+    BOOELUO_HEALTH_STALE_AFTER:
+    BOOELUO_HEALTH_RETENTION:
+    BOOELUO_HEALTH_INSTANCE_LABEL:
 
 services:
   postgres:

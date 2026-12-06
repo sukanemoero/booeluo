@@ -19,7 +19,9 @@
 // have no shell or HTTP client). The coordinator serves the readiness
 // endpoint on health.listen_address (BOOELUO_HEALTH_LISTEN_ADDRESS, loopback
 // only; disabled when empty): ready means PostgreSQL reachable with a
-// verified schema.
+// verified schema. Like every role it records its readiness as a heartbeat
+// (internal/runtime/heartbeat) every health.heartbeat_interval; it also
+// deletes heartbeat rows older than health.retention.
 package main
 
 import (
@@ -35,12 +37,14 @@ import (
 
 	"github.com/sukanemoero/booeluo/internal/core/config"
 	corehealth "github.com/sukanemoero/booeluo/internal/core/health"
+	coreheartbeat "github.com/sukanemoero/booeluo/internal/core/heartbeat"
 	"github.com/sukanemoero/booeluo/internal/core/jobs"
 	"github.com/sukanemoero/booeluo/internal/core/lifecycle"
 	"github.com/sukanemoero/booeluo/internal/core/logging"
 	"github.com/sukanemoero/booeluo/internal/infrastructure/postgres"
 	"github.com/sukanemoero/booeluo/internal/modules/coordinator"
 	"github.com/sukanemoero/booeluo/internal/runtime/health"
+	"github.com/sukanemoero/booeluo/internal/runtime/heartbeat"
 )
 
 // startupTimeout bounds connecting and verifying the schema.
@@ -170,17 +174,21 @@ func serve(ctx context.Context, cfg *config.Config, log *slog.Logger) (err error
 	// Health: live while the tick loop completes ticks (failed ones count)
 	// within coordinatorLiveness; ready when also PostgreSQL answers and
 	// the schema is verified. NATS is not a dependency.
+	schema, err := postgres.NewSchemaCheck(pool, cfg.Postgres.Schema)
+	if err != nil {
+		return err
+	}
+	live, ready, err := health.RoleAggregators(log,
+		[]corehealth.Checker{corehealth.Progress("coordinator_loop", coord.LastProgress, coordinatorLiveness(cfg.Coordinator), nil)},
+		[]corehealth.Registration{
+			{Checker: postgres.NewDatabaseCheck(pool), Required: true},
+			{Checker: schema, Required: true},
+		})
+	if err != nil {
+		return err
+	}
 	if cfg.Health.ListenAddress != "" {
-		schema, err := postgres.NewSchemaCheck(pool, cfg.Postgres.Schema)
-		if err != nil {
-			return err
-		}
-		hs, err := health.ListenRole(cfg.Health.ListenAddress, log,
-			[]corehealth.Checker{corehealth.Progress("coordinator_loop", coord.LastProgress, coordinatorLiveness(cfg.Coordinator), nil)},
-			[]corehealth.Registration{
-				{Checker: postgres.NewDatabaseCheck(pool), Required: true},
-				{Checker: schema, Required: true},
-			})
+		hs, err := health.Listen(health.Options{Address: cfg.Health.ListenAddress, Live: live, Ready: ready})
 		if err != nil {
 			return err
 		}
@@ -188,6 +196,20 @@ func serve(ctx context.Context, cfg *config.Config, log *slog.Logger) (err error
 		log.Info("health listener started", "address", hs.Addr())
 		tasks = append(tasks, lifecycle.Task{Name: "health", Run: hs.Run})
 	}
+	// Heartbeat (service_heartbeats); the coordinator also owns the
+	// retention cleanup of old rows.
+	instanceID, err := coreheartbeat.NewInstanceID()
+	if err != nil {
+		return err
+	}
+	hbStore := postgres.NewHeartbeatStore(pool)
+	hbOpts := heartbeat.RoleOptions(cfg.Health, cfg.Role, instanceID, cfg.Shutdown.Timeout, ready, hbStore, log)
+	hbOpts.Cleaner, hbOpts.Retention = hbStore, cfg.Health.Retention
+	hb, err := heartbeat.New(hbOpts)
+	if err != nil {
+		return err
+	}
+	tasks = append(tasks, lifecycle.Task{Name: "heartbeat", Run: hb.Run})
 	running = true
 	return lifecycle.Run(ctx, lifecycle.Options{Logger: log, ShutdownTimeout: cfg.Shutdown.Timeout}, tasks...)
 }
