@@ -1,0 +1,138 @@
+package main
+
+// p2-semantic-v3 steps hosted by worker-vision (S4): region_detect (VLM
+// region detector, one structured call per revision), compare_select
+// (image-origin retrieval over the stored vectors and bounded pair
+// planning, no provider call) and compare_pair (one comparison call per
+// pair). The provider-backed steps check the external transfer approval
+// of every asset immediately before anything is reserved or sent, and run
+// through the same campaign budget gate as vision.
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sukanemoero/booeluo/internal/core/config"
+	"github.com/sukanemoero/booeluo/internal/core/jobs"
+	coreregions "github.com/sukanemoero/booeluo/internal/core/regions"
+	"github.com/sukanemoero/booeluo/internal/infrastructure/budget"
+	"github.com/sukanemoero/booeluo/internal/infrastructure/natsjs"
+	"github.com/sukanemoero/booeluo/internal/infrastructure/postgres"
+	"github.com/sukanemoero/booeluo/internal/modules/aiwire"
+	"github.com/sukanemoero/booeluo/internal/modules/comparison"
+	"github.com/sukanemoero/booeluo/internal/modules/graph"
+	"github.com/sukanemoero/booeluo/internal/modules/knowledgesvc"
+	"github.com/sukanemoero/booeluo/internal/modules/providerstep"
+	"github.com/sukanemoero/booeluo/internal/modules/regions"
+	"github.com/sukanemoero/booeluo/internal/modules/semantic"
+	"github.com/sukanemoero/booeluo/internal/runtime/worker"
+)
+
+// s4Runtime is one hosted step runtime.
+type s4Runtime struct {
+	name string
+	rt   *worker.Runtime
+}
+
+// s4Deps are the shared ports of the S4 steps.
+type s4Deps struct {
+	pool        *pgxpool.Pool
+	conn        *natsjs.Conn
+	prov        *aiwire.Provider
+	profiles    *postgres.ProfileStore
+	derivatives providerstep.DerivativeSource
+	opts        worker.Options
+	log         *slog.Logger
+}
+
+// startS4 builds the region_detect, compare_select and compare_pair
+// runtimes. A provider configuration without the regions or compare
+// sections serves none of them (logged): v3 jobs then keep those optional
+// steps pending until they are retried or canceled, while v2 is unaffected.
+func startS4(ctx context.Context, vc config.VisionConfig, d s4Deps) ([]s4Runtime, error) {
+	ad := d.prov.Adapters
+	if ad.Detector == nil || ad.Compare == nil {
+		d.log.Warn("p2-semantic-v3 region/comparison steps are not served: providers config has no regions or compare model")
+		return nil, nil
+	}
+	mode := coreregions.SelectionMode(vc.RegionMode)
+	if !mode.Valid() {
+		return nil, fmt.Errorf("vision.region_mode %q is unknown", vc.RegionMode)
+	}
+	dp, err := aiwire.DetectionProfile(d.prov.Config, ad)
+	if err != nil {
+		return nil, err
+	}
+	cp, err := aiwire.ComparisonProfile(d.prov.Config, ad)
+	if err != nil {
+		return nil, err
+	}
+	for _, p := range []jobs.Profile{dp, cp} {
+		if err := verifyProfile(ctx, d.profiles, p); err != nil {
+			return nil, err
+		}
+	}
+	revs := postgres.NewAttributesStore(d.pool)
+	rs := postgres.NewRegionStore(d.pool)
+	cs := postgres.NewComparisonStore(d.pool)
+	ts := postgres.NewTransferStore(d.pool)
+	rc, cc := d.prov.Config.Regions, d.prov.Config.Compare
+
+	policy := coreregions.DefaultPolicy()
+	policy.MaxRegions = min(policy.MaxRegions, jobs.P2V3MaxRegions)
+	dh, err := regions.NewDetectHandler(regions.DetectOptions{Mode: mode, Policy: policy, Detector: ad.Detector, Profile: &dp,
+		Profiles: d.profiles, Revisions: revs, Derivatives: d.derivatives, Classifications: rs, Transfer: ts,
+		Guard: d.prov.Guard(), Commit: rs, Routing: rc.Routing, Upstream: rc.Routing.Upstream(), Price: rc.Prices.Snapshot,
+		Bounds: budget.FormatBounds("max_regions", rc.MaxRegions), Log: d.log})
+	if err != nil {
+		return nil, err
+	}
+	// Image-origin retrieval over stored vectors only: no provider port,
+	// so compare_select never calls a provider.
+	search, err := knowledgesvc.NewPostgres(d.pool, knowledgesvc.Ports{}, semantic.DefaultPolicy(), graph.Options{})
+	if err != nil {
+		return nil, err
+	}
+	sh, err := comparison.NewSelectHandler(comparison.SelectOptions{Mode: mode, MaxPairs: jobs.P2V3MaxComparePairs, Revisions: revs,
+		Candidates:      comparison.SearchSource{Search: search, SpaceID: jobs.P2VisualSpaceID, TopK: vc.CompareCandidates},
+		Classifications: rs, Store: cs, Log: d.log})
+	if err != nil {
+		return nil, err
+	}
+	ph, err := comparison.NewPairHandler(comparison.PairOptions{Profile: cp, Profiles: d.profiles, Revisions: revs,
+		Derivatives: d.derivatives, Transfer: ts, Comparer: ad.Compare, Guard: d.prov.Guard(), Store: cs,
+		Routing: cc.Routing, Upstream: cc.Routing.Upstream(), Price: cc.Prices.Snapshot,
+		Bounds: budget.FormatBounds("max_tokens", cc.MaxTokens), Log: d.log})
+	if err != nil {
+		return nil, err
+	}
+	var out []s4Runtime
+	for _, x := range []struct {
+		name, durable string
+		h             worker.Handler
+	}{
+		{"region-detect-runtime", natsjs.RegionDetectConsumer, dh},
+		{"compare-select-runtime", natsjs.CompareSelectConsumer, sh},
+		{"compare-pair-runtime", natsjs.ComparePairConsumer, ph},
+	} {
+		src, err := natsjs.NewPullConsumer(ctx, d.conn.JetStream(), natsjs.JobsStream, x.durable)
+		if err != nil {
+			return nil, err
+		}
+		rt, err := worker.New(src, postgres.NewStepStore(d.pool), postgres.NewJobStore(d.pool), x.h, d.opts)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, s4Runtime{name: x.name, rt: rt})
+	}
+	if len(out) != 3 {
+		return nil, errors.New("worker-vision: s4 runtimes incomplete")
+	}
+	d.log.Info("p2-semantic-v3 region/comparison steps enabled", "detect_profile", dp.ID, "compare_profile", cp.ID,
+		"region_mode", mode, "max_regions", policy.MaxRegions, "max_pairs", jobs.P2V3MaxComparePairs)
+	return out, nil
+}

@@ -55,6 +55,14 @@ type VisionConfig struct {
 	// Worker holds the shared worker runtime settings (fixture_root,
 	// staging_root and max_input_bytes unused).
 	Worker WorkerConfig `yaml:"worker"`
+	// RegionMode selects when the p2-semantic-v3 region_detect and
+	// compare_select steps run: always, characters (default: only when
+	// the vision classification reports an ACG/mixed domain or a
+	// character subject) or never.
+	RegionMode string `yaml:"region_mode"`
+	// CompareCandidates bounds the image-origin retrieval compare_select
+	// plans pairs from (1..8, default 8; at most 8 pairs are planned).
+	CompareCandidates int `yaml:"compare_candidates"`
 }
 
 func defaultProviders() ProvidersConfig {
@@ -62,7 +70,7 @@ func defaultProviders() ProvidersConfig {
 }
 
 func defaultVision() VisionConfig {
-	return VisionConfig{Worker: WorkerConfig{
+	return VisionConfig{RegionMode: "characters", CompareCandidates: 8, Worker: WorkerConfig{
 		Concurrency: 1, LeaseDuration: 60 * time.Second, RenewInterval: 20 * time.Second,
 		HandlerTimeout: 4 * time.Minute, StoreTimeout: 5 * time.Second, FetchMaxWait: 10 * time.Second,
 		NakDelay: 5 * time.Second, DrainDeadline: 15 * time.Second,
@@ -124,6 +132,14 @@ func (c *Config) validateVision() []error {
 	}
 	if c.Providers.ArtifactRoot == "" {
 		errs = append(errs, errors.New("providers.artifact_root is required for worker-vision (model inputs are stored derivatives)"))
+	}
+	switch c.Vision.RegionMode {
+	case "always", "characters", "never":
+	default:
+		errs = append(errs, errors.New("vision.region_mode must be always, characters or never"))
+	}
+	if c.Vision.CompareCandidates < 1 || c.Vision.CompareCandidates > 8 {
+		errs = append(errs, errors.New("vision.compare_candidates must be between 1 and 8"))
 	}
 	return errs
 }

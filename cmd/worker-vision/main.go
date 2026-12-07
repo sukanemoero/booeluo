@@ -278,9 +278,10 @@ func serve(ctx context.Context, cfg *config.Config, log *slog.Logger) (err error
 		return err
 	}
 	vc := prov.Config.Vision
+	derivs := &derivatives.Source{Artifacts: attrs, Files: arts}
 	h, err := vision.New(vision.Options{
 		Profile: profile, Revisions: attrs, Profiles: profiles,
-		Derivatives: &derivatives.Source{Artifacts: attrs, Files: arts},
+		Derivatives: derivs,
 		Recognizer:  prov.Adapters.Vision, Commit: visionCommitter{postgres.NewSemanticStore(pool)},
 		Transfer: postgres.NewTransferStore(pool),
 		Routing:  vc.Routing, Upstream: vc.Routing.Upstream(), Price: vc.Prices.Snapshot,
@@ -294,6 +295,18 @@ func serve(ctx context.Context, cfg *config.Config, log *slog.Logger) (err error
 		return err
 	}
 	tasks := []lifecycle.Task{{Name: "worker-runtime", Run: rt.Run}, {Name: "nats-connection", Run: conn.Wait}}
+	progress := []corehealth.Checker{corehealth.Progress("worker_slots", rt.OldestSlotProgress,
+		w.FetchMaxWait+w.HandlerTimeout+4*w.StoreTimeout+90*time.Second, nil)}
+	s4, err := startS4(startCtx, cfg.Vision, s4Deps{pool: pool, conn: conn, prov: prov, profiles: profiles,
+		derivatives: derivs, opts: opts, log: log})
+	if err != nil {
+		return err
+	}
+	for _, r := range s4 {
+		tasks = append(tasks, lifecycle.Task{Name: r.name, Run: r.rt.Run})
+		progress = append(progress, corehealth.Progress(r.name, r.rt.OldestSlotProgress,
+			w.FetchMaxWait+w.HandlerTimeout+4*w.StoreTimeout+90*time.Second, nil))
+	}
 	schema, err := postgres.NewSchemaCheck(pool, cfg.Postgres.Schema)
 	if err != nil {
 		return err
@@ -305,9 +318,7 @@ func serve(ctx context.Context, cfg *config.Config, log *slog.Logger) (err error
 		{Checker: natsjs.NewTopologyCheck(conn, natsjs.DefaultTopology()), Required: true},
 		{Checker: postgres.NewProfileCheck(profiles, profile), Required: true},
 	}
-	liveAgg, readyAgg, err := health.RoleAggregators(log,
-		[]corehealth.Checker{corehealth.Progress("worker_slots", rt.OldestSlotProgress,
-			w.FetchMaxWait+w.HandlerTimeout+4*w.StoreTimeout+90*time.Second, nil)}, ready)
+	liveAgg, readyAgg, err := health.RoleAggregators(log, progress, ready)
 	if err != nil {
 		return err
 	}

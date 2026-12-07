@@ -31,6 +31,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/sukanemoero/booeluo/internal/core/booru"
 	"github.com/sukanemoero/booeluo/internal/core/config"
 	"github.com/sukanemoero/booeluo/internal/core/content"
@@ -47,6 +49,7 @@ import (
 	"github.com/sukanemoero/booeluo/internal/infrastructure/postgres"
 	"github.com/sukanemoero/booeluo/internal/modules/attributes"
 	"github.com/sukanemoero/booeluo/internal/modules/knowledgesvc"
+	"github.com/sukanemoero/booeluo/internal/modules/regions"
 	"github.com/sukanemoero/booeluo/internal/modules/semantic"
 	"github.com/sukanemoero/booeluo/internal/modules/semanticsteps"
 	"github.com/sukanemoero/booeluo/internal/runtime/health"
@@ -253,8 +256,9 @@ func serve(ctx context.Context, cfg *config.Config, log *slog.Logger) (err error
 	}
 	log.Info("isolated image decoder ready", "namespaces", iso.Namespaces, "network_up", iso.NetworkUp, "rlimits", iso.Rlimits)
 	ho := attributes.Options{Policy: attributes.DefaultPolicy(), MaxInputBytes: w.MaxInputBytes, Logger: log}
+	var arts *artifactfs.Store
 	if root := cfg.Attributes.ArtifactRoot; root != "" {
-		arts, err := artifactfs.Open(root)
+		arts, err = artifactfs.Open(root)
 		if err != nil {
 			return fmt.Errorf("open artifact root: %w", err)
 		}
@@ -292,6 +296,22 @@ func serve(ctx context.Context, cfg *config.Config, log *slog.Logger) (err error
 		{Name: "snapshot-runtime", Run: srt.Run},
 		{Name: "nats-connection", Run: conn.Wait},
 	}
+	progress := []corehealth.Checker{corehealth.Progress("worker_slots", rt.OldestSlotProgress, workerLiveness(w), nil),
+		corehealth.Progress("snapshot_slots", srt.OldestSlotProgress, workerLiveness(w), nil)}
+	// region_analyze (p2-semantic-v3 region children) is hosted here: it
+	// re-reads the verified stored original, crops the region in the
+	// isolated decoder and stores the crop (local only, nothing is sent;
+	// region embedding is not enabled). It needs the artifact root.
+	if arts != nil {
+		rart, err := regionAnalyzeRuntime(startCtx, pool, conn, client, box, arts, w.MaxInputBytes, opts, log)
+		if err != nil {
+			return err
+		}
+		tasks = append(tasks, lifecycle.Task{Name: "region-analyze-runtime", Run: rart.Run})
+		progress = append(progress, corehealth.Progress("region_analyze_slots", rart.OldestSlotProgress, workerLiveness(w), nil))
+	} else {
+		log.Warn("region_analyze is not served: attributes.artifact_root is not set")
+	}
 	schema, err := postgres.NewSchemaCheck(pool, cfg.Postgres.Schema)
 	if err != nil {
 		return err
@@ -303,9 +323,7 @@ func serve(ctx context.Context, cfg *config.Config, log *slog.Logger) (err error
 		{Checker: natsjs.NewTopologyCheck(conn, natsjs.DefaultTopology()), Required: true},
 		{Checker: booruCheck(client), Required: false},
 	}
-	liveAgg, readyAgg, err := health.RoleAggregators(log,
-		[]corehealth.Checker{corehealth.Progress("worker_slots", rt.OldestSlotProgress, workerLiveness(w), nil),
-			corehealth.Progress("snapshot_slots", srt.OldestSlotProgress, workerLiveness(w), nil)}, ready)
+	liveAgg, readyAgg, err := health.RoleAggregators(log, progress, ready)
 	if err != nil {
 		return err
 	}
@@ -365,4 +383,25 @@ type stepCompleter struct{ s *postgres.StepStore }
 func (c stepCompleter) Complete(ctx context.Context, l jobs.Lease, out json.RawMessage) error {
 	_, err := c.s.CompleteStep(ctx, l, postgres.StepResult{Output: out})
 	return err
+}
+
+// regionAnalyzeRuntime builds the region_analyze runtime (crops only).
+func regionAnalyzeRuntime(ctx context.Context, pool *pgxpool.Pool, conn *natsjs.Conn, client *moebooru.Client, box *imagebox.Runner,
+	arts *artifactfs.Store, maxInput int64, opts worker.Options, log *slog.Logger) (*worker.Runtime, error) {
+	rs := postgres.NewRegionStore(pool)
+	h, err := regions.NewAnalyzeHandler(regions.AnalyzeOptions{
+		CropProfile: imaging.BuiltinProfiles()[imaging.ProfileRegionJPEG1024],
+		Revisions:   postgres.NewAttributesStore(pool), Store: rs, Profiles: postgres.NewProfileStore(pool),
+		Transfer: postgres.NewTransferStore(pool),
+		Cropper:  regions.StoredCropper{Posts: rs, Booru: client, Decoder: box, Artifacts: arts, MaxInputBytes: maxInput},
+		Log:      log,
+	})
+	if err != nil {
+		return nil, err
+	}
+	src, err := natsjs.NewPullConsumer(ctx, conn.JetStream(), natsjs.JobsStream, natsjs.RegionAnalyzeConsumer)
+	if err != nil {
+		return nil, err
+	}
+	return worker.New(src, postgres.NewStepStore(pool), postgres.NewJobStore(pool), h, opts)
 }

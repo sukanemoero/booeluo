@@ -320,6 +320,12 @@ providers:
 # per attempt; the handler timeout covers the provider request timeout and
 # the ledger reservation.
 vision:
+  # p2-semantic-v3 (also hosted here): region_detect and compare_pair send
+  # image bytes only for assets with an external transfer approval
+  # (POST /v1/assets/{id}/transfer-approval). region_mode: always,
+  # characters (default) or never; compare_candidates: 1..8.
+  # region_mode: characters
+  # compare_candidates: 8
   worker:
     concurrency: 1
     handler_timeout: 3m
