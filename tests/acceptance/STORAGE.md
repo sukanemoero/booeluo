@@ -97,7 +97,16 @@ Ports (loopback, all overridable): `BOOELUO_ACC_PG_PORT` 55460,
 `BOOELUO_ACC_BOORU_PG_PORT` 55461, `BOOELUO_ACC_BOORU_PROXY_PORT` 18311 (opened
 by each scenario in turn). Secrets are random test values under
 `BOOELUO_ACC_STATE_DIR` (default `${TMPDIR:-/tmp}/booeluo-acc/<project>-storage`);
-`deploy/secrets/` is never read. Do not run `storage.sh`, `faults.sh`,
+`deploy/secrets/` is never read.
+
+A clamd is required (`BOOELUO_ACC_CLAMAV_ADDR=host:port`, TCP; not started by
+`storage.sh`): worker-ingestion clears every upload through the security gate
+before the Booru, so without a scanner every scenario fails at startup or
+blocks. The scenario configuration bounds the gate (connect 2s, scan 10s,
+decode 10s) below the handler timeout. `TestAccStorageHappyPathAndRelease`
+asserts one `passed` ClamAV verdict for its upload.
+
+Do not run `storage.sh`, `faults.sh`,
 `make test-integration` or `make test-e2e` against the same broker at the same
 time: all of them reset the IMAGEGRAPH_* streams (each runner starts its own
 NATS container).

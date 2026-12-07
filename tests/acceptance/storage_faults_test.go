@@ -67,6 +67,12 @@ func TestAccStorageHappyPathAndRelease(t *testing.T) {
 	if _, fwd := s.px.count(classUpload); fwd != 1 {
 		t.Fatalf("uploads forwarded = %d", fwd)
 	}
+	// The upload was cleared by the real clamd before the send: one passed
+	// verdict naming the engine and its signature version.
+	if n := s.count(`SELECT count(*) FROM upload_security_verdicts v JOIN jobs j ON j.asset_id = v.asset_id
+		WHERE j.id = $1 AND v.state = 'passed' AND v.engine LIKE 'ClamAV%' AND v.signature_version >= 1`, j.ID); n != 1 {
+		t.Fatalf("passed clamd verdicts = %d", n)
+	}
 	if !s.stagedPresent(j.ID) {
 		t.Fatal("staged original removed before the retention period")
 	}
