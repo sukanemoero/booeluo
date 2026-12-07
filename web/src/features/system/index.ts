@@ -1,13 +1,22 @@
 import { createElement } from 'react'
 import type { FeatureModule } from '../../core/routing/module'
-import { PlannedArea } from '../planned'
+import { ConfigPage, EventsPage, HealthPage, MessagingPage, ProvidersPage, SettingsPage, StoragePage } from './SystemPages'
 
-// Part 2: workers, providers, messaging, storage, events (admin views).
+// Admin views: health/workers, providers, messaging, storage, events,
+// effective configuration; settings for every session.
 export const systemModule: FeatureModule = {
   id: 'system',
   label: 'System',
   icon: 'system',
   path: '/system',
   visible: (s) => s.role === 'admin',
-  routes: [{ path: '/system/*', element: createElement(PlannedArea, { title: 'System', text: 'Worker, provider, messaging and storage views arrive in the next part.' }) }],
+  routes: [
+    { path: '/system', element: createElement(HealthPage) },
+    { path: '/system/providers', element: createElement(ProvidersPage) },
+    { path: '/system/messaging', element: createElement(MessagingPage) },
+    { path: '/system/storage', element: createElement(StoragePage) },
+    { path: '/system/events', element: createElement(EventsPage) },
+    { path: '/system/config', element: createElement(ConfigPage) },
+    { path: '/system/settings', element: createElement(SettingsPage) },
+  ],
 }
