@@ -1,7 +1,8 @@
 # Local personal library with the built Web UI.
 # Copy to booeluo.local.yaml and use deploy/compose.library.example.yaml.
 # Based on booeluo.compose.yaml; keep shared runtime defaults in sync.
-# No AI provider is enabled. Secrets are mounted files, never inline values.
+# AI is off unless BOOELUO_AI_ENABLED=true is set in deploy/.env (see the
+# providers section). Secrets are mounted files, never inline values.
 
 log:
   level: info
@@ -205,8 +206,9 @@ api:
   # the ingestion worker has stored and verified them in the Booru.
   uploads:
     enabled: true
-    # Default for API uploads without an explicit plan. The Web UI has its own
-    # plan selector: choose "Store + source metadata, no AI (p1-storage-v2)".
+    # Default for API uploads without an explicit plan. The Web UI preselects
+    # it too (GET /v1/system/ai default_plan) while it stores permanently and
+    # can run: "Store + source metadata, no AI (p1-storage-v2)".
     default_plan: p1-storage-v2
     staging_root: /var/lib/booeluo/staging
     max_bytes: 16777216
@@ -256,17 +258,39 @@ attributes:
     handler_timeout: 3m
     max_input_bytes: 67108864
 
-# Provider-backed semantic steps (worker-vision: vision; worker-embedding:
-# embed_image and index; api: text query embedding and the TEXT-ONLY
-# reranker). Unset config_file disables them (the api then serves image
-# search only). config_file is the provider file (connection, pinned models,
-# routing; its api_key_file names the OpenRouter key secret, never inline).
-# Every paid call goes through the campaign budget ledger (ledger.script,
-# python3); ledger.dir is for loopback mock endpoints only.
+# AI (optional): provider-backed steps (worker-vision: vision, region
+# detection and comparison; worker-embedding: embed_image and index; api:
+# text query embedding, the TEXT-ONLY reranker and GET /v1/system/ai;
+# migrate: provisioning from the provider file, never a key). AI is off
+# while `enabled` is false, or while `enabled` is unset and `config_file` is
+# empty; the api then serves image search and the storage plans only.
+#   enabled        global switch (BOOELUO_PROVIDERS_ENABLED); true requires
+#                  config_file
+#   config_file    absolute path of the provider file: connections, models,
+#                  routing and budget accounts. It holds no key
+#                  (BOOELUO_PROVIDERS_CONFIG_FILE)
+#   secrets_dir    absolute directory that relative api_key_file and tls
+#                  paths of the provider file are resolved against; default:
+#                  the directory of config_file
+#                  (BOOELUO_PROVIDERS_SECRETS_DIR)
+#   artifact_root  absolute root of the stored derivatives (the directory of
+#                  attributes.artifact_root); required by worker-vision and
+#                  worker-embedding (BOOELUO_PROVIDERS_ARTIFACT_ROOT)
+# Compose: leave this section as it is. With BOOELUO_AI_ENABLED=true in
+# deploy/.env the Makefile adds the overlay deploy/compose.ai.yaml, which
+# mounts the provider file and the key directory and sets these four
+# settings through the environment. A version-2 provider file needs nothing
+# else: the paid-call budget is a ledger in PostgreSQL that migrate
+# provisions from the file. providers.ledger.* belongs only to the legacy
+# unversioned provider file. See docs/configuration.md#ai-providers.
 providers:
-  # Keep this disabled for the normal local installation.
-  # Real-provider deployment needs a working budget ledger and runtime mounts.
-  # See docs/configuration.md#ai-provider-and-writeback-status.
+  # Keep this empty: AI is enabled with BOOELUO_AI_ENABLED=true in
+  # deploy/.env, and the overlay then sets the provider settings through the
+  # environment (which overrides this file).
+  # enabled: true
+  # config_file: /etc/booeluo/providers.yaml
+  # secrets_dir: /run/secrets/ai
+  # artifact_root: /var/lib/booeluo/artifacts
   config_file: ""
 
 # Vision worker (role worker-vision, profile `semantic`): one provider call

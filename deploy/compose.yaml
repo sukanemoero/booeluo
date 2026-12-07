@@ -7,7 +7,9 @@
 #                    database roles (deploy/postgres/provision.sh; run with
 #                    `make processing-db-provision`, deploy/postgres/processing.mk)
 #   migrate          one-shot: schema migrations, JetStream provisioning,
-#                    provider profile seeding and fixture registration
+#                    provider profile seeding and fixture registration; with
+#                    the AI overlay also the AI state of the provider file
+#                    (profiles, vector space, budget accounts)
 #   coordinator      scheduling role (PostgreSQL only)
 #   outbox           outbox publisher role
 #   worker-embedding embedding worker (shared worker runtime + mock embedder)
@@ -28,7 +30,8 @@
 #                    measures stored originals of the semantic plans,
 #                    writes the derivative artifacts and the snapshot step
 #   worker-vision    vision worker (profile `semantic`, opt-in): one
-#                    provider call per stored image (providers.config_file)
+#                    provider call per stored image; needs the AI overlay
+#                    deploy/compose.ai.yaml (below)
 #   api              HTTP API (PostgreSQL only), published on
 #                    127.0.0.1:${BOOELUO_API_HOST_PORT:-8080}
 #
@@ -61,14 +64,15 @@
 #                            the Moebooru service of deploy/compose.booru.yaml
 #                            or an external booru.endpoint). Without it the
 #                            stack keeps the P0 behavior.
-#   semantic                 worker-attributes and worker-vision (`make
-#                            semantic-up`; plans p2-semantic-v1/v2). The
-#                            provider steps need providers.config_file, the
-#                            provider key secret and the campaign ledger
-#                            (python3): the scratch role images carry no
-#                            python3, so provider-backed vision/embedding
-#                            run as host processes today (env c1 stack);
-#                            see docs/operations.md.
+#   semantic                 worker-attributes and worker-vision (the
+#                            p2-semantic plans). Added by the Makefile,
+#                            together with the AI overlay, when
+#                            BOOELUO_AI_ENABLED=true (see "Optional AI"
+#                            below); `make semantic-up` starts the two
+#                            workers explicitly. The semantic plans store
+#                            through the Booru first: they also need
+#                            Moebooru and worker-ingestion (and
+#                            worker-metadata for the metadata step).
 #   metadata                 worker-metadata (`make metadata-up`; same Booru
 #                            endpoint as worker-ingestion). Without it jobs of
 #                            p1-storage-v2 store the image and then wait at
@@ -83,12 +87,37 @@
 # TLS certificate files are mounted with the optional overlay
 # deploy/compose.tls.yaml (BOOELUO_TLS_DIR -> /run/tls, read-only).
 #
+# Optional AI (provider-backed vision, embeddings, rerank, regions, compare):
+# the overlay deploy/compose.ai.yaml. It is off by default and this file
+# alone carries no provider setting: no provider file, no provider key and
+# no BOOELUO_PROVIDERS_* variable in any service. With
+# BOOELUO_AI_ENABLED=true (deploy/.env or the environment) the Makefile adds
+# `-f deploy/compose.ai.yaml` and the profile `semantic`; the overlay then
+#   - mounts the provider file BOOELUO_AI_CONFIG_FILE (default
+#     ./config/providers.yaml; template deploy/config/providers.example.yaml)
+#     read-only at /etc/booeluo/providers.yaml in api, worker-vision,
+#     worker-embedding and migrate;
+#   - mounts the provider key directory BOOELUO_AI_SECRETS_DIR (default the
+#     directory `ai` in the secrets directory, deploy/secrets/ai) read-only at
+#     /run/secrets/ai in api, worker-vision and worker-embedding only;
+#   - sets BOOELUO_PROVIDERS_ENABLED, BOOELUO_PROVIDERS_CONFIG_FILE,
+#     BOOELUO_PROVIDERS_SECRETS_DIR and BOOELUO_PROVIDERS_ARTIFACT_ROOT in
+#     those roles and mounts the `artifacts` volume read-only in
+#     worker-embedding.
+# The paid-call budget is a ledger in PostgreSQL (provisioned by migrate from
+# the provider file); the role images need nothing else. Operator commands:
+# `make ai-check`, `make ai-status`, `make ai-unresolved`, `make ai-up`,
+# `make ai-down`.
+#
 # Local customization (all git-ignored; templates are committed):
 #   deploy/.env                       Compose-level knobs only
 #                                     (deploy/.env.example)
 #   deploy/config/booeluo.local.yaml  application settings, selected with
 #                                     BOOELUO_CONFIG_FILE
 #                                     (deploy/config/booeluo.local.example.yaml)
+#   deploy/config/providers.yaml      AI provider file (optional AI above;
+#                                     deploy/config/providers.example.yaml)
+#   deploy/secrets/ai/                provider API key files, one per key
 #   deploy/compose.override.yaml      structural changes such as mounting a
 #                                     CloudNativePG-style secret directory or a
 #                                     TLS directory; added by the Makefile when
@@ -1026,10 +1055,11 @@ services:
 
   worker-vision:
     <<: *role
-    # Opt-in (profile semantic). Needs providers.config_file (mount the
-    # provider file and the key secret with compose.override.yaml) and the
-    # campaign ledger; without them the role refuses to start. Reads only
-    # the derivative artifacts (read-only), never the Booru or staging.
+    # Opt-in (profile semantic). Needs the AI overlay deploy/compose.ai.yaml
+    # (provider file, key directory and BOOELUO_PROVIDERS_* variables; added
+    # by the Makefile when BOOELUO_AI_ENABLED=true); without it the role
+    # refuses to start. Reads only the derivative artifacts (read-only),
+    # never the Booru or staging.
     profiles: [semantic]
     image: localhost/booeluo/processing-worker-vision:${BOOELUO_IMAGE_TAG:-0.1.0-p0}
     build:
@@ -1048,9 +1078,6 @@ services:
       <<: *role-env
       BOOELUO_POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
       BOOELUO_NATS_PASSWORD_FILE: /run/secrets/nats_password
-      BOOELUO_PROVIDERS_CONFIG_FILE:
-      BOOELUO_PROVIDERS_ARTIFACT_ROOT:
-      BOOELUO_PROVIDERS_LEDGER_SCRIPT:
       BOOELUO_HEALTH_LISTEN_ADDRESS: ${BOOELUO_VISION_HEALTH_ADDRESS:-127.0.0.1:9107}
     healthcheck: *role-healthcheck
     depends_on:
@@ -1082,8 +1109,8 @@ volumes:
   # Staged uploads (api read-write, worker-embedding and worker-ingestion
   # read-only).
   staging: {}
-  # Derivative artifacts (worker-attributes read-write; worker-vision and
-  # worker-embedding read-only when the provider steps run).
+  # Derivative artifacts (worker-attributes read-write; worker-vision
+  # read-only; worker-embedding read-only with deploy/compose.ai.yaml).
   artifacts: {}
   # clamd signature database (freshclam).
   clamav-db: {}

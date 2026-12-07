@@ -11,6 +11,11 @@
 //     precedence, external-target refusals, state/volume drift refusal,
 //     idempotent reruns (temporary state file and secrets directory) and
 //     the per-role environment pass-through.
+//   - ai_test.go: the optional AI overlay deploy/compose.ai.yaml (which
+//     services get the provider file, the key directory and the
+//     BOOELUO_PROVIDERS_* variables; nothing without the overlay) and the
+//     Makefile switch BOOELUO_AI_ENABLED with the ai-* targets, the
+//     compose-up preflight and the key directory of secrets-init.
 //   - live_test.go (BOOELUO_BOOTSTRAP_LIVE=1): runs `make bootstrap` for real
 //     in a disposable Compose project (BOOELUO_BOOTSTRAP_LIVE_PROJECT,
 //     loopback ports from BOOELUO_BOOTSTRAP_LIVE_PORT_BASE), checks health,

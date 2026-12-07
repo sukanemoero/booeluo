@@ -168,7 +168,10 @@ func (e *env) make(target string, extra map[string]string, cliVars ...string) (s
 	e.t.Helper()
 	args := append([]string{"-s", "--no-print-directory", "-C", e.root, target,
 		"CONTAINER_ENGINE=" + e.engine,
-		"COMPOSE=" + e.engine + " compose -f deploy/compose.yaml"}, cliVars...)
+		"COMPOSE=" + e.engine + " compose -f deploy/compose.yaml",
+		// Not the developer's deploy/.env: the optional AI switch
+		// (BOOELUO_AI_ENABLED) must not steer these tests.
+		"DOTENV_FILE=" + filepath.Join(e.dir, "no-dotenv")}, cliVars...)
 	cmd := exec.Command("make", args...)
 	cmd.Env = e.environ(extra)
 	var out bytes.Buffer

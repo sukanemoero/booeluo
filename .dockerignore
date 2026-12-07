@@ -23,4 +23,5 @@ booeluo.yaml
 .booeluo/
 .booeluo-task/
 secrets/
+*.secret
 booeluoctl

@@ -22,6 +22,12 @@ coverage.*
 # Local secrets: only *.example templates are committed.
 /deploy/secrets/*
 !/deploy/secrets/*.example
+# Provider API keys of the optional AI overlay (deploy/compose.ai.yaml).
+!/deploy/secrets/ai/
+/deploy/secrets/ai/*
+!/deploy/secrets/ai/*.example
+# A provider key kept next to the checkout by mistake.
+*.secret
 
 # Private keys and certificates accidentally placed at the repository root
 # or under deploy/ (keep TLS material outside the repository and point
@@ -43,6 +49,8 @@ coverage.*
 !.env.example
 /configs/*.local.yaml
 /deploy/config/*.local.yaml
+# AI provider file (template: deploy/config/providers.example.yaml).
+/deploy/config/providers.yaml
 /deploy/compose.override.yaml
 # Topology recorded by `make bootstrap` (deploy/bootstrap.sh).
 /deploy/.bootstrap-state

@@ -97,8 +97,10 @@ func webWiring(cfg *config.Config, pool *pgxpool.Pool, bc *moebooru.Client, st *
 
 // aiOptions wires the AI status, the profile bindings of newly admitted
 // jobs and the plan availability from the provider file. A provider file
-// that cannot be used does not stop the API (storage and browsing do not
-// need AI): every AI plan is reported unavailable with the reason.
+// that cannot be loaded makes every AI plan unavailable here, with the
+// reason. It does not keep the API running: the search ports (knowledge.go)
+// open the embedding and rerank connections and stop startup when the
+// configuration, a key or the budget account cannot be used.
 func aiOptions(cfg *config.Config, pool *pgxpool.Pool, opts *api.Options, log *slog.Logger) {
 	if !cfg.ProvidersEnabled() {
 		opts.PlanAvailable = aiwire.PlanAvailability(cfg.Providers, nil, "")

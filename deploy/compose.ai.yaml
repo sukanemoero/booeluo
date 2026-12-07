@@ -1,0 +1,94 @@
+# Optional AI overlay for deploy/compose.yaml: provider-backed steps (vision,
+# embeddings, rerank, regions, compare).
+#
+# The Makefile adds this file and the Compose profile `semantic` to every
+# compose command when BOOELUO_AI_ENABLED=true (environment or deploy/.env);
+# nothing here applies otherwise. To enable AI:
+#
+#   1. cp deploy/config/providers.example.yaml deploy/config/providers.yaml
+#      and edit it (connections, profiles, budget);
+#   2. put each provider API key in its own file under deploy/secrets/ai/
+#      (the file name is the connection's api_key_file; `make secrets-init`
+#      creates the directory; placeholder
+#      deploy/secrets/ai/openrouter_api_key.example);
+#   3. set BOOELUO_AI_ENABLED=true in deploy/.env;
+#   4. make compose-up
+#
+# Direct call without make:
+#   podman compose -f deploy/compose.yaml -f deploy/compose.ai.yaml \
+#     --profile bundled --profile semantic up -d --build --wait
+#
+# What it adds (docs/configuration.md):
+#   provider file   ${BOOELUO_AI_CONFIG_FILE:-./config/providers.yaml}
+#                   (relative to deploy/), read-only at
+#                   /etc/booeluo/providers.yaml in api, worker-vision,
+#                   worker-embedding and migrate. It holds no secret: keys are
+#                   referenced by file name (or by api_key_env).
+#   key directory   ${BOOELUO_AI_SECRETS_DIR} (default: the directory `ai`
+#                   inside the secrets directory, deploy/secrets/ai), read-only
+#                   at /run/secrets/ai in api, worker-vision and
+#                   worker-embedding ONLY. migrate validates and provisions
+#                   from the provider file and never receives a key; no other
+#                   Processing role and no Moebooru service mounts it.
+#   artifacts       worker-embedding gets the `artifacts` volume read-only
+#                   (embed_image reads stored derivatives; worker-vision
+#                   already mounts it in deploy/compose.yaml).
+#
+# The role hardening of deploy/compose.yaml (read-only root, no capabilities,
+# no-new-privileges, memory and pids limits) is unchanged: this file only
+# appends mounts and environment. The containers run as UID/GID 65532: the
+# provider file, the key directory and the key files must be readable by that
+# user (directory 0755, files 0644; the default directory is protected by its
+# private parent deploy/secrets, mode 0700).
+#
+# Advanced: a key passed through an environment variable (api_key_env) needs
+# that variable in the three key-reading roles; see
+# deploy/compose.override.example.yaml.
+
+x-ai-provider-file: &ai-provider-file ${BOOELUO_AI_CONFIG_FILE:-./config/providers.yaml}:/etc/booeluo/providers.yaml:ro
+x-ai-key-dir: &ai-key-dir ${BOOELUO_AI_SECRETS_DIR:-${BOOELUO_SECRETS_DIR:-./secrets}/ai}:/run/secrets/ai:ro
+
+services:
+  # Validates the provider file and provisions the AI state (profiles, vector
+  # space, budget accounts) from it. No key directory.
+  migrate:
+    volumes:
+      - *ai-provider-file
+    environment:
+      BOOELUO_PROVIDERS_ENABLED: "true"
+      BOOELUO_PROVIDERS_CONFIG_FILE: /etc/booeluo/providers.yaml
+
+  # Text-query embeddings, rerank and the AI status (GET /v1/system/ai). It
+  # opens no derivative artifact for provider calls: no artifact root here.
+  api:
+    volumes:
+      - *ai-provider-file
+      - *ai-key-dir
+    environment:
+      BOOELUO_PROVIDERS_ENABLED: "true"
+      BOOELUO_PROVIDERS_CONFIG_FILE: /etc/booeluo/providers.yaml
+      BOOELUO_PROVIDERS_SECRETS_DIR: /run/secrets/ai
+
+  # Vision, region detection and comparison steps (profile semantic). The
+  # `artifacts` volume is already mounted read-only by deploy/compose.yaml.
+  worker-vision:
+    volumes:
+      - *ai-provider-file
+      - *ai-key-dir
+    environment:
+      BOOELUO_PROVIDERS_ENABLED: "true"
+      BOOELUO_PROVIDERS_CONFIG_FILE: /etc/booeluo/providers.yaml
+      BOOELUO_PROVIDERS_SECRETS_DIR: /run/secrets/ai
+      BOOELUO_PROVIDERS_ARTIFACT_ROOT: /var/lib/booeluo/artifacts
+
+  # embed_image and index steps: reads the stored derivatives read-only.
+  worker-embedding:
+    volumes:
+      - *ai-provider-file
+      - *ai-key-dir
+      - artifacts:/var/lib/booeluo/artifacts:ro
+    environment:
+      BOOELUO_PROVIDERS_ENABLED: "true"
+      BOOELUO_PROVIDERS_CONFIG_FILE: /etc/booeluo/providers.yaml
+      BOOELUO_PROVIDERS_SECRETS_DIR: /run/secrets/ai
+      BOOELUO_PROVIDERS_ARTIFACT_ROOT: /var/lib/booeluo/artifacts

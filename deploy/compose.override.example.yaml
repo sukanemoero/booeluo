@@ -88,6 +88,27 @@ services:
   # BOOELUO_POSTGRES_TLS_DIR (plus BOOELUO_POSTGRES_SSLMODE=verify-full).
   # For NATS: BOOELUO_NATS_TLS_DIR with a tls:// BOOELUO_NATS_URL.
 
+  # --- Optional AI: a provider API key from an environment variable -------
+  # The normal way is a key FILE under deploy/secrets/ai/ (api_key_file in
+  # deploy/config/providers.yaml; deploy/compose.ai.yaml mounts the
+  # directory, nothing to add here). Advanced: a connection that declares
+  # `api_key_env: OPENROUTER_API_KEY` instead reads the key from that
+  # variable, which must then reach the three key-reading roles and no
+  # other service (never migrate). The bare name passes the value of the
+  # invoking shell through (export it there; do not write the key into this
+  # file or deploy/.env). Environment values are visible in `inspect`,
+  # /proc/<pid>/environ and `compose config`: prefer the key file.
+  # Needs BOOELUO_AI_ENABLED=true (deploy/.env).
+  # api:
+  #   environment:
+  #     OPENROUTER_API_KEY:
+  # worker-vision:
+  #   environment:
+  #     OPENROUTER_API_KEY:
+  # worker-embedding:
+  #   environment:
+  #     OPENROUTER_API_KEY:
+
   # Replacing a list instead of merging it (Compose v2.24.4+), e.g. publish
   # the API on another loopback port only:
   # api:
