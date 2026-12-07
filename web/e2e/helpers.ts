@@ -59,3 +59,33 @@ export function uniqueVariant(src: string, dir: string, name: string): string {
   execFileSync('python3', ['-I', '-c', py, src, out, String(nonce[0]), String(nonce[1]), String(nonce[2])])
   return out
 }
+
+/** Request counts of the local provider mock (MOCK stack only). */
+export const PROVIDER_MOCK = process.env.BOOELUO_E2E_PROVIDER_MOCK ?? 'http://127.0.0.1:55750'
+
+export async function providerCounts(): Promise<Record<string, number>> {
+  const r = await fetch(`${PROVIDER_MOCK}/healthz`)
+  const j = (await r.json()) as { counts: Record<string, number> }
+  return j.counts
+}
+
+/** Distinct stored assets of the signed-in session (newest first). */
+export async function myStoredAssets(page: Page): Promise<string[]> {
+  const r = await page.request.get('/v1/uploads?limit=50')
+  expect(r.ok()).toBeTruthy()
+  const j = (await r.json()) as { receipts: { asset_id?: string; storage_state?: string }[] }
+  return [...new Set(j.receipts.filter((x) => x.asset_id && x.storage_state === 'stored').map((x) => x.asset_id as string))]
+}
+
+/** The first visible asset (own uploads, then recent jobs) that has a graph node. */
+export async function assetWithGraph(page: Page): Promise<{ asset: string; node: string }> {
+  const jobs = (await (await page.request.get('/v1/jobs?limit=50')).json()) as { items: { asset: { id: string } }[] }
+  const candidates = [...new Set([...(await myStoredAssets(page)), ...jobs.items.map((j) => j.asset.id)])]
+  for (const a of candidates) {
+    const r = await page.request.get(`/v1/assets/${a}`)
+    if (!r.ok()) continue
+    const j = (await r.json()) as { graph_node_id?: string }
+    if (j.graph_node_id) return { asset: a, node: j.graph_node_id }
+  }
+  throw new Error('no stored asset with a graph node: seed the mock stack first')
+}
