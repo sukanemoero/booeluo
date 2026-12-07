@@ -38,7 +38,7 @@ type Compare struct {
 
 // NewCompare validates cfg against the client's connection.
 func NewCompare(c *Client, cfg CompareConfig) (*Compare, error) {
-	cfg.ChatJSONConfig = cfg.ChatJSONConfig.withDefaults(640)
+	cfg.ChatJSONConfig = cfg.ChatJSONConfig.withDefaults(1536)
 	if err := cfg.validate(c, "compare"); err != nil {
 		return nil, err
 	}
