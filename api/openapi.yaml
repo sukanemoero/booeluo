@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: booeluo processing API
-  version: 0.1.0-p0
+  version: 0.2.0-s7a
   description: |
     Fixture-backed job submission, status, event streams and operations
     endpoints of the booeluo processing engine (role `api`).
@@ -9,6 +9,13 @@ info:
     * Authentication: `Authorization: Bearer <token>`. Tokens are configured
       per principal from secret files. A missing or unknown token is `401`;
       a valid token without the required role is `403`.
+    * Browser sessions (S7a): `POST /v1/session` exchanges a principal's
+      credential for an opaque `HttpOnly`, `SameSite=Strict` cookie; unsafe
+      cookie requests must echo the session's CSRF token in `X-CSRF-Token`,
+      and cross-site origins are refused unless listed in
+      `api.cors.allowed_origins` (default: same origin only). Bearer tokens
+      stay the CLI/API method; the token is never stored in the cookie or
+      returned. `GET /v1/session` tells the UI its principal and role.
     * Roles: `client` principals submit jobs and see only their own jobs;
       `admin` principals see every job and may call `/v1/workers`,
       `/v1/system/health`, `/metrics` and
@@ -39,7 +46,12 @@ servers:
     description: Default loopback listener (TLS optional, off by default)
 security:
   - bearerAuth: []
+  - sessionCookie: []
 tags:
+  - name: session
+  - name: booru
+  - name: assets
+  - name: media
   - name: jobs
   - name: events
   - name: operations
@@ -309,6 +321,15 @@ paths:
           required: false
           description: Execution plan of the job (default `api.uploads.default_plan`).
           schema: {type: string, enum: [p0-embedding-v1, p1-storage-v1, p1-storage-v2, p2-semantic-v1, p2-semantic-v2, p2-semantic-v3]}
+        - name: batch
+          in: query
+          required: false
+          description: |
+            Optional client batch label (`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+            recorded on the job, so `GET /v1/uploads?batch=` can list what was
+            accepted. It is not part of the request identity: a replay with
+            the same Idempotency-Key returns the original job and batch.
+          schema: {type: string}
         - name: external_transfer
           in: query
           required: false
@@ -413,6 +434,33 @@ paths:
             application/json:
               schema: {$ref: '#/components/schemas/Error'}
               example: {error: {code: staging_quota_exceeded, message: the staging quota is exhausted; retry later, request_id: 6e0c8a56-2b8b-4f35-9a63-1d2b0c7f9e10}}
+    get:
+      tags: [jobs]
+      operationId: listUploadReceipts
+      summary: Upload receipts - resolve a lost upload response by idempotency key or batch before re-uploading
+      description: |
+        Owner scope always applies (also for administrators: a receipt is the
+        caller's own request record; use `GET /v1/jobs` for other principals'
+        jobs). `idempotency_key` returns at most one receipt: the job accepted
+        under that key for `POST /v1/uploads`; an empty list means nothing was
+        accepted and the upload can be sent again with the same key. `batch`
+        lists the receipts of uploads sent with `?batch=` (newest first,
+        cursor pagination). Without filters the caller's newest receipts are
+        listed. Never reveals other principals' uploads or whether a hash
+        exists elsewhere.
+      parameters:
+        - {name: idempotency_key, in: query, required: false, schema: {type: string, minLength: 1, maxLength: 128}}
+        - {name: batch, in: query, required: false, schema: {type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$'}}
+        - {name: after, in: query, required: false, description: Opaque cursor from next_cursor., schema: {type: string}}
+        - {name: limit, in: query, required: false, schema: {type: integer, minimum: 1, maximum: 100}}
+      responses:
+        '200':
+          description: Receipts.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/UploadReceiptList'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
   /v1/jobs/{id}:
     get:
       tags: [jobs]
@@ -2150,8 +2198,472 @@ paths:
         '409': {$ref: '#/components/responses/Conflict'}
         '503': {$ref: '#/components/responses/Unavailable'}
   # ---- end of the writeback and lifecycle block
+  # ---- S7a backend/BFF block (session, Booru BFF, media, asset detail, upload receipts, admin system views)
+  /v1/session:
+    post:
+      tags: [session]
+      operationId: createSession
+      summary: Browser login - exchange a principal credential for an HttpOnly session cookie
+      description: |
+        The body carries the principal's credential (its API token) once; the
+        response sets an opaque, random session cookie (`HttpOnly`,
+        `SameSite=Strict`, `Path=/`, `Secure` unless `api.session.secure_cookie`
+        is false for a loopback development stack). The cookie never contains
+        the token and the token is never returned. The body returns the
+        principal, its role and the CSRF token that unsafe requests
+        authenticated by the cookie must echo in `X-CSRF-Token`.
+        Administrator sessions are refused (`admin_session_disabled`, 403)
+        unless `api.session.allow_admin` is true; they get the shorter
+        `api.session.admin_ttl`. Failed logins are rate limited per remote
+        address (`too_many_attempts`, 429 with Retry-After). A cross-site
+        `Origin` that is not allowed is refused (`origin_not_allowed`, 403).
+        Disabled sessions answer 404 `sessions_disabled`.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [token]
+              properties:
+                token: {type: string, minLength: 1, maxLength: 1024, writeOnly: true}
+      responses:
+        '200':
+          description: Session created. `Set-Cookie` carries the session.
+          headers:
+            Set-Cookie: {schema: {type: string}, description: 'booeluo_session (or __Host-booeluo_session with Secure) ; HttpOnly; SameSite=Strict; Path=/'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Session'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '429': {$ref: '#/components/responses/TooManyRequests'}
+    get:
+      tags: [session]
+      operationId: getSession
+      summary: Current principal, role and authentication method (cookie session or bearer)
+      description: |
+        Works with either authentication. `csrf_token` and `expires_at` are
+        present only for a cookie session. `features` tells the UI which
+        optional subsystems this server enables; `booru` repeats the edit
+        capability summary of `GET /v1/booru`.
+      responses:
+        '200':
+          description: The caller.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Session'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+    delete:
+      tags: [session]
+      operationId: deleteSession
+      summary: Logout - revoke the cookie session and clear the cookie
+      description: Requires `X-CSRF-Token` like every unsafe cookie request. With bearer authentication there is no session; the answer is 204 as well.
+      responses:
+        '204': {description: Session revoked (or none).}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+  /v1/booru:
+    get:
+      tags: [booru]
+      operationId: getBooruCapabilities
+      summary: Booru instance identity and the operations this server supports through its adapter
+      description: |
+        Reports every ordinary Booru operation with `supported` and, when
+        unsupported or limited, a stable `reason`. Pinned upstream facts
+        (Moebooru fc5b4e2): post history is HTML-only (`history` unsupported,
+        `upstream_html_only`); favorites belong to the Booru account and this
+        server acts as one shared service account (`favorites.read` supported,
+        `favorites.write` unsupported, `shared_service_account`). Edit
+        support follows `api.booru.edits` and the detected writeback guard.
+      responses:
+        '200':
+          description: Capabilities.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/BooruCapabilities'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '503': {$ref: '#/components/responses/BooruUnavailable'}
+  /v1/booru/posts:
+    get:
+      tags: [booru]
+      operationId: listBooruPosts
+      summary: Native Booru tag search (tags, exclusions, metatags), sort and page pagination
+      description: |
+        `tags` is passed to the Booru's native tag search unchanged except
+        for checks: at most 32 terms and 1024 bytes, no `limit:` metatag
+        (page size is `limit`), and no `order:` metatag when `sort` is given.
+        Exclusions (`-tag`), wildcards and other metatags keep upstream
+        semantics. Works without any Processing data: identity is the Booru
+        instance plus the external post ID. `processing` is present only for
+        posts bound to an asset the caller may read. A post bound to a
+        quarantined asset is listed with `media_restricted: quarantined` and no
+        media URLs. The upstream returns no total count: `has_more` is
+        computed by reading one extra post.
+      parameters:
+        - {name: tags, in: query, required: false, schema: {type: string, maxLength: 1024}}
+        - {name: sort, in: query, required: false, schema: {type: string, enum: [id_desc, id, score, score_asc, mpixels, mpixels_asc, landscape, portrait, change, change_desc, random]}}
+        - {name: page, in: query, required: false, schema: {type: integer, minimum: 1, maximum: 1000, default: 1}}
+        - {name: limit, in: query, required: false, schema: {type: integer, minimum: 1, maximum: 100, default: 40}}
+      responses:
+        '200':
+          description: One page of posts.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/BooruPostPage'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '503': {$ref: '#/components/responses/BooruUnavailable'}
+  /v1/booru/posts/{post_id}:
+    get:
+      tags: [booru]
+      operationId: getBooruPost
+      summary: Post detail with tag types, Processing link (if readable) and edit capabilities
+      parameters:
+        - {$ref: '#/components/parameters/BooruPostId'}
+      responses:
+        '200':
+          description: The post.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/BooruPostDetail'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '503': {$ref: '#/components/responses/BooruUnavailable'}
+    patch:
+      tags: [booru]
+      operationId: editBooruPost
+      summary: Authorized tag/rating/source edit through the adapter (delta tags, stale check)
+      description: |
+        Refused unless `GET /v1/booru` reports the edit supported
+        (`edits_disabled`, `guard_unavailable`, `unguarded_edits_refused`: 409
+        `edit_unsupported`). Tags are deltas: `add_tags` and `remove_tags`
+        (plain tag names only; metatags, prefixes, `-`/`~` and reserved
+        words are rejected) are sent with `old_tags` merge semantics so
+        concurrent edits of other tags are preserved. `expected_change` is the
+        post's `change` the client edited from; a different current value is
+        409 `stale` and nothing is sent. With the guarded mode the tag set read
+        at that moment is sent as the guard precondition (atomic); a guard
+        refusal is also 409 `stale`. Without the guard the check is
+        best-effort (documented race). Rating and source are last-writer-wins
+        inside the same update; a source-only edit does not bump `change`.
+        A post with an open writeback incident is 409 `post_frozen`; a
+        deleted post 409 `post_deleted`; a rating-locked post 409
+        `rating_locked`. An unknown upstream outcome is 502 `outcome_uncertain`
+        (re-read the post; never resend blindly).
+      parameters:
+        - {$ref: '#/components/parameters/BooruPostId'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/BooruPostEdit'}
+      responses:
+        '200':
+          description: Applied; the post as read back afterwards.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/BooruPostDetail'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '502': {$ref: '#/components/responses/BooruUncertain'}
+        '503': {$ref: '#/components/responses/BooruUnavailable'}
+    delete:
+      tags: [booru]
+      operationId: deleteBooruPost
+      summary: Soft-delete a post upstream (administrators; never permanent)
+      description: |
+        Sends one upstream delete (status becomes `deleted`; recoverable by a
+        Booru moderator). Permanent deletion is never requested. A post bound
+        to a Processing asset is refused with 409 `deletion_intent_required`
+        unless that asset has an open deletion intent
+        (`POST /v1/assets/{id}/deletion-intent`). Refused like edits when
+        edits are unsupported. Requires `X-CSRF-Token` with a cookie session.
+      parameters:
+        - {$ref: '#/components/parameters/BooruPostId'}
+        - {name: reason, in: query, required: true, schema: {type: string, minLength: 1, maxLength: 200}}
+      responses:
+        '200':
+          description: Deleted (or already deleted); the post as read back.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/BooruPostDetail'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '502': {$ref: '#/components/responses/BooruUncertain'}
+        '503': {$ref: '#/components/responses/BooruUnavailable'}
+  /v1/booru/posts/{post_id}/media/{variant}:
+    get:
+      tags: [booru, media]
+      operationId: getBooruPostMedia
+      summary: Authorized original, sample or preview bytes of a post (streamed from the internal Booru endpoint)
+      description: |
+        Bytes are read from the configured Booru endpoint only (same origin,
+        no credentials, bounded size) and never from staging. Deleted posts
+        and posts bound to a quarantined asset are refused (404 `media_unavailable`,
+        409 `asset_quarantined`). Responses are `Cache-Control: private,
+        no-cache` with a strong `ETag`: the browser revalidates every use, so
+        authorization is re-checked and no shared cache may keep the bytes.
+        `If-None-Match` answers 304.
+      parameters:
+        - {$ref: '#/components/parameters/BooruPostId'}
+        - {$ref: '#/components/parameters/MediaVariant'}
+      responses:
+        '200': {$ref: '#/components/responses/MediaBytes'}
+        '304': {description: Not modified (authorization re-checked).}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '503': {$ref: '#/components/responses/BooruUnavailable'}
+  /v1/booru/posts/{post_id}/favorites:
+    get:
+      tags: [booru]
+      operationId: getBooruPostFavorites
+      summary: Booru account names that favorited the post (read only)
+      responses:
+        '200':
+          description: Account names (upstream order, at most 200).
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [post_id, users, truncated]
+                properties:
+                  post_id: {type: integer}
+                  users: {type: array, items: {type: string}}
+                  truncated: {type: boolean}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '503': {$ref: '#/components/responses/BooruUnavailable'}
+      parameters:
+        - {$ref: '#/components/parameters/BooruPostId'}
+  /v1/booru/tags:
+    get:
+      tags: [booru]
+      operationId: listBooruTags
+      summary: Tag autocomplete and listing (name prefix, post count order)
+      description: '`q` is a name prefix (no wildcard characters; `*` is appended). A leading `-` or `~` of the term being typed is stripped by the client before calling.'
+      parameters:
+        - {name: q, in: query, required: false, schema: {type: string, maxLength: 100}}
+        - {name: order, in: query, required: false, schema: {type: string, enum: [count, name, date], default: count}}
+        - {name: limit, in: query, required: false, schema: {type: integer, minimum: 1, maximum: 50, default: 10}}
+      responses:
+        '200':
+          description: Tags.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [tags]
+                properties:
+                  tags: {type: array, items: {$ref: '#/components/schemas/BooruTag'}}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '503': {$ref: '#/components/responses/BooruUnavailable'}
+  /v1/booru/pools:
+    get:
+      tags: [booru]
+      operationId: listBooruPools
+      summary: Pools (upstream pool search syntax, 20 per page)
+      parameters:
+        - {name: q, in: query, required: false, schema: {type: string, maxLength: 200}}
+        - {name: page, in: query, required: false, schema: {type: integer, minimum: 1, maximum: 1000, default: 1}}
+      responses:
+        '200':
+          description: Pools.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [pools, page]
+                properties:
+                  page: {type: integer}
+                  pools: {type: array, items: {$ref: '#/components/schemas/BooruPool'}}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '503': {$ref: '#/components/responses/BooruUnavailable'}
+  /v1/booru/pools/{pool_id}:
+    get:
+      tags: [booru]
+      operationId: getBooruPool
+      summary: Pool detail with one page of its posts (pool order)
+      parameters:
+        - {name: pool_id, in: path, required: true, schema: {type: integer, minimum: 1}}
+        - {name: page, in: query, required: false, schema: {type: integer, minimum: 1, maximum: 1000, default: 1}}
+      responses:
+        '200':
+          description: The pool.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - {$ref: '#/components/schemas/BooruPool'}
+                  - type: object
+                    required: [posts, page]
+                    properties:
+                      page: {type: integer}
+                      posts: {type: array, items: {$ref: '#/components/schemas/BooruPost'}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '503': {$ref: '#/components/responses/BooruUnavailable'}
+  /v1/assets/{id}:
+    get:
+      tags: [assets]
+      operationId: getAsset
+      summary: Asset detail - stored revision, attributes, tag provenance and links
+      description: |
+        Owner scope: another principal's asset (or a quarantined one) is 404
+        `not_found`. Attributes are objective measurements with their
+        `algorithm_version`; classifications carry their `policy_version`.
+        `tags` separates provenance: `booru` (the post's tags as last read
+        into Processing metadata, with reported types), `technical` (proposed
+        by attribute policies, never adopted automatically) and `writeback`
+        (tags booeluo itself added through the guarded writeback ledger).
+        `links` are API paths, never file paths.
+      parameters:
+        - {$ref: '#/components/parameters/ResourceId'}
+      responses:
+        '200':
+          description: The asset.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AssetDetail'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
+  /v1/assets/{id}/media/{variant}:
+    get:
+      tags: [assets, media]
+      operationId: getAssetMedia
+      summary: Authorized media of an asset's current stored revision
+      description: |
+        `original`: the verified stored original read from the Booru post the
+        revision is bound to (storage state `stored` only). `sample`: the
+        `whole-jpeg-1536.v1` derivative produced in the isolated decoder from
+        that stored original. `preview`: the Booru's preview of the bound
+        post. Staged uploads are never served (404 `media_unavailable` until
+        storage is verified). Quarantined assets are refused to everyone (409
+        `asset_quarantined`). Caching as for Booru media.
+      parameters:
+        - {$ref: '#/components/parameters/ResourceId'}
+        - {$ref: '#/components/parameters/MediaVariant'}
+      responses:
+        '200': {$ref: '#/components/responses/MediaBytes'}
+        '304': {description: Not modified (authorization re-checked).}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /v1/regions/{id}/crop:
+    get:
+      tags: [knowledge, media]
+      operationId: getRegionCrop
+      summary: Crop artifact of a committed region (owner scope, quarantine denied)
+      parameters:
+        - {$ref: '#/components/parameters/ResourceId'}
+      responses:
+        '200': {$ref: '#/components/responses/MediaBytes'}
+        '304': {description: Not modified (authorization re-checked).}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /v1/system/providers:
+    get:
+      tags: [operations]
+      operationId: getSystemProviders
+      summary: Provider profiles (redacted) and usage with actual, estimated and unknown cost kept separate
+      description: |
+        Profiles come from the immutable `provider_profiles` registry; their
+        configuration is shown without credentials or endpoints' user info.
+        Usage is aggregated from `provider_requests` over `window` (default
+        24h, max 30 days) per profile: `actual_usd` sums reported costs only;
+        `estimated_usd` sums pre-send estimates of requests whose cost was not
+        reported; `unknown_cost_requests` counts requests whose billing is
+        unknown (unknown is not free). `not_sent` requests never left the
+        process.
+      parameters:
+        - {name: window, in: query, required: false, schema: {type: string, enum: [1h, 24h, 7d, 30d], default: 24h}}
+      responses:
+        '200':
+          description: Providers.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SystemProviders'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+  /v1/system/messaging:
+    get:
+      tags: [operations]
+      operationId: getSystemMessaging
+      summary: Messaging backends, route revisions, outbox per backend and (optional) JetStream streams/consumers
+      description: |
+        The outbox and route revisions come from PostgreSQL. Streams and
+        consumers are read per backend from the NATS monitoring endpoint
+        configured in `api.system.nats_monitors` (loopback/private HTTP,
+        bounded response); without one, `broker` is `not_configured`. A
+        monitor failure is reported per backend and never hides the others.
+      responses:
+        '200':
+          description: Messaging view.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SystemMessaging'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+  /v1/system/storage:
+    get:
+      tags: [operations]
+      operationId: getSystemStorage
+      summary: Integrity status, staging usage and artifact capacity (no paths)
+      responses:
+        '200':
+          description: Storage view.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SystemStorage'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+  /v1/system/events:
+    get:
+      tags: [operations]
+      operationId: getSystemEvents
+      summary: Recent safe events - step failures (codes and safe messages), lifecycle transitions and writeback incidents
+      description: Newest first, at most `limit` per kind. Only stored safe fields are returned (codes, safe messages, IDs); never raw provider bodies, request dumps or file paths.
+      parameters:
+        - {name: limit, in: query, required: false, schema: {type: integer, minimum: 1, maximum: 100, default: 20}}
+      responses:
+        '200':
+          description: Events.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SystemEvents'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+  # ---- end of the S7a block
 components:
   securitySchemes:
+    sessionCookie:
+      type: apiKey
+      in: cookie
+      name: booeluo_session
+      description: |
+        Browser session from `POST /v1/session` (cookie `booeluo_session`, or
+        `__Host-booeluo_session` when Secure). Unsafe methods must send the
+        session's CSRF token in `X-CSRF-Token`; a cross-site `Origin` that is
+        not in `api.cors.allowed_origins` is refused. Bearer tokens remain the
+        CLI/API client method.
     bearerAuth:
       type: http
       scheme: bearer
@@ -2182,6 +2694,18 @@ components:
       required: false
       description: Optional canonical lowercase UUID; otherwise generated.
       schema: {type: string, format: uuid}
+    # ---- S7a parameters
+    BooruPostId:
+      name: post_id
+      in: path
+      required: true
+      description: External post ID within this server's configured Booru instance.
+      schema: {type: integer, minimum: 1, maximum: 9007199254740991}
+    MediaVariant:
+      name: variant
+      in: path
+      required: true
+      schema: {type: string, enum: [original, sample, preview]}
   headers:
     Location:
       description: Path of the job (`/v1/jobs/{id}`).
@@ -2294,6 +2818,29 @@ components:
         application/json:
           schema: {$ref: '#/components/schemas/Error'}
     # ---- end of the writeback responses
+    # ---- S7a responses
+    TooManyRequests:
+      description: '`too_many_attempts` - too many failed logins from this address; retry after `Retry-After` seconds.'
+      headers:
+        Retry-After: {schema: {type: integer}}
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+    BooruUncertain:
+      description: '`outcome_uncertain` - the Booru may or may not have applied the change; re-read the post before acting again.'
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+    MediaBytes:
+      description: Image bytes. `Cache-Control private, no-cache`, `ETag`, `Vary Cookie, Authorization`, `X-Content-Type-Options nosniff`, `Content-Disposition inline` with a generated file name.
+      headers:
+        ETag: {schema: {type: string}}
+        Cache-Control: {schema: {type: string}, example: 'private, no-cache'}
+      content:
+        image/jpeg: {schema: {type: string, format: binary}}
+        image/png: {schema: {type: string, format: binary}}
+        image/gif: {schema: {type: string, format: binary}}
+        image/webp: {schema: {type: string, format: binary}}
   schemas:
     State:
       type: string
@@ -3297,6 +3844,375 @@ components:
         created_at: {type: string, format: date-time}
         resolved_at: {type: string, format: date-time}
     # ---- end of the writeback components
+    # ---- S7a schemas
+    Session:
+      type: object
+      required: [principal, role, auth, features]
+      properties:
+        principal: {type: string}
+        role: {type: string, enum: [client, admin]}
+        auth: {type: string, enum: [session, bearer]}
+        csrf_token: {type: string, description: Present for cookie sessions; echo it in X-CSRF-Token on POST/PATCH/PUT/DELETE.}
+        expires_at: {$ref: '#/components/schemas/Timestamp'}
+        features:
+          type: object
+          required: [uploads, booru, knowledge, regions, writeback, lifecycle, media_artifacts]
+          properties:
+            uploads: {type: boolean}
+            booru: {type: boolean}
+            knowledge: {type: boolean}
+            regions: {type: boolean}
+            writeback: {type: boolean}
+            lifecycle: {type: boolean}
+            media_artifacts: {type: boolean, description: Asset sample and region crop bytes are readable (api.media.artifact_root).}
+    BooruOperation:
+      type: object
+      required: [supported]
+      properties:
+        supported: {type: boolean}
+        reason: {type: string, description: 'Stable reason code when unsupported or limited (e.g. upstream_html_only, shared_service_account, edits_disabled, guard_unavailable, unguarded_edits_refused, admin_only).'}
+        concurrency: {type: string, enum: [guarded_precondition, best_effort_change_check, not_applicable]}
+    BooruCapabilities:
+      type: object
+      required: [instance_id, adapter, upstream_revision, edit_mode, operations]
+      properties:
+        instance_id: {type: string}
+        adapter: {type: string, enum: [moebooru]}
+        upstream_revision: {type: string}
+        edit_mode: {type: string, enum: [off, guarded, unguarded]}
+        guard_version: {type: integer, description: Writeback guard version detected (0 none); present when edits are not off.}
+        operations:
+          type: object
+          additionalProperties: {$ref: '#/components/schemas/BooruOperation'}
+          description: Keys search, post, tags, pools, favorites_read, favorites_write, history, edit_tags, edit_rating, edit_source, delete, media.
+    BooruMedia:
+      type: object
+      description: API paths of the post's media (same origin). Absent when the media is unavailable or restricted.
+      properties:
+        original: {type: string}
+        sample: {type: string}
+        preview: {type: string}
+    ProcessingLink:
+      type: object
+      required: [asset_id, revision]
+      properties:
+        asset_id: {type: string, format: uuid}
+        revision: {type: integer}
+        storage_state: {type: string}
+        asset_path: {type: string}
+    BooruPost:
+      type: object
+      required: [instance_id, id, tags, rating, status, change, width, height, media]
+      properties:
+        instance_id: {type: string}
+        id: {type: integer}
+        tags: {type: array, items: {type: string}}
+        rating: {type: string, enum: [s, q, e]}
+        status: {type: string, enum: [active, pending, flagged, deleted]}
+        md5: {type: string}
+        file_ext: {type: string}
+        file_size: {type: integer}
+        width: {type: integer}
+        height: {type: integer}
+        sample_width: {type: integer}
+        sample_height: {type: integer}
+        preview_width: {type: integer}
+        preview_height: {type: integer}
+        source: {type: string}
+        score: {type: integer}
+        change: {type: integer}
+        parent_id: {type: [integer, 'null']}
+        has_children: {type: boolean}
+        is_held: {type: boolean}
+        is_rating_locked: {type: boolean}
+        created_at: {$ref: '#/components/schemas/Timestamp'}
+        updated_at: {$ref: '#/components/schemas/Timestamp'}
+        media: {$ref: '#/components/schemas/BooruMedia'}
+        media_restricted: {type: string, enum: [quarantined, deleted]}
+        processing: {$ref: '#/components/schemas/ProcessingLink'}
+    BooruPostPage:
+      type: object
+      required: [instance_id, posts, page, limit, has_more, query]
+      properties:
+        instance_id: {type: string}
+        query: {type: string, description: The tag query sent upstream (after adding the sort metatag).}
+        page: {type: integer}
+        limit: {type: integer}
+        has_more: {type: boolean}
+        posts: {type: array, items: {$ref: '#/components/schemas/BooruPost'}}
+    BooruPostDetail:
+      allOf:
+        - {$ref: '#/components/schemas/BooruPost'}
+        - type: object
+          required: [tag_types, edit]
+          properties:
+            tag_types: {type: object, additionalProperties: {type: string}, description: Tag type names as reported by the Booru (cached upstream up to a day); untyped tags are absent.}
+            edit:
+              type: object
+              description: Per-operation edit support for this post and caller.
+              additionalProperties: {$ref: '#/components/schemas/BooruOperation'}
+    BooruPostEdit:
+      type: object
+      additionalProperties: false
+      required: [expected_change]
+      properties:
+        expected_change: {type: integer, minimum: 0}
+        add_tags: {type: array, maxItems: 64, items: {type: string, pattern: "^[a-z0-9_()!?'.][a-z0-9_()!?'.-]{0,99}$"}}
+        remove_tags: {type: array, maxItems: 64, items: {type: string, pattern: "^[a-z0-9_()!?'.][a-z0-9_()!?'.-]{0,99}$"}}
+        rating: {type: string, enum: [s, q, e]}
+        source: {type: string, maxLength: 1024}
+    BooruTag:
+      type: object
+      required: [name, count, type]
+      properties:
+        id: {type: integer}
+        name: {type: string}
+        count: {type: integer}
+        type: {type: string, description: Type name (general, artist, copyright, character, circle, faults) or the numeric code when unknown.}
+        ambiguous: {type: boolean}
+    BooruPool:
+      type: object
+      required: [id, name, post_count]
+      properties:
+        id: {type: integer}
+        name: {type: string}
+        description: {type: string}
+        post_count: {type: integer}
+        is_public: {type: boolean}
+        created_at: {$ref: '#/components/schemas/Timestamp'}
+        updated_at: {$ref: '#/components/schemas/Timestamp'}
+    AssetDetail:
+      type: object
+      required: [id, lifecycle, generation, current_revision, revisions, attributes, tags, links]
+      properties:
+        id: {type: string, format: uuid}
+        source_type: {type: string}
+        lifecycle: {type: string}
+        generation: {type: integer}
+        current_revision: {type: integer}
+        created_at: {$ref: '#/components/schemas/Timestamp'}
+        integrity: {type: object, description: Watchdog status of the current revision (absent when never scanned).}
+        revisions:
+          type: array
+          items:
+            type: object
+            required: [revision, lifecycle, sha256, size_bytes]
+            properties:
+              revision: {type: integer}
+              lifecycle: {type: string}
+              sha256: {type: string}
+              size_bytes: {type: integer}
+              created_at: {$ref: '#/components/schemas/Timestamp'}
+              storage:
+                type: object
+                properties:
+                  state: {type: string}
+                  booru_instance_id: {type: string}
+                  external_post_id: {type: integer}
+                  media_type: {type: string}
+                  stored_sha256: {type: string}
+                  stored_size: {type: integer}
+                  booru_md5: {type: string}
+                  transformed: {type: boolean}
+                  provenance: {type: string}
+                  verified_at: {$ref: '#/components/schemas/Timestamp'}
+        attributes:
+          type: object
+          required: [measurements]
+          properties:
+            measurements:
+              type: array
+              items:
+                type: object
+                properties:
+                  algorithm_version: {type: string}
+                  revision: {type: integer}
+                  exif_orientation: {type: integer}
+                  oriented_width: {type: integer}
+                  oriented_height: {type: integer}
+                  aspect: {type: string, example: '16:9'}
+                  aspect_ratio: {type: number}
+                  orientation: {type: string}
+                  alpha_mode: {type: string}
+                  opaque_fraction: {type: number}
+                  color_assumption: {type: string}
+                  luma: {type: [object, 'null']}
+                  measured_at: {$ref: '#/components/schemas/Timestamp'}
+                  job_id: {type: string}
+                  classifications:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        policy_version: {type: string}
+                        brightness_class: {type: string}
+                        orientation_class: {type: string}
+                        technical_tags: {type: array, items: {type: string}}
+        tags:
+          type: object
+          required: [booru, technical, writeback]
+          properties:
+            booru:
+              type: object
+              properties:
+                tags: {type: array, items: {type: string}}
+                tag_types: {type: object, additionalProperties: {type: string}}
+                observed_at: {$ref: '#/components/schemas/Timestamp'}
+            technical: {type: array, items: {type: object, properties: {tag: {type: string}, policy_version: {type: string}, adopted: {type: boolean}}}}
+            writeback: {type: array, items: {type: object, properties: {tag: {type: string}, domain: {type: string}, added_at: {$ref: '#/components/schemas/Timestamp'}}}}
+        jobs: {type: array, items: {$ref: '#/components/schemas/JobSummary'}, description: Newest jobs of this asset visible to the caller (at most 20).}
+        links:
+          type: object
+          properties:
+            self: {type: string}
+            regions: {type: string}
+            comparisons: {type: string}
+            snapshot: {type: string}
+            observations: {type: string}
+            transfer_approval: {type: string}
+            lifecycle: {type: string}
+            media_original: {type: string}
+            media_sample: {type: string}
+            media_preview: {type: string}
+            booru_post: {type: string}
+    UploadReceipt:
+      type: object
+      required: [idempotency_key, job_id, state, asset_id, asset_revision, plan_version, created_at]
+      properties:
+        idempotency_key: {type: string}
+        batch: {type: [string, 'null']}
+        job_id: {type: string, format: uuid}
+        state: {$ref: '#/components/schemas/State'}
+        asset_id: {type: string, format: uuid}
+        asset_revision: {type: integer}
+        plan_version: {type: string}
+        input: {type: object, properties: {sha256: {type: string}, size_bytes: {type: integer}}}
+        storage_state: {type: string}
+        created_at: {$ref: '#/components/schemas/Timestamp'}
+        links: {type: object, properties: {job: {type: string}, asset: {type: string}}}
+    UploadReceiptList:
+      type: object
+      required: [receipts]
+      properties:
+        receipts: {type: array, items: {$ref: '#/components/schemas/UploadReceipt'}}
+        next_cursor: {type: string}
+    UsageTotals:
+      type: object
+      required: [requests, succeeded, failed, unknown, not_sent, actual_usd, estimated_usd, unknown_cost_requests]
+      properties:
+        requests: {type: integer}
+        succeeded: {type: integer}
+        failed: {type: integer}
+        unknown: {type: integer}
+        not_sent: {type: integer}
+        actual_usd: {type: string, description: Decimal string; sum of reported costs only.}
+        estimated_usd: {type: string, description: Decimal string; pre-send estimates of sent requests without a reported cost.}
+        unknown_cost_requests: {type: integer, description: Sent requests whose billing is unknown.}
+        free_model_requests: {type: integer}
+    SystemProviders:
+      type: object
+      required: [generated_at, window, profiles, totals]
+      properties:
+        generated_at: {$ref: '#/components/schemas/Timestamp'}
+        window: {type: string}
+        providers_enabled: {type: boolean}
+        profiles:
+          type: array
+          items:
+            type: object
+            required: [id, capability, usage]
+            properties:
+              id: {type: string}
+              capability: {type: string}
+              model: {type: string}
+              version: {type: string}
+              config: {type: object, description: Redacted profile configuration (secrets, credentials and endpoint user info removed).}
+              created_at: {$ref: '#/components/schemas/Timestamp'}
+              usage: {$ref: '#/components/schemas/UsageTotals'}
+        unprofiled_usage: {$ref: '#/components/schemas/UsageTotals'}
+        totals: {$ref: '#/components/schemas/UsageTotals'}
+    SystemMessaging:
+      type: object
+      required: [generated_at, backends]
+      properties:
+        generated_at: {$ref: '#/components/schemas/Timestamp'}
+        backends:
+          type: array
+          items:
+            type: object
+            required: [name, outbox, routes, broker]
+            properties:
+              name: {type: string}
+              routes: {type: array, items: {type: object, properties: {revision: {type: integer}, description: {type: string}, created_at: {$ref: '#/components/schemas/Timestamp'}}}}
+              outbox:
+                type: object
+                properties:
+                  pending: {type: integer}
+                  claimed: {type: integer}
+                  dead: {type: integer}
+                  published_last_hour: {type: integer}
+                  oldest_pending_at: {$ref: '#/components/schemas/Timestamp'}
+              broker:
+                type: object
+                required: [status]
+                properties:
+                  status: {type: string, enum: [ok, not_configured, unavailable]}
+                  error_code: {type: string}
+                  streams:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        name: {type: string}
+                        messages: {type: integer}
+                        bytes: {type: integer}
+                        consumers:
+                          type: array
+                          items:
+                            type: object
+                            properties:
+                              name: {type: string}
+                              num_pending: {type: integer}
+                              num_ack_pending: {type: integer}
+                              num_redelivered: {type: integer}
+                              num_waiting: {type: integer}
+                  truncated: {type: boolean}
+    SystemStorage:
+      type: object
+      required: [generated_at, integrity, staging, artifacts, storage_states]
+      properties:
+        generated_at: {$ref: '#/components/schemas/Timestamp'}
+        integrity:
+          type: object
+          properties:
+            by_status: {type: object, additionalProperties: {type: integer}}
+            quarantined: {type: integer}
+            orphaned: {type: integer}
+            open_deletion_intents: {type: integer}
+            last_scan_at: {$ref: '#/components/schemas/Timestamp'}
+        staging:
+          type: object
+          properties:
+            enabled: {type: boolean}
+            quota_bytes: {type: integer}
+            used_bytes: {type: integer}
+            retained_inputs: {type: integer}
+            retained_bytes: {type: integer}
+        artifacts:
+          type: object
+          properties:
+            by_profile: {type: array, items: {type: object, properties: {profile: {type: string}, count: {type: integer}, bytes: {type: integer}}}}
+            total_bytes: {type: integer}
+            filesystem: {type: object, description: Capacity of the artifact volume (absent when api.media.artifact_root is not set), properties: {total_bytes: {type: integer}, free_bytes: {type: integer}}}
+        storage_states: {type: object, additionalProperties: {type: integer}}
+    SystemEvents:
+      type: object
+      required: [generated_at, failures, lifecycle, incidents]
+      properties:
+        generated_at: {$ref: '#/components/schemas/Timestamp'}
+        failures: {type: array, items: {type: object, properties: {at: {$ref: '#/components/schemas/Timestamp'}, job_id: {type: string}, step: {type: string}, attempt: {type: integer}, code: {type: string}, class: {type: string}, message: {type: string}}}}
+        lifecycle: {type: array, items: {type: object, properties: {at: {$ref: '#/components/schemas/Timestamp'}, asset_id: {type: string}, revision: {type: integer}, from: {type: string}, to: {type: string}, reason: {type: string}, actor: {type: string}}}}
+        incidents: {type: array, items: {type: object, properties: {at: {$ref: '#/components/schemas/Timestamp'}, id: {type: string}, kind: {type: string}, post_id: {type: integer}, open: {type: boolean}}}}
   examples:
     JobSummaryPending:
       value:
