@@ -222,7 +222,8 @@ const migratePoolMaxConns = 2
 
 // builtinProfiles are the provider profiles registered by -seed-profiles:
 // the P0 mock profile and the pinned p2 profiles
-// (vision, whole-image embedding, text rerank; aiwire.PinnedProfiles).
+// (vision, whole-image embedding, text rerank, region detection, ACG
+// comparison; aiwire.PinnedProfiles).
 func builtinProfiles() ([]jobs.Profile, error) {
 	p2, err := aiwire.PinnedProfiles()
 	if err != nil {

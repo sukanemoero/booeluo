@@ -1,5 +1,6 @@
 // Package providermock is a deterministic, local OpenRouter-shaped mock
-// (chat/completions with the vision JSON schema, embeddings, rerank) for
+// (chat/completions with the vision, region detection and ACG comparison
+// JSON schemas, embeddings, rerank) for
 // tests and the C1 mock smoke. It never forwards anything; requests are
 // counted per endpoint and the bearer key is only compared, never logged.
 //
@@ -21,6 +22,9 @@ import (
 // Counts are the requests served per endpoint.
 type Counts struct {
 	Chat, Embeddings, Rerank, Rejected int
+	// Detect and Compare count the chat requests answered with the
+	// region detection and comparison schemas (included in Chat).
+	Detect, Compare int
 	// ImageParts counts image items received (vision + embeddings).
 	ImageParts int
 	// RerankImageParts counts image items received by rerank (must stay 0).
@@ -113,9 +117,43 @@ func countImages(v any) int {
 	return n
 }
 
+// schemaName returns response_format.json_schema.name ("" when absent).
+func schemaName(body map[string]any) string {
+	rf, _ := body["response_format"].(map[string]any)
+	js, _ := rf["json_schema"].(map[string]any)
+	n, _ := js["name"].(string)
+	return n
+}
+
+// Fixed structured answers of the S4 schemas (valid for the adapters'
+// validation; boxes are on the 0..1000 normalized scale).
+const (
+	detectAnswer  = `{"regions":[{"label":"character","box":[100,100,700,950]},{"label":"face","box":[250,150,450,400]}]}`
+	compareAnswer = `{"real_person":false,"character":{"verdict":"likely_same","confidence":0.7},"work":{"verdict":"inconclusive","confidence":0.4},` +
+		`"evidence":[{"dimension":"character","relation":"supporting","cue":"hair","image":"both","note":"mock: same hair"}]}`
+)
+
 func (s *Server) chat(w http.ResponseWriter, body map[string]any) {
 	imgs := countImages(body["messages"])
-	s.count(func(c *Counts) { c.Chat++; c.ImageParts += imgs })
+	name := schemaName(body)
+	s.count(func(c *Counts) {
+		c.Chat++
+		c.ImageParts += imgs
+		switch name {
+		case "region_detect_v1":
+			c.Detect++
+		case "acg_compare_v1":
+			c.Compare++
+		}
+	})
+	switch name {
+	case "region_detect_v1":
+		s.chatAnswer(w, body, "gen-mock-detect", detectAnswer)
+		return
+	case "acg_compare_v1":
+		s.chatAnswer(w, body, "gen-mock-compare", compareAnswer)
+		return
+	}
 	caption := s.Caption
 	if caption == "" {
 		caption = "A synthetic test image with a red square on a blue background."
@@ -129,8 +167,11 @@ func (s *Server) chat(w http.ResponseWriter, body map[string]any) {
 	// smoke exercises the adapter's tolerant normalization.
 	out, _ := json.Marshal(map[string]any{"domain": "general", "medium": "Illustration", "subjects": []string{"object", "Object", "geometric shape"},
 		"composition": "single_scene", "caption": caption, "tags": tags})
-	content := string(out)
-	writeJSON(w, 200, map[string]any{"id": "gen-mock-vision", "model": body["model"], "provider": "MockFeatherless",
+	s.chatAnswer(w, body, "gen-mock-vision", string(out))
+}
+
+func (s *Server) chatAnswer(w http.ResponseWriter, body map[string]any, id, content string) {
+	writeJSON(w, 200, map[string]any{"id": id, "model": body["model"], "provider": "MockFeatherless",
 		"choices": []any{map[string]any{"finish_reason": "stop", "message": map[string]any{"role": "assistant", "content": content}}},
 		"usage": map[string]any{"prompt_tokens": 1200, "completion_tokens": 80, "total_tokens": 1280, "cost": 0.000101,
 			"completion_tokens_details": map[string]any{"reasoning_tokens": 0}}})

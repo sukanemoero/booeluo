@@ -7,6 +7,7 @@ import (
 
 	"go.yaml.in/yaml/v3"
 
+	"github.com/sukanemoero/booeluo/internal/core/jobs"
 	"github.com/sukanemoero/booeluo/internal/core/secrets"
 )
 
@@ -18,6 +19,11 @@ type Config struct {
 	Vision     VisionConfig    `yaml:"vision"`
 	Embedding  EmbeddingConfig `yaml:"embedding"`
 	Rerank     RerankConfig    `yaml:"rerank"`
+	// Regions (VLM region detector) and Compare (ACG comparison) serve
+	// the p2-semantic-v3 region_detect and compare_pair steps (S4). Both
+	// are optional: without a model the adapter is not built.
+	Regions VLMDetectorConfig `yaml:"regions"`
+	Compare CompareConfig     `yaml:"compare"`
 }
 
 // LoadConfig reads a YAML provider config (strict: unknown fields fail).
@@ -74,6 +80,21 @@ func OpenRouterDefaults(apiKeyFile string) Config {
 			Model:   "nvidia/nemotron-3.5-rerank-8b:free",
 			Routing: Routing{Only: []string{"nvidia"}},
 		},
+		// S4: the region detector and the ACG comparison use the vision
+		// model, upstream and data policy (ZDR + data_collection deny),
+		// structured output and reasoning off.
+		Regions: VLMDetectorConfig{ID: jobs.P2DetectProfileID, MaxRegions: jobs.P2V3MaxRegions, ChatJSONConfig: ChatJSONConfig{
+			Model:       "qwen/qwen4-35b-a3b",
+			Routing:     Routing{Only: []string{"featherless"}, RequireParameters: ptr(true), DataCollection: "deny", ZDR: ptr(true)},
+			Temperature: 0.2, ReasoningEffort: "none",
+			Prices: Prices{PromptPerM: "0.06", CompletionPerM: "0.36", Snapshot: PriceSnapshot},
+		}},
+		Compare: CompareConfig{ChatJSONConfig: ChatJSONConfig{
+			Model:       "qwen/qwen4-35b-a3b",
+			Routing:     Routing{Only: []string{"featherless"}, RequireParameters: ptr(true), DataCollection: "deny", ZDR: ptr(true)},
+			Temperature: 0.2, ReasoningEffort: "none",
+			Prices: Prices{PromptPerM: "0.06", CompletionPerM: "0.36", Snapshot: PriceSnapshot},
+		}},
 	}
 }
 
@@ -83,6 +104,8 @@ type Adapters struct {
 	Vision    *Vision
 	Embedding *Embeddings
 	Rerank    *Rerank
+	Detector  *VLMDetector
+	Compare   *Compare
 }
 
 // Build constructs the client (reading the key file) and the adapters
@@ -119,6 +142,14 @@ func buildAdapters(cl *Client, c Config) (Adapters, error) {
 	}
 	if c.Rerank.Model != "" {
 		a.Rerank, err = NewRerank(cl, c.Rerank)
+		errs = append(errs, err)
+	}
+	if c.Regions.Model != "" {
+		a.Detector, err = NewVLMDetector(cl, c.Regions)
+		errs = append(errs, err)
+	}
+	if c.Compare.Model != "" {
+		a.Compare, err = NewCompare(cl, c.Compare)
 		errs = append(errs, err)
 	}
 	if err := errors.Join(errs...); err != nil {

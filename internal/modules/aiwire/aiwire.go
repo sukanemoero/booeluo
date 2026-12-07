@@ -150,6 +150,41 @@ func RerankProfile(cfg providers.Config, ad providers.Adapters) (jobs.Profile, e
 	return pr, pr.Validate()
 }
 
+// DetectionProfile is the profile p's VLM region detector serves
+// (p2-semantic-v3 region_detect).
+func DetectionProfile(cfg providers.Config, ad providers.Adapters) (jobs.Profile, error) {
+	if ad.Detector == nil {
+		return jobs.Profile{}, errors.New("aiwire: no region detector model configured")
+	}
+	if cfg.Regions.ID != jobs.P2DetectProfileID {
+		return jobs.Profile{}, fmt.Errorf("aiwire: regions.id must be %q", jobs.P2DetectProfileID)
+	}
+	params, err := jobs.CanonicalParams(ad.Detector.Params())
+	if err != nil {
+		return jobs.Profile{}, err
+	}
+	pr := jobs.Profile{ID: jobs.P2DetectProfileID, Capability: jobs.CapabilityDetection, Provider: cfg.Connection.Target,
+		Model: cfg.Regions.Model, ModelRevision: "unpinned", PreprocessingFingerprint: "remote-whole-1536",
+		Connection: cfg.Connection.Name, ContractVersion: providers.RegionDetectPromptID, Params: params}
+	return pr, pr.Validate()
+}
+
+// ComparisonProfile is the profile p's ACG comparison adapter serves
+// (p2-semantic-v3 compare_pair).
+func ComparisonProfile(cfg providers.Config, ad providers.Adapters) (jobs.Profile, error) {
+	if ad.Compare == nil {
+		return jobs.Profile{}, errors.New("aiwire: no comparison model configured")
+	}
+	params, err := jobs.CanonicalParams(ad.Compare.Params())
+	if err != nil {
+		return jobs.Profile{}, err
+	}
+	pr := jobs.Profile{ID: jobs.P2CompareProfileID, Capability: jobs.CapabilityComparison, Provider: cfg.Connection.Target,
+		Model: cfg.Compare.Model, ModelRevision: "unpinned", PreprocessingFingerprint: "remote-whole-1536",
+		Connection: cfg.Connection.Name, ContractVersion: providers.ComparePromptID, Params: params}
+	return pr, pr.Validate()
+}
+
 // PinnedProfiles are the reviewed p2 profiles (OpenRouter defaults), for
 // migrate -seed-profiles. Building them never reads a key.
 func PinnedProfiles() ([]jobs.Profile, error) {
@@ -170,7 +205,15 @@ func PinnedProfiles() ([]jobs.Profile, error) {
 	if err != nil {
 		return nil, err
 	}
-	return []jobs.Profile{v, e, r}, nil
+	d, err := DetectionProfile(cfg, ad)
+	if err != nil {
+		return nil, err
+	}
+	c, err := ComparisonProfile(cfg, ad)
+	if err != nil {
+		return nil, err
+	}
+	return []jobs.Profile{v, e, r, d, c}, nil
 }
 
 // VisualSpace is the vector space of the pinned embedding profile.

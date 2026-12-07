@@ -60,6 +60,20 @@ embedding:
 rerank:
   model: nvidia/nemotron-3.5-rerank-8b:free
   routing: {only: [nvidia]}
+regions:
+  id: or-qwen4-detect-v1
+  max_regions: 8
+  model: qwen/qwen4-35b-a3b
+  routing: {only: [featherless], require_parameters: true, data_collection: deny, zdr: true}
+  temperature: 0.2
+  reasoning_effort: none
+  prices: {prompt_per_m: "0.06", completion_per_m: "0.36", snapshot: openrouter-2026-12-07}
+compare:
+  model: qwen/qwen4-35b-a3b
+  routing: {only: [featherless], require_parameters: true, data_collection: deny, zdr: true}
+  temperature: 0.2
+  reasoning_effort: none
+  prices: {prompt_per_m: "0.06", completion_per_m: "0.36", snapshot: openrouter-2026-12-07}
 `
 	p := filepath.Join(t.TempDir(), "providers.yaml")
 	if err := os.WriteFile(p, []byte(y), 0o600); err != nil {
@@ -90,13 +104,25 @@ func TestOpenQueryEmbedderAndTextReranker(t *testing.T) {
 	// Pinned profiles equal the profiles derived from this config (only
 	// endpoint and key differ, which are not part of the identity).
 	pinned, err := PinnedProfiles()
-	if err != nil || len(pinned) != 3 {
+	if err != nil || len(pinned) != 5 {
 		t.Fatalf("%v", err)
 	}
 	ep, _ := EmbeddingProfile(p.Config, p.Adapters)
 	vp, _ := VisionProfile(p.Config, p.Adapters)
 	rp, _ := RerankProfile(p.Config, p.Adapters)
-	for i, want := range []jobs.Profile{vp, ep, rp} {
+	dp, err := DetectionProfile(p.Config, p.Adapters)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cp, err := ComparisonProfile(p.Config, p.Adapters)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dp.ID != jobs.P2DetectProfileID || dp.Capability != jobs.CapabilityDetection ||
+		cp.ID != jobs.P2CompareProfileID || cp.Capability != jobs.CapabilityComparison {
+		t.Fatalf("s4 profiles %+v %+v", dp, cp)
+	}
+	for i, want := range []jobs.Profile{vp, ep, rp, dp, cp} {
 		if pinned[i].Fingerprint() != want.Fingerprint() {
 			t.Fatalf("profile %s differs from the pinned definition", want.ID)
 		}
