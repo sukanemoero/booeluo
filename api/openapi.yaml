@@ -3210,6 +3210,17 @@ components:
               cue: {type: string}
               image: {type: string, enum: [a, b, both]}
               note: {type: string, maxLength: 200}
+        evidence_dropped:
+          type: object
+          description: >-
+            Judged pairs only. Evidence items removed by normalization
+            (acg-evidence-norm.v1): exact repeats of an earlier item and
+            distinct items beyond 6 per dimension. The kept list still
+            decides the same policy verdict.
+          required: [duplicates, over_cap]
+          properties:
+            duplicates: {type: integer, minimum: 0}
+            over_cap: {type: integer, minimum: 0}
         untrusted_notes: {type: boolean}
     ComparisonRun:
       type: object

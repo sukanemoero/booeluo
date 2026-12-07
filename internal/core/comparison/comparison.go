@@ -53,7 +53,16 @@ const (
 	MaxPairs        = 16
 	MaxEvidence     = 16
 	MaxNoteRunes    = 200
+	// MaxEvidencePerDimension caps the evidence items kept per dimension
+	// after exact duplicates are removed (NormalizeEvidence).
+	MaxEvidencePerDimension = 6
+	// MaxRawEvidence bounds the raw evidence list a provider may return
+	// before normalization; a longer list is invalid output.
+	MaxRawEvidence = 64
 )
+
+// EvidenceNormalizationVersion versions NormalizeEvidence.
+const EvidenceNormalizationVersion = "acg-evidence-norm.v1"
 
 // Verdict is a pairwise judgment.
 type Verdict string
@@ -129,7 +138,107 @@ type Result struct {
 	Character          Judgment
 	Work               Judgment
 	Evidence           []Evidence
-	Info               provider.CallInfo
+	// Dropped counts the raw evidence items NormalizeEvidence removed
+	// (provenance; the kept list is Evidence).
+	Dropped EvidenceDrop
+	Info    provider.CallInfo
+}
+
+// EvidenceDrop counts the evidence items removed by NormalizeEvidence.
+type EvidenceDrop struct {
+	// Duplicates are exact repeats of an earlier item (same dimension,
+	// relation, cue, image side and cleaned note).
+	Duplicates int `json:"duplicates"`
+	// OverCap are distinct items beyond MaxEvidencePerDimension.
+	OverCap int `json:"over_cap"`
+}
+
+// Total is the number of removed items.
+func (d EvidenceDrop) Total() int { return d.Duplicates + d.OverCap }
+
+// policyRelevant reports whether e can decide the policy of its
+// dimension: a conflicting item with a strong cue, or a supporting item
+// that can establish likely_same (strong cue for character, work cue for
+// work).
+func policyRelevant(e Evidence) (conflict, support bool) {
+	switch e.Relation {
+	case Conflicting:
+		return !slices.Contains(weakCues, e.Cue), false
+	case Supporting:
+		if e.Dimension == DimWork {
+			return false, slices.Contains(workCues, e.Cue)
+		}
+		return false, !slices.Contains(weakCues, e.Cue)
+	}
+	return false, false
+}
+
+// NormalizeEvidence removes exact duplicate items (first occurrence kept)
+// and keeps at most MaxEvidencePerDimension distinct items per dimension,
+// in the model's order. When a dimension is over the cap, its first
+// policy-deciding conflicting item and its first policy-deciding
+// supporting item are always kept, so ApplyPolicy reaches the same
+// verdict on the normalized list as on the full list. The removed counts
+// are returned for provenance. Notes are compared as given (callers clean
+// them first).
+func NormalizeEvidence(in []Evidence) ([]Evidence, EvidenceDrop) {
+	var drop EvidenceDrop
+	seen := make(map[Evidence]bool, len(in))
+	uniq := make([]Evidence, 0, len(in))
+	for _, e := range in {
+		if seen[e] {
+			drop.Duplicates++
+			continue
+		}
+		seen[e] = true
+		uniq = append(uniq, e)
+	}
+	keep := make([]bool, len(uniq))
+	for _, dim := range []Dimension{DimCharacter, DimWork} {
+		var idx []int
+		for i, e := range uniq {
+			if e.Dimension == dim {
+				idx = append(idx, i)
+			}
+		}
+		if len(idx) <= MaxEvidencePerDimension {
+			for _, i := range idx {
+				keep[i] = true
+			}
+			continue
+		}
+		n := 0
+		reserve := func(pick func(Evidence) bool) {
+			for _, i := range idx {
+				if pick(uniq[i]) {
+					if !keep[i] {
+						keep[i] = true
+						n++
+					}
+					return
+				}
+			}
+		}
+		reserve(func(e Evidence) bool { c, _ := policyRelevant(e); return c })
+		reserve(func(e Evidence) bool { _, s := policyRelevant(e); return s })
+		for _, i := range idx {
+			if n == MaxEvidencePerDimension {
+				break
+			}
+			if !keep[i] {
+				keep[i] = true
+				n++
+			}
+		}
+		drop.OverCap += len(idx) - n
+	}
+	out := make([]Evidence, 0, len(uniq))
+	for i, e := range uniq {
+		if keep[i] {
+			out = append(out, e)
+		}
+	}
+	return out, drop
 }
 
 // Request carries the two actual images.
@@ -162,7 +271,21 @@ func ValidateResult(r Result) error {
 	if len(r.Evidence) > MaxEvidence {
 		return bad("at most %d evidence items", MaxEvidence)
 	}
-	for _, e := range r.Evidence {
+	if r.Dropped.Duplicates < 0 || r.Dropped.OverCap < 0 || r.Dropped.Total() > MaxRawEvidence {
+		return bad("dropped evidence counts out of range")
+	}
+	return ValidateEvidenceItems(r.Evidence)
+}
+
+// ValidateEvidenceItems checks the vocabularies and note bounds of
+// evidence items (not their count). Providers validate the raw list with
+// it before NormalizeEvidence, so a removed item cannot hide invalid
+// output.
+func ValidateEvidenceItems(ev []Evidence) error {
+	bad := func(f string, a ...any) error {
+		return fmt.Errorf("%w: comparison: %s", jobs.ErrInvalidArgument, fmt.Sprintf(f, a...))
+	}
+	for _, e := range ev {
 		if e.Dimension != DimCharacter && e.Dimension != DimWork {
 			return bad("evidence dimension %q", e.Dimension)
 		}
@@ -330,6 +453,9 @@ type PairView struct {
 	RealPerson bool
 	Judgments  []Judgment
 	Evidence   []Evidence
+	// Dropped counts the evidence items normalization removed (judged
+	// pairs only).
+	Dropped EvidenceDrop
 }
 
 // RunPlan is what a comparison selection (fan-out) step commits.

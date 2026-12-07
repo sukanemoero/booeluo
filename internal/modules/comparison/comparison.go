@@ -355,7 +355,7 @@ func (h *PairHandler) Handle(ctx context.Context, t worker.Task) (worker.Commit,
 		}
 		res = r
 		sum, _ := json.Marshal(map[string]any{"character": r.Character.Verdict, "work": r.Work.Verdict, "evidence": len(r.Evidence),
-			"real_person": r.RealPersonDetected})
+			"evidence_dropped": r.Dropped, "real_person": r.RealPersonDetected})
 		return r.Info, sum, nil
 	})
 	if err != nil {
@@ -433,7 +433,7 @@ func Observations(a, b content.RevisionRef, pairID, profileID, requestRef string
 		v, err := json.Marshal(map[string]any{"dimension": string(j.Dimension), "verdict": string(j.Verdict),
 			"model_verdict": string(j.ModelVerdict), "adjustment": j.Adjustment, "a": Depicted(entityType, a), "b": Depicted(entityType, b),
 			"pair_id": pairID, "contract": comparison.ContractVersion, "policy": comparison.PolicyVersion, "evidence": ev,
-			"untrusted_notes": true})
+			"evidence_normalization": comparison.EvidenceNormalizationVersion, "evidence_dropped": r.Dropped, "untrusted_notes": true})
 		if err != nil {
 			return evidence.Observation{}, err
 		}

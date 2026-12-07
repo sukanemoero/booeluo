@@ -128,7 +128,12 @@ func (d *VLMDetector) Detect(ctx context.Context, req regions.DetectRequest) (re
 	if err != nil {
 		return regions.DetectResult{Info: info}, err
 	}
-	if out.Regions == nil || len(*out.Regions) > n {
+	// Models repeat list items and may ignore maxItems. Up to
+	// regions.MaxRawDetections items are passed on: regions.Select drops
+	// exact duplicate boxes (counted as filtered) and keeps at most the
+	// policy's MaxRegions (the rest counted as truncated), and the counts
+	// are recorded with the region set. Only a longer list is invalid.
+	if out.Regions == nil || len(*out.Regions) > regions.MaxRawDetections {
 		return regions.DetectResult{Info: info}, invalidOutput("output_schema_invalid", "model returned a missing or oversized region list", info, nil)
 	}
 	res := regions.DetectResult{Info: info}

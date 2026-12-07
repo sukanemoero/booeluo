@@ -106,3 +106,96 @@ func TestTransferRequire(t *testing.T) {
 		t.Fatal("nil checker denies")
 	}
 }
+
+func TestNormalizeEvidenceDropsRepeatsAndCaps(t *testing.T) {
+	hair := Evidence{Dimension: DimCharacter, Relation: Supporting, Cue: "hair", Image: "both", Note: "long white hair"}
+	// The live failure: one identical item repeated up to the bound.
+	var raw []Evidence
+	for range MaxEvidence {
+		raw = append(raw, hair)
+	}
+	out, drop := NormalizeEvidence(raw)
+	if len(out) != 1 || out[0] != hair || drop.Duplicates != MaxEvidence-1 || drop.OverCap != 0 {
+		t.Fatalf("%+v %+v", out, drop)
+	}
+	// A different note, relation or image side is a different item.
+	other := hair
+	other.Note = "white hair"
+	side := hair
+	side.Image = "a"
+	out, drop = NormalizeEvidence([]Evidence{hair, other, side, hair})
+	if len(out) != 3 || drop.Duplicates != 1 || drop.Total() != 1 {
+		t.Fatalf("%+v %+v", out, drop)
+	}
+	// Distinct items beyond the per-dimension cap are dropped in model
+	// order; the other dimension keeps its own budget.
+	raw = nil
+	for i := range 9 {
+		raw = append(raw, Evidence{Dimension: DimCharacter, Relation: Unobservable, Cue: "eyes", Image: "a", Note: string(rune('a' + i))})
+	}
+	work := Evidence{Dimension: DimWork, Relation: Supporting, Cue: "franchise_marker", Image: "both", Note: "logo"}
+	raw = append(raw, work, work)
+	out, drop = NormalizeEvidence(raw)
+	if len(out) != MaxEvidencePerDimension+1 || drop.OverCap != 3 || drop.Duplicates != 1 || out[0].Note != "a" ||
+		out[MaxEvidencePerDimension-1].Note != "f" || out[MaxEvidencePerDimension] != work {
+		t.Fatalf("%+v %+v", out, drop)
+	}
+	if err := ValidateResult(Result{Character: Judgment{Dimension: DimCharacter, Verdict: Inconclusive},
+		Work: Judgment{Dimension: DimWork, Verdict: Inconclusive}, Evidence: out, Dropped: drop}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestNormalizeEvidenceKeepsPolicyDecidingItems(t *testing.T) {
+	// Seven weak character items come first; the strong supporting and
+	// conflicting items at the end must survive the cap so the policy
+	// decides as on the full list.
+	var raw []Evidence
+	for i := range 7 {
+		raw = append(raw, Evidence{Dimension: DimCharacter, Relation: Supporting, Cue: "art_style", Image: "both", Note: string(rune('a' + i))})
+	}
+	sup := Evidence{Dimension: DimCharacter, Relation: Supporting, Cue: "hair", Image: "both", Note: "same hair"}
+	con := Evidence{Dimension: DimCharacter, Relation: Conflicting, Cue: "eyes", Image: "b", Note: "different eyes"}
+	raw = append(raw, sup, con)
+	res := Result{Character: Judgment{Dimension: DimCharacter, Verdict: LikelySame},
+		Work: Judgment{Dimension: DimWork, Verdict: Inconclusive}, Evidence: raw}
+	full := ApplyPolicy(res)
+	out, drop := NormalizeEvidence(raw)
+	if len(out) != MaxEvidencePerDimension || drop.OverCap != 3 {
+		t.Fatalf("%+v %+v", out, drop)
+	}
+	if !slicesContains(out, sup) || !slicesContains(out, con) {
+		t.Fatalf("policy-deciding items dropped: %+v", out)
+	}
+	// Kept items stay in model order.
+	if out[len(out)-2] != sup || out[len(out)-1] != con {
+		t.Fatalf("order %+v", out)
+	}
+	res.Evidence = out
+	norm := ApplyPolicy(res)
+	if norm.Character != full.Character || full.Character.Adjustment != "conflicting_evidence" {
+		t.Fatalf("full %+v normalized %+v", full.Character, norm.Character)
+	}
+	// Work: a work-cue supporting item survives behind weak items.
+	raw = nil
+	for i := range 8 {
+		raw = append(raw, Evidence{Dimension: DimWork, Relation: Supporting, Cue: "background", Image: "both", Note: string(rune('a' + i))})
+	}
+	logo := Evidence{Dimension: DimWork, Relation: Supporting, Cue: "text_or_logo", Image: "both", Note: "same logo"}
+	raw = append(raw, logo)
+	out, _ = NormalizeEvidence(raw)
+	res = Result{Character: Judgment{Dimension: DimCharacter, Verdict: Inconclusive},
+		Work: Judgment{Dimension: DimWork, Verdict: LikelySame}, Evidence: out}
+	if !slicesContains(out, logo) || ApplyPolicy(res).Work.Verdict != LikelySame {
+		t.Fatalf("%+v", out)
+	}
+}
+
+func slicesContains(s []Evidence, e Evidence) bool {
+	for _, x := range s {
+		if x == e {
+			return true
+		}
+	}
+	return false
+}

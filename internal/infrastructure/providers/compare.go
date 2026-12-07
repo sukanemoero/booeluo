@@ -138,10 +138,21 @@ func (cp *Compare) Compare(ctx context.Context, req comparison.Request) (compari
 	if r.Work, ok = judge(comparison.DimWork, out.Work); !ok {
 		return bad("model work judgment is invalid")
 	}
+	if len(*out.Evidence) > comparison.MaxRawEvidence {
+		return bad("model returned an oversized evidence list")
+	}
+	raw := make([]comparison.Evidence, 0, len(*out.Evidence))
 	for _, e := range *out.Evidence {
-		r.Evidence = append(r.Evidence, comparison.Evidence{Dimension: comparison.Dimension(e.Dimension),
+		raw = append(raw, comparison.Evidence{Dimension: comparison.Dimension(e.Dimension),
 			Relation: comparison.Relation(e.Relation), Cue: e.Cue, Image: e.Image, Note: comparison.CleanNote(e.Note)})
 	}
+	if err := comparison.ValidateEvidenceItems(raw); err != nil {
+		return comparison.Result{Info: info}, invalidOutput("output_schema_invalid", "model comparison is outside the vocabulary", info, err)
+	}
+	// Models repeat items (live: one identical item up to the schema
+	// bound); exact repeats are dropped and each dimension is capped. The
+	// counts are kept as provenance.
+	r.Evidence, r.Dropped = comparison.NormalizeEvidence(raw)
 	if err := comparison.ValidateResult(r); err != nil {
 		return comparison.Result{Info: info}, invalidOutput("output_schema_invalid", "model comparison is outside the vocabulary", info, err)
 	}

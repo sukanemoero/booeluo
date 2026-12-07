@@ -228,7 +228,8 @@ const pairColumns = `p.id::text, p.run_id::text, p.pair_key, p.a_asset_id::text,
 	p.b_asset_id::text, p.b_revision, coalesce(p.b_region_id::text, ''), coalesce(p.candidate_id::text, ''),
 	r.profile_id, r.request_ref, r.policy_version, r.real_person,
 	r.character_verdict, r.character_model_verdict, r.character_confidence, r.character_adjustment,
-	r.work_verdict, r.work_model_verdict, r.work_confidence, r.work_adjustment`
+	r.work_verdict, r.work_model_verdict, r.work_confidence, r.work_adjustment,
+	coalesce(r.evidence_duplicates_dropped, 0), coalesce(r.evidence_over_cap_dropped, 0)`
 
 func scanPair(row pgx.Row) (comparison.PairView, error) {
 	var p comparison.PairView
@@ -236,7 +237,8 @@ func scanPair(row pgx.Row) (comparison.PairView, error) {
 	var real *bool
 	var cc, wc *float64
 	if err := row.Scan(&p.ID, &p.RunID, &p.Key, &p.A.AssetID, &p.A.Revision, &p.A.RegionID, &p.B.AssetID, &p.B.Revision,
-		&p.B.RegionID, &p.CandidateID, &profile, &reqRef, &policy, &real, &cv, &cmv, &cc, &ca, &wv, &wmv, &wc, &wa); err != nil {
+		&p.B.RegionID, &p.CandidateID, &profile, &reqRef, &policy, &real, &cv, &cmv, &cc, &ca, &wv, &wmv, &wc, &wa,
+		&p.Dropped.Duplicates, &p.Dropped.OverCap); err != nil {
 		return p, err
 	}
 	p.State = "pending"
@@ -420,13 +422,14 @@ func (s *ComparisonStore) CompletePair(ctx context.Context, l jobs.Lease, r Pair
 			INSERT INTO comparison_results (pair_id, profile_id, contract_version, policy_version, a_sha256, b_sha256,
 			    a_artifact_id, b_artifact_id, real_person, character_verdict, character_model_verdict, character_confidence,
 			    character_adjustment, work_verdict, work_model_verdict, work_confidence, work_adjustment, request_ref,
-			    character_observation_id, work_observation_id, job_id, step_id, attempt, fencing_token)
+			    character_observation_id, work_observation_id, job_id, step_id, attempt, fencing_token,
+			    evidence_duplicates_dropped, evidence_over_cap_dropped)
 			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, NULLIF($18, ''), $19, $20,
-			    $21, $22, $23, $24)`,
+			    $21, $22, $23, $24, $25, $26)`,
 			r.PairID, r.ProfileID, comparison.ContractVersion, comparison.PolicyVersion, r.A.StoredSHA256[:], r.B.StoredSHA256[:],
 			r.AArtifactID, r.BArtifactID, r.Result.RealPersonDetected, string(c.Verdict), string(c.ModelVerdict), c.Confidence,
 			c.Adjustment, string(w.Verdict), string(w.ModelVerdict), w.Confidence, w.Adjustment, r.RequestRef, obsIDs[0], obsIDs[1],
-			job.ID, st.ID, st.Attempt, st.FencingToken); err != nil {
+			job.ID, st.ID, st.Attempt, st.FencingToken, r.Result.Dropped.Duplicates, r.Result.Dropped.OverCap); err != nil {
 			return StepResult{}, mapErr(fmt.Errorf("postgres: insert comparison result: %w", err))
 		}
 		for i, e := range r.Result.Evidence {
@@ -436,7 +439,7 @@ func (s *ComparisonStore) CompletePair(ctx context.Context, l jobs.Lease, r Pair
 			}
 		}
 		res, _ := json.Marshal(map[string]any{"pair_id": r.PairID, "character": c.Verdict, "work": w.Verdict,
-			"real_person": r.Result.RealPersonDetected, "evidence": len(r.Result.Evidence)})
+			"real_person": r.Result.RealPersonDetected, "evidence": len(r.Result.Evidence), "evidence_dropped": r.Result.Dropped})
 		return StepResult{Output: res}, nil
 	})
 	return err

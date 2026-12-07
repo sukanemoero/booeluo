@@ -537,9 +537,13 @@ func plan(version string) jobs.Plan {
 
 const detectOut = `{"regions":[{"label":"face","box":[250,250,500,500]},{"label":"character","box":[0,0,1000,1000]},{"label":"other","box":[0,0,10,10]}]}`
 
+// compareOut repeats one evidence item three times (live models do): the
+// adapter keeps it once and records two dropped duplicates.
 const compareOut = `{"real_person":false,"character":{"verdict":"likely_same","confidence":0.8},"work":{"verdict":"likely_same","confidence":0.6},
  "evidence":[{"dimension":"character","relation":"supporting","cue":"hair","image":"both","note":"same red block"},
-             {"dimension":"work","relation":"supporting","cue":"art_style","image":"both","note":"same gradient"}]}`
+             {"dimension":"character","relation":"supporting","cue":"hair","image":"both","note":"same red block"},
+             {"dimension":"work","relation":"supporting","cue":"art_style","image":"both","note":"same gradient"},
+             {"dimension":"character","relation":"supporting","cue":"hair","image":"both","note":"same  red block"}]}`
 
 func (e *env) handlers(detectMock, compareMock *chatMock, setID string) (worker.Handler, worker.Handler, worker.Handler, worker.Handler) {
 	e.t.Helper()
@@ -731,6 +735,21 @@ func TestRegionsAndComparisonEndToEnd(t *testing.T) {
 	}
 	if judged.State != "judged" || len(judged.Judgments) != 2 || len(judged.Evidence) != 2 {
 		t.Fatalf("judged %+v", judged)
+	}
+	// Evidence normalization: exact repeats (after note cleaning) are
+	// kept once; the dropped count is provenance on the result, the
+	// observations and the step output.
+	if judged.Dropped != (corecmp.EvidenceDrop{Duplicates: 2}) {
+		t.Fatalf("dropped %+v", judged.Dropped)
+	}
+	if n := e.count(`SELECT count(*) FROM comparison_results WHERE pair_id = $1 AND evidence_duplicates_dropped = 2
+		AND evidence_over_cap_dropped = 0`, judged.ID); n != 1 {
+		t.Fatal("result row must record the dropped duplicates")
+	}
+	if n := e.count(`SELECT count(*) FROM observations WHERE kind = 'comparison' AND asset_id = $1
+		AND (value->'evidence_dropped'->>'duplicates')::int = 2 AND value->>'evidence_normalization' = 'acg-evidence-norm.v1'`, a.AssetID); n != 4 {
+		// Two judged pairs (b and d), two observations each.
+		t.Fatalf("observations with normalization provenance: %d", n)
 	}
 	// Policy: hair supports the character; art style alone does not make
 	// the same work.

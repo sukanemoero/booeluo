@@ -190,6 +190,9 @@ type pairView struct {
 	RealPerson  bool                     `json:"real_person_excluded"`
 	Judgments   []judgmentView           `json:"judgments"`
 	Evidence    []comparisonEvidenceView `json:"evidence"`
+	// EvidenceDropped counts evidence items removed by normalization
+	// (exact duplicates, items over the per-dimension cap); judged pairs.
+	EvidenceDropped *comparison.EvidenceDrop `json:"evidence_dropped,omitempty"`
 	// UntrustedNotes marks evidence notes as model text.
 	UntrustedNotes bool `json:"untrusted_notes"`
 }
@@ -204,6 +207,10 @@ func viewPair(p comparison.PairView) pairView {
 	}
 	for _, e := range p.Evidence {
 		v.Evidence = append(v.Evidence, comparisonEvidenceView{string(e.Dimension), string(e.Relation), e.Cue, e.Image, e.Note})
+	}
+	if p.State == "judged" {
+		d := p.Dropped
+		v.EvidenceDropped = &d
 	}
 	return v
 }

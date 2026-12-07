@@ -86,7 +86,7 @@ func TestVLMDetectorRejectsInvalidOutput(t *testing.T) {
 		"out of range":  {`{"regions":[{"label":"face","box":[0,0,1001,10]}]}`, "stop", "output_box_invalid"},
 		"unknown label": {`{"regions":[{"label":"real_person","box":[0,0,10,10]}]}`, "stop", "output_schema_invalid"},
 		"extra field":   {`{"regions":[],"note":"x"}`, "stop", "output_schema_invalid"},
-		"too many":      {`{"regions":[` + strings.Repeat(`{"label":"face","box":[0,0,10,10]},`, 4) + `{"label":"face","box":[0,0,10,10]}]}`, "stop", "output_schema_invalid"},
+		"too many":      {`{"regions":[` + strings.Repeat(`{"label":"face","box":[0,0,10,10]},`, regions.MaxRawDetections) + `{"label":"face","box":[0,0,10,10]}]}`, "stop", "output_schema_invalid"},
 		"truncated":     {`{"regions":[`, "length", "output_truncated"},
 		"three coords":  {`{"regions":[{"label":"face","box":[0,0,10]}]}`, "stop", "output_schema_invalid"},
 	} {
@@ -197,5 +197,76 @@ func TestCompareRealPersonPolicy(t *testing.T) {
 	if p.Character.Verdict != comparison.Inconclusive || p.Work.Verdict != comparison.Inconclusive || len(p.Evidence) != 0 ||
 		p.Character.Adjustment != "real_person_excluded" || p.Character.ModelVerdict != comparison.LikelySame {
 		t.Fatalf("%+v", p)
+	}
+}
+
+func TestCompareNormalizesRepeatedEvidence(t *testing.T) {
+	item := `{"dimension":"character","relation":"supporting","cue":"hair","image":"both","note":"Both images depict long white hair."}`
+	items := make([]string, comparison.MaxEvidence)
+	for i := range items {
+		items[i] = item
+	}
+	out := `{"real_person":false,"character":{"verdict":"likely_same","confidence":0.95},` +
+		`"work":{"verdict":"likely_same","confidence":0.9},"evidence":[` + strings.Join(items, ",") + `]}`
+	_, c := newComparer(t, out)
+	r, err := c.Compare(context.Background(), comparison.Request{A: testImage(10, 10), B: testImage(10, 10)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(r.Evidence) != 1 || r.Dropped.Duplicates != comparison.MaxEvidence-1 || r.Dropped.OverCap != 0 {
+		t.Fatalf("evidence %d dropped %+v", len(r.Evidence), r.Dropped)
+	}
+	if p := comparison.ApplyPolicy(r); p.Character.Verdict != comparison.LikelySame || p.Work.Verdict != comparison.Inconclusive {
+		t.Fatalf("%+v", p)
+	}
+
+	// An upstream that ignores maxItems: repeats beyond the schema bound
+	// are normalized; an invalid item among the dropped ones still fails.
+	items = make([]string, comparison.MaxEvidence+10)
+	for i := range items {
+		items[i] = item
+	}
+	_, c = newComparer(t, `{"real_person":false,"character":{"verdict":"likely_same","confidence":0.95},`+
+		`"work":{"verdict":"likely_same","confidence":0.9},"evidence":[`+strings.Join(items, ",")+`]}`)
+	r, err = c.Compare(context.Background(), comparison.Request{A: testImage(10, 10), B: testImage(10, 10)})
+	if err != nil || len(r.Evidence) != 1 || r.Dropped.Duplicates != comparison.MaxEvidence+9 {
+		t.Fatalf("%+v %v", r.Dropped, err)
+	}
+	bad := strings.Replace(out, item+"]", `{"dimension":"character","relation":"supporting","cue":"name","image":"a","note":""}]`, 1)
+	_, c = newComparer(t, bad)
+	_, err = c.Compare(context.Background(), comparison.Request{A: testImage(10, 10), B: testImage(10, 10)})
+	wantClass(t, err, jobs.ClassInvalidInput, "output_schema_invalid")
+	// More raw items than MaxRawEvidence is invalid output.
+	items = make([]string, comparison.MaxRawEvidence+1)
+	for i := range items {
+		items[i] = item
+	}
+	huge := `{"real_person":false,"character":{"verdict":"inconclusive","confidence":null},` +
+		`"work":{"verdict":"inconclusive","confidence":null},"evidence":[` + strings.Join(items, ",") + `]}`
+	_, c = newComparer(t, huge)
+	_, err = c.Compare(context.Background(), comparison.Request{A: testImage(10, 10), B: testImage(10, 10)})
+	wantClass(t, err, jobs.ClassInvalidInput, "output_schema_invalid")
+}
+
+func TestVLMDetectorRepeatedRegionsAreDedupedAndCounted(t *testing.T) {
+	// The model repeats one region beyond the requested maximum (4) and
+	// adds two distinct ones: nothing fails, Select keeps each box once
+	// and counts the repeats as filtered and the excess as truncated.
+	rep := strings.Repeat(`{"label":"character","box":[100,100,600,900]},`, 6)
+	out := `{"regions":[` + rep + `{"label":"face","box":[200,200,400,400]},{"label":"face","box":[500,200,700,400]},` +
+		`{"label":"face","box":[700,600,900,800]}]}`
+	_, d := newDetector(t, out, "stop")
+	res, err := d.Detect(context.Background(), detectReq(800, 600))
+	if err != nil || len(res.Detections) != 9 {
+		t.Fatalf("%d %v", len(res.Detections), err)
+	}
+	p := regions.DefaultPolicy()
+	p.MaxRegions, p.MinSidePx = 2, 1
+	sel, err := regions.Select(res.Detections, detectReq(800, 600).Input, p)
+	if err != nil || len(sel.Regions) != 2 || sel.Filtered != 5 || sel.Truncated != 2 || sel.Rejected != 0 {
+		t.Fatalf("%+v %v", sel, err)
+	}
+	if sel.Regions[0].Label != "character" || sel.Regions[0].Box == sel.Regions[1].Box {
+		t.Fatalf("%+v", sel.Regions)
 	}
 }
