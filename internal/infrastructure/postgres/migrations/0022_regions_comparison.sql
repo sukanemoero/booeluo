@@ -1,4 +1,5 @@
--- S4 regions + ACG comparison (pending; the lead assigns the final number).
+-- 0022_regions_comparison: S4 regions + ACG comparison (pending 0110
+-- renumbered at integration).
 --
 -- External transfer approvals, region detection sets, regions and their
 -- per-region outputs (crop artifact, region observation, optional region

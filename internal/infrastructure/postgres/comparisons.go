@@ -1,7 +1,7 @@
 package postgres
 
 // S4 ACG comparison and external transfer approval persistence (migration
-// pending 0110).
+// 0022).
 
 import (
 	"context"

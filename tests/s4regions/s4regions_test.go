@@ -1,6 +1,6 @@
 // Package s4regions holds the S4 region + ACG comparison integration
 // tests: real PostgreSQL + pgvector (own schema per test, embedded
-// migrations plus the pending 0110 migration), the real step runtime
+// migrations, including 0022), the real step runtime
 // store (fan-out manifest, children, fenced commits), the real provider
 // adapters against local mock HTTP servers, the real region crop
 // derivation (imaging, in-process instead of the isolated child) and an
@@ -26,7 +26,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"runtime"
 	"sync"
 	"testing"
 	"time"
@@ -58,16 +57,6 @@ func ctxT(t *testing.T) context.Context {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	t.Cleanup(cancel)
 	return ctx
-}
-
-func pendingMigration(t *testing.T) string {
-	_, file, _, _ := runtime.Caller(0)
-	p := filepath.Join(filepath.Dir(file), "..", "..", "internal", "infrastructure", "postgres", "migrations_pending", "0110_regions_comparison.sql")
-	b, err := os.ReadFile(p)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return string(b)
 }
 
 func testPool(t *testing.T) *pgxpool.Pool {
@@ -113,9 +102,6 @@ func testPool(t *testing.T) *pgxpool.Pool {
 	}
 	if _, err := m.Apply(ctx); err != nil {
 		t.Fatalf("apply migrations: %v", err)
-	}
-	if _, err := pool.Exec(ctx, pendingMigration(t)); err != nil {
-		t.Fatalf("apply pending 0110: %v", err)
 	}
 	return pool
 }

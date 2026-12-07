@@ -1,5 +1,5 @@
 // Package pgstore is the PostgreSQL implementation of writeback.Store
-// (migration 0100_writeback; it also reads 0101 asset_integrity, 0011
+// (migration 0020_writeback; it also reads 0021 asset_integrity, 0011
 // classifications and 0013 semantic snapshots).
 package pgstore
 

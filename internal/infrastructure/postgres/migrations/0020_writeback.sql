@@ -1,4 +1,4 @@
--- 0100_writeback (S5, pending: the lead renumbers it at merge).
+-- 0020_writeback (S5; pending 0100 renumbered at integration).
 --
 -- Booru tag writeback intent ledger. Every intended tag mutation is a row
 -- persisted BEFORE any Booru call; one HTTP send per post is an attempt row

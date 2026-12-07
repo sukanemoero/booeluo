@@ -1,6 +1,6 @@
 // Package pgstore is the PostgreSQL implementation of lifecycle.Store
 // (migration 0101_lifecycle; ConfirmDeletion also touches the derived
-// tables of 0011-0019 and 0100 writeback proposals).
+// tables of 0011-0019, 0020 writeback proposals and 0021 lifecycle).
 package pgstore
 
 import (

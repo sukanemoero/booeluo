@@ -1,4 +1,4 @@
--- 0101_lifecycle (S5, pending: the lead renumbers it at merge).
+-- 0021_lifecycle (S5; pending 0101 renumbered at integration).
 --
 -- Integrity watchdog state. The watchdog only reads (Booru API, stored
 -- originals) and records evidence; it never deletes an original. A status

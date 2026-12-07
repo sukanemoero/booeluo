@@ -13,9 +13,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"os"
-	"path/filepath"
-	"runtime"
-	"sort"
 	"testing"
 	"time"
 
@@ -30,12 +27,6 @@ func Ctx(t *testing.T) context.Context {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	t.Cleanup(cancel)
 	return ctx
-}
-
-// PendingDir is the pending migrations directory of this source tree.
-func PendingDir() string {
-	_, file, _, _ := runtime.Caller(0)
-	return filepath.Join(filepath.Dir(file), "..", "..", "..", "infrastructure", "postgres", "migrations_pending")
 }
 
 // Pool returns a pool on a fresh schema (dropped at cleanup) with all
@@ -82,20 +73,6 @@ func Pool(t *testing.T) *pgxpool.Pool {
 	}
 	if _, err := m.Apply(ctx); err != nil {
 		t.Fatalf("apply migrations: %v", err)
-	}
-	files, err := filepath.Glob(filepath.Join(PendingDir(), "01*.sql"))
-	if err != nil || len(files) == 0 {
-		t.Fatalf("pending migrations: %v (%d files)", err, len(files))
-	}
-	sort.Strings(files)
-	for _, f := range files {
-		sql, err := os.ReadFile(f)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := pool.Exec(ctx, string(sql)); err != nil {
-			t.Fatalf("apply %s: %v", filepath.Base(f), err)
-		}
 	}
 	return pool
 }

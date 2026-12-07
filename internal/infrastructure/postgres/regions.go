@@ -1,6 +1,6 @@
 package postgres
 
-// S4 region workflow persistence (migration pending 0110): detection sets
+// S4 region workflow persistence (migration 0022): detection sets
 // committed with the fan-out manifest of the detection step, regions, the
 // per-region outputs committed by each child step, and read views.
 
