@@ -67,6 +67,29 @@ func newClient(conn Connection, planOnly bool) (*Client, error) {
 	return &Client{conn: conn, http: hc, key: key, now: time.Now, planOnly: planOnly}, nil
 }
 
+// newResolvedClient builds a client whose authentication was decided
+// explicitly by the version-2 registry (auth: api_key with the resolved
+// key, or auth: none with an empty one). It applies every connection check
+// except the legacy inference "no api_key_file means loopback only", which
+// the explicit auth mode replaces. A plan-only client never loads the TLS
+// client certificate or CA files: it cannot send.
+func newResolvedClient(conn Connection, key secrets.Secret, planOnly bool) (*Client, error) {
+	conn = conn.withDefaults()
+	if err := conn.validate(false); err != nil {
+		return nil, err
+	}
+	transport := conn
+	if planOnly {
+		key = secrets.Secret{}
+		transport.TLS = TLSConfig{ServerName: conn.TLS.ServerName}
+	}
+	hc, err := transport.httpClient()
+	if err != nil {
+		return nil, err
+	}
+	return &Client{conn: conn, http: hc, key: key, now: time.Now, planOnly: planOnly}, nil
+}
+
 // Connection returns the validated connection (no secret).
 func (c *Client) Connection() Connection { return c.conn }
 

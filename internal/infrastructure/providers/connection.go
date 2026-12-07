@@ -186,6 +186,15 @@ func (c Connection) Validate() error { return c.validate(true) }
 // validate checks the connection; sending=false skips the credential
 // requirement (plan-only clients never send).
 func (c Connection) validate(sending bool) error {
+	if errs := c.problems(sending); len(errs) > 0 {
+		return fmt.Errorf("provider connection %q: %w", c.Name, errors.Join(errs...))
+	}
+	return nil
+}
+
+// problems lists every violation of the connection (see validate). The
+// version-2 registry reports them under the connection's YAML path.
+func (c Connection) problems(sending bool) []error {
 	c = c.withDefaults()
 	var errs []error
 	bad := func(format string, a ...any) { errs = append(errs, fmt.Errorf(format, a...)) }
@@ -251,10 +260,7 @@ func (c Connection) validate(sending bool) error {
 			bad("unknown capability %q", cp)
 		}
 	}
-	if len(errs) > 0 {
-		return fmt.Errorf("provider connection %q: %w", c.Name, errors.Join(errs...))
-	}
-	return nil
+	return errs
 }
 
 // Supports reports whether the connection declares capability cp.

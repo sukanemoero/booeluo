@@ -364,7 +364,16 @@ func applyEnv(cfg *Config, lookup func(string) (string, bool)) error {
 	bindings = append(bindings,
 		envBinding{"SECURITY_CLAMAV_ADDRESS", func(v string) error { cfg.Security.ClamAV.Address = v; return nil }},
 		envBinding{"ATTRIBUTES_ARTIFACT_ROOT", func(v string) error { cfg.Attributes.ArtifactRoot = v; return nil }},
+		envBinding{"PROVIDERS_ENABLED", func(v string) error {
+			b, err := strconv.ParseBool(v)
+			if err != nil {
+				return errors.New("must be true or false")
+			}
+			cfg.Providers.Enabled = &b
+			return nil
+		}},
 		envBinding{"PROVIDERS_CONFIG_FILE", func(v string) error { cfg.Providers.ConfigFile = v; return nil }},
+		envBinding{"PROVIDERS_SECRETS_DIR", func(v string) error { cfg.Providers.SecretsDir = v; return nil }},
 		envBinding{"PROVIDERS_ARTIFACT_ROOT", func(v string) error { cfg.Providers.ArtifactRoot = v; return nil }},
 		envBinding{"PROVIDERS_LEDGER_SCRIPT", func(v string) error { cfg.Providers.Ledger.Script = v; return nil }},
 		envBinding{"PROVIDERS_LEDGER_DIR", func(v string) error { cfg.Providers.Ledger.Dir = v; return nil }})

@@ -23,21 +23,34 @@ const RoleWorkerVision Role = "worker-vision"
 // embed_image and index steps of worker-embedding) and the API's query
 // embedder and text reranker.
 type ProvidersConfig struct {
-	// ConfigFile is the provider YAML (connection, vision, embedding,
-	// rerank). Empty disables provider-backed features (required for
-	// worker-vision).
+	// Enabled is the global AI switch. Unset: AI is enabled exactly when
+	// config_file is set (the behavior before the switch existed). false
+	// disables every provider-backed feature even when a provider file is
+	// configured, so the file can stay in place; true requires
+	// config_file. Enabling AI never authorizes a paid call or an
+	// external image transfer by itself: the budget account and the
+	// per-asset transfer approval still decide.
+	Enabled *bool `yaml:"enabled"`
+	// ConfigFile is the provider YAML: the version-2 registry
+	// (connections, profiles, budget accounts) or the legacy
+	// single-connection file. Required for worker-vision.
 	ConfigFile string `yaml:"config_file"`
+	// SecretsDir anchors relative api_key_file and TLS file paths of the
+	// provider file (default: the directory of config_file).
+	SecretsDir string `yaml:"secrets_dir"`
 	// ArtifactRoot is the read-only root of preprocessing derivatives
 	// (the same directory as attributes.artifact_root).
 	ArtifactRoot string `yaml:"artifact_root"`
-	// Ledger is the external campaign budget ledger every provider call
-	// reserves through before dispatch.
+	// Ledger is the legacy external campaign budget ledger. It is used
+	// only with the legacy (unversioned) provider file; a version-2 file
+	// uses the native PostgreSQL ledger and rejects ledger.script/dir.
 	Ledger LedgerConfig `yaml:"ledger"`
 }
 
 // LedgerConfig locates the campaign ledger CLI.
 type LedgerConfig struct {
-	// Script is the ledger CLI (ledger.py). Required with config_file.
+	// Script is the ledger CLI (ledger.py). Required with a legacy
+	// provider file.
 	Script string `yaml:"script"`
 	// Dir is passed as --ledger-dir. It is for local mocks only: the
 	// workers refuse it unless the provider endpoint is loopback.
@@ -78,34 +91,43 @@ func defaultVision() VisionConfig {
 	}}
 }
 
-// usesProviders reports whether role r reads the providers section.
+// usesProviders reports whether role r reads the providers section. The
+// migrate role reads the provider file only (to provision profiles, vector
+// spaces and budget accounts); it never reads a provider key.
 func (r Role) usesProviders() bool {
-	return r == RoleWorkerVision || r == RoleWorkerEmbedding || r == RoleAPI
+	return r == RoleWorkerVision || r == RoleWorkerEmbedding || r == RoleAPI || r == RoleMigrate
 }
 
-// ProvidersEnabled reports whether provider-backed features are
-// configured for this role.
-func (c *Config) ProvidersEnabled() bool { return c.Providers.ConfigFile != "" }
+// ProvidersEnabled reports whether provider-backed features (AI) are
+// enabled for this role.
+func (c *Config) ProvidersEnabled() bool { return c.Providers.IsEnabled() }
+
+// IsEnabled resolves the global AI switch (see Enabled).
+func (p ProvidersConfig) IsEnabled() bool {
+	if p.Enabled != nil {
+		return *p.Enabled
+	}
+	return p.ConfigFile != ""
+}
 
 func (p ProvidersConfig) validate(required bool) []error {
 	var errs []error
 	add := func(format string, a ...any) { errs = append(errs, fmt.Errorf(format, a...)) }
-	if p.ConfigFile == "" {
+	if !p.IsEnabled() {
 		if required {
-			add("providers.config_file is required for this role")
+			add("AI is disabled, but this role only runs provider steps: set providers.config_file (and providers.enabled: true)")
 		}
 		return errs
 	}
-	for k, v := range map[string]string{"providers.config_file": p.ConfigFile, "providers.ledger.script": p.Ledger.Script} {
-		if v == "" || !filepath.IsAbs(v) {
+	if p.ConfigFile == "" {
+		add("providers.enabled is true but providers.config_file is not set")
+		return errs
+	}
+	for k, v := range map[string]string{"providers.config_file": p.ConfigFile, "providers.secrets_dir": p.SecretsDir,
+		"providers.artifact_root": p.ArtifactRoot, "providers.ledger.script": p.Ledger.Script, "providers.ledger.dir": p.Ledger.Dir} {
+		if v != "" && !filepath.IsAbs(v) {
 			add("%s must be an absolute path", k)
 		}
-	}
-	if p.ArtifactRoot != "" && !filepath.IsAbs(p.ArtifactRoot) {
-		add("providers.artifact_root must be an absolute path")
-	}
-	if p.Ledger.Dir != "" && !filepath.IsAbs(p.Ledger.Dir) {
-		add("providers.ledger.dir must be an absolute path")
 	}
 	if p.Ledger.Phase != "smoke" && p.Ledger.Phase != "campaign" {
 		add("providers.ledger.phase must be smoke or campaign")
