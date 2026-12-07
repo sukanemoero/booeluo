@@ -4,6 +4,7 @@ This document is the reference for every booeluo configuration setting: how the 
 
 All booeluo binaries read one YAML file, given with `-config <file>` or the `BOOELUO_CONFIG` environment variable. [configs/booeluo.example.yaml](../configs/booeluo.example.yaml) is a commented example for local runs, and [deploy/config/booeluo.compose.yaml](../deploy/config/booeluo.compose.yaml) is the file mounted into the Compose containers.
 
+- [Where to change settings](#where-to-change-settings)
 - [How configuration is loaded](#how-configuration-is-loaded)
 - [Local Compose files](#local-compose-files)
 - [Secrets](#secrets)
@@ -11,6 +12,57 @@ All booeluo binaries read one YAML file, given with `-config <file>` or the `BOO
 - [Cross-section rules](#cross-section-rules)
 - [TLS](#tls)
 - [External services and Compose profiles](#external-services-and-compose-profiles)
+
+## Where to change settings
+
+For the normal personal-library installation, copy the three local templates as described in [Installation](installation.md#step-2-choose-your-settings). The examples contain no secret values. No edits are necessary if you accept the defaults.
+
+| File | Purpose | Common changes |
+|---|---|---|
+| `deploy/.env` | Host-side choices | Published ports, chosen application YAML, TLS directory |
+| `deploy/config/booeluo.local.yaml` | Application settings | Login policy, storage limits, internal service connections, optional AI |
+| `deploy/compose.override.yaml` | Container mounts | Web build, certificates, service secrets; normally keep the library template unchanged |
+| `deploy/secrets/` | Private credential files | Generated passwords and login tokens; never commit them |
+| `deploy/config/providers.local.yaml` | Future provider configuration | Connection and model routing, copied from the reference example only when deployment support is ready |
+
+### Example: change the browser port
+
+Open `deploy/.env` and change `BOOELUO_API_HOST_PORT=8080` to `BOOELUO_API_HOST_PORT=8090`. Start or recreate the API with the same local configuration and open https://127.0.0.1:8090. Do not change the internal API listen port or the database hostnames.
+
+### Example: allow administrator sign-in
+
+Open `deploy/config/booeluo.local.yaml` and change only `api.session.allow_admin` from `false` to `true`. Recreate the API with the same Compose files; use the private admin token to sign in. The default client token is sufficient for normal library use. Keep secure cookies enabled.
+
+### Example: image upload limits
+
+The normal limit is 16 MiB and 16,777,216 pixels. The API upload limit, security-gate limit, scanner stream limit, decoder bounds and worker input limit must remain compatible. Do not increase just the API limit; see the role settings and [Cross-section rules](#cross-section-rules). Large-image support should be planned, not achieved by bypassing the scanner.
+
+### AI provider and writeback status
+
+The standard installation intentionally leaves `providers.config_file` empty. Actual provider-backed execution still uses a mandatory external campaign ledger; the current scratch images do not include its Python runtime. The native ledger schema is not yet a wired replacement. There is no complete supported one-click AI deployment or Web UI provider setup at present.
+
+The [provider reference template](../deploy/config/providers.example.yaml) contains the reviewed OpenRouter connection and model defaults. It is not loaded automatically. The model and routing values are tied to reviewed immutable profiles: arbitrary replacement models may fail startup checks. Price values are the repository's recorded snapshot, not a current price quote. When the deployment path is ready, the local provider file and key must be mounted into the API and provider workers, and the budget ledger must be operational. Do not enable the commented provider path simply by adding a key.
+
+The reviewed paid text-reranker alternative is:
+
+```yaml
+rerank:
+  id: or-qwen3-rerank-8b-zdr-v1
+  model: qwen/qwen3-reranker-8b
+  routing:
+    only: [fireworks, primeintellect]
+    data_collection: deny
+    zdr: true
+  prices:
+    prompt_per_m: "0.20"
+    snapshot: openrouter-2026-12-07
+```
+
+The provider file is a reference for configuration and development, not permission to spend money or transfer images. Keep external image transfer opt-in. Automatic AI tag writeback is off by default; do not bypass the production send restriction or guard.
+
+### Root configuration preview
+
+The version-2 root configuration example is a preview for the read-only `booeluoctl config`, `validate` and `plan` commands. It does not replace the live Compose installation settings yet. See [ADR 0002](adr/0002-root-config-w1-slice.md).
 
 ## How configuration is loaded
 

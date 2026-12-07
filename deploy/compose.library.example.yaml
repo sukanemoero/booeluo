@@ -1,0 +1,10 @@
+# Local browser UI mounts. Copy to compose.override.yaml.
+# Requires the library config, a built web/dist directory, generated Booru
+# service credentials and trusted local TLS files.
+services:
+  api:
+    secrets:
+      - moebooru_service_api_key
+    volumes:
+      - ../web/dist:/opt/booeluo-ui:ro
+      - "${BOOELUO_UI_TLS_DIR:?set BOOELUO_UI_TLS_DIR in deploy/.env}:/run/booeluo-ui-tls:ro"

@@ -6,135 +6,33 @@ application that talks only to `/v1/*` on the API. The contract is
 
 ## Local Web UI step by step
 
-**Scope and status:** the UI, browser sessions, authorized media and Booru BFF are implemented. The default Compose configuration does not automatically enable or mount them. The following is a source-checked local HTTPS example, not a fresh-install live-acceptance result. First complete the [installation guide](installation.md#quick-install), including the permanent-storage check. If the UI setup fails, keep using the working API and native Moebooru. This is for a fresh default single-host installation, with the browser on that host; do not use it as a public deployment recipe.
+The normal [installation guide](installation.md) prepares the browser configuration before starting the backend. Follow its steps for a new library. The ready-made templates enable secure sessions, a read-only Booru BFF, and serving the built UI over local HTTPS. You do not need to create an additional override or repeat the configuration step.
 
-### 1. Build the UI
+For an existing headless installation, first back up the current configuration and data. Keep the existing database, secret directory, topology and any custom settings. Review and merge the changes from:
 
-Install Node.js 24 and pnpm 10, the toolchain used by the current validation workflow, using [Node.js](https://nodejs.org/) and [pnpm](https://pnpm.io/installation). From the repository root:
+- [Local library configuration](../deploy/config/booeluo.library.example.yaml): API session, TLS, BFF, UI directory and the storage-and-metadata upload default.
+- [Local Compose overlay](../deploy/compose.library.example.yaml): service key, built UI and TLS mounts.
+- [Host settings template](../deploy/library.env.example): config selection, published port and certificate directory.
 
-```bash
-node --version
-pnpm --version
-make web-install
-make web-build
-test -f web/dist/index.html && echo "UI build ready"
-```
+Do not overwrite existing local files with a fresh-install template. Build the UI and prepare the certificate as in [installation step 3](installation.md#step-3-prepare-the-browser-interface), then recreate the API using the correct local Compose configuration. A full fresh-machine Compose/UI acceptance run remains outstanding.
 
-The locked dependencies and build must succeed. Do not update dependencies just to bypass a lockfile error. Neither Node.js nor a provider key is needed by the basic backend.
+### Sign in
 
-### 2. Create trusted local HTTPS credentials
+Open the configured HTTPS address (default https://127.0.0.1:8080). Use the token from `deploy/secrets/api_client_token`. For administrator access, explicitly enable `api.session.allow_admin` in the local YAML and use the admin token. Keep secure cookies enabled.
 
-The container listens on `0.0.0.0:8080` even though the host port is loopback-only. Configuration rejects an insecure browser cookie on that non-loopback listener unless TLS is enabled. Keep Secure cookies enabled. Install [mkcert](https://github.com/FiloSottile/mkcert#installation) on the computer where the browser runs, then create a local trusted certificate. Keep the key outside the repository and outside the database secret bundle.
+On Upload, select **Store + source metadata, no AI (p1-storage-v2)** before choosing images, unless the AI deployment is separately configured and verified. The current UI's initial selection is the full-analysis plan. Leave external AI transfer unchecked for local-only storage.
 
-```bash
-mkcert -install
-export BOOELUO_UI_TLS_DIR="$HOME/.local/share/booeluo/ui-tls"
-mkdir -p "$BOOELUO_UI_TLS_DIR"
-chmod 700 "$BOOELUO_UI_TLS_DIR"
-mkcert -cert-file "$BOOELUO_UI_TLS_DIR/tls.crt" \
-  -key-file "$BOOELUO_UI_TLS_DIR/tls.key" 127.0.0.1 localhost
-chmod 644 "$BOOELUO_UI_TLS_DIR/tls.crt" "$BOOELUO_UI_TLS_DIR/tls.key"
-chmod 755 "$BOOELUO_UI_TLS_DIR"
-```
-
-Use a private parent directory readable only by your account (for example, create a private parent with mode 700). The inner certificate directory/files need to be readable by the container user; the mount is read-only. Do not share the leaf private key or mkcert's local CA private key, and never commit either. If the browser does not trust the certificate, fix its trust store rather than clicking through warnings. If SELinux prevents a bind mount, follow the engine's local volume-labeling guidance for those specific directories; do not disable SELinux globally.
-
-### 3. Enable the UI in local configuration
-
-The following commands are only for a fresh default installation with no existing local override files. They refuse to overwrite existing files. If you already use any of them, merge the equivalent settings manually using [configuration.md](configuration.md#local-compose-files).
-
-```bash
-(
-  set -eu
-  for f in deploy/.env deploy/config/booeluo.local.yaml deploy/compose.override.yaml; do
-    if [ -e "$f" ]; then
-      echo "STOP: $f already exists. Merge settings manually."
-      exit 1
-    fi
-  done
-  test -f web/dist/index.html
-  test -s deploy/secrets/moebooru_service_api_key
-  test -s "$BOOELUO_UI_TLS_DIR/tls.crt"
-  test -s "$BOOELUO_UI_TLS_DIR/tls.key"
-  cp deploy/config/booeluo.compose.yaml deploy/config/booeluo.local.yaml
-  sed -i '/^api:$/a\  session:\n    enabled: true\n    secure_cookie: true\n    allow_admin: false\n  booru:\n    enabled: true\n    edits: "off"\n  ui:\n    dir: /opt/booeluo-ui' deploy/config/booeluo.local.yaml
-  printf '%s\n' 'BOOELUO_CONFIG_FILE=./config/booeluo.local.yaml' > deploy/.env
-  printf 'BOOELUO_UI_TLS_DIR=%s\n' "$BOOELUO_UI_TLS_DIR" >> deploy/.env
-  cat > deploy/compose.override.yaml <<'YAML'
-services:
-  api:
-    secrets:
-      - moebooru_service_api_key
-    volumes:
-      - ../web/dist:/opt/booeluo-ui:ro
-      - ${BOOELUO_UI_TLS_DIR:?set the local UI certificate directory}:/run/booeluo-ui-tls:ro
-    environment:
-      BOOELUO_API_TLS_CERT_FILE: /run/booeluo-ui-tls/tls.crt
-      BOOELUO_API_TLS_KEY_FILE: /run/booeluo-ui-tls/tls.key
-YAML
-)
-```
-
-If you use a path containing spaces or Compose-special characters, use a properly quoted value in `deploy/.env` and verify the rendered mount. The three local files are Git-ignored. The YAML enables only the browser session and read-only Booru operations; the API gets its existing service key, not the native administrator password. The built UI and leaf certificate/key are mounted read-only. Do not change the API port publication to a public address.
-
-### 4. Restart and check the API
-
-```bash
-make bootstrap-plan
-```
-
-Continue only if the plan accepts the existing topology. Then:
-
-```bash
-make compose-up
-curl --cacert "$(mkcert -CAROOT)/rootCA.pem" -fsS \
-  https://127.0.0.1:8080/health/ready
-```
-
-Expected: readiness status `ready`. The API now uses HTTPS; use that URL (and normal certificate validation) for subsequent CLI calls. For example:
-
-```bash
-TOKEN=$(cat deploy/secrets/api_client_token)
-curl --cacert "$(mkcert -CAROOT)/rootCA.pem" -fsS \
-  https://127.0.0.1:8080/v1/booru/posts?limit=1 \
-  -H "Authorization: Bearer $TOKEN" | jq
-```
-
-The Booru list should respond successfully. If not, check whether Moebooru is running and whether the API service secret is mounted.
-
-### 5. Log in and try the library
-
-Open <https://127.0.0.1:8080> in the local browser. Obtain the client token privately:
-
-```bash
-cat deploy/secrets/api_client_token
-```
-
-Paste its content into the booeluo login form (not the Moebooru username/password). Open Library and confirm the stored post. On Upload, choose **Store + source metadata, no AI (p1-storage-v2)** before adding the first test file. The UI's default full-analysis plan is not appropriate for a storage-only stack. Leave external AI transfer unchecked.
-
-Admin browser sessions are off by design. If you need admin UI access, change `api.session.allow_admin` to `true` in the local YAML only, and recreate the API using the same Compose files:
-
-```bash
-ENGINE=${CONTAINER_ENGINE:-podman}
-"$ENGINE" compose -f deploy/compose.yaml -f deploy/compose.override.yaml \
-  up -d --no-deps --force-recreate --wait api
-```
-
-Use the admin token only in the trusted local HTTPS session. Restarting the API logs out existing sessions. Keep native post edits and writeback disabled.
-
-### 6. Troubleshooting and later changes
+### Troubleshooting
 
 | Symptom | Check |
 |---|---|
-| API fails after enabling UI | Inspect API/migrate logs and the local override; check TLS key readability, `api.ui.dir` and the Booru key. |
-| Browser certificate warning | Verify mkcert trust and that the URL uses 127.0.0.1. Do not disable verification. |
-| Login is unavailable or 404 | Confirm `api.session.enabled`, correct HTTPS origin and that the new YAML is actually mounted. |
-| Library unavailable | Confirm `api.booru.enabled`, `moebooru_service_api_key` mount, Moebooru service and authorization. |
-| Admin login denied | Admin browser sessions are intentionally disabled unless explicitly enabled. |
-| Upload never completes | Choose p1-storage-v2 and confirm ClamAV, ingestion and metadata workers are healthy. |
-| Advanced analysis unavailable | See [AI and deployment limits](installation.md#ai-and-deployment-limits); configuring the UI does not configure a provider. |
+| No login page | Confirm the built UI is mounted at `api.ui.dir` and the API is using the library YAML. |
+| TLS error | Verify the mounted certificate/key and the browser's local trust configuration. |
+| Login rejected | Use the correct API token and HTTPS origin. |
+| Library cannot load | Confirm Booru is running, the service key is mounted and `api.booru.enabled` is true. |
+| Upload is waiting | Verify ingestion, metadata and ClamAV, and use the storage-only plan. |
 
-If you need to undo this optional setup, stop the API/stack using [daily operations](operations.md#daily-operations-step-by-step), move only the three local files created in step 3 to a private backup directory (do not delete preexisting custom settings), then restart with the original configuration and URL. Do not remove image/database volumes or generated passwords. Rebuild the UI with `make web-build` after source changes. Use the actual API configuration and read-only mounts; the browser should not hold service credentials.
+The following sections are for UI developers and advanced operators.
 
 ## How the browser authenticates
 

@@ -1,5 +1,7 @@
 # Testing
 
+> This page is for developers and maintainers. Normal users should follow [Installation](installation.md) and use the library; no test suite is required for everyday installation or startup.
+
 This document is for developers and operators who run or extend booeluo's test suites: what each suite covers, how to run it, which gate variables enable it and how the suites stay away from real data. Results of the release acceptance runs are recorded in [acceptance.md](acceptance.md).
 
 booeluo has four levels of tests: unit tests that need nothing, integration tests against a real PostgreSQL and NATS, an in-process end-to-end test of the whole pipeline, and acceptance tests that run the real binaries and containers, including fault injection. P1 (Storage First) adds a storage fault matrix against a real Moebooru, a deployment topology matrix, TLS/authentication failure paths and a backup/restore drill. Every suite that needs services is skipped by `go test ./...` unless its gate variable is set.

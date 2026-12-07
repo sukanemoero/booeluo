@@ -350,3 +350,8 @@ The release runs: all suites on 2febcd9, and the backup drill and the P0 → P1 
 - **External Moebooru:** upgrading or backing up an externally managed Moebooru is not covered (the topology `0:0` case only reads and writes a separately deployed one); upgrades between Moebooru revisions are not verified.
 - **Partial:** the `stale` metadata state and stale-observation ordering are covered by unit/integration tests only; no process-level worker-metadata crash scenario; a refused TCP connection to Moebooru is seen only through the proxy (as 502).
 - **Out of scope for P1:** high availability and multiple replicas, Kubernetes, S3 or other object storage, real AI models and recognition workers, a frontend, Caddy or another reverse proxy, a watchdog or automatic metadata polling, Prometheus-based monitoring.
+
+
+## Semantic Booru acceptance
+
+Later semantic and Web UI acceptance runs are recorded in the [first handoff](handoff/2026-12-07-semantic-booru.zh-TW.md) and [second live acceptance report](handoff/2026-12-07-live-acceptance-round2.zh-TW.md). These reports document their historical run conditions and remaining limitations, not a guarantee for a new Compose installation. The complete beginner installation and real-provider Compose path still require a fresh deployment check.

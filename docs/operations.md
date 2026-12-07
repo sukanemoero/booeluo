@@ -2,6 +2,7 @@
 
 How to run the booeluo stack with Compose, what the one-shot `migrate` step does, and how to observe a running system. To install the stack for the first time, follow [installation.md](installation.md); this page is the reference behind it. Configuration keys are described in [configuration.md](configuration.md).
 
+- [Daily operations step by step](#daily-operations-step-by-step)
 - [Running with Compose](#running-with-compose)
 - [Bootstrap](#bootstrap)
 - [Processing database roles](#processing-database-roles)
@@ -23,6 +24,45 @@ How to run the booeluo stack with Compose, what the one-shot `migrate` step does
 - [Backup and restore](#backup-and-restore)
 - [Upgrading from P0](#upgrading-from-p0)
 - [Known limits](#known-limits)
+
+## Daily operations step by step
+
+After finishing the [installation guide](installation.md), keep the same project, engine, local configuration and secret directory. Ordinary users do not need the development acceptance commands later on this page.
+
+### Start an existing library
+
+```bash
+# Docker users: export CONTAINER_ENGINE=docker
+make compose-up
+make booru-up
+make ingestion-up
+make metadata-up
+```
+
+Open the configured URL. For the local library template, it is https://127.0.0.1:8080 unless you changed the port. A restart may require signing in again. Do not repeat bootstrap or database provisioning just to restart.
+
+### Stop without losing images
+
+```bash
+make metadata-down
+make ingestion-down
+make booru-down
+make compose-down
+```
+
+If you explicitly started semantic workers, stop them first with `make semantic-down`. These commands keep all data volumes and credentials. Do not run a volume prune or use `down -v` unless you deliberately intend to erase the library.
+
+### Apply a local setting change
+
+Back up your settings first. Edit the appropriate local file (see [Configuration](configuration.md#where-to-change-settings)), and use `make bootstrap-plan` if changing deployment settings. For a browser-only API configuration change with the standard library override, recreate just the API:
+
+```bash
+ENGINE=${CONTAINER_ENGINE:-podman}
+"$ENGINE" compose -f deploy/compose.yaml -f deploy/compose.override.yaml \
+  up -d --no-deps --force-recreate --wait api
+```
+
+For topology, database credentials, storage or AI settings, follow the relevant reference rather than blindly recreating services. Do not change server counts to troubleshoot an existing library. Rebuild the browser with `make web-build` when its source changes.
 
 ## Running with Compose
 

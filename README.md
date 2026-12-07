@@ -17,30 +17,9 @@ booeluo is under active development. Permanent storage and the basic processing 
 
 ## Getting started
 
-The recommended setup is a single Linux computer with Podman or Docker, a compatible Docker Compose v2 provider, Git, Make, Bash, curl and jq. PostgreSQL and NATS are included in the local container stack.
+On a Linux computer with Podman or Docker, follow the [installation guide](docs/installation.md). It includes ready-to-copy settings, permanent storage, the browser interface and your first upload. No AI account or developer test suite is required.
 
-**New to self-hosting?** Start with the [step-by-step installation guide](docs/installation.md). It explains prerequisites, setup, your first upload and how to recover from common errors.
-
-For a fresh local installation, the basic backend starts with:
-
-```bash
-git clone --branch dev https://github.com/sukanemoero/booeluo.git
-cd booeluo
-make secrets-init
-make bootstrap-plan
-```
-
-If the plan reports no refusals, continue:
-
-```bash
-make bootstrap
-make compose-up
-curl -fsS http://127.0.0.1:8080/health/ready
-```
-
-Docker users should first set `CONTAINER_ENGINE=docker` in their terminal. The commands above start the backend, not the complete image library or browser UI.
-
-Continue with the [permanent storage setup](docs/installation.md#11-enable-permanent-storage-in-moebooru-optional) to save images, then the [Web UI setup](docs/ui-development.md#local-web-ui-step-by-step) if you prefer to use the React interface.
+Already installed? See [daily operations](docs/operations.md#daily-operations-step-by-step) to start, stop or maintain your library. For custom ports, connections and optional AI configuration, see [configuration](docs/configuration.md#where-to-change-settings).
 
 ## Documentation
 
