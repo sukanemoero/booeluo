@@ -1,0 +1,16 @@
+# Optional Moebooru image with the booeluo writeback guard (S5).
+#
+# Derived from the regular image (deploy/moebooru/Containerfile, built by
+# `make booru-image`); adds only config/initializers/zz_booeluo_writeback_guard.rb
+# (deploy/moebooru/booeluo_writeback_guard.rb): a post row lock + re-read at
+# the top of Post#commit_tags, an optional expected-tags precondition (409)
+# and GET /booeluo/writeback_capabilities.json. Owner approval is required
+# before this image replaces the regular one.
+#
+#   podman build --build-arg BASE_TAG=fc5b4e28-b2 \
+#     -f deploy/moebooru/Containerfile.writeback-guard \
+#     -t localhost/booeluo/moebooru:fc5b4e28-b2-wb1 deploy/moebooru
+ARG BASE_TAG=fc5b4e28-b2
+FROM localhost/booeluo/moebooru:${BASE_TAG}
+COPY booeluo_writeback_guard.rb /app/config/initializers/zz_booeluo_writeback_guard.rb
+RUN ruby -c /app/config/initializers/zz_booeluo_writeback_guard.rb >/dev/null

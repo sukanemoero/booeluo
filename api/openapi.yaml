@@ -1641,6 +1641,348 @@ paths:
         '404': {$ref: '#/components/responses/NotFound'}
         '503': {$ref: '#/components/responses/Unavailable'}
   # ---- end of the regions + comparison block
+  # ---- Writeback and lifecycle (S5; all admin; 503 not_enabled while the
+  # service is not wired). Added by the writeback team; the lead merges.
+  /v1/writeback/status:
+    get:
+      tags: [operations]
+      operationId: writebackStatus
+      summary: 'Writeback mode, verified Booru capability, policy and ledger counts'
+      responses:
+        '200':
+          description: 'Status.'
+          content:
+            application/json:
+              schema: {type: object}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /v1/writeback/proposals:
+    get:
+      tags: [operations]
+      operationId: listWritebackProposals
+      summary: 'List tag proposals (intent ledger)'
+      parameters:
+        - {name: state, in: query, description: 'Comma-separated proposal states.', schema: {type: string}}
+        - {name: asset_id, in: query, schema: {type: string, format: uuid}}
+        - {name: after, in: query, description: Keyset cursor (proposal ID of the last row seen)., schema: {type: string, format: uuid}}
+        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 500, default: 100}}
+      responses:
+        '200':
+          description: 'Page.'
+          content:
+            application/json:
+              schema: {type: object, properties: {items: {type: array, items: {$ref: '#/components/schemas/WritebackProposal'}}, next_after: {type: string, format: uuid}}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /v1/writeback/proposals/{id}:
+    get:
+      tags: [operations]
+      operationId: getWritebackProposal
+      summary: 'One proposal'
+      parameters:
+        - $ref: '#/components/parameters/ResourceId'
+      responses:
+        '200':
+          description: 'Proposal.'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/WritebackProposal'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /v1/writeback/proposals/{id}/approve:
+    post:
+      tags: [operations]
+      operationId: approveWritebackProposal
+      summary: 'Approve a proposed tag proposal (review/guarded_auto modes)'
+      parameters:
+        - $ref: '#/components/parameters/ResourceId'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/NoteRequest'}
+      responses:
+        '200':
+          description: 'Decided proposal.'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/WritebackProposal'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/WritebackRefused'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /v1/writeback/proposals/{id}/reject:
+    post:
+      tags: [operations]
+      operationId: rejectWritebackProposal
+      summary: 'Reject a proposal; an add becomes a permanent suppression for the post'
+      parameters:
+        - $ref: '#/components/parameters/ResourceId'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/NoteRequest'}
+      responses:
+        '200':
+          description: 'Decided proposal.'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/WritebackProposal'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/WritebackRefused'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /v1/assets/{id}/writeback/plan:
+    post:
+      tags: [operations]
+      operationId: planWriteback
+      summary: 'Plan tag proposals for the asset''s current revision (dry_run returns them without persisting)'
+      parameters:
+        - $ref: '#/components/parameters/ResourceId'
+      responses:
+        '200':
+          description: 'Plan outcome: mode, persisted, proposals, planned, skipped (with reasons).'
+          content:
+            application/json:
+              schema: {type: object}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/WritebackRefused'}
+        '502': {$ref: '#/components/responses/BooruUnavailable'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /v1/writeback/export:
+    get:
+      tags: [operations]
+      operationId: exportWritebackProposals
+      summary: 'Export proposals as JSON or CSV (default proposed+approved)'
+      parameters:
+        - {name: state, in: query, description: 'Comma-separated proposal states.', schema: {type: string}}
+        - {name: asset_id, in: query, schema: {type: string, format: uuid}}
+        - {name: after, in: query, description: Keyset cursor (proposal ID of the last row seen)., schema: {type: string, format: uuid}}
+        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 500, default: 100}}
+        - {name: format, in: query, schema: {type: string, enum: [json, csv], default: json}}
+      responses:
+        '200':
+          description: 'Attachment (JSON object with a proposals array, or CSV with a header row).'
+          content:
+            application/json:
+              schema: {type: object, properties: {proposals: {type: array, items: {type: object}}}}
+            text/csv:
+              schema: {type: string}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '409': {$ref: '#/components/responses/WritebackRefused'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /v1/writeback/run:
+    post:
+      tags: [operations]
+      operationId: runWriteback
+      summary: 'Send approved proposals (only review with a verified capability or explicit non-production allowance, or guarded_auto)'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                limit: {type: integer, minimum: 0, maximum: 500}
+      responses:
+        '200':
+          description: 'Run report.'
+          content:
+            application/json:
+              schema: {type: object}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '409': {$ref: '#/components/responses/WritebackRefused'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /v1/writeback/reconcile:
+    post:
+      tags: [operations]
+      operationId: reconcileWriteback
+      summary: 'Settle ambiguous attempts by readback and record user removals (never sends a tag mutation)'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                limit: {type: integer, minimum: 0, maximum: 500}
+      responses:
+        '200':
+          description: 'Reconcile report.'
+          content:
+            application/json:
+              schema: {type: object}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '409': {$ref: '#/components/responses/WritebackRefused'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /v1/writeback/incidents:
+    get:
+      tags: [operations]
+      operationId: listWritebackIncidents
+      summary: 'List writeback incidents (possible lost updates); an open incident freezes its post'
+      parameters:
+        - {name: open, in: query, schema: {type: boolean, default: true}}
+        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 500, default: 100}}
+      responses:
+        '200':
+          description: 'Incidents.'
+          content:
+            application/json:
+              schema: {type: object, properties: {items: {type: array, items: {$ref: '#/components/schemas/WritebackIncident'}}}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /v1/writeback/incidents/{id}/resolve:
+    post:
+      tags: [operations]
+      operationId: resolveWritebackIncident
+      summary: 'Resolve an incident (unfreezes the post); lost tags are restored by the owner, never automatically'
+      parameters:
+        - $ref: '#/components/parameters/ResourceId'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/NoteRequest'}
+      responses:
+        '200':
+          description: 'Incident.'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/WritebackIncident'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/WritebackRefused'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /v1/lifecycle/status:
+    get:
+      tags: [operations]
+      operationId: lifecycleStatus
+      summary: 'Integrity status counts, quarantine, open deletion intents and recent watchdog scans'
+      responses:
+        '200':
+          description: 'Overview.'
+          content:
+            application/json:
+              schema: {type: object}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /v1/lifecycle/scan:
+    post:
+      tags: [operations]
+      operationId: lifecycleScan
+      summary: 'Run one bounded watchdog scan now (read-only toward the Booru)'
+      responses:
+        '200':
+          description: 'Scan report (state completed, aborted_health_gate, aborted_mass_change or failed).'
+          content:
+            application/json:
+              schema: {type: object}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /v1/assets/{id}/lifecycle:
+    get:
+      tags: [operations]
+      operationId: assetLifecycle
+      summary: 'Integrity status, recent observations and lifecycle events of an asset'
+      parameters:
+        - $ref: '#/components/parameters/ResourceId'
+      responses:
+        '200':
+          description: 'Asset lifecycle view.'
+          content:
+            application/json:
+              schema: {type: object}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /v1/assets/{id}/deletion-intent:
+    post:
+      tags: [operations]
+      operationId: recordDeletionIntent
+      summary: 'Record the owner''s deletion intent (the Booru deletion is done by the owner; confirmed when the Booru reports the post deleted)'
+      parameters:
+        - $ref: '#/components/parameters/ResourceId'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                reason: {type: string, maxLength: 512}
+      responses:
+        '201':
+          description: 'Intent (and the deletion result when already confirmed).'
+          content:
+            application/json:
+              schema: {type: object}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+    delete:
+      tags: [operations]
+      operationId: cancelDeletionIntent
+      summary: 'Cancel an open deletion intent'
+      parameters:
+        - $ref: '#/components/parameters/ResourceId'
+      responses:
+        '204': {description: Canceled.}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /v1/assets/{id}/lifecycle/confirm-deletion:
+    post:
+      tags: [operations]
+      operationId: confirmAssetDeletion
+      summary: 'Operator-confirmed deletion (only from deletion_pending or unknown): bumps the generation and invalidates derived readable data; never deletes the original'
+      parameters:
+        - $ref: '#/components/parameters/ResourceId'
+      responses:
+        '200':
+          description: 'Deletion result with invalidation counts.'
+          content:
+            application/json:
+              schema: {type: object}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  # ---- end of the writeback and lifecycle block
 components:
   securitySchemes:
     bearerAuth:
@@ -1768,6 +2110,23 @@ components:
               item: {$ref: '#/components/schemas/ReviewItem'}
               entity_change: {$ref: '#/components/schemas/EntityChange'}
     # ---- end of the retrieval + semantic responses
+    # ---- Writeback responses (S5 additive block)
+    WritebackRefused:
+      description: '`writeback_disabled` (mode does not allow it), `not_eligible`, `capability_unverified` or `conflict`.'
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+    BooruUnavailable:
+      description: '`booru_unavailable`: the Booru could not be read.'
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+    Conflict:
+      description: '`conflict`: the current state does not allow the operation.'
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+    # ---- end of the writeback responses
   schemas:
     State:
       type: string
@@ -2705,6 +3064,46 @@ components:
         note: {type: string}
         revoked_at: {type: string, format: date-time, nullable: true}
     # ---- end of the regions + comparison components
+    # ---- Writeback components (S5 additive block)
+    WritebackProposal:
+      type: object
+      properties:
+        id: {type: string, format: uuid}
+        booru_instance: {type: string}
+        post_id: {type: integer, format: int64}
+        asset_id: {type: string, format: uuid}
+        asset_revision: {type: integer}
+        asset_generation: {type: integer, format: int64}
+        snapshot_id: {type: string, format: uuid}
+        domain: {type: string, enum: [technical, semantic, identity]}
+        op: {type: string, enum: [add, remove]}
+        tag: {type: string}
+        policy_version: {type: string}
+        state: {type: string, enum: [proposed, approved, sending, ambiguous, applied, rejected, superseded, stale, failed, blocked]}
+        expected_tags: {type: array, items: {type: string}}
+        expected_change: {type: integer, format: int64}
+        attempt: {type: integer}
+        error_code: {type: string}
+        decided_by: {type: string}
+        decided_at: {type: string, format: date-time}
+        applied_at: {type: string, format: date-time}
+        created_at: {type: string, format: date-time}
+        updated_at: {type: string, format: date-time}
+    WritebackIncident:
+      type: object
+      properties:
+        id: {type: string, format: uuid}
+        booru_instance: {type: string}
+        post_id: {type: integer, format: int64}
+        kind: {type: string, enum: [unexpected_removal, intended_tag_missing]}
+        attempt_token: {type: string, format: uuid}
+        tags: {type: array, items: {type: string}}
+        state: {type: string, enum: [open, resolved]}
+        resolved_by: {type: string}
+        note: {type: string}
+        created_at: {type: string, format: date-time}
+        resolved_at: {type: string, format: date-time}
+    # ---- end of the writeback components
   examples:
     JobSummaryPending:
       value:

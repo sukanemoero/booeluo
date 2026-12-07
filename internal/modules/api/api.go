@@ -129,6 +129,11 @@ type Stores struct {
 	// Regions serves the region and comparison read routes (regions.go,
 	// S4). Optional; without it those routes answer 503 not_enabled.
 	Regions RegionService
+	// Writeback and Lifecycle serve the S5 writeback review/export/status
+	// and integrity watchdog routes (writeback.go). Optional; without them
+	// those routes answer 503 not_enabled.
+	Writeback WritebackService
+	Lifecycle LifecycleService
 }
 
 // PrincipalConfig declares one API caller.
