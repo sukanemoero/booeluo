@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -661,7 +662,9 @@ func TestModulePostgresNoSecretLeak(t *testing.T) {
 			t.Errorf("effective output lacks %q:\n%s", want, eff)
 		}
 	}
-	if strings.Contains(string(eff), "nats:") || strings.Contains(string(eff), "booru") {
+	// Top-level sections only: api.booru (the S7a BFF switch) is an api
+	// setting, not the booru client section.
+	if regexp.MustCompile(`(?m)^(nats|booru):`).Match(eff) {
 		t.Errorf("effective output has sections the api does not use:\n%s", eff)
 	}
 	if !strings.Contains(cfg.Warnings()[0], "api.postgres.password") {

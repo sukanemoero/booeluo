@@ -24,6 +24,7 @@ import (
 	ingeststore "github.com/sukanemoero/booeluo/internal/modules/ingestion/storetest"
 	"github.com/sukanemoero/booeluo/internal/modules/metadata"
 	"github.com/sukanemoero/booeluo/internal/modules/metadata/storetest"
+	"github.com/sukanemoero/booeluo/internal/modules/security/securitytest"
 	"github.com/sukanemoero/booeluo/internal/runtime/worker"
 )
 
@@ -214,7 +215,7 @@ func TestAcquisitionAfterIngestion(t *testing.T) {
 	ih, err := ingestion.New(&assetReader{a: jobs.Asset{ID: assetID, Lifecycle: jobs.AssetActive, Generation: 1, Revision: 1,
 		RevisionLifecycle: jobs.RevisionActive, Content: jobs.AssetContent{SourceType: jobs.SourceStagedUpload,
 			StorageRef: "ab/cd.png", Size: int64(len(data)), SHA256: sum}}}, &stagedInput{data: data}, ist, m,
-		ingestion.Options{VisibilityWindow: time.Second, MaxSends: 3, UploadTimeout: time.Minute, Logger: quiet})
+		ingestion.Options{VisibilityWindow: time.Second, MaxSends: 3, UploadTimeout: time.Minute, Gate: &securitytest.PassGate{}, Logger: quiet})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -84,6 +84,7 @@ func Load(opts LoadOptions) (*Config, error) {
 	if err := applyEnv(&cfg, opts.LookupEnv); err != nil {
 		return nil, fmt.Errorf("config: %w", err)
 	}
+	applyBackendDefaults(&cfg)
 	explicit, err := explicitPostgres(raw, opts.LookupEnv)
 	if err != nil {
 		return nil, fmt.Errorf("config: parse %s: %w", opts.Path, err)
@@ -127,6 +128,7 @@ func Load(opts LoadOptions) (*Config, error) {
 	if !cfg.Requires(DependencyNATS) {
 		cfg.NATS = NATSConfig{}
 	}
+	dropUnresolvedBackends(&cfg)
 	if cfg.Role != RoleOutbox {
 		cfg.Outbox = OutboxConfig{}
 	}
@@ -145,6 +147,23 @@ func Load(opts LoadOptions) (*Config, error) {
 		cfg.Metadata = MetadataConfig{}
 	} else {
 		cfg.Metadata.Postgres = PostgresOverride{}
+	}
+	if cfg.Role != RoleWorkerIngestion && cfg.Role != RoleWorkerAttributes {
+		cfg.Security = SecurityConfig{}
+	}
+	if cfg.Role != RoleWorkerAttributes {
+		cfg.Attributes = AttributesConfig{}
+	} else {
+		cfg.Attributes.Postgres = PostgresOverride{}
+	}
+	if !cfg.Role.usesProviders() {
+		cfg.Providers = ProvidersConfig{}
+	}
+	if cfg.Role != RoleWorkerVision {
+		cfg.Vision = VisionConfig{}
+	}
+	if !cfg.Role.usesS5() {
+		cfg.Writeback, cfg.Lifecycle = WritebackConfig{}, LifecycleConfig{}
 	}
 	if cfg.Role != RoleAPI {
 		cfg.API = APIConfig{}
@@ -340,6 +359,15 @@ func applyEnv(cfg *Config, lookup func(string) (string, bool)) error {
 	bindings = append(bindings, ingestionEnvBindings(&cfg.Ingestion)...)
 	// BOOELUO_METADATA_* (worker-metadata; config_metadata.go).
 	bindings = append(bindings, metadataEnvBindings(&cfg.Metadata)...)
+	// BOOELUO_SECURITY_CLAMAV_ADDRESS, BOOELUO_ATTRIBUTES_ARTIFACT_ROOT
+	// (config_security.go).
+	bindings = append(bindings,
+		envBinding{"SECURITY_CLAMAV_ADDRESS", func(v string) error { cfg.Security.ClamAV.Address = v; return nil }},
+		envBinding{"ATTRIBUTES_ARTIFACT_ROOT", func(v string) error { cfg.Attributes.ArtifactRoot = v; return nil }},
+		envBinding{"PROVIDERS_CONFIG_FILE", func(v string) error { cfg.Providers.ConfigFile = v; return nil }},
+		envBinding{"PROVIDERS_ARTIFACT_ROOT", func(v string) error { cfg.Providers.ArtifactRoot = v; return nil }},
+		envBinding{"PROVIDERS_LEDGER_SCRIPT", func(v string) error { cfg.Providers.Ledger.Script = v; return nil }},
+		envBinding{"PROVIDERS_LEDGER_DIR", func(v string) error { cfg.Providers.Ledger.Dir = v; return nil }})
 	// BOOELUO_API_UPLOADS_DEFAULT_PLAN, _CLEANUP_RELEASE_TRANSFORMED
 	// (config_api.go).
 	bindings = append(bindings, uploadsStorageEnv(&cfg.API.Uploads)...)
@@ -406,6 +434,7 @@ func explicitPostgres(raw []byte, lookup func(string) (string, bool)) (postgresE
 		Embedding   module         `yaml:"embedding"`
 		Ingestion   module         `yaml:"ingestion"`
 		Metadata    module         `yaml:"metadata"`
+		Attributes  module         `yaml:"attributes"`
 		Booru       module         `yaml:"booru"`
 	}
 	if err := yaml.Unmarshal(raw, &probe); err != nil {
@@ -432,9 +461,10 @@ func explicitPostgres(raw []byte, lookup func(string) (string, bool)) (postgresE
 		modules: map[string]map[string]bool{
 			"api.postgres": keys(probe.API.Postgres), "coordinator.postgres": keys(probe.Coordinator.Postgres),
 			"outbox.postgres": keys(probe.Outbox.Postgres), "embedding.postgres": keys(probe.Embedding.Postgres),
-			"ingestion.postgres": keys(probe.Ingestion.Postgres),
-			"metadata.postgres":  keys(probe.Metadata.Postgres),
-			booruPostgresPath:    keys(probe.Booru.Postgres),
+			"ingestion.postgres":  keys(probe.Ingestion.Postgres),
+			"metadata.postgres":   keys(probe.Metadata.Postgres),
+			"attributes.postgres": keys(probe.Attributes.Postgres),
+			booruPostgresPath:     keys(probe.Booru.Postgres),
 		},
 	}, nil
 }
@@ -450,6 +480,22 @@ func resolveSecrets(cfg *Config, r *secrets.Resolver, explicit postgresExplicit,
 		}
 	}
 	if cfg.Requires(DependencyNATS) {
+		if err := resolveNATSBackends(cfg, r, func() error { return resolveDefaultNATS(cfg, r) }); err != nil {
+			return err
+		}
+	}
+	if cfg.Role == RoleAPI {
+		if err := resolveAPITokens(cfg, r); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// resolveDefaultNATS resolves the top-level nats section (backend
+// "default").
+func resolveDefaultNATS(cfg *Config, r *secrets.Resolver) error {
+	{
 		n := &cfg.NATS
 		pw, err := r.Resolve(secrets.Source{Name: "nats.password", Value: n.Password, Env: EnvPrefix + envNATSPassword,
 			File: n.PasswordFile}, secrets.ModeLine)
@@ -466,11 +512,6 @@ func resolveSecrets(cfg *Config, r *secrets.Resolver, explicit postgresExplicit,
 			return err
 		}
 		t.Material = m
-	}
-	if cfg.Role == RoleAPI {
-		if err := resolveAPITokens(cfg, r); err != nil {
-			return err
-		}
 	}
 	return nil
 }

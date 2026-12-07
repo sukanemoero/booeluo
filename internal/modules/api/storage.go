@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"net/http"
+	"strings"
 
 	"github.com/sukanemoero/booeluo/internal/core/jobs"
 	"github.com/sukanemoero/booeluo/internal/core/storage"
@@ -168,7 +169,7 @@ var (
 	errReconcileAck = badRequest("acknowledgement_required",
 		`reconciling may upload the image again and create a duplicate post if the earlier upload is not found; send {"acknowledge_duplicate_risk": true}`)
 	errNotStorageJob = newError(http.StatusConflict, "not_a_storage_job",
-		"this job does not store its input permanently (plans "+jobs.P1StoragePlanVersion+" and "+jobs.P1StorageMetadataPlanVersion+" only)")
+		"this job does not store its input permanently (plans "+strings.Join(jobs.StoragePlanVersions(), ", ")+" only)")
 	errStorageUnavailable = newError(http.StatusConflict, "storage_unavailable",
 		"permanent storage is not enabled on this server")
 	errAlreadyStored = newError(http.StatusConflict, "storage_already_stored",

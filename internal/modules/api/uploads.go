@@ -9,6 +9,7 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -159,7 +160,7 @@ type uploadPlan struct {
 
 var (
 	errUnknownPlan = badRequest("unknown_plan",
-		"plan must be one of: "+jobs.P0PlanVersion+", "+jobs.P1StoragePlanVersion+", "+jobs.P1StorageMetadataPlanVersion)
+		"plan must be one of: "+strings.Join(jobs.UploadPlanVersions(), ", "))
 	errPlanUnavailable = badRequest("plan_unavailable", "this plan is not enabled on this server")
 )
 
@@ -218,6 +219,10 @@ type uploadInput struct {
 type uploadResponse struct {
 	jobSummary
 	Input uploadInput `json:"input"`
+	// ExternalTransfer reports the upload-time external transfer approval
+	// (?external_transfer=approve): approved or failed (omitted when not
+	// requested).
+	ExternalTransfer string `json:"external_transfer,omitempty"`
 }
 
 // --- POST /v1/uploads -------------------------------------------------------
@@ -283,13 +288,21 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request, p *principal) {
 	}
 	key, e := idempotencyKey(r)
 	var sel uploadPlan
+	var batch string
+	approveTransfer := false
 	if e == nil {
 		var q map[string][]string
 		if q, e = parseQuery(r); e == nil {
-			e = onlyParams(q, "plan")
+			e = onlyParams(q, "plan", "external_transfer", "batch")
+		}
+		if e == nil {
+			batch, e = uploadBatchParam(q)
 		}
 		if e == nil {
 			sel, e = s.selectPlan(q)
+		}
+		if e == nil {
+			approveTransfer, e = s.uploadTransferParam(q)
 		}
 	}
 	if e != nil {
@@ -457,8 +470,10 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request, p *principal) {
 	content := jobs.AssetContent{SourceType: sel.source, StorageRef: storageKey, Size: size, SHA256: sum}
 	traceID := requestID(r.Context())
 	job, created, err := s.st.Uploads.CreateStagedWithin(r.Context(), content, quota, func(assetID string, revision int) (jobs.NewJob, error) {
-		return plan.NewStagedJob(jobs.Submission{Principal: p.name, Scope: ScopeUpload, IdempotencyKey: key,
+		nj, err := plan.NewStagedJob(jobs.Submission{Principal: p.name, Scope: ScopeUpload, IdempotencyKey: key,
 			AssetID: assetID, AssetRevision: revision, TraceID: traceID}, reqHash)
+		nj.UploadBatch = batch
+		return nj, err
 	})
 	switch {
 	case errors.Is(err, jobs.ErrConflict):
@@ -479,6 +494,9 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request, p *principal) {
 		// A concurrent request with the same key and content committed
 		// first; this transaction was rolled back.
 		s.discardFile(r, storageKey, "concurrent replay")
+		if approveTransfer {
+			s.uploadApproval(r, p, job)
+		}
 		s.replayUpload(w, r, job, in)
 	default:
 		w.Header().Set("Location", jobPath(job.ID))
@@ -490,8 +508,43 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request, p *principal) {
 		}
 		s.log.Info("staged upload accepted", "request_id", traceID, "job_id", job.ID, "asset_id", job.AssetID,
 			"trace_id", job.TraceID, "principal", p.name, "plan_version", plan.Version, "format", info.Format, "size_bytes", size)
-		s.writeJSON(w, r, http.StatusAccepted, uploadResponse{jobSummary: summarize(job), Input: in})
+		resp := uploadResponse{jobSummary: summarize(job), Input: in}
+		if approveTransfer {
+			// Written before the response and long before any provider
+			// step can run (ingestion, verify_stored and attributes come
+			// first); every provider step re-checks it before sending.
+			resp.ExternalTransfer = s.uploadApproval(r, p, job)
+		}
+		s.writeJSON(w, r, http.StatusAccepted, resp)
 	}
+}
+
+// uploadTransferParam validates ?external_transfer= (only "approve").
+func (s *Server) uploadTransferParam(q map[string][]string) (bool, *apiError) {
+	vs, ok := q["external_transfer"]
+	if !ok {
+		return false, nil
+	}
+	if len(vs) != 1 || vs[0] != "approve" {
+		return false, badRequest("invalid_parameter", "external_transfer must be approve")
+	}
+	if s.st.Transfers == nil {
+		return false, errTransfersNotEnabled
+	}
+	return true, nil
+}
+
+// uploadApproval grants the uploader's external transfer approval for the
+// new asset (the uploader owns it). A failure is logged and reported; the
+// job proceeds and its provider steps then fail with
+// transfer_not_approved without sending anything.
+func (s *Server) uploadApproval(r *http.Request, p *principal, job jobs.Job) string {
+	if _, _, err := s.st.Transfers.Approve(r.Context(), viewer(p), job.AssetID, "approved at upload"); err != nil {
+		s.log.Warn("upload-time external transfer approval failed", "job_id", job.ID, "asset_id", job.AssetID, "error", err)
+		return "failed"
+	}
+	s.log.Info("external transfer approved", "asset_id", job.AssetID, "principal", p.name, "at_upload", true)
+	return "approved"
 }
 
 // reserveForPrincipal admits an upload of size bytes for principal name
@@ -608,4 +661,19 @@ func copyBody(dst io.Writer, src io.Reader) (n int64, rerr, werr error) {
 			return n, err, nil
 		}
 	}
+}
+
+// uploadBatchRe bounds a client batch label (migration 0024).
+var uploadBatchRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+
+// uploadBatchParam reads the optional ?batch= label (S7a upload receipts).
+func uploadBatchParam(q map[string][]string) (string, *apiError) {
+	vs, ok := q["batch"]
+	if !ok {
+		return "", nil
+	}
+	if !uploadBatchRe.MatchString(vs[0]) {
+		return "", badRequest("invalid_parameter", "batch must match ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+	}
+	return vs[0], nil
 }

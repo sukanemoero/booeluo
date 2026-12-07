@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -89,9 +90,9 @@ func (s *JobStore) CreateStagedWithin(ctx context.Context, c jobs.AssetContent, 
 			return fmt.Errorf("%w: staged job must be bound to the new asset revision", jobs.ErrInvalidArgument)
 		}
 		if !jobs.PlanAcceptsSource(nj.PlanVersion, c.SourceType) {
-			return fmt.Errorf("%w: %w: plan %s cannot be bound to a %s input (staged_upload requires %s or %s)",
+			return fmt.Errorf("%w: %w: plan %s cannot be bound to a %s input (staged_upload requires one of %s)",
 				jobs.ErrInvalidArgument, jobs.ErrPlanSourceMismatch, nj.PlanVersion, c.SourceType,
-				jobs.P1StoragePlanVersion, jobs.P1StorageMetadataPlanVersion)
+				strings.Join(jobs.StoragePlanVersions(), ", "))
 		}
 		if !jobs.IsUploadPlan(nj.PlanVersion) {
 			return fmt.Errorf("%w: plan %s is not accepted with an upload", jobs.ErrInvalidArgument, nj.PlanVersion)

@@ -57,10 +57,12 @@ import (
 	"github.com/sukanemoero/booeluo/internal/core/jobs"
 	"github.com/sukanemoero/booeluo/internal/core/lifecycle"
 	"github.com/sukanemoero/booeluo/internal/core/logging"
+	"github.com/sukanemoero/booeluo/internal/infrastructure/moebooru"
 	"github.com/sukanemoero/booeluo/internal/infrastructure/postgres"
 	"github.com/sukanemoero/booeluo/internal/infrastructure/staging"
 	"github.com/sukanemoero/booeluo/internal/modules/api"
 	"github.com/sukanemoero/booeluo/internal/modules/cleanup"
+	"github.com/sukanemoero/booeluo/internal/modules/s5wire"
 	"github.com/sukanemoero/booeluo/internal/runtime/health"
 	"github.com/sukanemoero/booeluo/internal/runtime/heartbeat"
 )
@@ -104,6 +106,13 @@ func run(args []string) int {
 		return 2
 	}
 	cfg, err := config.Load(config.LoadOptions{Role: config.RoleAPI, Path: *configPath})
+	if err == nil && cfg.NeedsBooruForAPI() {
+		// S5 writeback (mode other than off), the integrity watchdog or the
+		// S7a Booru BFF (api.booru.enabled) need the Booru HTTP client: load
+		// it as an extra dependency.
+		cfg, err = config.Load(config.LoadOptions{Role: config.RoleAPI, Path: *configPath,
+			AlsoRequire: []config.Dependency{config.DependencyBooru}})
+	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
@@ -189,6 +198,13 @@ func options(a config.APIConfig, log *slog.Logger) api.Options {
 		MetadataStaleAfter:         a.MetadataStale(),
 		MetadataRefreshMinInterval: a.MetadataRefreshMinInterval,
 		Logger:                     log,
+		// S7a browser sessions, CORS, Booru BFF and media (off by default).
+		Session: api.SessionOptions{Enabled: a.Session.Enabled, TTL: a.Session.TTL, IdleTimeout: a.Session.IdleTimeout,
+			AllowAdmin: a.Session.AllowAdmin, AdminTTL: a.Session.AdminTTL, Secure: a.Session.Secure(),
+			MaxSessions: a.Session.MaxSessions, MaxLoginFailures: a.Session.MaxLoginFailures},
+		CORSOrigins:   a.CORS.AllowedOrigins,
+		Booru:         api.BooruOptions{EditMode: a.Booru.EditMode()},
+		MediaMaxBytes: a.Media.MaxBytes,
 	}
 }
 
@@ -267,7 +283,41 @@ func serve(ctx context.Context, cfg *config.Config, log *slog.Logger) (err error
 		Status:   postgres.NewStatusStore(pool),
 		Storage:  storageStore{StorageStore: postgres.NewStorageStore(pool), jobs: jobStore},
 		Metadata: metadataStore{MetadataStore: postgres.NewMetadataStore(pool), jobs: jobStore},
+		// Runtime S2: non-job event streams (GET /v1/streams/{stream}/events).
+		Streams:  postgres.NewStreamEventStore(pool),
+		Security: postgres.NewSecurityStore(pool),
 	}
+	knowledge, err := knowledgeService(ctx, cfg, pool, log)
+	if err != nil {
+		return err
+	}
+	stores.Knowledge = knowledge
+	// S4: region/comparison reads, external transfer approvals and the
+	// p2-semantic-v3 analysis refresh.
+	stores.Regions = postgres.NewRegionReadService(pool)
+	stores.Transfers = postgres.NewTransferStore(pool)
+	stores.Analysis = jobStore
+	// S5: writeback ledger (off by default; production refuses sends) and
+	// the integrity watchdog's status/operator routes. The watchdog loop
+	// itself runs in worker-metadata.
+	var booruClient *moebooru.Client
+	if cfg.NeedsBooruForAPI() {
+		if booruClient, err = moebooru.New(cfg.Booru); err != nil {
+			return err
+		}
+	}
+	s5, err := s5wire.Open(pool, booruClient, cfg.Writeback, cfg.Lifecycle, log)
+	if err != nil {
+		return err
+	}
+	stores.Writeback, stores.Lifecycle = s5.Writeback, s5.Lifecycle
+	log.Info("writeback and lifecycle routes enabled", "writeback_mode", cfg.Writeback.Mode,
+		"writeback_production", cfg.Writeback.IsProduction(), "booru_client", booruClient != nil)
+	closeWeb, err := webWiring(cfg, pool, booruClient, &stores, &opts, log)
+	if err != nil {
+		return err
+	}
+	defer closeWeb()
 	tasks := []lifecycle.Task{}
 	if up := cfg.API.Uploads; up.Enabled {
 		st, err := staging.Open(up.StagingRoot, up.QuotaBytes)

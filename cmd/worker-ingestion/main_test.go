@@ -17,6 +17,7 @@ import (
 	corehealth "github.com/sukanemoero/booeluo/internal/core/health"
 	coreheartbeat "github.com/sukanemoero/booeluo/internal/core/heartbeat"
 	"github.com/sukanemoero/booeluo/internal/core/jobs"
+	"github.com/sukanemoero/booeluo/internal/infrastructure/imagebox"
 )
 
 func TestRunFlags(t *testing.T) {
@@ -54,6 +55,11 @@ func TestWorkerOwner(t *testing.T) {
 	}
 }
 
+func TestMain(m *testing.M) {
+	imagebox.MaybeRunChild()
+	os.Exit(m.Run())
+}
+
 func validConfig(t *testing.T) *config.Config {
 	return &config.Config{
 		Role:     config.RoleWorkerIngestion,
@@ -70,6 +76,9 @@ func validConfig(t *testing.T) *config.Config {
 				HandlerTimeout: 5 * time.Minute, StoreTimeout: 5 * time.Second, FetchMaxWait: 10 * time.Second, NakDelay: time.Second,
 				DrainDeadline: 10 * time.Second, RetryBackoffBase: time.Second, RetryBackoffMax: time.Minute,
 				StagingRoot: t.TempDir(), MaxInputBytes: 1 << 20}},
+		Security: config.SecurityConfig{ClamAV: config.ClamAVConfig{Network: "tcp", Address: "127.0.0.1:1",
+			ConnectTimeout: 5 * time.Second, ScanTimeout: time.Minute, StreamMaxBytes: 32 << 20},
+			Decoder: config.DecoderConfig{Timeout: 30 * time.Second}},
 	}
 }
 
@@ -102,6 +111,10 @@ func TestServe(t *testing.T) {
 		"handler timeout below upload": {func(c *config.Config) {
 			c.Booru.HTTP.UploadTimeout = 10 * time.Minute
 		}, "booru.http.upload_timeout + booru.http.request_timeout"},
+		// The security gate runs before the upload within the same attempt.
+		"handler timeout below gate": {func(c *config.Config) {
+			c.Security.ClamAV.ScanTimeout = 4 * time.Minute
+		}, "security gate budget"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			c := validConfig(t)
@@ -115,7 +128,7 @@ func TestServe(t *testing.T) {
 
 func TestHandlerOptions(t *testing.T) {
 	c := validConfig(t)
-	o := handlerOptions(c, nil)
+	o := handlerOptions(c, nil, nil)
 	if o.VisibilityWindow != 30*time.Second || o.MaxSends != 3 || o.UploadTimeout != time.Minute {
 		t.Fatalf("options %+v", o)
 	}

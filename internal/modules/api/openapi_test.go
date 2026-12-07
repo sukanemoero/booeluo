@@ -25,7 +25,8 @@ func TestOpenAPICoversRoutes(t *testing.T) {
 	if err := dec.Decode(&doc); err != nil {
 		t.Fatalf("parse openapi.yaml: %v", err)
 	}
-	if !strings.HasPrefix(doc.OpenAPI, "3.") || len(doc.Security) != 1 || doc.Security[0]["bearerAuth"] == nil {
+	if !strings.HasPrefix(doc.OpenAPI, "3.") || len(doc.Security) != 2 ||
+		doc.Security[0]["bearerAuth"] == nil || doc.Security[1]["sessionCookie"] == nil {
 		t.Fatalf("openapi %q security %v", doc.OpenAPI, doc.Security)
 	}
 	var documented []string

@@ -40,6 +40,27 @@ type StepSpec struct {
 	// MaxAttempts bounds worker attempts, including attempts lost to lease
 	// expiry.
 	MaxAttempts int
+
+	// The fields below extend the plan model (S1, plan_branches.go). Their
+	// zero values keep the original meaning, so existing plans and their
+	// persisted documents are unchanged.
+
+	// OptionalDependsOn names earlier steps this step waits for (until
+	// they are terminal) without requiring their success: a failed,
+	// canceled or superseded optional dependency is recorded as missing
+	// input, not propagated. Disjoint from DependsOn.
+	OptionalDependsOn []string
+	// Optional marks a step whose failure does not fail the job; the job
+	// may end with partial results. A non-optional step must not list an
+	// optional step in DependsOn (it uses OptionalDependsOn instead).
+	Optional bool
+	// FanOut lets this step expand, when it commits, into a bounded set of
+	// child steps recorded in a branch manifest (nil: no expansion).
+	FanOut *FanOutSpec
+	// FanIn names an earlier fan-out step whose manifest and children this
+	// step waits for. The fan-out step must also be listed in DependsOn or
+	// OptionalDependsOn.
+	FanIn string
 }
 
 // NewJob is an accepted job request with its bound immutable plan.
@@ -72,6 +93,11 @@ type NewJob struct {
 	// asset is reported as ErrNotFound, exactly like an unknown one. It is
 	// an authorization decision, not part of the request hash.
 	AnyStagedOwner bool
+
+	// UploadBatch is the optional client batch label of an upload (S7a,
+	// POST /v1/uploads?batch=). It is metadata, not part of the request
+	// identity: a replay returns the original job and its batch.
+	UploadBatch string
 }
 
 // Validate checks the request and its plan.
@@ -134,7 +160,7 @@ func ValidateSteps(steps []StepSpec) error {
 		}
 		seen[s.Name] = true
 	}
-	return nil
+	return validateBranches(steps)
 }
 
 // ValidateOwner checks a worker lease owner identity.
@@ -205,7 +231,28 @@ type Step struct {
 	UpdatedAt       time.Time
 	StartedAt       *time.Time
 	FinishedAt      *time.Time
+
+	// Plan-extension identity (S2 runtime; migration 0010). Zero values
+	// are the original meaning: required, no optional dependencies, no
+	// fan-in, a static (non-child) step.
+	Optional          bool
+	OptionalDependsOn []string
+	// FanInOf names the static fan-out step whose children this step
+	// waits for ("" if none).
+	FanInOf string
+	// ParentStepID and BranchKey are set for a fan-out child (both or
+	// neither); BranchInputRef is the child's opaque input reference
+	// from the manifest.
+	ParentStepID   string
+	BranchKey      string
+	BranchInputRef string
+	// FailureClass is the typed class of the latest failure ("" when
+	// unclassified or none).
+	FailureClass FailureClass
 }
+
+// IsChild reports whether s is a fan-out child step.
+func (s Step) IsChild() bool { return s.ParentStepID != "" }
 
 // Lease is the proof of ownership a worker attempt presents for renewal,
 // completion and failure. All fields are checked against durable state.

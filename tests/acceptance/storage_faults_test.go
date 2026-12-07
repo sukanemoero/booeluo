@@ -67,6 +67,12 @@ func TestAccStorageHappyPathAndRelease(t *testing.T) {
 	if _, fwd := s.px.count(classUpload); fwd != 1 {
 		t.Fatalf("uploads forwarded = %d", fwd)
 	}
+	// The upload was cleared by the real clamd before the send: one passed
+	// verdict naming the engine and its signature version.
+	if n := s.count(`SELECT count(*) FROM upload_security_verdicts v JOIN jobs j ON j.asset_id = v.asset_id
+		WHERE j.id = $1 AND v.state = 'passed' AND v.engine LIKE 'ClamAV%' AND v.signature_version >= 1`, j.ID); n != 1 {
+		t.Fatalf("passed clamd verdicts = %d", n)
+	}
 	if !s.stagedPresent(j.ID) {
 		t.Fatal("staged original removed before the retention period")
 	}
@@ -1207,8 +1213,10 @@ func imgsFor(jobs []storageJob, imgs [][]byte, id string) []byte {
 // lost while lookups find nothing (unresolved), and is reconciled by lookup
 // once lookups work.
 func TestAccStorageCleanupRaces(t *testing.T) {
+	// The handler timeout covers upload + request + the security gate
+	// budget of the scenario configuration (24s).
 	s := newStorageStack(t, storageOptions{concurrency: 3, uploadTimeout: 150 * time.Second,
-		requestTimeout: 150 * time.Second, handlerTimeout: 320 * time.Second, maxSends: 1})
+		requestTimeout: 150 * time.Second, handlerTimeout: 330 * time.Second, maxSends: 1})
 	s.up()
 	// (c) failed: the staged file is unreadable until the attempts are spent.
 	if code, _ := s.term(ingestionRole, 30*time.Second); code != 0 {

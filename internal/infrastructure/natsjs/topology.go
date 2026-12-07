@@ -11,6 +11,7 @@ import (
 
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sukanemoero/booeluo/internal/core/jobs"
 	"github.com/sukanemoero/booeluo/internal/core/messaging"
 )
 
@@ -112,6 +113,13 @@ func MetadataConsumerConfig() jetstream.ConsumerConfig {
 	return workerConsumerConfig(MetadataConsumer, "metadata worker dispatches", "metadata")
 }
 
+// AttributesConsumerConfig is the durable pull consumer of attributes
+// dispatches (p2 role subject imagegraph.jobs.attributes; worker-attributes).
+func AttributesConsumerConfig() jetstream.ConsumerConfig {
+	cfg, _ := StepConsumerConfig(jobs.P2AttributesStep)
+	return cfg
+}
+
 // workerConsumerConfig is the delivery contract of every worker consumer.
 func workerConsumerConfig(durable, description, step string) jetstream.ConsumerConfig {
 	return jetstream.ConsumerConfig{
@@ -156,7 +164,7 @@ type Topology struct {
 // provisioned before the ingestion or metadata consumer existed must run
 // `migrate -provision-nats` again (it only adds the missing consumers).
 func DefaultTopology() Topology {
-	return Topology{
+	t := Topology{
 		Streams: []jetstream.StreamConfig{JobsStreamConfig(), EventsStreamConfig()},
 		Consumers: []ConsumerSpec{
 			{Stream: JobsStream, Config: EmbeddingConsumerConfig()},
@@ -164,6 +172,10 @@ func DefaultTopology() Topology {
 			{Stream: JobsStream, Config: MetadataConsumerConfig()},
 		},
 	}
+	// p2-semantic-v1 role subjects (topology_steps.go): a deployment
+	// provisioned before them must run `migrate -provision-nats` again.
+	t.Consumers = append(t.Consumers, p2Consumers()...)
+	return t
 }
 
 // StreamForSubject returns the topology stream that captures subject.

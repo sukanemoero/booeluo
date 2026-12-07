@@ -421,6 +421,33 @@ The staging volume is not size-limited by Compose; keep `quota_bytes` below the 
 
 The per-principal bounds count a principal's staged inputs whose files are retained (P0 inputs until released; storage-plan inputs until released after verified storage or discarded) plus its uploads in progress in the api process. The upload is checked before anything is written (against the database and the in-progress uploads, under one lock) and again in the transaction that accepts it (serialized per principal), so concurrent uploads of one principal cannot exceed the bound together. A storage-plan upload that never sent anything to the Booru is discarded, and stops counting, after `cleanup.retention` when all its jobs were canceled or after `cleanup.failed_unsent_retention` when one failed ([booru.md](booru.md#staging-retention)); an uncertain or unresolved one keeps counting until an operator resolves it.
 
+#### `api.session`, `api.cors`, `api.ui` (browser UI)
+
+Browser login and UI hosting (S7a). Everything is off by default. The details are in [ui-development.md](ui-development.md).
+
+| Key | Default | Allowed |
+|---|---|---|
+| `session.enabled` | `false` | enables `POST /v1/session`, which exchanges a principal token for an `HttpOnly`, `SameSite=Strict` session cookie with CSRF protection for unsafe methods |
+| `session.ttl` | `12h` | 1m .. 720h absolute session lifetime |
+| `session.idle_timeout` | `2h` | 1m .. `session.ttl` |
+| `session.allow_admin` | `false` | allow administrator sessions; otherwise admins use bearer tokens only |
+| `session.admin_ttl` | `1h` | 1m .. `session.ttl` |
+| `session.secure_cookie` | `true` | `false` only on a loopback listener without TLS (local development) |
+| `session.max_sessions` | `1024` | 1 .. 100000 in memory; the least recently used session is evicted |
+| `session.max_login_failures` | `10` | 1 .. 1000 failed logins per client address per minute before `429` |
+| `cors.allowed_origins` | `[]` | exact lower-case `scheme://host[:port]` origins allowed cross-origin with credentials (empty: same origin only) |
+| `ui.dir` | empty | absolute directory containing a built SPA (`index.html` required) to serve from the API's origin with a strict CSP |
+
+#### `api.booru`, `api.media`, `api.system` (backend for the UI)
+
+| Key | Default | Allowed |
+|---|---|---|
+| `booru.enabled` | `false` | serves `/v1/booru/*` through the Moebooru adapter. The `booru` section becomes required for the api role |
+| `booru.edits` | `off` | `off`, `guarded` (needs the writeback guard patch on the Booru; edits send the `booeluo_expected_tags` precondition) or `unguarded` (best-effort `change` check; refused while `writeback.production` is true, so disposable Booru only). Deleting is administrator only, a soft delete, and refused for a post bound to an active asset without an open deletion intent |
+| `media.artifact_root` | empty | absolute directory of derivatives (the same as `attributes.artifact_root`); enables `media/sample` and region crops |
+| `media.max_bytes` | `67108864` | 1 MiB .. 1 GiB per artifact body |
+| `system.nats_monitors` | `[]` | up to 16 `{backend, url}` NATS monitoring endpoints (loopback, private or single-label service host) read by `GET /v1/system/messaging` for streams and consumers |
+
 ### `booru` (roles that require the Booru)
 
 The Booru (Moebooru) HTTP client. Its settings are resolved and validated only for a role that requires the Booru dependency: `worker-ingestion` and `worker-metadata`. For every other role the block is ignored: no `BOOELUO_BOORU_*` variable is looked up and no Booru secret file is read. The Compose configuration carries the client block (`enabled`, `instance_id: local-moebooru`, `endpoint: http://moebooru:3000`, `auth.username: booeluo_service`, `auth.api_key_file: /run/secrets/moebooru_service_api_key`); Compose passes the client variables below and mounts the key only into `worker-ingestion` and `worker-metadata` (which uses it for reads only). `booru.postgres` and `booru.migration.postgres` are Moebooru's own database settings, used only by the deployment layer (`booru-config`, see [`postgres`](#postgres)); no role ever resolves them, whether or not it requires the Booru.

@@ -58,6 +58,7 @@ import (
 	"github.com/sukanemoero/booeluo/internal/infrastructure/natsjs"
 	"github.com/sukanemoero/booeluo/internal/infrastructure/postgres"
 	"github.com/sukanemoero/booeluo/internal/modules/metadata"
+	"github.com/sukanemoero/booeluo/internal/modules/s5wire"
 	"github.com/sukanemoero/booeluo/internal/runtime/health"
 	"github.com/sukanemoero/booeluo/internal/runtime/heartbeat"
 	"github.com/sukanemoero/booeluo/internal/runtime/worker"
@@ -240,6 +241,16 @@ func serve(ctx context.Context, cfg *config.Config, log *slog.Logger) (err error
 		return err
 	}
 
+	// The configured backend must match the registered route this role
+	// consumes (same effective identity as the coordinator and outbox).
+	plan, err := cfg.RoutePlan()
+	if err != nil {
+		return err
+	}
+	if err := postgres.NewRouteStore(pool).Ensure(startCtx, plan); err != nil {
+		return fmt.Errorf("messaging routes: %w", err)
+	}
+	log.Info("messaging backend", "backend", cfg.NATSBackend())
 	conn, err := natsjs.Connect(startCtx, cfg.NATS, string(cfg.Role), log)
 	if err != nil {
 		return err
@@ -265,6 +276,22 @@ func serve(ctx context.Context, cfg *config.Config, log *slog.Logger) (err error
 		{Name: "worker-runtime", Run: rt.Run},
 		{Name: "nats-connection", Run: conn.Wait},
 	}
+	// S5: the integrity watchdog (lifecycle.enabled, default off; run it
+	// on one replica) and the writeback reconcile/run loop (writeback.mode,
+	// default off: the loop idles).
+	s5, err := s5wire.Open(pool, client, cfg.Writeback, cfg.Lifecycle, log)
+	if err != nil {
+		return err
+	}
+	if cfg.Lifecycle.Enabled {
+		interval := cfg.Lifecycle.Interval
+		tasks = append(tasks, lifecycle.Task{Name: "integrity-watchdog", Run: func(ctx context.Context) error {
+			return s5.Lifecycle.Run(ctx, interval)
+		}})
+	}
+	tasks = append(tasks, lifecycle.Task{Name: "writeback-loop", Run: s5wire.WritebackLoop(s5.Writeback, cfg.Writeback, log)})
+	log.Info("s5 services", "lifecycle_watchdog", cfg.Lifecycle.Enabled, "lifecycle_interval", cfg.Lifecycle.Interval,
+		"writeback_mode", cfg.Writeback.Mode, "writeback_production", cfg.Writeback.IsProduction())
 	schema, err := postgres.NewSchemaCheck(pool, cfg.Postgres.Schema)
 	if err != nil {
 		return err

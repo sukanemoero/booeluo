@@ -30,7 +30,10 @@
 // -verify it only checks them. Long-running roles never create streams.
 //
 // -seed-profiles is the explicit bootstrap of the built-in provider
-// profiles (P0: mock-embedding-v1 of the deterministic mock embedder). It is
+// profiles (P0: mock-embedding-v1 of the deterministic mock embedder; p2:
+// the pinned OpenRouter vision, whole-image embedding and text rerank
+// profiles, plus the visual vector space p2-visual-gemini2-1536-v1 and its
+// embedding member). It is
 // idempotent: an identical existing profile is accepted, a different
 // definition under the same ID fails (profiles are immutable). Workers only
 // verify the profile at startup; they never register it.
@@ -64,6 +67,7 @@ import (
 	"github.com/sukanemoero/booeluo/internal/infrastructure/fixturefs"
 	"github.com/sukanemoero/booeluo/internal/infrastructure/natsjs"
 	"github.com/sukanemoero/booeluo/internal/infrastructure/postgres"
+	"github.com/sukanemoero/booeluo/internal/modules/aiwire"
 	"github.com/sukanemoero/booeluo/internal/modules/embedding/mock"
 )
 
@@ -168,9 +172,27 @@ func run(args []string) int {
 	return 0
 }
 
-// provision creates (or only verifies) the JetStream topology.
+// provision creates (or only verifies) the JetStream topology on the
+// default backend (top-level nats) and on every named backend
+// (nats_backends), each through its own connection and credentials.
 func provision(ctx context.Context, cfg *config.Config, log *slog.Logger, verifyOnly bool) error {
-	conn, err := natsjs.Connect(ctx, cfg.NATS, string(cfg.Role), log)
+	if err := provisionBackend(ctx, cfg.NATS, string(cfg.Role), log.With("backend", "default"), verifyOnly); err != nil {
+		return err
+	}
+	for _, name := range cfg.ResolvedBackends() {
+		nc, err := cfg.RequireNamedBackend(name)
+		if err != nil {
+			return err
+		}
+		if err := provisionBackend(ctx, nc, string(cfg.Role)+"-"+name, log.With("backend", name), verifyOnly); err != nil {
+			return fmt.Errorf("backend %s: %w", name, err)
+		}
+	}
+	return nil
+}
+
+func provisionBackend(ctx context.Context, nc config.NATSConfig, name string, log *slog.Logger, verifyOnly bool) error {
+	conn, err := natsjs.Connect(ctx, nc, name, log)
 	if err != nil {
 		return err
 	}
@@ -198,8 +220,17 @@ func provision(ctx context.Context, cfg *config.Config, log *slog.Logger, verify
 // settings.
 const migratePoolMaxConns = 2
 
-// builtinProfiles are the provider profiles registered by -seed-profiles.
-func builtinProfiles() []jobs.Profile { return []jobs.Profile{mock.Profile()} }
+// builtinProfiles are the provider profiles registered by -seed-profiles:
+// the P0 mock profile and the pinned p2 profiles
+// (vision, whole-image embedding, text rerank, region detection, ACG
+// comparison; aiwire.PinnedProfiles).
+func builtinProfiles() ([]jobs.Profile, error) {
+	p2, err := aiwire.PinnedProfiles()
+	if err != nil {
+		return nil, err
+	}
+	return append([]jobs.Profile{mock.Profile()}, p2...), nil
+}
 
 func migrate(ctx context.Context, cfg *config.Config, log *slog.Logger, verifyOnly, createSchema bool, lockTimeout time.Duration, seedProfiles bool, fixtureRoot string, fixtureMax int64, fixtures []string) error {
 	pc, err := postgres.PoolConfig(cfg.Postgres, "booeluo-migrate")
@@ -234,7 +265,11 @@ func migrate(ctx context.Context, cfg *config.Config, log *slog.Logger, verifyOn
 
 	if seedProfiles {
 		profiles := postgres.NewProfileStore(pool)
-		for _, p := range builtinProfiles() {
+		builtin, err := builtinProfiles()
+		if err != nil {
+			return err
+		}
+		for _, p := range builtin {
 			created, err := profiles.Register(ctx, p)
 			if err != nil {
 				return fmt.Errorf("seed profile %q: %w", p.ID, err)
@@ -242,6 +277,17 @@ func migrate(ctx context.Context, cfg *config.Config, log *slog.Logger, verifyOn
 			log.Info("provider profile registered", "profile_id", p.ID, "dimension", p.Dimension,
 				"fingerprint", fmt.Sprintf("%x", p.Fingerprint()), "created", created)
 		}
+		// The p2 visual vector space and its (document + text query) member.
+		vs := postgres.NewVectorStore(pool)
+		created, err := vs.CreateSpace(ctx, aiwire.VisualSpace())
+		if err != nil {
+			return fmt.Errorf("seed vector space: %w", err)
+		}
+		mcreated, err := vs.AddMember(ctx, aiwire.VisualMember())
+		if err != nil {
+			return fmt.Errorf("seed vector space member: %w", err)
+		}
+		log.Info("vector space registered", "space_id", aiwire.VisualSpace().ID, "created", created, "member_created", mcreated)
 	}
 
 	if len(fixtures) == 0 {

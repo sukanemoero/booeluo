@@ -19,9 +19,13 @@ import (
 func TestDefaultTopologyWorkerConsumers(t *testing.T) {
 	topo := DefaultTopology()
 	want := map[string]string{
-		EmbeddingConsumer: messaging.JobsSubject(jobs.P0EmbeddingStep),
-		IngestionConsumer: messaging.JobsSubject(jobs.P1IngestionStep),
-		MetadataConsumer:  messaging.JobsSubject(jobs.P1MetadataStep),
+		EmbeddingConsumer:  messaging.JobsSubject(jobs.P0EmbeddingStep),
+		IngestionConsumer:  messaging.JobsSubject(jobs.P1IngestionStep),
+		MetadataConsumer:   messaging.JobsSubject(jobs.P1MetadataStep),
+		AttributesConsumer: messaging.JobsSubject(jobs.P2AttributesStep),
+	}
+	for _, c := range p2StepConsumers {
+		want[c.durable] = messaging.JobsSubject(c.step)
 	}
 	var filters []string
 	for _, c := range topo.Consumers {
@@ -44,7 +48,15 @@ func TestDefaultTopologyWorkerConsumers(t *testing.T) {
 	}
 	// Same delivery contract apart from identity.
 	e := EmbeddingConsumerConfig()
-	for _, i := range []jetstream.ConsumerConfig{IngestionConsumerConfig(), MetadataConsumerConfig()} {
+	others := []jetstream.ConsumerConfig{IngestionConsumerConfig(), MetadataConsumerConfig()}
+	for _, c := range p2StepConsumers {
+		cfg, ok := StepConsumerConfig(c.step)
+		if !ok {
+			t.Fatalf("no consumer for %s", c.step)
+		}
+		others = append(others, cfg)
+	}
+	for _, i := range others {
 		name := i.Durable
 		i.Durable, i.Description, i.FilterSubject = e.Durable, e.Description, e.FilterSubject
 		if d := ConsumerDrift(e, i); len(d) != 0 {

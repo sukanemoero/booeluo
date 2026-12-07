@@ -31,6 +31,9 @@
 #   BOOELUO_ACC_NATS_PORT      NATS loopback port (default 54250)
 #   BOOELUO_ACC_BOORU_PORT     Moebooru loopback port (default 18310)
 #   BOOELUO_ACC_BOORU_PG_PORT  postgres-booru loopback port (default 55461)
+#   BOOELUO_ACC_CLAMAV_ADDR    required: clamd host:port (tcp) for the upload
+#                              security gate of worker-ingestion (not started
+#                              here; e.g. the deploy/clamav image on loopback)
 #   BOOELUO_ACC_BOORU_PROXY_PORT  Booru fault proxy port, opened by each
 #                              scenario (default 18311)
 #   BOOELUO_ACC_MOEBOORU_IMAGE_TAG  Moebooru image tag, built beforehand with
@@ -149,6 +152,8 @@ cmd_up() {
 
 cmd_test() {
   local run=${1:-^TestAccStorage}
+  [ -n "${BOOELUO_ACC_CLAMAV_ADDR:-}" ] ||
+    die "BOOELUO_ACC_CLAMAV_ADDR (clamd host:port) is required: worker-ingestion scans every upload before storing it"
   export BOOELUO_TEST_ACCEPTANCE=1 BOOELUO_TEST_STORAGE_ACCEPTANCE=1
   export BOOELUO_ACC_PG_ADMIN_DSN="postgres://acc:$(<"$SECRETS/acc_pg_password")@127.0.0.1:$PG_PORT/acc?sslmode=disable"
   export BOOELUO_ACC_NATS_URL="nats://127.0.0.1:$NATS_PORT" BOOELUO_ACC_NATS_USER=acc

@@ -27,12 +27,16 @@ func (s *ProfileStore) Register(ctx context.Context, p jobs.Profile) (created bo
 		return false, err
 	}
 	fp := p.Fingerprint()
+	// dimension is NULL for non-embedding capabilities; connection,
+	// contract_version and params are NULL when unset (migration 0012).
 	tag, err := s.pool.Exec(ctx, `
 		INSERT INTO provider_profiles
-		    (id, capability, provider, model, model_revision, dimension, preprocessing_fingerprint, fingerprint)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+		    (id, capability, provider, model, model_revision, dimension, preprocessing_fingerprint, fingerprint,
+		     connection, contract_version, params)
+		VALUES ($1, $2, $3, $4, $5, NULLIF($6, 0), $7, $8, NULLIF($9, ''), NULLIF($10, ''), NULLIF($11, ''))
 		ON CONFLICT (id) DO NOTHING`,
-		p.ID, p.Capability, p.Provider, p.Model, p.ModelRevision, p.Dimension, p.PreprocessingFingerprint, fp[:])
+		p.ID, p.Capability, p.Provider, p.Model, p.ModelRevision, p.Dimension, p.PreprocessingFingerprint, fp[:],
+		p.Connection, p.ContractVersion, p.Params)
 	if err != nil {
 		return false, fmt.Errorf("postgres: insert profile: %w", err)
 	}
@@ -61,9 +65,11 @@ type queryRower interface {
 func getProfile(ctx context.Context, q queryRower, id string) (jobs.Profile, error) {
 	var p jobs.Profile
 	err := q.QueryRow(ctx, `
-		SELECT id, capability, provider, model, model_revision, dimension, preprocessing_fingerprint
+		SELECT id, capability, provider, model, model_revision, coalesce(dimension, 0), preprocessing_fingerprint,
+		       coalesce(connection, ''), coalesce(contract_version, ''), coalesce(params, '')
 		FROM provider_profiles WHERE id = $1`, id).
-		Scan(&p.ID, &p.Capability, &p.Provider, &p.Model, &p.ModelRevision, &p.Dimension, &p.PreprocessingFingerprint)
+		Scan(&p.ID, &p.Capability, &p.Provider, &p.Model, &p.ModelRevision, &p.Dimension, &p.PreprocessingFingerprint,
+			&p.Connection, &p.ContractVersion, &p.Params)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return jobs.Profile{}, fmt.Errorf("%w: profile %q", jobs.ErrNotFound, id)
 	}

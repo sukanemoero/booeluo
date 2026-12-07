@@ -4,6 +4,20 @@
 *.test
 *.out
 coverage.*
+# Binaries from `go build ./cmd/<role>` run at the repository root
+/api
+!/api/
+/booru-config
+/coordinator
+/migrate
+/outbox
+/provider-probe
+/worker-attributes
+/worker-embedding
+/worker-ingestion
+/worker-metadata
+/worker-vision
+/imagebox
 
 # Local secrets: only *.example templates are committed.
 /deploy/secrets/*

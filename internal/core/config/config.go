@@ -48,12 +48,16 @@ const (
 	// Booru API (P1 storage plan v2 and metadata refresh).
 	RoleWorkerMetadata Role = "worker-metadata"
 	RoleMigrate        Role = "migrate"
+	// RoleWorkerAttributes measures objective image attributes of stored
+	// revisions (S2 security-image; config_security.go).
+	RoleWorkerAttributes Role = "worker-attributes"
 )
 
 // Valid reports whether r is a known role.
 func (r Role) Valid() bool {
 	switch r {
-	case RoleAPI, RoleCoordinator, RoleOutbox, RoleWorkerEmbedding, RoleWorkerIngestion, RoleWorkerMetadata, RoleMigrate:
+	case RoleAPI, RoleCoordinator, RoleOutbox, RoleWorkerEmbedding, RoleWorkerIngestion, RoleWorkerMetadata, RoleMigrate,
+		RoleWorkerAttributes, RoleWorkerVision:
 		return true
 	}
 	return false
@@ -97,6 +101,12 @@ var roleDependencies = map[Role][]Dependency{
 	// only; never the Booru database).
 	RoleWorkerMetadata: {DependencyPostgres, DependencyNATS, DependencyBooru},
 	RoleMigrate:        {DependencyPostgres},
+	// worker-attributes: PostgreSQL, NATS and the Booru HTTP client (reads
+	// the stored original back; never uploads).
+	RoleWorkerAttributes: {DependencyPostgres, DependencyNATS, DependencyBooru},
+	// worker-vision: PostgreSQL and NATS (model inputs are stored
+	// derivatives; it never talks to the Booru).
+	RoleWorkerVision: {DependencyPostgres, DependencyNATS},
 }
 
 // Dependencies returns a copy of the infrastructure dependencies required by
@@ -261,6 +271,9 @@ type Config struct {
 	Postgres PostgresConfig `yaml:"postgres"`
 	NATS     NATSConfig     `yaml:"nats"`
 	Outbox   OutboxConfig   `yaml:"outbox"`
+	// NATSBackends are the optional named independent messaging backends
+	// and the single step route plan (config_nats_backends.go; S2).
+	NATSBackends map[string]NATSBackendConfig `yaml:"nats_backends"`
 
 	Coordinator CoordinatorConfig `yaml:"coordinator"`
 	Worker      WorkerConfig      `yaml:"worker"`
@@ -275,6 +288,20 @@ type Config struct {
 	Ingestion IngestionConfig `yaml:"ingestion"`
 	// Metadata configures the worker-metadata role (P1 B4).
 	Metadata MetadataConfig `yaml:"metadata"`
+	// Security configures the upload security gate (worker-ingestion) and
+	// the isolated decoder bounds (worker-ingestion, worker-attributes).
+	Security SecurityConfig `yaml:"security"`
+	// Attributes configures the worker-attributes role.
+	Attributes AttributesConfig `yaml:"attributes"`
+	// Providers configures provider-backed steps and search ports
+	// (worker-vision, worker-embedding, api).
+	Providers ProvidersConfig `yaml:"providers"`
+	// Vision configures the worker-vision role.
+	Vision VisionConfig `yaml:"vision"`
+	// Writeback (tag writeback ledger, off by default) and Lifecycle (the
+	// integrity watchdog) configure S5 (api, worker-metadata).
+	Writeback WritebackConfig `yaml:"writeback"`
+	Lifecycle LifecycleConfig `yaml:"lifecycle"`
 	// Health is the heartbeat of every long-running role and the loopback
 	// readiness listener of the roles without an HTTP API (coordinator,
 	// outbox, worker-embedding). The api keeps the heartbeat settings only
@@ -299,6 +326,12 @@ type Config struct {
 	// PostgresSources.
 	postgresSources PostgresSources
 	postgresModule  string
+
+	// natsBackend is the backend of the role's NATS connection and
+	// resolvedBackends the named backends whose connections the role
+	// resolved (config_nats_backends.go).
+	natsBackend      string
+	resolvedBackends []string
 }
 
 // Warnings returns non-fatal findings of Load, such as a secret configured
@@ -319,6 +352,7 @@ func (c *Config) Warnings() []string { return append([]string(nil), c.warnings..
 //     rule for the ingestion worker (ingestionCrossRoleErrors).
 func crossRoleErrors(c *Config) []error {
 	errs := ingestionCrossRoleErrors(c)
+	errs = append(errs, securityCrossRoleErrors(c)...)
 	if c.Role != RoleAPI && c.Role != RoleWorkerEmbedding {
 		return errs
 	}
@@ -392,7 +426,7 @@ var InstanceLabelPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$
 // usesHealthListener reports whether r uses HealthConfig.ListenAddress.
 func (r Role) usesHealthListener() bool {
 	return r == RoleCoordinator || r == RoleOutbox || r == RoleWorkerEmbedding || r == RoleWorkerIngestion ||
-		r == RoleWorkerMetadata
+		r == RoleWorkerMetadata || r == RoleWorkerAttributes || r == RoleWorkerVision
 }
 
 // writesHeartbeat reports whether r records heartbeats (HealthConfig
@@ -668,7 +702,7 @@ type WorkerConfig struct {
 // Values with security impact (credentials, hosts) have no default. TLS to
 // PostgreSQL is off by default (sslmode disable) and enabled by configuration.
 func defaults() Config {
-	return Config{
+	c := Config{
 		Log:      LogConfig{Level: "info", Format: "json"},
 		Shutdown: ShutdownConfig{Timeout: 30 * time.Second},
 		Health:   HealthConfig{HeartbeatInterval: DefaultHeartbeatInterval, Retention: DefaultHeartbeatRetention},
@@ -689,8 +723,14 @@ func defaults() Config {
 			RetryBackoffBase: 2 * time.Second, RetryBackoffMax: 5 * time.Minute, MaxInputBytes: 64 << 20,
 			FixtureRoot: DefaultWorkerFixtureRoot,
 		},
-		Ingestion: defaultIngestion(),
-		Metadata:  defaultMetadata(),
+		Ingestion:  defaultIngestion(),
+		Metadata:   defaultMetadata(),
+		Security:   defaultSecurity(),
+		Attributes: defaultAttributes(),
+		Providers:  defaultProviders(),
+		Vision:     defaultVision(),
+		Writeback:  defaultWriteback(),
+		Lifecycle:  defaultLifecycle(),
 		API: APIConfig{
 			ListenAddress: DefaultAPIListenAddress, MaxBodyBytes: 16 << 10,
 			ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 30 * time.Second,
@@ -706,6 +746,8 @@ func defaults() Config {
 			},
 		},
 	}
+	defaultAPIWeb(&c.API)
+	return c
 }
 
 // DefaultPostgresSchema is the default postgres.schema.
@@ -772,6 +814,7 @@ func (c *Config) Validate() error {
 	if c.Requires(DependencyNATS) {
 		errs = append(errs, c.NATS.validate()...)
 	}
+	errs = append(errs, c.validateNATSBackends()...)
 	if c.Role == RoleOutbox {
 		errs = append(errs, c.Outbox.validate()...)
 	}
@@ -783,12 +826,27 @@ func (c *Config) Validate() error {
 	}
 	if c.Role == RoleAPI {
 		errs = append(errs, c.API.validate()...)
+		errs = append(errs, c.API.validateWeb(c.Writeback.IsProduction())...)
 	}
 	if c.Role == RoleWorkerMetadata {
 		errs = append(errs, c.validateMetadata()...)
 	}
 	if c.Role == RoleWorkerIngestion {
 		errs = append(errs, c.validateIngestion()...)
+		errs = append(errs, c.Security.validateGate()...)
+	}
+	if c.Role == RoleWorkerAttributes {
+		errs = append(errs, c.validateAttributes()...)
+	}
+	if c.Role.usesProviders() {
+		errs = append(errs, c.Providers.validate(c.Role == RoleWorkerVision)...)
+	}
+	if c.Role == RoleWorkerVision {
+		errs = append(errs, c.validateVision()...)
+	}
+	if c.Role.usesS5() {
+		errs = append(errs, c.Writeback.validate()...)
+		errs = append(errs, c.Lifecycle.validate()...)
 	}
 	if c.Role == RoleWorkerEmbedding {
 		errs = append(errs, c.Worker.validate()...)

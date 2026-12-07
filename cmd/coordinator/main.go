@@ -183,7 +183,17 @@ func serve(ctx context.Context, cfg *config.Config, log *slog.Logger) (err error
 		return fmt.Errorf("database schema not ready (run migrate): %w", err)
 	}
 
-	coord, err := coordinator.New(postgres.NewSchedulerStore(pool), opts)
+	// Bind new dispatches to the configured route plan (legacy: every
+	// step on default/1); register the route revisions first.
+	plan, err := cfg.RoutePlan()
+	if err != nil {
+		return err
+	}
+	if err := postgres.NewRouteStore(pool).Ensure(startCtx, plan); err != nil {
+		return fmt.Errorf("messaging routes: %w", err)
+	}
+	log.Info("messaging routes", "backends", len(plan.Specs()))
+	coord, err := coordinator.New(postgres.NewRoutedSchedulerStore(pool, plan), opts)
 	if err != nil {
 		return err
 	}

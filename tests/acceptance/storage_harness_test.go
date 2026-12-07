@@ -103,6 +103,11 @@ func requireStorage(t *testing.T) {
 			t.Fatalf("%s is required", v)
 		}
 	}
+	// worker-ingestion clears every upload through the security gate
+	// before the Booru (S2): the storage scenarios need a real clamd.
+	if os.Getenv("BOOELUO_ACC_CLAMAV_ADDR") == "" {
+		t.Fatal("BOOELUO_ACC_CLAMAV_ADDR (clamd host:port) is required: worker-ingestion scans every upload before storing it")
+	}
 	ingestionBuild.Do(func() {
 		for _, role := range storageRoles {
 			dst := filepath.Join(binDir, role)
@@ -732,6 +737,12 @@ metadata:
     drain_deadline: 3s
     retry_backoff_base: {{METABACKOFF}}
     retry_backoff_max: {{METABACKOFFMAX}}
+# The upload security gate of worker-ingestion: a real clamd, bounded so
+# the gate budget (scan + 2 x connect + decode = 24s) plus the Booru
+# timeouts stays below the default handler timeout (40s).
+security:
+  clamav: {network: tcp, address: {{CLAMAV}}, connect_timeout: 2s, scan_timeout: 10s, stream_max_bytes: 33554432}
+  decoder: {timeout: 10s, isolation: best_effort}
 booru:
   enabled: true
   adapter: moebooru
@@ -822,7 +833,7 @@ func newStorageStack(t *testing.T, o storageOptions) *sstack {
 		"{{NATSPASS}}", filepath.Join(secrets, "nats"), "{{FIXTURES}}", s.fixtures, "{{STAGING}}", s.staging,
 		"{{LEASE}}", dur(o.lease, 10*time.Second), "{{BACKOFF}}", dur(o.backoffBase, time.Second),
 		"{{BACKOFFMAX}}", dur(o.backoffMax, 3*time.Second), "{{VISIBILITY}}", dur(o.visibility, 2*time.Second),
-		"{{MAXSENDS}}", strconv.Itoa(o.maxSends), "{{BOORU}}", s.px.endpoint(),
+		"{{MAXSENDS}}", strconv.Itoa(o.maxSends), "{{BOORU}}", s.px.endpoint(), "{{CLAMAV}}", os.Getenv("BOOELUO_ACC_CLAMAV_ADDR"),
 		"{{BOORUUSER}}", os.Getenv("BOOELUO_ACC_BOORU_USER"), "{{BOORUKEY}}", os.Getenv("BOOELUO_ACC_BOORU_API_KEY_FILE"),
 		"{{REQTIMEOUT}}", dur(o.requestTimeout, 5*time.Second), "{{UPTIMEOUT}}", dur(o.uploadTimeout, 6*time.Second),
 		"{{APIADDR}}", s.apiAddr, "{{ADMINTOKEN}}", filepath.Join(secrets, "admin"), "{{CLIENTTOKEN}}", filepath.Join(secrets, "client"),

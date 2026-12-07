@@ -29,10 +29,16 @@ func TestLoadMigrations(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(ms) != 9 || ms[0].Version != 1 || len(ms[0].Checksum) != 64 ||
+	if len(ms) != 24 || ms[0].Version != 1 || len(ms[0].Checksum) != 64 ||
 		ms[0].Name != "init" || ms[1].Name != "job_steps_immutable" || ms[2].Name != "coordinator" ||
 		ms[3].Name != "api_listing" || ms[4].Name != "service_heartbeats" || ms[5].Name != "asset_owner" ||
-		ms[6].Name != "storage_ingestion" || ms[7].Name != "post_metadata" || ms[8].Name != "staging_principal_quota" {
+		ms[6].Name != "storage_ingestion" || ms[7].Name != "post_metadata" || ms[8].Name != "staging_principal_quota" ||
+		ms[9].Name != "plan_branches_failures" || ms[10].Name != "content_artifacts_attributes" ||
+		ms[11].Name != "profiles_vector_spaces" || ms[12].Name != "evidence_snapshots" || ms[13].Name != "stream_events_routes" ||
+		ms[14].Name != "runtime_branches_results" || ms[15].Name != "upload_security_verdicts" || ms[16].Name != "worker_roles" ||
+		ms[17].Name != "provider_requests" || ms[18].Name != "retrieval_semantic_graph" ||
+		ms[19].Name != "writeback" || ms[20].Name != "lifecycle" || ms[21].Name != "regions_comparison" ||
+		ms[22].Name != "comparison_evidence_dropped" || ms[23].Name != "upload_batch" {
 		t.Fatalf("embedded migrations = %+v", ms)
 	}
 	ok := fstest.MapFS{

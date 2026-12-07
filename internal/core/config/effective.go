@@ -144,6 +144,7 @@ func (c *Config) Effective() ([]byte, error) {
 		"outbox": c.Role != RoleOutbox, "coordinator": c.Role != RoleCoordinator,
 		"worker": c.Role != RoleWorkerEmbedding, "api": c.Role != RoleAPI,
 		"nats": !c.Requires(DependencyNATS), "health": !c.Role.writesHeartbeat(),
+		"providers": !c.Role.usesProviders(), "vision": c.Role != RoleWorkerVision,
 	}
 	for s, d := range drop {
 		if d {

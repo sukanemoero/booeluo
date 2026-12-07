@@ -50,7 +50,9 @@ const (
 	// and then read the post and its stored original back
 	// (booru.http.request_timeout, default 30s). worker-ingestion refuses
 	// to start unless handler_timeout > upload_timeout + request_timeout.
-	DefaultIngestionHandlerTimeout = 6 * time.Minute
+	// S2: plus the security gate (security.clamav.scan_timeout + 2 x
+	// connect_timeout + security.decoder.timeout, default 1m40s): 8m.
+	DefaultIngestionHandlerTimeout = 8 * time.Minute
 	// DefaultIngestionRetryBackoffBase is larger than the embedding
 	// worker's (2s) to space out transient Booru failures. The wait before
 	// re-sending an uncertain upload (booru.http.upload_timeout +

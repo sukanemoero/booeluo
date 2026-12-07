@@ -108,7 +108,7 @@ func migratedPool(t *testing.T) *pgxpool.Pool {
 		t.Fatal(err)
 	}
 	pc.ConnConfig.RuntimeParams["search_path"] = schema + ",public"
-	pc.MaxConns = 8
+	pc.MaxConns = 4
 	pool, err := postgres.Connect(ctx, pc)
 	if err != nil {
 		t.Fatal(err)
@@ -563,7 +563,7 @@ func TestIntegrationProvisionAddsMetadataConsumer(t *testing.T) {
 			old.Consumers = append(old.Consumers, c)
 		}
 	}
-	if len(old.Consumers) != 2 {
+	if len(old.Consumers) != len(natsjs.DefaultTopology().Consumers)-1 {
 		t.Fatalf("old topology consumers = %d", len(old.Consumers))
 	}
 	if err := p.Provision(ctx, old); err != nil {

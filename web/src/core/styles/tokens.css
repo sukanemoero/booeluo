@@ -1,0 +1,55 @@
+/* Design tokens (plans/s7-design-brief.md). Light by default, dark via
+   prefers-color-scheme, and a manual override with html[data-theme]. */
+:root {
+  --bg: #fafaf9;
+  --surface: #ffffff;
+  --raised: #f5f5f4;
+  --line: #e7e5e4;
+  --muted: #78716c;
+  --ink: #1c1917;
+  --accent: #0f766e;
+  --accent-ink: #ffffff;
+  --accent-soft: color-mix(in srgb, var(--accent) 12%, transparent);
+  --ok: #15803d;
+  --warn: #b45309;
+  --error: #b91c1c;
+  --info: #1d4ed8;
+  --neutral: var(--muted);
+
+  --r-control: 6px;
+  --r-panel: 8px;
+  --s1: 4px; --s2: 8px; --s3: 12px; --s4: 16px; --s5: 24px; --s6: 32px; --s7: 48px;
+
+  --font: system-ui, -apple-system, 'Segoe UI', Roboto, 'Noto Sans', 'Helvetica Neue', Arial, sans-serif;
+  --mono: ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace;
+  --fs-12: 12px; --fs-13: 13px; --fs-14: 14px; --fs-16: 16px; --fs-20: 20px; --fs-24: 24px;
+
+  --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --t-fast: 120ms;
+  --t-med: 180ms;
+
+  --topbar-h: 52px;
+  --rail-w: 184px;
+  --rail-w-collapsed: 56px;
+  color-scheme: light;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']) {
+    --bg: #121110; --surface: #1c1a19; --raised: #252220; --line: #2e2b29; --muted: #a8a29e; --ink: #f5f5f4;
+    --accent: #2dd4bf; --accent-ink: #042f2e;
+    --ok: #4ade80; --warn: #fbbf24; --error: #f87171; --info: #93c5fd;
+    color-scheme: dark;
+  }
+}
+:root[data-theme='dark'] {
+  --bg: #121110; --surface: #1c1a19; --raised: #252220; --line: #2e2b29; --muted: #a8a29e; --ink: #f5f5f4;
+  --accent: #2dd4bf; --accent-ink: #042f2e;
+  --ok: #4ade80; --warn: #fbbf24; --error: #f87171; --info: #93c5fd;
+  color-scheme: dark;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root { --t-fast: 0ms; --t-med: 0ms; }
+  *, *::before, *::after { transition: none !important; animation: none !important; }
+}

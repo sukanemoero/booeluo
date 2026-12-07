@@ -32,6 +32,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -42,11 +43,15 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/sukanemoero/booeluo/internal/core/config"
+	"github.com/sukanemoero/booeluo/internal/core/events"
 	corehealth "github.com/sukanemoero/booeluo/internal/core/health"
 	coreheartbeat "github.com/sukanemoero/booeluo/internal/core/heartbeat"
 	"github.com/sukanemoero/booeluo/internal/core/lifecycle"
 	"github.com/sukanemoero/booeluo/internal/core/logging"
+	"github.com/sukanemoero/booeluo/internal/core/messaging"
 	"github.com/sukanemoero/booeluo/internal/infrastructure/natsjs"
 	"github.com/sukanemoero/booeluo/internal/infrastructure/postgres"
 	"github.com/sukanemoero/booeluo/internal/modules/outbox"
@@ -180,16 +185,16 @@ func serve(ctx context.Context, cfg *config.Config, log *slog.Logger) (err error
 		return fmt.Errorf("database schema not ready (run migrate): %w", err)
 	}
 
-	conn, err := natsjs.Connect(startCtx, cfg.NATS, string(cfg.Role), log)
+	// Routes: register (or verify) the route revisions of the effective
+	// configuration; a changed meaning without a new revision stops here.
+	plan, err := cfg.RoutePlan()
 	if err != nil {
 		return err
 	}
-	defer conn.Close()
-	if err := natsjs.NewProvisioner(conn.JetStream(), log).Verify(startCtx, natsjs.DefaultTopology()); err != nil {
-		return fmt.Errorf("jetstream topology not ready (run migrate -provision-nats): %w", err)
+	if err := postgres.NewRouteStore(pool).Ensure(startCtx, plan); err != nil {
+		return fmt.Errorf("messaging routes: %w", err)
 	}
-
-	relay, err := outbox.New(postgres.NewOutboxStore(pool), natsjs.NewPublisher(conn.JetStream()), outbox.Options{
+	relayOpts := outbox.Options{
 		Owner:          owner,
 		BatchSize:      cfg.Outbox.BatchSize,
 		PollInterval:   cfg.Outbox.PollInterval,
@@ -199,32 +204,72 @@ func serve(ctx context.Context, cfg *config.Config, log *slog.Logger) (err error
 		Backoff:        outbox.Backoff{Base: cfg.Outbox.BackoffBase, Max: cfg.Outbox.BackoffMax},
 		StoreTimeout:   storeTimeout,
 		Logger:         log,
-	})
-	if err != nil {
-		return err
 	}
-	tasks := []lifecycle.Task{
-		{Name: "outbox-relay", Run: relay.Run},
-		{Name: "nats-connection", Run: conn.Wait},
-	}
-	// Health: live while the relay loop completes iterations (failed ones
-	// count) within outboxLiveness; ready when also PostgreSQL answers with a
-	// verified schema, NATS is connected and the JetStream topology (also
-	// verified above, before the listener opened) is present and compatible.
 	schema, err := postgres.NewSchemaCheck(pool, cfg.Postgres.Schema)
 	if err != nil {
 		return err
 	}
-	live, ready, err := health.RoleAggregators(log,
-		[]corehealth.Checker{corehealth.Progress("outbox_loop", relay.LastProgress, outboxLiveness(cfg.Outbox), nil)},
-		[]corehealth.Registration{
+	var tasks []lifecycle.Task
+	var live, ready *corehealth.Aggregator
+	if !plan.Named() {
+		// Legacy single backend (no nats_backends): unchanged behaviour,
+		// publishing only rows bound to the default route.
+		conn, err := natsjs.Connect(startCtx, cfg.NATS, string(cfg.Role), log)
+		if err != nil {
+			return err
+		}
+		defer conn.Close()
+		if err := natsjs.NewProvisioner(conn.JetStream(), log).Verify(startCtx, natsjs.DefaultTopology()); err != nil {
+			return fmt.Errorf("jetstream topology not ready (run migrate -provision-nats): %w", err)
+		}
+		store, err := postgres.NewOutboxStore(pool).ForRoute(messaging.DefaultRoute())
+		if err != nil {
+			return err
+		}
+		relay, err := outbox.New(store, natsjs.NewPublisher(conn.JetStream()), relayOpts)
+		if err != nil {
+			return err
+		}
+		tasks = []lifecycle.Task{
+			{Name: "outbox-relay", Run: relay.Run},
+			{Name: "nats-connection", Run: conn.Wait},
+		}
+		// Health: live while the relay loop completes iterations (failed ones
+		// count) within outboxLiveness; ready when also PostgreSQL answers with a
+		// verified schema, NATS is connected and the JetStream topology (also
+		// verified above, before the listener opened) is present and compatible.
+		live, ready, err = health.RoleAggregators(log,
+			[]corehealth.Checker{corehealth.Progress("outbox_loop", relay.LastProgress, outboxLiveness(cfg.Outbox), nil)},
+			[]corehealth.Registration{
+				{Checker: postgres.NewDatabaseCheck(pool), Required: true},
+				{Checker: schema, Required: true},
+				{Checker: natsjs.NewConnectionCheck(conn), Required: true},
+				{Checker: natsjs.NewTopologyCheck(conn, natsjs.DefaultTopology()), Required: true},
+			})
+		if err != nil {
+			return err
+		}
+	} else {
+		sup, err := backendSupervisor(cfg, pool, plan, relayOpts, log)
+		if err != nil {
+			return err
+		}
+		tasks = []lifecycle.Task{{Name: "outbox-backends", Run: sup.Run}}
+		// Ready with the Processing database alone: an unavailable backend
+		// keeps its own rows pending and is reported (not required) without
+		// blocking the others.
+		regs := []corehealth.Registration{
 			{Checker: postgres.NewDatabaseCheck(pool), Required: true},
 			{Checker: schema, Required: true},
-			{Checker: natsjs.NewConnectionCheck(conn), Required: true},
-			{Checker: natsjs.NewTopologyCheck(conn, natsjs.DefaultTopology()), Required: true},
-		})
-	if err != nil {
-		return err
+		}
+		for _, name := range sup.Backends() {
+			regs = append(regs, corehealth.Registration{Checker: backendCheck(sup, name), Required: false})
+		}
+		live, ready, err = health.RoleAggregators(log,
+			[]corehealth.Checker{corehealth.Progress("outbox_loop", sup.LastProgress, outboxLiveness(cfg.Outbox), nil)}, regs)
+		if err != nil {
+			return err
+		}
 	}
 	if cfg.Health.ListenAddress != "" {
 		hs, err := health.Listen(health.Options{Address: cfg.Health.ListenAddress, Live: live, Ready: ready})
@@ -281,4 +326,60 @@ func claimOwner() (string, error) {
 // and mark calls) plus a minute.
 func outboxLiveness(o config.OutboxConfig) time.Duration {
 	return max(10*o.PollInterval, o.ClaimTTL+2*storeTimeout+time.Minute)
+}
+
+// backendSupervisor builds one publisher per backend of plan: the default
+// backend from the top-level nats section and every named backend from its
+// own resolved connection, each with a store restricted to its route.
+func backendSupervisor(cfg *config.Config, pool *pgxpool.Pool, plan messaging.RoutePlan, relayOpts outbox.Options, log *slog.Logger) (*outbox.Supervisor, error) {
+	var backends []outbox.Backend
+	for _, spec := range plan.Specs() {
+		nc, err := cfg.RequireNamedBackend(spec.Backend)
+		if err != nil {
+			return nil, err
+		}
+		store, err := postgres.NewOutboxStore(pool).ForRoute(spec.Route)
+		if err != nil {
+			return nil, err
+		}
+		name := spec.Backend
+		blog := log.With("backend", name)
+		backends = append(backends, outbox.Backend{Name: name, Store: store,
+			Open: func(ctx context.Context) (outbox.Session, error) {
+				return natsjs.OpenSession(ctx, nc, string(cfg.Role)+"-"+name, natsjs.DefaultTopology(), blog)
+			}})
+	}
+	streams := postgres.NewStreamEventStore(pool)
+	onChange := func(name string, up bool) {
+		// A committed backend status event (stream "backends"); identities
+		// and the state only, never connection details.
+		ctx, cancel := context.WithTimeout(context.Background(), storeTimeout)
+		defer cancel()
+		typ := "backend.unavailable"
+		if up {
+			typ = "backend.available"
+		}
+		payload, _ := json.Marshal(map[string]any{"backend": name, "up": up, "role": string(cfg.Role)})
+		if _, err := streams.Append(ctx, events.Event{Stream: "backends", Type: typ, SubjectKind: events.SubjectBackend,
+			SubjectID: name, Payload: payload}); err != nil {
+			log.Warn("backend status event not recorded", "backend", name, "error", err)
+		}
+	}
+	return outbox.NewSupervisor(backends, outbox.SupervisorOptions{Relay: relayOpts, Logger: log, OnChange: onChange,
+		OpenTimeout: startupTimeout, RetryMin: time.Second, RetryMax: 30 * time.Second})
+}
+
+// backendCheck reports one backend's publishing state (not required).
+func backendCheck(sup *outbox.Supervisor, name string) corehealth.Checker {
+	return corehealth.CheckFunc("nats_"+strings.ReplaceAll(name, "-", "_"), func(context.Context) corehealth.Result {
+		for _, st := range sup.Status() {
+			if st.Name == name {
+				if st.Up {
+					return corehealth.OK()
+				}
+				return corehealth.Failing("backend_unavailable", errors.New(st.LastError))
+			}
+		}
+		return corehealth.Failing("backend_unknown", nil)
+	})
 }

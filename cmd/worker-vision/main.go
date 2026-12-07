@@ -1,0 +1,362 @@
+// Command worker-vision is the vision recognition worker role: it consumes
+// vision dispatches of the p2 semantic plans from the durable JetStream
+// pull consumer worker-vision and runs the shared worker runtime with the
+// vision step handler (internal/modules/vision). Each attempt reads the
+// verified stored revision, its whole-jpeg-1536.v1 derivative (written by
+// worker-attributes into the artifact root), calls the configured vision
+// model through the campaign budget gate (reserve -> record -> dispatch ->
+// settle; refused or unavailable ledger = nothing sent), and commits the
+// observations together with the step completion in one fenced
+// transaction.
+//
+//	worker-vision -config configs/booeluo.example.yaml          # serve
+//	worker-vision -provider-config vision.yaml -check           # validate, read key + ledger, send nothing
+//	worker-vision -provider-config vision.yaml -print-plan      # request plan + estimate (never reads the key)
+//
+// The role uses the postgres, nats, health, providers (config_file,
+// artifact_root, ledger) and vision (worker) sections.
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"log/slog"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"github.com/sukanemoero/booeluo/internal/core/config"
+	corehealth "github.com/sukanemoero/booeluo/internal/core/health"
+	coreheartbeat "github.com/sukanemoero/booeluo/internal/core/heartbeat"
+	"github.com/sukanemoero/booeluo/internal/core/jobs"
+	"github.com/sukanemoero/booeluo/internal/core/lifecycle"
+	"github.com/sukanemoero/booeluo/internal/core/logging"
+	"github.com/sukanemoero/booeluo/internal/infrastructure/artifactfs"
+	"github.com/sukanemoero/booeluo/internal/infrastructure/budget"
+	"github.com/sukanemoero/booeluo/internal/infrastructure/derivatives"
+	"github.com/sukanemoero/booeluo/internal/infrastructure/natsjs"
+	"github.com/sukanemoero/booeluo/internal/infrastructure/postgres"
+	"github.com/sukanemoero/booeluo/internal/infrastructure/providers"
+	"github.com/sukanemoero/booeluo/internal/modules/aiwire"
+	"github.com/sukanemoero/booeluo/internal/modules/vision"
+	"github.com/sukanemoero/booeluo/internal/runtime/health"
+	"github.com/sukanemoero/booeluo/internal/runtime/heartbeat"
+	"github.com/sukanemoero/booeluo/internal/runtime/worker"
+)
+
+const (
+	role               = config.RoleWorkerVision
+	startupTimeout     = time.Minute
+	healthcheckTimeout = 5 * time.Second
+)
+
+func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
+
+func run(args []string, stdout, stderr io.Writer) int {
+	sigCtx, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stopSignals()
+	go func() {
+		<-sigCtx.Done()
+		stopSignals()
+	}()
+	fs := flag.NewFlagSet(string(role), flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	configPath := fs.String("config", os.Getenv("BOOELUO_CONFIG"), "configuration file (default $BOOELUO_CONFIG)")
+	cfgPath := fs.String("provider-config", "", "provider config YAML for -check/-print-plan (default: providers.config_file of -config)")
+	check := fs.Bool("check", false, "validate configuration, key file and ledger; send nothing")
+	printPlan := fs.Bool("print-plan", false, "print the vision request plan and exit (never reads the key)")
+	healthcheck := fs.Bool("healthcheck", false, "probe this role's readiness endpoint on loopback and exit 0 when ready")
+	printConfig := fs.Bool("print-config", false, "print the redacted effective configuration and exit 0")
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
+	}
+	if fs.NArg() > 0 {
+		fmt.Fprintf(stderr, "%s: unexpected arguments: %v\n", role, fs.Args())
+		return 2
+	}
+	var cfg *config.Config
+	if *configPath != "" {
+		c, err := config.Load(config.LoadOptions{Role: role, Path: *configPath})
+		if err != nil {
+			fmt.Fprintln(stderr, err)
+			return 1
+		}
+		cfg = c
+		if *cfgPath == "" {
+			*cfgPath = cfg.Providers.ConfigFile
+		}
+	}
+	if *printPlan || *check {
+		if *cfgPath == "" {
+			fmt.Fprintln(stderr, "worker-vision: -provider-config (or -config with providers.config_file) is required")
+			return 2
+		}
+		return tooling(*cfgPath, *printPlan, cfg, stdout, stderr)
+	}
+	if cfg == nil {
+		fmt.Fprintf(stderr, "%s: -config or BOOELUO_CONFIG is required\n", role)
+		return 2
+	}
+	if *printConfig {
+		if err := cfg.WriteEffective(stdout); err != nil {
+			fmt.Fprintln(stderr, err)
+			return 1
+		}
+		return 0
+	}
+	if *healthcheck {
+		return health.CheckCommand(stderr, cfg.Health.ListenAddress, false, healthcheckTimeout)
+	}
+	log, err := logging.New(stderr, logging.Options{Level: cfg.Log.SlogLevel(), Format: cfg.Log.Format, Role: string(cfg.Role)})
+	if err != nil {
+		fmt.Fprintln(stderr, err)
+		return 1
+	}
+	for _, w := range cfg.Warnings() {
+		log.Warn("configuration warning", "warning", w)
+	}
+	if err := serve(sigCtx, cfg, log); err != nil {
+		log.Error("worker-vision failed", "error", err)
+		return 1
+	}
+	return 0
+}
+
+// tooling implements -print-plan and -check.
+func tooling(path string, printPlan bool, cfg *config.Config, stdout, stderr io.Writer) int {
+	pcfg, err := providers.LoadConfig(path)
+	if err != nil {
+		fmt.Fprintln(stderr, "worker-vision:", err)
+		return 1
+	}
+	if printPlan {
+		ad, err := providers.BuildPlanOnly(pcfg)
+		if err != nil || ad.Vision == nil {
+			fmt.Fprintln(stderr, "worker-vision: invalid vision configuration:", err)
+			return 1
+		}
+		_ = json.NewEncoder(stdout).Encode(ad.Vision.Plan(1536, 1536))
+		return 0
+	}
+	ad, err := providers.Build(pcfg)
+	if err != nil || ad.Vision == nil {
+		fmt.Fprintln(stderr, "worker-vision: invalid vision configuration:", err)
+		return 1
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	led := budget.NewCLI()
+	if cfg != nil {
+		l := cfg.Providers.Ledger
+		led = &budget.CLI{Python: l.Python, Script: l.Script, Dir: l.Dir, Timeout: l.Timeout}
+	}
+	st, err := led.Status(ctx)
+	if err != nil {
+		fmt.Fprintln(stderr, "worker-vision: campaign ledger unavailable:", err)
+		return 1
+	}
+	prof, err := aiwire.VisionProfile(pcfg, ad)
+	if err != nil {
+		fmt.Fprintln(stderr, "worker-vision:", err)
+		return 1
+	}
+	_ = json.NewEncoder(stdout).Encode(map[string]any{"ok": true, "connection": pcfg.Connection.Name,
+		"model": pcfg.Vision.Model, "routing": pcfg.Vision.Routing, "profile_id": prof.ID,
+		"profile_fingerprint": fmt.Sprintf("%x", prof.Fingerprint()), "ledger": st})
+	return 0
+}
+
+func runtimeOptions(w config.WorkerConfig, owner string, log *slog.Logger) worker.Options {
+	return worker.Options{
+		Owner: owner, Concurrency: w.Concurrency, LeaseDuration: w.LeaseDuration, RenewInterval: w.RenewInterval,
+		HandlerTimeout: w.HandlerTimeout, StoreTimeout: w.StoreTimeout, FetchMaxWait: w.FetchMaxWait,
+		NakDelay: w.NakDelay, DrainDeadline: w.DrainDeadline,
+		Retry: jobs.RetryPolicy{Base: w.RetryBackoffBase, Max: w.RetryBackoffMax}, Logger: log,
+	}
+}
+
+// visionCommitter adapts the fenced observation commit to vision.Committer.
+type visionCommitter struct{ st *postgres.SemanticStore }
+
+func (c visionCommitter) CompleteObservations(ctx context.Context, l jobs.Lease, obs []vision.ObservationInput) error {
+	in := make([]postgres.LinkedObservation, len(obs))
+	for i, o := range obs {
+		in[i] = postgres.LinkedObservation{Observation: o.Observation, Links: o.Links}
+	}
+	return c.st.CompleteObservations(ctx, l, in)
+}
+
+func serve(ctx context.Context, cfg *config.Config, log *slog.Logger) (err error) {
+	if cfg.Role != role {
+		return fmt.Errorf("configuration is for role %q, not %q", cfg.Role, role)
+	}
+	w := cfg.Vision.Worker
+	instanceID, err := coreheartbeat.NewInstanceID()
+	if err != nil {
+		return err
+	}
+	owner := coreheartbeat.LeaseOwner(string(cfg.Role), instanceID)
+	opts := runtimeOptions(w, owner, log)
+	if err := opts.Validate(); err != nil {
+		return err
+	}
+	startCtx, cancel := context.WithTimeout(ctx, startupTimeout)
+	defer cancel()
+	running := false
+	defer func() {
+		if lifecycle.CanceledDuringStartup(ctx, running, err) {
+			log.Info("shutdown requested during startup", "reason", err)
+			err = nil
+		}
+	}()
+
+	pc, err := postgres.PoolConfig(cfg.Postgres, "booeluo-worker-vision")
+	if err != nil {
+		return err
+	}
+	pool, err := postgres.Connect(startCtx, pc)
+	if err != nil {
+		return err
+	}
+	defer pool.Close()
+	m, err := postgres.NewMigrator(pool, cfg.Postgres.Schema, log)
+	if err != nil {
+		return err
+	}
+	if err := m.Verify(startCtx); err != nil {
+		return fmt.Errorf("database schema not ready (run migrate): %w", err)
+	}
+	prov, err := aiwire.Open(startCtx, cfg.Providers, postgres.NewProviderRequestStore(pool), log)
+	if err != nil {
+		return err
+	}
+	if prov.Adapters.Vision == nil {
+		return errors.New("providers.config_file configures no vision model")
+	}
+	profile, err := aiwire.VisionProfile(prov.Config, prov.Adapters)
+	if err != nil {
+		return err
+	}
+	profiles := postgres.NewProfileStore(pool)
+	if err := verifyProfile(startCtx, profiles, profile); err != nil {
+		return err
+	}
+	arts, err := artifactfs.Open(cfg.Providers.ArtifactRoot)
+	if err != nil {
+		return fmt.Errorf("open artifact root: %w", err)
+	}
+	defer arts.Close()
+	attrs := postgres.NewAttributesStore(pool)
+	log.Info("worker-vision starting", "worker_owner", owner, "profile_id", profile.ID, "model", profile.Model,
+		"connection", prov.Config.Connection.Name, "loopback_endpoint", prov.Loopback, "ledger_phase", prov.Phase)
+
+	plan, err := cfg.RoutePlan()
+	if err != nil {
+		return err
+	}
+	if err := postgres.NewRouteStore(pool).Ensure(startCtx, plan); err != nil {
+		return fmt.Errorf("messaging routes: %w", err)
+	}
+	conn, err := natsjs.Connect(startCtx, cfg.NATS, string(cfg.Role), log)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	if err := natsjs.NewProvisioner(conn.JetStream(), log).Verify(startCtx, natsjs.DefaultTopology()); err != nil {
+		return fmt.Errorf("jetstream topology not ready (run migrate -provision-nats): %w", err)
+	}
+	src, err := natsjs.NewPullConsumer(startCtx, conn.JetStream(), natsjs.JobsStream, natsjs.VisionConsumer)
+	if err != nil {
+		return err
+	}
+	vc := prov.Config.Vision
+	derivs := &derivatives.Source{Artifacts: attrs, Files: arts}
+	h, err := vision.New(vision.Options{
+		Profile: profile, Revisions: attrs, Profiles: profiles,
+		Derivatives: derivs,
+		Recognizer:  prov.Adapters.Vision, Commit: visionCommitter{postgres.NewSemanticStore(pool)},
+		Transfer: postgres.NewTransferStore(pool),
+		Routing:  vc.Routing, Upstream: vc.Routing.Upstream(), Price: vc.Prices.Snapshot,
+		Bounds: budget.FormatBounds("max_tokens", vc.MaxTokens), Guard: prov.Guard(), Log: log,
+	})
+	if err != nil {
+		return err
+	}
+	rt, err := worker.New(src, postgres.NewStepStore(pool), postgres.NewJobStore(pool), h, opts)
+	if err != nil {
+		return err
+	}
+	tasks := []lifecycle.Task{{Name: "worker-runtime", Run: rt.Run}, {Name: "nats-connection", Run: conn.Wait}}
+	progress := []corehealth.Checker{corehealth.Progress("worker_slots", rt.OldestSlotProgress,
+		w.FetchMaxWait+w.HandlerTimeout+4*w.StoreTimeout+90*time.Second, nil)}
+	s4, err := startS4(startCtx, cfg.Vision, s4Deps{pool: pool, conn: conn, prov: prov, profiles: profiles,
+		derivatives: derivs, opts: opts, log: log})
+	if err != nil {
+		return err
+	}
+	for _, r := range s4 {
+		tasks = append(tasks, lifecycle.Task{Name: r.name, Run: r.rt.Run})
+		progress = append(progress, corehealth.Progress(r.health, r.rt.OldestSlotProgress,
+			w.FetchMaxWait+w.HandlerTimeout+4*w.StoreTimeout+90*time.Second, nil))
+	}
+	schema, err := postgres.NewSchemaCheck(pool, cfg.Postgres.Schema)
+	if err != nil {
+		return err
+	}
+	ready := []corehealth.Registration{
+		{Checker: postgres.NewDatabaseCheck(pool), Required: true},
+		{Checker: schema, Required: true},
+		{Checker: natsjs.NewConnectionCheck(conn), Required: true},
+		{Checker: natsjs.NewTopologyCheck(conn, natsjs.DefaultTopology()), Required: true},
+		{Checker: postgres.NewProfileCheck(profiles, profile), Required: true},
+	}
+	liveAgg, readyAgg, err := health.RoleAggregators(log, progress, ready)
+	if err != nil {
+		return err
+	}
+	if cfg.Health.ListenAddress != "" {
+		hs, err := health.Listen(health.Options{Address: cfg.Health.ListenAddress, Live: liveAgg, Ready: readyAgg})
+		if err != nil {
+			return err
+		}
+		defer hs.Close()
+		log.Info("health listener started", "address", hs.Addr())
+		tasks = append(tasks, lifecycle.Task{Name: "health", Run: hs.Run})
+	}
+	hb, err := heartbeat.New(heartbeat.RoleOptions(cfg.Health, cfg.Role, instanceID, cfg.Shutdown.Timeout, readyAgg,
+		postgres.NewHeartbeatStore(pool), log))
+	if err != nil {
+		return err
+	}
+	tasks = append(tasks, lifecycle.Task{Name: "heartbeat", Run: hb.Run})
+	running = true
+	return lifecycle.Run(ctx, lifecycle.Options{Logger: log, ShutdownTimeout: cfg.Shutdown.Timeout}, tasks...)
+}
+
+type profileGetter interface {
+	Get(ctx context.Context, id string) (jobs.Profile, error)
+}
+
+// verifyProfile checks the pinned profile is registered with exactly this
+// worker's definition (migrate -seed-profiles registers it).
+func verifyProfile(ctx context.Context, profiles profileGetter, want jobs.Profile) error {
+	got, err := profiles.Get(ctx, want.ID)
+	if errors.Is(err, jobs.ErrNotFound) {
+		return fmt.Errorf("provider profile %q is not registered (run migrate -seed-profiles): %w", want.ID, err)
+	}
+	if err != nil {
+		return fmt.Errorf("load provider profile %q: %w", want.ID, err)
+	}
+	if got.Fingerprint() != want.Fingerprint() {
+		return fmt.Errorf("%w: registered provider profile %q differs from this worker's configuration", jobs.ErrConflict, want.ID)
+	}
+	return nil
+}

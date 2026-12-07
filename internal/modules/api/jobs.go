@@ -81,6 +81,8 @@ func summarize(j jobs.Job) jobSummary {
 type stepError struct {
 	Category string `json:"category"`
 	Code     string `json:"code"`
+	// Class is the typed failure class (runtime S2), when recorded.
+	Class string `json:"class,omitempty"`
 }
 
 type stepView struct {
@@ -96,6 +98,8 @@ type stepView struct {
 	FinishedAt  *string    `json:"finished_at"`
 	DueAt       *string    `json:"due_at"`
 	Error       *stepError `json:"error"`
+	// Runtime S2 fields (runtime_views.go).
+	stepRuntimeView
 }
 
 type embeddingView struct {
@@ -131,6 +135,11 @@ type jobSnapshot struct {
 	// Metadata is present only for a job whose plan acquires source
 	// metadata, or a storage job whose revision has metadata.
 	Metadata *metadataView `json:"metadata,omitempty"`
+	// Runtime S2 fields (runtime_views.go).
+	jobRuntimeView
+	// Dimensions reports acceptance, security, ingestion, attributes and
+	// AI separately (upload plans; S2 security-image).
+	Dimensions *dimensionsView `json:"dimensions,omitempty"`
 }
 
 func viewStep(st jobs.Step) stepView {
@@ -150,8 +159,9 @@ func viewStep(st jobs.Step) stepView {
 	// Only the category and code are exposed: the stored message is meant
 	// to be safe, but codes are the stable contract.
 	if st.ErrorCode != "" {
-		v.Error = &stepError{Category: string(st.ErrorCategory), Code: st.ErrorCode}
+		v.Error = &stepError{Category: string(st.ErrorCategory), Code: st.ErrorCode, Class: string(st.FailureClass)}
 	}
+	v.stepRuntimeView = runtimeStep(st)
 	return v
 }
 
@@ -407,6 +417,10 @@ func (s *Server) getJob(w http.ResponseWriter, r *http.Request, p *principal) {
 			ProfileID: e.ProfileID, Dimension: e.Dimension, CreatedAt: timestamp(e.CreatedAt), ProducedByThisJob: e.JobID == j.ID})
 	}
 	snap.Result.Available = producing > 0 && stored == producing
+	if err := s.runtimeSnapshot(r.Context(), &snap, j, steps); err != nil {
+		s.storeError(w, r, "get branches", err)
+		return
+	}
 	var stRec *storage.Record
 	if snap.Storage, stRec, err = s.jobStorage(r.Context(), j, p); err != nil {
 		s.storeError(w, r, "get storage", err)
@@ -414,6 +428,10 @@ func (s *Server) getJob(w http.ResponseWriter, r *http.Request, p *principal) {
 	}
 	if snap.Metadata, err = s.jobMetadata(r.Context(), j, p, stRec); err != nil {
 		s.storeError(w, r, "get metadata", err)
+		return
+	}
+	if snap.Dimensions, err = s.jobDimensions(r.Context(), j, steps, stRec); err != nil {
+		s.storeError(w, r, "get security", err)
 		return
 	}
 	s.writeJSON(w, r, http.StatusOK, snap)

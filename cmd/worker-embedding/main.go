@@ -221,6 +221,16 @@ func serve(ctx context.Context, cfg *config.Config, log *slog.Logger) (err error
 		return err
 	}
 
+	// The configured backend must match the registered route this role
+	// consumes (same effective identity as the coordinator and outbox).
+	plan, err := cfg.RoutePlan()
+	if err != nil {
+		return err
+	}
+	if err := postgres.NewRouteStore(pool).Ensure(startCtx, plan); err != nil {
+		return fmt.Errorf("messaging routes: %w", err)
+	}
+	log.Info("messaging backend", "backend", cfg.NATSBackend())
 	conn, err := natsjs.Connect(startCtx, cfg.NATS, string(cfg.Role), log)
 	if err != nil {
 		return err
@@ -247,6 +257,16 @@ func serve(ctx context.Context, cfg *config.Config, log *slog.Logger) (err error
 		{Name: "worker-runtime", Run: rt.Run},
 		{Name: "nats-connection", Run: conn.Wait},
 	}
+	var p2 *p2Runtimes
+	if cfg.ProvidersEnabled() {
+		p2, err = startP2(startCtx, cfg, pool, conn, profiles, opts, log)
+		if err != nil {
+			return err
+		}
+		defer p2.close()
+		tasks = append(tasks, lifecycle.Task{Name: "embed-image-runtime", Run: p2.embed.Run},
+			lifecycle.Task{Name: "index-runtime", Run: p2.index.Run})
+	}
 	// Health: live while every slot loop starts fetch cycles within
 	// workerLiveness; ready when also PostgreSQL answers with a verified
 	// schema, NATS is connected, the JetStream topology including the
@@ -268,8 +288,15 @@ func serve(ctx context.Context, cfg *config.Config, log *slog.Logger) (err error
 		ready = append(ready, corehealth.Registration{Required: true,
 			Checker: fixturefs.NewDirCheck(fixturefs.CheckStaging, cfg.Worker.StagingRoot, fixturefs.CodeStagingUnreadable)})
 	}
-	liveAgg, readyAgg, err := health.RoleAggregators(log,
-		[]corehealth.Checker{corehealth.Progress("worker_slots", rt.OldestSlotProgress, workerLiveness(cfg.Worker), nil)}, ready)
+	live := []corehealth.Checker{corehealth.Progress("worker_slots", rt.OldestSlotProgress, workerLiveness(cfg.Worker), nil)}
+	if p2 != nil {
+		// A second profile check needs its own name (check names are unique).
+		p2check := postgres.NewProfileCheck(profiles, p2.profile)
+		ready = append(ready, corehealth.Registration{Checker: corehealth.CheckFunc("p2_embedding_profile", p2check.Check), Required: true})
+		live = append(live, corehealth.Progress("embed_image_slots", p2.embed.OldestSlotProgress, workerLiveness(cfg.Worker), nil),
+			corehealth.Progress("index_slots", p2.index.OldestSlotProgress, workerLiveness(cfg.Worker), nil))
+	}
+	liveAgg, readyAgg, err := health.RoleAggregators(log, live, ready)
 	if err != nil {
 		return err
 	}

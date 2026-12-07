@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sukanemoero/booeluo/internal/core/jobs"
+	"github.com/sukanemoero/booeluo/internal/core/messaging"
 )
 
 // MaxScheduleBatch bounds the candidates one SchedulerStore call handles.
@@ -52,13 +53,42 @@ type SchedulerStore struct {
 	pool  *pgxpool.Pool
 	steps *StepStore
 	build func(jobs.Dispatch) (OutboxMessage, error)
+	plan  messaging.RoutePlan
 }
 
 // NewSchedulerStore returns a SchedulerStore using pool. Dispatch messages
-// carry the versioned envelope with the job's trace ID (DispatchMessage("")).
+// carry the versioned envelope with the job's trace ID (DispatchMessage(""))
+// and are bound to the legacy route default/1.
 func NewSchedulerStore(pool *pgxpool.Pool) *SchedulerStore {
-	return &SchedulerStore{pool: pool, steps: NewStepStore(pool), build: DispatchMessage("")}
+	return &SchedulerStore{pool: pool, steps: NewStepStore(pool), build: DispatchMessage(""), plan: messaging.DefaultRoutePlan()}
 }
+
+// NewRoutedSchedulerStore returns a SchedulerStore that binds every new
+// dispatch to plan.RouteFor(step) (register the plan first with
+// RouteStore.Ensure). RecoverDispatches also redispatches a queued step
+// whose current dispatch row is still pending on a route that is no longer
+// the step's route (route_changed): the old row is marked dead in the same
+// transaction and the new generation fences any late copy of it.
+func NewRoutedSchedulerStore(pool *pgxpool.Pool, plan messaging.RoutePlan) *SchedulerStore {
+	s := NewSchedulerStore(pool)
+	s.plan = plan
+	s.build = RoutedDispatchMessage("", plan)
+	return s
+}
+
+// RoutedDispatchMessage is DispatchMessage with the route of plan.
+func RoutedDispatchMessage(traceID string, plan messaging.RoutePlan) func(jobs.Dispatch) (OutboxMessage, error) {
+	build := DispatchMessage(traceID)
+	return func(d jobs.Dispatch) (OutboxMessage, error) {
+		m, err := build(d)
+		m.Route = plan.RouteFor(d.StepName)
+		return m, err
+	}
+}
+
+// RedispatchReasonRouteChanged: the step's dispatch row was still pending
+// on a route that is no longer the step's route.
+const RedispatchReasonRouteChanged = "route_changed"
 
 func checkBatch(limit int) error {
 	if limit < 1 || limit > MaxScheduleBatch {
@@ -149,9 +179,7 @@ func (s *SchedulerStore) QueueDue(ctx context.Context, limit int) ([]jobs.StepCh
 	cs, err := s.candidates(ctx, `
 		SELECT s.job_id, s.id FROM job_steps s JOIN jobs j ON j.id = s.job_id
 		WHERE j.cancel_requested_at IS NULL AND (
-		      (s.state = 'pending' AND NOT EXISTS (
-		           SELECT 1 FROM job_steps d
-		           WHERE d.job_id = s.job_id AND d.name = ANY (s.depends_on) AND d.state <> 'succeeded'))
+		      `+readyPredicate+`
 		   OR (s.state = 'retry_wait' AND s.due_at <= clock_timestamp()))
 		ORDER BY coalesce(s.due_at, s.created_at), s.id
 		LIMIT $1`, limit)
@@ -215,10 +243,11 @@ func (s *SchedulerStore) SettleBlocked(ctx context.Context, limit int) ([]jobs.S
 	}
 	cs, err := s.candidates(ctx, `
 		SELECT DISTINCT ON (s.job_id) s.job_id, s.id FROM job_steps s
-		WHERE s.state = 'pending' AND EXISTS (
+		WHERE (s.state = 'pending' AND EXISTS (
 		      SELECT 1 FROM job_steps d
-		      WHERE d.job_id = s.job_id AND d.name = ANY (s.depends_on)
-		        AND d.state IN ('failed', 'canceled', 'superseded'))
+		      WHERE d.job_id = s.job_id AND d.parent_step_id IS NULL AND d.name = ANY (s.depends_on)
+		        AND d.state IN ('failed', 'canceled', 'superseded')))
+		   OR `+fanInBlockedPredicate+`
 		ORDER BY s.job_id
 		LIMIT $1`, limit)
 	if err != nil {
@@ -237,7 +266,11 @@ func (s *SchedulerStore) SettleBlocked(ctx context.Context, limit int) ([]jobs.S
 		for _, st := range steps {
 			byID[st.ID] = st
 		}
-		settlements := jobs.SettleDependents(steps)
+		branches, err := loadBranches(ctx, tx, job.ID)
+		if err != nil {
+			return nil, err
+		}
+		settlements := jobs.SettleJob(steps, branches)
 		if len(settlements) == 0 {
 			return nil, errSkipCandidate
 		}
@@ -250,6 +283,8 @@ func (s *SchedulerStore) SettleBlocked(ctx context.Context, limit int) ([]jobs.S
 				msg = "a dependency failed; the step cannot run"
 			case jobs.CodeInputInvalidated:
 				event, msg = EventStepSuperseded, "a dependency was superseded because the bound input is no longer active"
+			case jobs.CodeFanInInconsistent:
+				event, msg = EventStepFailed, "the fan-out manifest is missing or does not match its children"
 			}
 			if err := markTerminal(ctx, tx, job, st, set.To, jobs.CategoryPermanent, set.Code, msg, event, nil); err != nil {
 				return nil, err
@@ -285,18 +320,22 @@ func (s *SchedulerStore) RecoverDispatches(ctx context.Context, p jobs.Redispatc
 	}
 	// Prefilter with the policy's thresholds; the decision is re-made in Go
 	// (jobs.RedispatchPolicy.Decide) under the locks.
+	steps, backends, revisions := s.plan.StepRoutes()
 	cs, err := s.candidates(ctx, `
 		SELECT s.job_id, s.id FROM job_steps s
 		LEFT JOIN outbox o ON o.message_id = s.dispatch_message_id
 		WHERE s.state = 'queued' AND (
-		      o.status = 'dead'
+		      (o.status = 'pending' AND (o.backend, o.route_revision) IS DISTINCT FROM (
+		          coalesce((SELECT r.b FROM unnest($4::text[], $5::text[], $6::int[]) r(st, b, v) WHERE r.st = s.name), 'default'),
+		          coalesce((SELECT r.v FROM unnest($4::text[], $5::text[], $6::int[]) r(st, b, v) WHERE r.st = s.name), 1)))
+		   OR o.status = 'dead'
 		   OR (o.status = 'published'
 		       AND coalesce(o.published_at, s.dispatched_at)
 		           <= clock_timestamp() - $1::interval * power(2, least(s.redispatch_count, $2)))
 		   OR (o.id IS NULL
 		       AND s.dispatched_at <= clock_timestamp() - $1::interval * power(2, least(s.redispatch_count, $2))))
 		ORDER BY s.dispatched_at, s.id
-		LIMIT $3`, p.StaleAfter, jobs.MaxStaleBackoffExponent, limit)
+		LIMIT $3`, p.StaleAfter, jobs.MaxStaleBackoffExponent, limit, steps, backends, revisions)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -324,14 +363,19 @@ func (s *SchedulerStore) recoverDispatch(ctx context.Context, tx pgx.Tx, job job
 	if st.State != jobs.StateQueued {
 		return nil, errSkipCandidate
 	}
-	var status *string
+	var status, backend *string
+	var revision *int
 	var publishedAt *time.Time
 	var now time.Time
 	if err := tx.QueryRow(ctx, `
-		SELECT o.status, o.published_at, clock_timestamp()
+		SELECT o.status, o.published_at, clock_timestamp(), o.backend, o.route_revision
 		FROM (SELECT 1) x LEFT JOIN outbox o ON o.message_id = NULLIF($1, '')::uuid`,
-		st.DispatchMessageID).Scan(&status, &publishedAt, &now); err != nil {
+		st.DispatchMessageID).Scan(&status, &publishedAt, &now, &backend, &revision); err != nil {
 		return nil, err
+	}
+	if status != nil && *status == string(jobs.OutboxPending) && backend != nil &&
+		(messaging.Route{Backend: *backend, Revision: *revision}) != s.plan.RouteFor(st.Name) {
+		return s.rerouteDispatch(ctx, tx, job, st, messaging.Route{Backend: *backend, Revision: *revision})
 	}
 	ds := jobs.DispatchState{PublishedAt: publishedAt, RedispatchCount: st.RedispatchCount,
 		Attempt: st.Attempt, MaxAttempts: st.MaxAttempts, DispatchedAt: st.UpdatedAt}
@@ -363,6 +407,52 @@ func (s *SchedulerStore) recoverDispatch(ctx context.Context, tx pgx.Tx, job job
 	default:
 		var d jobs.Dispatch
 		d, err = dispatchStep(ctx, tx, job, st, s.build, reason)
+		ch.To, ch.DispatchGeneration = jobs.StateQueued, d.DispatchGeneration
+		if errors.Is(err, errDispatchInvalid) {
+			ch.To, ch.Code, ch.DispatchGeneration = jobs.StateFailed, jobs.CodeDispatchInvalid, st.DispatchGeneration
+			err = failDispatchInvalid(ctx, tx, job, st, err)
+		}
+	}
+	if err != nil {
+		return nil, err
+	}
+	return []jobs.StepChange{ch}, nil
+}
+
+// rerouteDispatch handles a queued step whose current dispatch row is
+// still pending on old, a route that is no longer the step's route: the
+// old row is marked dead (its route binding never changes) and the step is
+// redispatched with a new generation on the current route, as one audited
+// transaction (event step.redispatched, reason route_changed). A copy of
+// the old message that an outbox already published is fenced at claim by
+// the generation. Superseded input and an exhausted redispatch budget are
+// handled as for any lost dispatch.
+func (s *SchedulerStore) rerouteDispatch(ctx context.Context, tx pgx.Tx, job jobs.Job, st jobs.Step, old messaging.Route) ([]jobs.StepChange, error) {
+	ch := jobs.StepChange{JobID: job.ID, StepID: st.ID, Step: st.Name, TraceID: job.TraceID, From: st.State,
+		Reason: RedispatchReasonRouteChanged, Attempt: st.Attempt, DispatchGeneration: st.DispatchGeneration}
+	if _, err := tx.Exec(ctx, `
+		UPDATE outbox SET status = 'dead', attempts = attempts + 1, claimed_by = NULL, claim_expires_at = NULL,
+		       last_error = $2
+		WHERE message_id = $1::uuid AND status = 'pending'`, st.DispatchMessageID,
+		fmt.Sprintf("route %s/%d retired for step %s; redispatched on %s/%d", old.Backend, old.Revision, st.Name,
+			s.plan.RouteFor(st.Name).Backend, s.plan.RouteFor(st.Name).Revision)); err != nil {
+		return nil, mapErr(err)
+	}
+	active, err := inputActive(ctx, tx, job)
+	if err != nil {
+		return nil, err
+	}
+	switch {
+	case !active:
+		ch.To, ch.Code = jobs.StateSuperseded, jobs.CodeInputInvalidated
+		err = supersedeLocked(ctx, tx, job, st, "bound input revision is no longer active")
+	case st.RedispatchCount >= jobs.MaxRedispatches:
+		ch.To, ch.Code = jobs.StateFailed, jobs.CodeRedispatchExhausted
+		err = terminateLocked(ctx, tx, job, st, jobs.StateFailed, jobs.CategoryTransient, jobs.CodeRedispatchExhausted,
+			"dispatch route changed and the redispatch budget is exhausted", EventStepFailed, nil)
+	default:
+		var d jobs.Dispatch
+		d, err = dispatchStep(ctx, tx, job, st, s.build, RedispatchReasonRouteChanged)
 		ch.To, ch.DispatchGeneration = jobs.StateQueued, d.DispatchGeneration
 		if errors.Is(err, errDispatchInvalid) {
 			ch.To, ch.Code, ch.DispatchGeneration = jobs.StateFailed, jobs.CodeDispatchInvalid, st.DispatchGeneration

@@ -109,8 +109,9 @@ ingestion:
     renew_interval: 10s
     # One attempt may upload (booru.http.upload_timeout) and then read the
     # post and its stored original back: must exceed
-    # booru.http.upload_timeout + booru.http.request_timeout (startup error).
-    handler_timeout: 6m
+    # booru.http.upload_timeout + booru.http.request_timeout (startup error),
+    # plus the security gate (scan and isolated decode): at least 8m.
+    handler_timeout: 8m
     store_timeout: 5s
     fetch_max_wait: 10s
     nak_delay: 5s
@@ -228,3 +229,61 @@ api:
       retention: 24h
       failed_unsent_retention: 168h
       batch_size: 100
+
+# Upload security gate of worker-ingestion (clamd scan + structural walk +
+# isolated decode before anything is sent to the Booru; docs/security.md)
+# and content limits of worker-attributes. clamd must run with
+# AlertExceedsMax yes and StreamMaxLength >= stream_max_bytes (the bundled
+# clamav service of compose.yaml does). Other roles ignore this section.
+security:
+  clamav:
+    network: tcp
+    address: 127.0.0.1:3310
+    connect_timeout: 5s
+    scan_timeout: 1m
+    stream_max_bytes: 33554432
+  max_bytes: 16777216
+  max_pixels: 16777216
+  max_signature_age: 72h
+  verdict_reuse: 24h
+  preview_max_side: 512
+  decoder:
+    timeout: 30s
+    memory_bytes: 3221225472
+    cpu_seconds: 30
+    concurrency: 2
+    isolation: best_effort
+
+# Attributes worker (role worker-attributes, profile `semantic`): measures
+# objective image attributes of the stored original (read back from the
+# Booru) for the semantic plans, writes the whole-jpeg-1536.v1 derivative
+# the provider steps send, and hosts the snapshot step. Override with
+# BOOELUO_ATTRIBUTES_*.
+attributes:
+  artifact_root: /var/lib/booeluo/artifacts
+  worker:
+    concurrency: 1
+    handler_timeout: 3m
+    max_input_bytes: 67108864
+
+# Provider-backed semantic steps (worker-vision: vision; worker-embedding:
+# embed_image and index; api: text query embedding and the TEXT-ONLY
+# reranker). Unset config_file disables them (the api then serves image
+# search only). config_file is the provider file (connection, pinned models,
+# routing; its api_key_file names the OpenRouter key secret, never inline).
+# Every paid call goes through the campaign budget ledger (ledger.script,
+# python3); ledger.dir is for loopback mock endpoints only.
+providers:
+  # Uncomment with a provider file and the key secret mounted (see compose.yaml).
+  # config_file: /etc/booeluo/providers.yaml
+  # artifact_root: /var/lib/booeluo/artifacts
+  # ledger:
+  #   script: /opt/booeluo-budget/ledger.py
+
+# Vision worker (role worker-vision, profile `semantic`): one provider call
+# per attempt; the handler timeout covers the provider request timeout and
+# the ledger reservation.
+vision:
+  worker:
+    concurrency: 1
+    handler_timeout: 3m

@@ -35,6 +35,10 @@ var (
 	// ErrInputInvalidated: the bound asset revision or generation is no longer
 	// active; results for it are not accepted.
 	ErrInputInvalidated = errors.New("input invalidated")
+	// ErrQuarantined: the asset's stored content no longer matches its
+	// verified digest (lifecycle integrity status changed); read paths
+	// exclude or deny it and nothing is processed or sent for it.
+	ErrQuarantined = errors.New("asset quarantined")
 	// ErrInvalidVector: an embedding vector is malformed or does not match
 	// the profile's dimension.
 	ErrInvalidVector = errors.New("invalid vector")
@@ -128,6 +132,10 @@ type Failure struct {
 	// Message is a safe, human-readable reason. It must not contain
 	// secrets, file system paths or image content.
 	Message string
+	// Class is the typed failure class (failure_class.go). Empty means
+	// unclassified (legacy callers); when set, Category must equal
+	// Class.Category().
+	Class FailureClass
 }
 
 // Validate checks the failure fields. The code must match
@@ -137,6 +145,9 @@ type Failure struct {
 func (f Failure) Validate() error {
 	if !f.Category.Valid() {
 		return fmt.Errorf("%w: error category %q", ErrInvalidArgument, f.Category)
+	}
+	if f.Class != "" && (!f.Class.Valid() || f.Class.Category() != f.Category) {
+		return fmt.Errorf("%w: failure class %q does not match category %q", ErrInvalidArgument, f.Class, f.Category)
 	}
 	if !validCode(f.Code) {
 		return fmt.Errorf("%w: error code must match [a-z0-9_.]{1,%d}", ErrInvalidArgument, MaxErrorCodeLen)

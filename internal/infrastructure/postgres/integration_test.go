@@ -68,7 +68,7 @@ func emptySchemaPool(t *testing.T) *pgxpool.Pool {
 	}
 	pc.ConnConfig.RuntimeParams["search_path"] = schema + ",public"
 	pc.ConnConfig.RuntimeParams["timezone"] = "UTC"
-	pc.MaxConns = 24
+	pc.MaxConns = 8 // modest: up to -parallel tests share r1-pg (C1 OOM)
 	pool, err := Connect(ctx, pc)
 	if err != nil {
 		t.Fatal(err)

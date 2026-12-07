@@ -37,7 +37,7 @@ BOOTSTRAP = COMPOSE='$(COMPOSE)' CONTAINER_ENGINE='$(CONTAINER_ENGINE)' \
   POSTGRES_INSTANCES_ORIGIN='$(origin POSTGRES_INSTANCES)' NATS_INSTANCES_ORIGIN='$(origin NATS_INSTANCES)' \
   deploy/bootstrap.sh
 
-.PHONY: all check fmt fmt-check vet test test-race test-integration test-e2e test-acceptance test-storage-acceptance acceptance acceptance-isolated acceptance-topology acceptance-tlsauth build migrate compose-config compose-up compose-down secrets-init bootstrap bootstrap-plan bootstrap-check ingestion-up ingestion-down metadata-up metadata-down
+.PHONY: all check fmt fmt-check vet test test-race test-integration test-e2e test-acceptance test-storage-acceptance acceptance acceptance-isolated acceptance-topology acceptance-tlsauth build migrate compose-config compose-up compose-down secrets-init bootstrap bootstrap-plan bootstrap-check ingestion-up ingestion-down metadata-up metadata-down semantic-up semantic-down
 
 all: check
 
@@ -70,7 +70,10 @@ test-integration:
 	@test -n "$$BOOELUO_TEST_POSTGRES_DSN" || { echo "BOOELUO_TEST_POSTGRES_DSN is required"; exit 1; }
 	# BOOELUO_TEST_E2E is cleared: the e2e test and the natsjs tests both reset
 	# the IMAGEGRAPH_* streams and must never share a broker concurrently.
-	BOOELUO_TEST_E2E= $(GO) test -count=1 -race ./cmd/migrate/ ./internal/infrastructure/postgres/... ./internal/infrastructure/natsjs/... ./internal/modules/coordinator/... ./internal/modules/embedding/... ./internal/modules/api/... ./internal/modules/cleanup/... ./internal/infrastructure/staging/...
+	# -p 1: the natsjs and outbox suites reset the same JetStream streams, so
+	# packages run one at a time. -parallel 4 and the modest per-test pools
+	# keep the shared PostgreSQL within its memory limit (C1: OOM at 2 GiB).
+	BOOELUO_TEST_E2E= $(GO) test -p 1 -parallel 4 -count=1 -race ./cmd/migrate/ ./internal/infrastructure/postgres/... ./internal/infrastructure/natsjs/... ./internal/modules/coordinator/... ./internal/modules/embedding/... ./internal/modules/api/... ./internal/modules/cleanup/... ./internal/infrastructure/staging/... ./internal/modules/outbox/... ./internal/runtime/... ./internal/modules/pipeline/... ./internal/modules/knowledgesvc/... ./internal/modules/writeback/... ./internal/modules/lifecycle/... ./internal/modules/s5wire/... ./tests/s4regions/...
 
 # In-process end-to-end tests (HTTP -> coordinator -> outbox -> JetStream ->
 # worker -> HTTP/SSE) for a fixture job and a staged upload. Needs the PostgreSQL and NATS variables
@@ -102,6 +105,8 @@ compose-config:
 	COMPOSE_PROFILES=bundled $(COMPOSE) config --quiet
 	COMPOSE_PROFILES=bundled BOOELUO_POSTGRES_SCHEMA=booeluo_dev BOOELUO_MIGRATE_CREATE_SCHEMA=true $(COMPOSE) config --quiet
 	COMPOSE_PROFILES=bundled,ingestion BOOELUO_SECRETS_DIR=/nonexistent/booeluo-secrets $(COMPOSE) config --quiet
+	COMPOSE_PROFILES=bundled,booru,semantic BOOELUO_SECRETS_DIR=/nonexistent/booeluo-secrets \
+	  $(COMPOSE) -f deploy/compose.booru.yaml config --quiet
 	COMPOSE_PROFILES=bundled,booru,ingestion BOOELUO_SECRETS_DIR=/nonexistent/booeluo-secrets \
 	  $(COMPOSE) -f deploy/compose.booru.yaml config --quiet
 	COMPOSE_PROFILES=ingestion BOOELUO_SECRETS_DIR=/nonexistent/booeluo-secrets BOOELUO_POSTGRES_HOST=db.example.invalid \
@@ -205,10 +210,10 @@ bootstrap-check:
 # booru,ingestion. ingestion-down stops and removes only worker-ingestion.
 ingestion-up:
 	@test -s '$(SECRETS_DIR)/moebooru_service_api_key' || { echo "ingestion: $(SECRETS_DIR)/moebooru_service_api_key is missing (make booru-secrets-init, docs/booru.md)"; exit 1; }
-	COMPOSE_PROFILES='$(call BOORU_PROFILES,booru$(comma)ingestion)' $(BOORU_COMPOSE) up -d --build --wait worker-ingestion
+	COMPOSE_PROFILES='$(call BOORU_PROFILES,booru$(comma)ingestion)' $(BOORU_COMPOSE) up -d --build --wait clamav worker-ingestion
 
 ingestion-down:
-	COMPOSE_PROFILES='$(call BOORU_PROFILES,booru$(comma)ingestion)' $(BOORU_COMPOSE) rm -s -f worker-ingestion
+	COMPOSE_PROFILES='$(call BOORU_PROFILES,booru$(comma)ingestion)' $(BOORU_COMPOSE) rm -s -f worker-ingestion clamav
 
 # Source metadata worker (Compose profile `metadata`, opt-in;
 # docs/operations.md#source-metadata). Starts worker-metadata (and its
@@ -223,6 +228,18 @@ metadata-up:
 
 metadata-down:
 	COMPOSE_PROFILES='$(call BOORU_PROFILES,booru$(comma)metadata)' $(BOORU_COMPOSE) rm -s -f worker-metadata
+
+# Semantic workers (Compose profile `semantic`, opt-in; plans
+# p2-semantic-v1/v2): worker-attributes (measurements, derivatives,
+# snapshot) and worker-vision (provider vision; needs providers.config_file,
+# the provider key and the campaign ledger, see deploy/compose.yaml). Needs
+# the Booru overlay like ingestion-up (run `make booru-up` first).
+semantic-up:
+	@test -s '$(SECRETS_DIR)/moebooru_service_api_key' || { echo "semantic: $(SECRETS_DIR)/moebooru_service_api_key is missing (make booru-secrets-init, docs/booru.md)"; exit 1; }
+	COMPOSE_PROFILES='$(call BOORU_PROFILES,booru$(comma)semantic)' $(BOORU_COMPOSE) up -d --build --wait worker-attributes worker-vision
+
+semantic-down:
+	COMPOSE_PROFILES='$(call BOORU_PROFILES,booru$(comma)semantic)' $(BOORU_COMPOSE) rm -s -f worker-attributes worker-vision
 
 # Acceptance tests (tests/acceptance, docs/acceptance.md). Every target
 # requires an explicit test project name, BOOELUO_ACC_PROJECT=booeluo-acc-<name>
@@ -289,3 +306,18 @@ include deploy/moebooru/booru.mk
 # docs/operations.md#backup-and-restore).
 include deploy/backup/backup.mk
 compose-config: booru-compose-config
+
+# ---- Web UI (web/; React + TypeScript + Vite, pnpm). docs/ui-development.md.
+# web-e2e runs Playwright against a running API (default the local mock
+# stack on 127.0.0.1:55760); tokens are read at run time from the files named
+# by BOOELUO_E2E_CLIENT_TOKEN_FILE / BOOELUO_E2E_ADMIN_TOKEN_FILE.
+PNPM ?= pnpm
+.PHONY: web-install web-build web-test web-e2e
+web-install:
+	cd web && $(PNPM) install --frozen-lockfile
+web-build:
+	cd web && $(PNPM) run build
+web-test:
+	cd web && $(PNPM) run typecheck && $(PNPM) run lint && $(PNPM) run test
+web-e2e:
+	cd web && $(PNPM) run e2e
