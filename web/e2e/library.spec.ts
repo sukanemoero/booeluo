@@ -157,7 +157,7 @@ test.describe('library', () => {
 
   test('pools list loads (or shows an empty state)', async ({ page }) => {
     await page.goto('/pools')
-    await expect(page.getByRole('heading', { name: 'Pools' })).toBeVisible()
+    await expect(page.getByRole('heading', { name: 'Pools', exact: true })).toBeVisible()
     await expect(page.locator('table, .empty').first()).toBeVisible()
   })
 

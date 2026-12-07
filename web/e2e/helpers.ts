@@ -77,15 +77,26 @@ export async function myStoredAssets(page: Page): Promise<string[]> {
   return [...new Set(j.receipts.filter((x) => x.asset_id && x.storage_state === 'stored').map((x) => x.asset_id as string))]
 }
 
-/** The first visible asset (own uploads, then recent jobs) that has a graph node. */
+/**
+ * A fully analysed asset visible to the session: it has a graph node with
+ * neighbours and a judged comparison pair, so it is approved for transfer
+ * and embedded. Newer uploads made by other specs may not be (yet), so the
+ * specs never just take "the newest" asset.
+ */
 export async function assetWithGraph(page: Page): Promise<{ asset: string; node: string }> {
-  const jobs = (await (await page.request.get('/v1/jobs?limit=50')).json()) as { items: { asset: { id: string } }[] }
+  const jobs = (await (await page.request.get('/v1/jobs?limit=100')).json()) as { items: { asset: { id: string } }[] }
   const candidates = [...new Set([...(await myStoredAssets(page)), ...jobs.items.map((j) => j.asset.id)])]
   for (const a of candidates) {
     const r = await page.request.get(`/v1/assets/${a}`)
     if (!r.ok()) continue
-    const j = (await r.json()) as { graph_node_id?: string }
-    if (j.graph_node_id) return { asset: a, node: j.graph_node_id }
+    const node = ((await r.json()) as { graph_node_id?: string }).graph_node_id
+    if (!node) continue
+    const nb = await page.request.get(`/v1/graph/nodes/${node}/neighborhood?hops=1`)
+    if (!nb.ok() || (((await nb.json()) as { nodes?: unknown[] }).nodes ?? []).length < 2) continue
+    const cmp = await page.request.get(`/v1/assets/${a}/comparisons?limit=5`)
+    if (!cmp.ok()) continue
+    const runs = ((await cmp.json()) as { comparison_runs: { pairs: { state: string }[] }[] }).comparison_runs
+    if (runs.some((x) => x.pairs.some((p) => p.state === 'judged'))) return { asset: a, node }
   }
-  throw new Error('no stored asset with a graph node: seed the mock stack first')
+  throw new Error('no fully analysed asset (graph neighbours and a judged comparison): seed the mock stack first')
 }

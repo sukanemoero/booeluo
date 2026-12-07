@@ -165,8 +165,7 @@ test('writeback is shown off by default and nothing can be sent', async ({ page 
 
 test('transfer approval lookup shows the active approval of a seeded asset', async ({ page }) => {
   await login(page, 'admin', '/processing/transfers')
-  const r = await page.request.get('/v1/jobs?limit=1')
-  const asset = ((await r.json()) as { items: { asset: { id: string } }[] }).items[0]!.asset.id
+  const { asset } = await assetWithGraph(page) // compared, so approved
   await page.getByLabel('Asset ID').last().fill(asset)
   await page.getByRole('button', { name: 'Look up' }).click()
   await expect(page.locator('[data-approval]')).toHaveAttribute('data-approval', 'active')

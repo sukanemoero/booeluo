@@ -13,9 +13,14 @@ async function search(page: Page) {
   await expect(resultSet(page)).toBeVisible()
 }
 
+// The origin must be an embedded image: take a fully analysed one and
+// click its tile in the picker (falls back to typing the ID).
 async function pickOrigin(page: Page) {
-  await page.getByRole('button', { name: /^Use image .* as origin$/ }).first().click()
-  await expect(page.getByLabel('Origin asset ID')).not.toHaveValue('')
+  const { asset } = await assetWithGraph(page)
+  const tile = page.getByRole('button', { name: `Use image ${asset.slice(0, 8)} as origin` })
+  if (await tile.count()) await tile.first().click()
+  else await page.getByLabel('Origin asset ID').fill(asset)
+  await expect(page.getByLabel('Origin asset ID')).toHaveValue(asset)
 }
 
 test('text search shows space, profile and a skipped rerank; the link does not search again', async ({ page }) => {
@@ -141,7 +146,7 @@ test('navigating Explore and Processing views repeats no external inference', as
     await page.goto(`/explore/nodes/${node}`)
     await expect(page.locator('.gv-node').first()).toBeVisible()
     await page.goto('/explore/images')
-    await expect(page.locator('.result').first()).toBeVisible()
+    await expect(page.getByRole('list', { name: 'Your uploaded images' })).toBeVisible()
     await page.goto('/explore')
     await expect(page.getByLabel('Vector space')).toBeVisible()
     if (job) {
