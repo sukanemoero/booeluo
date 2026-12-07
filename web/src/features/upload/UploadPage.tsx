@@ -274,7 +274,7 @@ function QueueRow({ it }: { it: QueueItem }) {
           </Button>
         )}
         {(it.phase === 'failed' || (it.phase === 'interrupted' && it.key)) && (
-          <Button icon="retry" onClick={() => uploadRunner.retry(it.id)} aria-label={`Retry ${it.name}`}>
+          <Button icon="retry" onClick={() => uploadRunner.retry(it.id)} aria-label={`${it.phase === 'interrupted' ? 'Check receipt for' : 'Retry'} ${it.name}`}>
             {it.phase === 'interrupted' ? 'Check receipt' : 'Retry'}
           </Button>
         )}

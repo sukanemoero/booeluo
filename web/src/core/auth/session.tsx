@@ -66,8 +66,10 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       await api.del('/v1/session', { silent401: true })
     } finally {
       setCsrfToken(null)
-      qc.clear()
+      // Keep the session query itself (its observer stays attached); drop
+      // every other cached response of this principal.
       qc.setQueryData(qk.session, null)
+      qc.removeQueries({ predicate: (query) => query.queryKey[0] !== 'session' })
     }
   }, [qc])
 

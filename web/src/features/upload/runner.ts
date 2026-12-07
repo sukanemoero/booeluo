@@ -57,10 +57,15 @@ export class UploadRunner {
   }
 
   /** Bind to the signed-in principal: restores that principal's records. */
+  private flushOnHide = (): void => this.save()
+
   attach(principal: string): void {
     if (this.principal === principal) return
     this.detach()
     this.principal = principal
+    // Persist the latest records even when the page goes away within the
+    // save debounce (reload, tab close).
+    window.addEventListener('pagehide', this.flushOnHide)
     let items: QueueItem[] = []
     try {
       const raw = localStorage.getItem(STORE_PREFIX + principal)
@@ -88,6 +93,7 @@ export class UploadRunner {
     this.files.clear()
     this.hashQueue = []
     this.save()
+    window.removeEventListener('pagehide', this.flushOnHide)
     this.principal = null
     this.state = initialState
     this.listeners.forEach((l) => l())

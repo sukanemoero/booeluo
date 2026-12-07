@@ -86,8 +86,8 @@ export function UploadRuntime() {
   const c = useQueueCounts()
   useEffect(() => {
     uploadRunner.attach(s.principal)
+    return () => uploadRunner.detach()
   }, [s.principal])
-  useEffect(() => () => uploadRunner.detach(), [])
   useEffect(() => {
     if (c.transferring + c.waiting + c.hashing === 0) return
     const h = (e: BeforeUnloadEvent) => {
