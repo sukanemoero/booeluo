@@ -4,10 +4,12 @@
 
 所有工作都在 sandbox clone（`/tmp/claude/booeluo-runs/r1/repo`）的 `feat/semantic-booru` 分支上完成，從 dev `374a733` 開始共 71 個 commit。
 
+> **後續：** 第二輪 live 後端驗收（Qwen3 ZDR reranker、多圖比較 policy v2、逾時路徑的端到端驗證）見 [`2026-12-07-live-acceptance-round2.zh-TW.md`](2026-12-07-live-acceptance-round2.zh-TW.md)。
+
 ## 1. 結論
 
 - **S1–S7 都已實作。** 後端、AI、檢索、區域偵測、多圖比較、回寫、生命週期和完整 UI 都有。
-- **用真實圖片跑過 live 驗證。** 透過 OpenRouter 跑了上傳 → 安全檢查 → 儲存 → 屬性 → vision → embedding → 索引 → 搜尋 / rerank，以及區域偵測和多圖比較。最後一次 live 搜尋用的是 `d4ed740` 建的 binary，不含後來的 `0c8a615`，最終 HEAD 沒有 live 跑過（見第 3.1 節）。
+- **用真實圖片跑過 live 驗證。** 透過 OpenRouter 跑了上傳 → 安全檢查 → 儲存 → 屬性 → vision → embedding → 索引 → 搜尋 / rerank，以及區域偵測和多圖比較。第一輪最後一次 live 搜尋用的是 `d4ed740` 建的 binary，不含後來的 `0c8a615`（見第 3.1 節）。含所有修正的版本在第二輪才跑過 live，結果見第二輪報告。
 - **預算：**
 
   | 項目 | 數值 |
