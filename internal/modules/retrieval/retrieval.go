@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"slices"
 	"sort"
+	"time"
 
 	"github.com/sukanemoero/booeluo/internal/core/content"
 	"github.com/sukanemoero/booeluo/internal/core/jobs"
@@ -445,8 +446,10 @@ func (s *Service) withRerank(ctx context.Context, v knowledge.Viewer, set knowle
 		ref := m.Ref
 		in[i] = rerank.Input{CandidateID: m.CandidateID, Text: m.Caption, Image: &ref, ArtifactID: m.ArtifactID}
 	}
-	out, runErr := rerank.Run(ctx, s.rr, rerank.Plan{ProfileID: opts.ProfileID, Query: q, Candidates: in, TopN: opts.TopN,
+	rctx, cancel := rerankContext(ctx)
+	out, runErr := rerank.Run(rctx, s.rr, rerank.Plan{ProfileID: opts.ProfileID, Query: q, Candidates: in, TopN: opts.TopN,
 		Required: opts.Required, WithImages: opts.WithImages})
+	cancel()
 	if out.Status == "" {
 		return res, runErr
 	}
@@ -461,4 +464,26 @@ func (s *Service) withRerank(ctx context.Context, v knowledge.Viewer, set knowle
 	res.Rerank = &saved
 	res.Set.Reranks = append(res.Set.Reranks, saved)
 	return res, runErr
+}
+
+// rerankSaveReserve is the part of the request deadline kept back from the
+// optional rerank call so the outcome (scores or a fallback) can still be
+// stored and returned. Without it a slow reranker consumed the whole
+// request deadline and turned a basic search into a 503 (seen live with a
+// free text reranker).
+const rerankSaveReserve = 4 * time.Second
+
+// rerankContext bounds the rerank call to the parent deadline minus
+// rerankSaveReserve (at least one second). With no parent deadline the
+// parent context is used unchanged.
+func rerankContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	dl, ok := ctx.Deadline()
+	if !ok {
+		return context.WithCancel(ctx)
+	}
+	at := dl.Add(-rerankSaveReserve)
+	if floor := time.Now().Add(time.Second); at.Before(floor) {
+		at = floor
+	}
+	return context.WithDeadline(ctx, at)
 }
