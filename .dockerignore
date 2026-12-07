@@ -17,3 +17,10 @@ dist/
 coverage.*
 .idea/
 .vscode/
+
+# Local operator configuration and generated deployment state.
+booeluo.yaml
+.booeluo/
+.booeluo-task/
+secrets/
+booeluoctl

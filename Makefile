@@ -41,6 +41,19 @@ BOOTSTRAP = COMPOSE='$(COMPOSE)' CONTAINER_ENGINE='$(CONTAINER_ENGINE)' \
 
 all: check
 
+# The read-only commands never compile tools, pull images, or initialize state.
+# Host Go is one way for developers to build the CLI in advance.
+.PHONY: booeluoctl config plan validate
+booeluoctl:
+	$(GO) build -o bin/booeluoctl ./cmd/booeluoctl
+
+config plan validate:
+	@test -x bin/booeluoctl || { echo "Build bin/booeluoctl first (make booeluoctl)." >&2; exit 1; }
+	@set -- "$@"; \
+	  if [ "$${CONFIG+x}" = x ]; then set -- "$$@" --config "$$CONFIG"; fi; \
+	  if [ "$${ENV_FILE+x}" = x ]; then set -- "$$@" --env-file "$$ENV_FILE"; fi; \
+	  exec bin/booeluoctl "$$@"
+
 check: fmt-check vet test build compose-config
 
 fmt:
