@@ -19,8 +19,38 @@ export const qk = {
     comparisons: (id: string) => ['assets', id, 'comparisons'] as const,
   },
   jobs: {
+    all: ['jobs'] as const,
     detail: (id: string) => ['jobs', id] as const,
+    list: (p: { state: string; cursor: string; limit: number }) => ['jobs', 'list', p] as const,
+    failures: (id: string) => ['jobs', id, 'failures'] as const,
   },
+  // Part 2 (Explore, Processing, System)
+  knowledge: {
+    catalog: ['knowledge', 'catalog'] as const,
+    set: (id: string) => ['knowledge', 'set', id] as const,
+    neighborhood: (id: string, p: { hops: number; maxNodes: number; maxEdges: number; relations: string }) => ['knowledge', 'graph', id, p] as const,
+    projection: (id: string) => ['knowledge', 'projection', id] as const,
+    snapshot: (assetId: string) => ['knowledge', 'snapshot', assetId] as const,
+    observations: (assetId: string) => ['knowledge', 'observations', assetId] as const,
+    review: (state: string) => ['knowledge', 'review', state] as const,
+  },
+  transfer: (assetId: string) => ['transfer', assetId] as const,
+  writeback: {
+    all: ['writeback'] as const,
+    status: ['writeback', 'status'] as const,
+    proposals: (p: { state: string; after: string }) => ['writeback', 'proposals', p] as const,
+    incidents: (open: boolean) => ['writeback', 'incidents', open] as const,
+  },
+  system: {
+    health: ['system', 'health'] as const,
+    workers: ['system', 'workers'] as const,
+    providers: (window: string) => ['system', 'providers', window] as const,
+    messaging: ['system', 'messaging'] as const,
+    storage: ['system', 'storage'] as const,
+    lifecycle: ['system', 'lifecycle'] as const,
+    events: (limit: number) => ['system', 'events', limit] as const,
+  },
+  receipts: (limit: number) => ['uploads', 'receipts', limit] as const,
   uploads: {
     receipt: (key: string) => ['uploads', 'receipt', key] as const,
   },
