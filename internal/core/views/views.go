@@ -141,9 +141,12 @@ type Classification struct {
 
 // TagProvenance separates where tags come from.
 type TagProvenance struct {
-	Booru     *BooruTags     `json:"booru"`
-	Technical []TechnicalTag `json:"technical"`
-	Writeback []WritebackTag `json:"writeback"`
+	Booru *BooruTags `json:"booru"`
+	// BooruWithheld: the post's tags (and booeluo's writeback tags) are not
+	// shown to a non-administrator whose upload did not create the post.
+	BooruWithheld bool           `json:"booru_withheld,omitempty"`
+	Technical     []TechnicalTag `json:"technical"`
+	Writeback     []WritebackTag `json:"writeback"`
 }
 
 // BooruTags are the post's tags as last read into Processing metadata.

@@ -60,9 +60,12 @@ func (s *Server) getAsset(w http.ResponseWriter, r *http.Request, p *principal) 
 			cur = &d.Revisions[i]
 		}
 	}
-	if cur != nil && cur.Storage != nil && cur.Storage.State == "stored" && cur.Storage.ExternalPostID != nil {
+	if cur != nil && cur.Storage != nil && cur.Storage.State == "stored" {
 		if s.st.Booru != nil && string(s.st.Booru.Instance()) == cur.Storage.BooruInstance {
-			links["booru_post"] = "/v1/booru/posts/" + strconv.FormatInt(*cur.Storage.ExternalPostID, 10)
+			// The post itself only when visible (own created post or admin).
+			if cur.Storage.ExternalPostID != nil {
+				links["booru_post"] = "/v1/booru/posts/" + strconv.FormatInt(*cur.Storage.ExternalPostID, 10)
+			}
 			links["media_original"] = base + "/media/original"
 			links["media_preview"] = base + "/media/preview"
 		}

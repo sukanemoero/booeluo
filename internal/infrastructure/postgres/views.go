@@ -48,6 +48,10 @@ func utcPtr(t *time.Time) *time.Time {
 // Links returns the Processing bindings of the posts (active assets only).
 // When several assets are bound to one post, a binding the viewer may read
 // is preferred; Quarantined is true when any bound asset is quarantined.
+// A non-administrator sees a binding as Visible only when it owns the asset
+// and its own upload created the post (provenance created): a
+// duplicate_existing or reconciled binding would reveal that someone else
+// stored the same image (docs/security.md, duplicate-post oracle).
 func (s *ViewStore) Links(ctx context.Context, v knowledge.Viewer, instance string, ids []int64) (map[int64]views.PostLink, error) {
 	out := map[int64]views.PostLink{}
 	if len(ids) == 0 {
@@ -58,7 +62,7 @@ func (s *ViewStore) Links(ctx context.Context, v knowledge.Viewer, instance stri
 	}
 	rows, err := s.pool.Query(ctx, `
 		SELECT bp.external_post_id, s.asset_id::text, s.asset_revision, s.state,
-		       ($3::text IS NULL OR a.owner_principal = $3::text) AS visible,
+		       ($3::text IS NULL OR (a.owner_principal = $3::text AND s.provenance = 'created')) AS visible,
 		       EXISTS (SELECT 1 FROM asset_integrity qi WHERE qi.asset_id = a.id AND qi.quarantined) AS quarantined
 		FROM booru_posts bp
 		JOIN asset_storage s ON s.booru_post_id = bp.id
@@ -230,13 +234,28 @@ func (s *ViewStore) AssetDetail(ctx context.Context, v knowledge.Viewer, assetID
 	if err := s.detailRevisions(ctx, &d); err != nil {
 		return views.AssetDetail{}, err
 	}
+	// Duplicate-post oracle (docs/security.md): a non-administrator sees the
+	// post, its provenance and the post's shared metadata only when its own
+	// upload created the post.
+	ownPost := v.Admin
+	for i := range d.Revisions {
+		st := d.Revisions[i].Storage
+		if st == nil || v.Admin {
+			continue
+		}
+		if st.Provenance != "created" {
+			st.ExternalPostID, st.Provenance = nil, ""
+		} else if d.Revisions[i].Revision == d.CurrentRevision {
+			ownPost = true
+		}
+	}
 	if err := s.detailIntegrity(ctx, &d); err != nil {
 		return views.AssetDetail{}, err
 	}
 	if err := s.detailMeasurements(ctx, &d); err != nil {
 		return views.AssetDetail{}, err
 	}
-	if err := s.detailTags(ctx, &d); err != nil {
+	if err := s.detailTags(ctx, &d, ownPost); err != nil {
 		return views.AssetDetail{}, err
 	}
 	if err := s.detailJobs(ctx, v, &d); err != nil {
@@ -376,8 +395,11 @@ func (s *ViewStore) detailMeasurements(ctx context.Context, d *views.AssetDetail
 	return nil
 }
 
-func (s *ViewStore) detailTags(ctx context.Context, d *views.AssetDetail) error {
+func (s *ViewStore) detailTags(ctx context.Context, d *views.AssetDetail, ownPost bool) error {
 	d.Tags = views.TagProvenance{Technical: []views.TechnicalTag{}, Writeback: []views.WritebackTag{}}
+	if !ownPost {
+		d.Tags.BooruWithheld = true
+	}
 	// Booru tags as last read into Processing metadata (current revision's
 	// stored post).
 	var tags []string
@@ -393,6 +415,8 @@ func (s *ViewStore) detailTags(ctx context.Context, d *views.AssetDetail) error 
 		WHERE s.asset_id = $1 AND s.asset_revision = $2 AND s.state = 'stored'`, d.ID, d.CurrentRevision).
 		Scan(&tags, &typesRaw, &observed, &inst, &post)
 	switch {
+	case err == nil && !ownPost:
+		post = 0 // writeback tags of the shared post are withheld too
 	case err == nil:
 		types := map[string]string{}
 		_ = json.Unmarshal(typesRaw, &types)

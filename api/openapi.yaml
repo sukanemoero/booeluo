@@ -2297,6 +2297,9 @@ paths:
         `tags` is passed to the Booru's native tag search unchanged except
         for checks: at most 32 terms and 1024 bytes, no `limit:` metatag
         (page size is `limit`), and no `order:` metatag when `sort` is given.
+        `md5:` is reserved to administrators: an exact content lookup would
+        tell a client that someone else stored the same image (duplicate-post
+        oracle, docs/security.md).
         Exclusions (`-tag`), wildcards and other metatags keep upstream
         semantics. Works without any Processing data: identity is the Booru
         instance plus the external post ID. `processing` is present only for
@@ -3991,7 +3994,16 @@ components:
         generation: {type: integer}
         current_revision: {type: integer}
         created_at: {$ref: '#/components/schemas/Timestamp'}
-        integrity: {type: object, description: Watchdog status of the current revision (absent when never scanned).}
+        integrity:
+          type: object
+          description: Watchdog status of the current revision (absent when never scanned).
+          properties:
+            status: {type: string, enum: [active, missing, changed, deletion_pending, deleted, unknown]}
+            quarantined: {type: boolean}
+            orphaned: {type: boolean}
+            last_seen_at: {$ref: '#/components/schemas/Timestamp'}
+            last_verified_at: {$ref: '#/components/schemas/Timestamp'}
+            deletion_intent_open: {type: boolean}
         revisions:
           type: array
           items:
@@ -4004,7 +4016,12 @@ components:
               size_bytes: {type: integer}
               created_at: {$ref: '#/components/schemas/Timestamp'}
               storage:
-                type: object
+                type: [object, 'null']
+                description: |
+                  Storage record of the revision (null before any). For a
+                  non-administrator `external_post_id` and `provenance` are
+                  omitted unless the caller's own upload created the post
+                  (duplicate-post oracle, docs/security.md).
                 properties:
                   state: {type: string}
                   booru_instance_id: {type: string}
@@ -4053,14 +4070,30 @@ components:
           required: [booru, technical, writeback]
           properties:
             booru:
-              type: object
+              type: [object, 'null']
+              description: The post's tags as last read into Processing metadata (null when not read yet or withheld).
               properties:
                 tags: {type: array, items: {type: string}}
                 tag_types: {type: object, additionalProperties: {type: string}}
                 observed_at: {$ref: '#/components/schemas/Timestamp'}
+            booru_withheld:
+              type: boolean
+              description: true when the post's tags and booeluo's writeback tags are withheld because the caller's upload did not create the post.
             technical: {type: array, items: {type: object, properties: {tag: {type: string}, policy_version: {type: string}, adopted: {type: boolean}}}}
-            writeback: {type: array, items: {type: object, properties: {tag: {type: string}, domain: {type: string}, added_at: {$ref: '#/components/schemas/Timestamp'}}}}
-        jobs: {type: array, items: {$ref: '#/components/schemas/JobSummary'}, description: Newest jobs of this asset visible to the caller (at most 20).}
+            writeback: {type: array, items: {type: object, properties: {tag: {type: string}, domain: {type: string}, state: {type: string}, added_at: {$ref: '#/components/schemas/Timestamp'}}}}
+        jobs:
+          type: array
+          description: Newest jobs of this asset visible to the caller (at most 20).
+          items:
+            type: object
+            required: [id, state, plan_version, asset_revision, created_at, path]
+            properties:
+              id: {type: string, format: uuid}
+              state: {$ref: '#/components/schemas/State'}
+              plan_version: {type: string}
+              asset_revision: {type: integer}
+              created_at: {$ref: '#/components/schemas/Timestamp'}
+              path: {type: string, example: /v1/jobs/3f0c6d4e-2b1a-4c8e-9f7d-1a2b3c4d5e6f}
         links:
           type: object
           properties:

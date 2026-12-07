@@ -357,7 +357,11 @@ func splitQuery(s string) []string {
 }
 
 // buildTagQuery validates the native query and appends the sort metatag.
-func buildTagQuery(tags, sort string) (string, *apiError) {
+// buildTagQuery validates a native tag query. md5: is refused for
+// non-administrators: an exact content lookup would tell a client that
+// someone else stored the same image (the duplicate-post oracle closed in
+// docs/security.md); browsing the shared collection remains possible.
+func buildTagQuery(tags, sort string, admin bool) (string, *apiError) {
 	if len(tags) > 1024 || strings.ContainsAny(tags, "\x00") {
 		return "", badRequest("invalid_query", "tags must be at most 1024 bytes")
 	}
@@ -369,6 +373,9 @@ func buildTagQuery(tags, sort string) (string, *apiError) {
 		lt := strings.ToLower(strings.TrimLeft(t, "-~"))
 		if strings.HasPrefix(lt, "limit:") {
 			return "", badRequest("invalid_query", "the limit: metatag is not allowed; use the limit parameter")
+		}
+		if !admin && strings.HasPrefix(lt, "md5:") {
+			return "", badRequest("invalid_query", "the md5: metatag is reserved to administrators")
 		}
 		if sort != "" && strings.HasPrefix(lt, "order:") {
 			return "", badRequest("invalid_query", "use either the sort parameter or an order: metatag")
@@ -422,7 +429,7 @@ func (s *Server) listBooruPosts(w http.ResponseWriter, r *http.Request, p *princ
 		limit, e = intParam(q, "limit", 40, 1, 100)
 	}
 	if e == nil {
-		tags, e = buildTagQuery(q.Get("tags"), q.Get("sort"))
+		tags, e = buildTagQuery(q.Get("tags"), q.Get("sort"), p.admin)
 	}
 	if e != nil {
 		s.writeError(w, r, e)

@@ -517,10 +517,13 @@ func TestBooruReads(t *testing.T) {
 		t.Fatalf("other owner's post %+v", p1)
 	}
 	for _, bad := range []string{"tags=limit:500", "tags=order:id&sort=score", "sort=nope", "limit=101", "page=0",
-		"tags=" + strings.Repeat("a+", 33), "x=1"} {
+		"tags=" + strings.Repeat("a+", 33), "x=1", "tags=md5:0123", "tags=-md5:0123"} {
 		if rec := h.do("GET", "/v1/booru/posts?"+bad, clientToken, "", nil); rec.Code != 400 {
 			t.Errorf("%s = %d", bad, rec.Code)
 		}
+	}
+	if rec := h.do("GET", "/v1/booru/posts?tags=md5:0123", adminToken, "", nil); rec.Code != 200 {
+		t.Fatalf("admin md5 = %d", rec.Code)
 	}
 	rec = h.do("GET", "/v1/booru/posts/3", clientToken, "", nil)
 	var d booruPostDetailView

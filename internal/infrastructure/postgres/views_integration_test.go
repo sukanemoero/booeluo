@@ -142,6 +142,32 @@ func TestIntegrationViewsLinksMediaDetail(t *testing.T) {
 		t.Fatalf("other detail %v", err)
 	}
 
+	// Duplicate-post oracle: a binding the client's upload did not create
+	// hides the post, its provenance and the shared metadata.
+	if _, err := f.pool.Exec(ctx, `UPDATE asset_storage SET provenance = 'duplicate_existing' WHERE asset_id = $1`, asset); err != nil {
+		t.Fatalf("set provenance: %v", err)
+	}
+	if l, _ := vs.Links(ctx, client, string(testInstance), []int64{41}); l[41].Visible {
+		t.Fatalf("duplicate binding visible %+v", l)
+	}
+	if l, _ := vs.Links(ctx, admin, string(testInstance), []int64{41}); !l[41].Visible {
+		t.Fatalf("admin binding %+v", l)
+	}
+	d, err = vs.AssetDetail(ctx, client, asset)
+	if err != nil || d.Revisions[0].Storage.ExternalPostID != nil || d.Revisions[0].Storage.Provenance != "" ||
+		d.Tags.Booru != nil || !d.Tags.BooruWithheld {
+		t.Fatalf("withheld detail %+v %+v %v", d.Revisions[0].Storage, d.Tags, err)
+	}
+	if d, _ = vs.AssetDetail(ctx, admin, asset); d.Revisions[0].Storage.ExternalPostID == nil || d.Tags.BooruWithheld {
+		t.Fatalf("admin detail %+v", d.Revisions[0].Storage)
+	}
+	if _, err := f.pool.Exec(ctx, `UPDATE asset_storage SET provenance = 'created' WHERE asset_id = $1`, asset); err != nil {
+		t.Fatal(err)
+	}
+	if d, _ = vs.AssetDetail(ctx, client, asset); d.Tags.BooruWithheld || d.Revisions[0].Storage.ExternalPostID == nil {
+		t.Fatalf("own created post tags %+v", d.Tags)
+	}
+
 	// Quarantine: refused to clients, flagged for admins and in links.
 	if _, err := f.pool.Exec(ctx, `INSERT INTO asset_integrity (asset_id, asset_revision, booru_instance_id, external_post_id,
 		status, quarantined) VALUES ($1, 1, $2, 41, 'changed', true)`, asset, string(testInstance)); err != nil {
