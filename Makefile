@@ -306,3 +306,18 @@ include deploy/moebooru/booru.mk
 # docs/operations.md#backup-and-restore).
 include deploy/backup/backup.mk
 compose-config: booru-compose-config
+
+# ---- Web UI (web/; React + TypeScript + Vite, pnpm). docs/ui-development.md.
+# web-e2e runs Playwright against a running API (default the local mock
+# stack on 127.0.0.1:55760); tokens are read at run time from the files named
+# by BOOELUO_E2E_CLIENT_TOKEN_FILE / BOOELUO_E2E_ADMIN_TOKEN_FILE.
+PNPM ?= pnpm
+.PHONY: web-install web-build web-test web-e2e
+web-install:
+	cd web && $(PNPM) install --frozen-lockfile
+web-build:
+	cd web && $(PNPM) run build
+web-test:
+	cd web && $(PNPM) run typecheck && $(PNPM) run lint && $(PNPM) run test
+web-e2e:
+	cd web && $(PNPM) run e2e
