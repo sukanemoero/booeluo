@@ -199,3 +199,37 @@ func slicesContains(s []Evidence, e Evidence) bool {
 	}
 	return false
 }
+
+// Regression (live round 2, fx3 vs fx4/fx5): the model said work
+// likely_different (0.9) with only character evidence (hair, eyes,
+// accessory). A different character does not establish a different work.
+func TestWorkLikelyDifferentNeedsWorkSpecificConflict(t *testing.T) {
+	charOnly := Result{Character: j(DimCharacter, LikelyDifferent), Work: j(DimWork, LikelyDifferent), Evidence: []Evidence{
+		{Dimension: DimCharacter, Relation: Conflicting, Cue: "hair", Image: "both"},
+		{Dimension: DimCharacter, Relation: Conflicting, Cue: "eyes", Image: "both"},
+		{Dimension: DimWork, Relation: Conflicting, Cue: "art_style", Image: "both"},
+	}}
+	p := ApplyPolicy(charOnly)
+	if p.Character.Verdict != LikelyDifferent || p.Work.Verdict != Inconclusive ||
+		p.Work.Adjustment != "no_work_specific_conflict" || p.Work.ModelVerdict != LikelyDifferent {
+		t.Fatalf("%+v", p)
+	}
+	logo := charOnly
+	logo.Evidence = append(append([]Evidence(nil), charOnly.Evidence...),
+		Evidence{Dimension: DimWork, Relation: Conflicting, Cue: "franchise_marker", Image: "both"})
+	if p := ApplyPolicy(logo); p.Work.Verdict != LikelyDifferent || p.Work.Adjustment != "" {
+		t.Fatalf("%+v", p)
+	}
+	// The deciding work-cue conflict survives the evidence cap.
+	var raw []Evidence
+	for i := range 8 {
+		raw = append(raw, Evidence{Dimension: DimWork, Relation: Conflicting, Cue: "outfit", Image: "both", Note: string(rune('a' + i))})
+	}
+	marker := Evidence{Dimension: DimWork, Relation: Conflicting, Cue: "text_or_logo", Image: "both", Note: "different logo"}
+	raw = append(raw, marker)
+	out, _ := NormalizeEvidence(raw)
+	res := Result{Character: j(DimCharacter, Inconclusive), Work: j(DimWork, LikelyDifferent), Evidence: out}
+	if !slicesContains(out, marker) || ApplyPolicy(res).Work.Verdict != LikelyDifferent {
+		t.Fatalf("%+v", out)
+	}
+}

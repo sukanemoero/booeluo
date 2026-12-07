@@ -16,7 +16,8 @@
 //   - Character and work are separate judgments; each may be
 //     inconclusive. Style, background or palette alone never establishes
 //     either identity (ApplyPolicy downgrades such a likely_same), and a
-//     shared character does not establish the same work.
+//     shared character does not establish the same work. Symmetrically, a
+//     different character does not establish a different work (v2).
 //   - The application binds image identities; the model only chooses
 //     among closed vocabularies and bounded untrusted notes.
 //   - A judgment is pairwise evidence. Nothing merges entities
@@ -45,7 +46,7 @@ import (
 const ContractVersion = "acg-compare.v1"
 
 // PolicyVersion versions ApplyPolicy.
-const PolicyVersion = "acg-compare-policy.v1"
+const PolicyVersion = "acg-compare-policy.v2"
 
 // Bounds.
 const (
@@ -103,7 +104,8 @@ var Cues = []string{"face_features", "hair", "eyes", "outfit", "accessory", "bod
 // weakCues never establish an identity on their own.
 var weakCues = []string{"color_scheme", "art_style", "background", "other"}
 
-// workCues can support the same work (a shared character alone cannot).
+// workCues can support the same work (a shared character alone cannot)
+// and, as conflicting items, a different work.
 var workCues = []string{"text_or_logo", "franchise_marker"}
 
 // ImageSides is the vocabulary of which image an evidence item refers to.
@@ -221,6 +223,9 @@ func NormalizeEvidence(in []Evidence) ([]Evidence, EvidenceDrop) {
 		}
 		reserve(func(e Evidence) bool { c, _ := policyRelevant(e); return c })
 		reserve(func(e Evidence) bool { _, s := policyRelevant(e); return s })
+		if dim == DimWork {
+			reserve(func(e Evidence) bool { return e.Relation == Conflicting && slices.Contains(workCues, e.Cue) })
+		}
 		for _, i := range idx {
 			if n == MaxEvidencePerDimension {
 				break
@@ -328,7 +333,10 @@ func CleanNote(s string) string {
 //   - work likely_same needs a supporting work item with a work cue (a
 //     shared character alone does not establish the same work);
 //   - likely_same with a conflicting item of a strong cue for that
-//     dimension: inconclusive (conflicting_evidence).
+//     dimension: inconclusive (conflicting_evidence);
+//   - work likely_different needs a conflicting work item with a work cue
+//     (a different character alone does not establish a different work):
+//     otherwise inconclusive (no_work_specific_conflict). (v2)
 func ApplyPolicy(r Result) Result {
 	for _, j := range []*Judgment{&r.Character, &r.Work} {
 		if j.ModelVerdict == "" {
@@ -361,6 +369,10 @@ func ApplyPolicy(r Result) Result {
 		case has(DimWork, Conflicting, strong):
 			r.Work.Verdict, r.Work.Adjustment = Inconclusive, "conflicting_evidence"
 		}
+	}
+	if r.Work.Verdict == LikelyDifferent &&
+		!has(DimWork, Conflicting, func(c string) bool { return slices.Contains(workCues, c) }) {
+		r.Work.Verdict, r.Work.Adjustment = Inconclusive, "no_work_specific_conflict"
 	}
 	return r
 }
