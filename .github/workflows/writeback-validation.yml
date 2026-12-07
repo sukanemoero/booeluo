@@ -20,35 +20,53 @@ jobs:
     env:
       GIT_DEFAULT_HASH: sha256
     steps:
-      - name: Checkout feature branch
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
         with:
           ref: ${{ github.ref_name }}
           persist-credentials: false
       - name: Verify exact event commit
-        shell: bash
         run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-      - name: Archive tracked source for isolated review
-        shell: bash
-        run: |
-          mkdir -p "$RUNNER_TEMP/writeback-review"
-          git archive --format=tar.gz HEAD > "$RUNNER_TEMP/writeback-review/source.tar.gz"
-          git rev-parse HEAD > "$RUNNER_TEMP/writeback-review/HEAD"
-      - name: Preserve source snapshot
-        uses: actions/upload-artifact@v4
-        with:
-          name: writeback-source-${{ github.sha }}
-          path: ${{ runner.temp }}/writeback-review/
-          retention-days: 1
-      - name: Set up repository Go toolchain
-        uses: actions/setup-go@v5
+      - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
           cache: true
-      - name: Go format, vet, unit tests and build
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+          run_install: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+      - name: Install locked dependencies
+        run: |
+          go mod download
+          make web-install
+      - name: Export isolated review tooling
         shell: bash
         run: |
           set -euo pipefail
-          make fmt-check vet test build
+          mkdir -p "$RUNNER_TEMP/writeback-toolkit"
+          tar -C "$(go env GOROOT)" -czf "$RUNNER_TEMP/writeback-toolkit/go.tar.gz" .
+          tar -C "$(go env GOMODCACHE)" -czf "$RUNNER_TEMP/writeback-toolkit/gomod.tar.gz" .
+          tar -C web -czf "$RUNNER_TEMP/writeback-toolkit/node_modules.tar.gz" node_modules
+          cp "$(command -v node)" "$RUNNER_TEMP/writeback-toolkit/node"
+          git rev-parse HEAD > "$RUNNER_TEMP/writeback-toolkit/HEAD"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: writeback-toolkit-${{ github.sha }}
+          path: ${{ runner.temp }}/writeback-toolkit/
+          retention-days: 1
+          compression-level: 0
+      - name: Go format, vet, unit tests and build
+        run: make fmt-check vet test build
       - name: Writeback race tests
         run: go test -race -count=1 ./internal/modules/writeback/... ./internal/modules/s5wire/... ./internal/modules/api/... ./internal/core/config/... ./internal/core/jobs/... ./internal/infrastructure/moebooru/... ./internal/modules/semanticsteps/...
+      - name: Generated API types are current
+        run: |
+          cd web
+          pnpm run gen:api
+          git diff --exit-code -- src/core/api/schema.d.ts
+      - name: Frontend validation
+        run: make web-test web-build
