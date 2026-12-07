@@ -81,7 +81,7 @@ var _ error = (*Error)(nil)
 
 // classes lists the booru error classes (for tests and the mock).
 var classes = []error{booru.ErrInvalidInput, booru.ErrUnauthorized, booru.ErrNotFound, booru.ErrUnavailable,
-	booru.ErrThrottled, booru.ErrUncertain, booru.ErrUnsupported, booru.ErrTooLarge}
+	booru.ErrThrottled, booru.ErrUncertain, booru.ErrUnsupported, booru.ErrTooLarge, booru.ErrPreconditionFailed}
 
 // ClassOf returns the booru.Err* class err wraps, or nil.
 func ClassOf(err error) error {
