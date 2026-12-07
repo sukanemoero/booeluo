@@ -1,0 +1,48 @@
+name: Writeback feature validation
+
+on:
+  push:
+    branches:
+      - 'feat/automatic-or-tag-writeback'
+      - 'feat/automatic-or-tag-writeback-*'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: writeback-validation-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  core:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: Checkout feature branch
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Archive tracked source for isolated review
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/writeback-review"
+          git archive --format=tar.gz HEAD > "$RUNNER_TEMP/writeback-review/source.tar.gz"
+          git rev-parse HEAD > "$RUNNER_TEMP/writeback-review/HEAD"
+      - name: Preserve source snapshot
+        uses: actions/upload-artifact@v4
+        with:
+          name: writeback-source-${{ github.sha }}
+          path: ${{ runner.temp }}/writeback-review/
+          retention-days: 1
+      - name: Set up repository Go toolchain
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Go format, vet, unit tests and build
+        shell: bash
+        run: |
+          set -euo pipefail
+          make fmt-check vet test build
+      - name: Writeback race tests
+        run: go test -race -count=1 ./internal/modules/writeback/... ./internal/modules/s5wire/... ./internal/modules/api/... ./internal/core/config/... ./internal/core/jobs/... ./internal/infrastructure/moebooru/... ./internal/modules/semanticsteps/...
