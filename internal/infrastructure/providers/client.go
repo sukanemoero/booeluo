@@ -156,6 +156,10 @@ func (c *Client) transportError(ctx context.Context, err error, sent bool) *prov
 		return provider.NewError(jobs.ClassBlockedAuthPaymentConfig, "redirect_refused", "provider answered with a redirect; redirects are refused", provider.OutcomeRejected, nil)
 	case errors.As(err, &verr), errors.As(err, &uerr), errors.As(err, &herr), errors.As(err, &cerr), errors.As(err, &rerr):
 		return provider.NewError(jobs.ClassBlockedAuthPaymentConfig, "tls_failed", "provider TLS verification failed", provider.OutcomeNotSent, c.redactErr(err))
+	case errors.Is(ctx.Err(), context.DeadlineExceeded):
+		// The caller's deadline ran out (e.g. the bounded optional rerank):
+		// a timeout, not an operator cancellation.
+		return provider.NewError(jobs.ClassTransient, "timeout", "provider request exceeded its deadline", outcome, ctx.Err())
 	case ctx.Err() != nil:
 		e := provider.NewError(jobs.ClassTransient, "canceled", "provider request canceled", outcome, ctx.Err())
 		return e
