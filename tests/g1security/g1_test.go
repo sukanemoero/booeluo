@@ -53,6 +53,7 @@ import (
 	"github.com/sukanemoero/booeluo/internal/infrastructure/postgres"
 	"github.com/sukanemoero/booeluo/internal/modules/attributes"
 	"github.com/sukanemoero/booeluo/internal/modules/ingestion"
+	"github.com/sukanemoero/booeluo/internal/modules/pipeline"
 	"github.com/sukanemoero/booeluo/internal/modules/security"
 	"github.com/sukanemoero/booeluo/internal/runtime/worker"
 )
@@ -281,6 +282,17 @@ func (e *env) step(j jobs.Job, name string) jobs.Step {
 func (e *env) run(j jobs.Job, name string, h worker.Handler) error {
 	e.t.Helper()
 	c := ctx(e.t)
+	// The p2 plans put verify_stored between ingestion and attributes:
+	// run it first (as worker-ingestion does) when it has not succeeded.
+	if name == jobs.P2AttributesStep && e.step(j, jobs.P2VerifyStoredStep).State != jobs.StateSucceeded {
+		vh, err := pipeline.NewVerifyStored(e.steps)
+		if err != nil {
+			e.t.Fatal(err)
+		}
+		if err := e.run(j, jobs.P2VerifyStoredStep, vh); err != nil {
+			e.t.Fatalf("verify_stored: %v", err)
+		}
+	}
 	st := e.step(j, name)
 	d, err := e.steps.Queue(c, st.ID, postgres.DispatchMessage(""))
 	if err != nil {
