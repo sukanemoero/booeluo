@@ -21,6 +21,7 @@ jobs:
       - name: Checkout feature branch
         uses: actions/checkout@v4
         with:
+          ref: ${{ github.ref_name }}
           persist-credentials: false
       - name: Archive tracked source for isolated review
         shell: bash
