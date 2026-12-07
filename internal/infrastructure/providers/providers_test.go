@@ -732,3 +732,29 @@ func TestEstimates(t *testing.T) {
 	}
 	_ = errors.New
 }
+
+// Regression (live c1-smoke, request ebef9e32): a reranker that does not
+// answer before the caller's deadline is a timeout with its elapsed time,
+// not a "canceled" request with duration 0.
+func TestCallerDeadlineIsTimeoutWithDuration(t *testing.T) {
+	release := make(chan struct{})
+	_, c := newMock(t, func(w http.ResponseWriter, r *http.Request, body map[string]any) { <-release })
+	defer close(release)
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	req := provider.RerankRequest{Query: provider.RerankQuery{Text: "girl", Origin: provider.QueryText},
+		Candidates: []provider.RerankCandidate{{ID: "asset-a", Text: "a girl"}}, TopN: 1}
+	_, err := build(t, c).Rerank.Rerank(ctx, req)
+	pe := wantClass(t, err, jobs.ClassTransient, "timeout")
+	if pe.Outcome != provider.OutcomeUnknown {
+		t.Fatalf("outcome %s", pe.Outcome)
+	}
+	if pe.Info.Duration < 250*time.Millisecond {
+		t.Fatalf("duration %v, want the elapsed time", pe.Info.Duration)
+	}
+
+	cctx, ccancel := context.WithCancel(context.Background())
+	time.AfterFunc(100*time.Millisecond, ccancel)
+	_, err = build(t, c).Rerank.Rerank(cctx, req)
+	wantClass(t, err, jobs.ClassTransient, "canceled")
+}

@@ -262,6 +262,9 @@ func decide(info provider.CallInfo, err error, free bool) RequestResult {
 				res.ProviderRequestID, res.ReportedModel, res.ReportedUpstream = pe.Info.RequestID, pe.Info.Model, pe.Info.Upstream
 				res.Usage = pe.Info.Usage
 			}
+			if res.Duration == 0 {
+				res.Duration = pe.Info.Duration
+			}
 		}
 	} else {
 		res.State = StateSucceeded
