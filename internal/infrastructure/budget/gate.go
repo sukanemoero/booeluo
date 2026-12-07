@@ -42,6 +42,21 @@ func NewGate(l Ledger, phase Phase, log *slog.Logger) (*Gate, error) {
 	return &Gate{ledger: l, phase: phase, paid: make(chan struct{}, 1), log: log}, nil
 }
 
+// WithPaidSlots sets how many paid attempts this process runs at once
+// (default 1). The ledger still enforces the account's limit across
+// processes; this only keeps one process from racing itself into
+// refusals. Call before the gate is used.
+func (g *Gate) WithPaidSlots(n int) *Gate {
+	if n < 1 {
+		n = 1
+	}
+	g.paid = make(chan struct{}, n)
+	return g
+}
+
+// Ledger returns the gate's ledger (status views).
+func (g *Gate) Ledger() Ledger { return g.ledger }
+
 // Ticket is an admitted attempt; Settle must be called exactly once.
 type Ticket struct {
 	Reservation Reservation
@@ -54,7 +69,8 @@ type Ticket struct {
 // slot (bounded by ctx) before reserving.
 func (g *Gate) Admit(ctx context.Context, r ReserveRequest) (*Ticket, error) {
 	r.Phase = g.phase
-	free := IsFree(r.Model)
+	free := r.Free || IsFree(r.Model)
+	r.Free = free
 	if !free {
 		select {
 		case g.paid <- struct{}{}:
@@ -141,8 +157,27 @@ const (
 // Cost statuses.
 const (
 	CostReported = "reported"
-	CostUnknown  = "unknown"
-	CostNone     = "none"
+	// CostEstimated: the provider reports no per-request cost and the
+	// connection is billed as estimated; the reserved estimate is settled.
+	CostEstimated = "estimated"
+	CostUnknown   = "unknown"
+	CostNone      = "none"
+)
+
+// Billing is how a connection's spending becomes known.
+type Billing string
+
+// Billing modes.
+const (
+	// BillingReported: the provider reports the cost of each request
+	// (OpenRouter usage.cost). A completed paid call without a reported
+	// cost stays reserved as unknown.
+	BillingReported Billing = "reported"
+	// BillingEstimated: a metered provider that reports no cost; a
+	// completed call is settled with the reserved price estimate.
+	BillingEstimated Billing = "estimated"
+	// BillingFree: nothing is charged (self-hosted); nothing is reserved.
+	BillingFree Billing = "free"
 )
 
 // RequestResult is the outcome of an attempt.
@@ -178,6 +213,8 @@ type Spec struct {
 	FixtureRef    string
 	PriceSnapshot string
 	Bounds        string
+	// Billing is the connection's billing mode ("" = BillingReported).
+	Billing Billing
 }
 
 // Settlement summarizes how the attempt was settled.
@@ -210,7 +247,7 @@ func (g *Gate) Execute(ctx context.Context, rec Recorder, spec Spec, call Call) 
 	r := spec.Record
 	t, err := g.Admit(ctx, ReserveRequest{Capability: string(r.Capability), Model: r.Model, LogicalID: r.LogicalID,
 		EstUSD: r.EstimatedUSD, Upstream: spec.Upstream, Purpose: spec.Purpose, FixtureRef: spec.FixtureRef,
-		PriceSnapshot: spec.PriceSnapshot, Bounds: spec.Bounds})
+		PriceSnapshot: spec.PriceSnapshot, Bounds: spec.Bounds, Free: spec.Billing == BillingFree})
 	if err != nil {
 		return Settlement{}, AdmissionError(err)
 	}
@@ -228,6 +265,17 @@ func (g *Gate) Execute(ctx context.Context, rec Recorder, spec Spec, call Call) 
 
 	info, summary, callErr := call(ctx)
 	res := decide(info, callErr, t.Free)
+	if spec.Billing == BillingEstimated && !t.Free && res.CostStatus == CostUnknown && res.Settlement == string(SettleUnknown) &&
+		res.State != StateUnknown {
+		// The call completed (its outcome is known) but this provider
+		// reports no cost: charge the reserved estimate instead of holding
+		// the reservation as unknown.
+		res.CostUSD, res.CostStatus = t.Reservation.ReservedUSD, CostEstimated
+		res.Settlement = string(SettleOK)
+		if callErr != nil {
+			res.Settlement = string(SettleFailed)
+		}
+	}
 	res.ResultSummary = summary
 	st.Status, st.ActualUSD = SettleStatus(res.Settlement), settleAmount(res)
 	st.SettleErr = t.Settle(ctx, SettleRequest{ActualUSD: st.ActualUSD, Status: st.Status,
@@ -301,7 +349,7 @@ func decide(info provider.CallInfo, err error, free bool) RequestResult {
 }
 
 func settleAmount(r RequestResult) string {
-	if r.CostStatus == CostReported {
+	if r.CostStatus == CostReported || r.CostStatus == CostEstimated {
 		return r.CostUSD
 	}
 	return "0"

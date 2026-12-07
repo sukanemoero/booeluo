@@ -47,13 +47,15 @@ type DerivativeSource interface {
 	WholeImage(ctx context.Context, ref content.RevisionRef) (Derivative, error)
 }
 
-// Guard runs provider calls through the campaign budget gate and records
-// them.
+// Guard runs provider calls through the budget gate of the connection's
+// budget account and records them.
 type Guard struct {
 	Gate       *budget.Gate
 	Recorder   budget.Recorder
 	Connection string
 	Dialect    string
+	// Billing is the connection's billing mode ("" = reported).
+	Billing budget.Billing
 }
 
 // Validate checks the guard.
@@ -98,7 +100,7 @@ func (g Guard) Run(ctx context.Context, s CallSpec, call budget.Call) (budget.Se
 		JobID: t.Job.ID, StepID: t.Step.ID, Attempt: t.Lease.Attempt, FencingToken: t.Lease.FencingToken,
 	}
 	return g.Gate.Execute(ctx, g.Recorder, budget.Spec{Record: rec, Upstream: s.Upstream, Purpose: s.Purpose,
-		PriceSnapshot: s.Price, Bounds: s.Bounds}, call)
+		PriceSnapshot: s.Price, Bounds: s.Bounds, Billing: g.Billing}, call)
 }
 
 // Failure maps an error of a guarded provider call to a worker failure

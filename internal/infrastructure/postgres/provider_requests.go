@@ -88,7 +88,7 @@ func (s *ProviderRequestStore) Finish(ctx context.Context, id string, r budget.R
 	if r.HTTPStatus != 0 {
 		httpStatus = r.HTTPStatus
 	}
-	if r.CostStatus == budget.CostReported {
+	if r.CostStatus == budget.CostReported || r.CostStatus == budget.CostEstimated {
 		cost = r.CostUSD
 	}
 	tag, err := s.pool.Exec(ctx, `

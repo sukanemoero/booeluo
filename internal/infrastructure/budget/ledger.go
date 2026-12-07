@@ -1,5 +1,11 @@
-// Package budget enforces the campaign budget for live provider calls
-// (S2). The authority is the external, append-only campaign ledger at
+// Package budget enforces the budget for live provider calls: the Ledger
+// contract, the Gate every attempt goes through (reserve -> record ->
+// dispatch -> settle) and the account policy (AccountSpec). The normal
+// deployment uses the native PostgreSQL ledger (postgres.BudgetLedger).
+//
+// This file also holds the legacy client (CLI) of the first campaigns,
+// kept as an explicit opt-in for the unversioned provider file: its
+// authority is the external, append-only campaign ledger at
 // /tmp/claude/booeluo-budget (ledger.py: JSONL events under an exclusive
 // flock, Decimal money, policy.json limits). This package never keeps its
 // own allowance: every attempt reserves through the ledger before dispatch
@@ -70,6 +76,11 @@ type ReserveRequest struct {
 	FixtureRef    string
 	PriceSnapshot string
 	Bounds        string
+	// Free marks an attempt that holds no money: a free model, or a
+	// connection billed as free (self-hosted). The native ledger records
+	// it with a zero reservation outside the paid concurrency limit; the
+	// legacy CLI decides by the model suffix alone.
+	Free bool
 }
 
 // Reservation is an admitted attempt.
@@ -105,6 +116,11 @@ type Status struct {
 	RemainingAttempts    int      `json:"remaining_attempts"`
 	OpenPaidReservations []string `json:"open_paid_reservations"`
 	UnknownReservations  []string `json:"unknown_reservations"`
+	// Account, CapUSD and MaxConcurrentPaid are reported by the native
+	// ledger only.
+	Account           string `json:"account,omitempty"`
+	CapUSD            string `json:"cap_usd,omitempty"`
+	MaxConcurrentPaid int    `json:"max_concurrent_paid,omitempty"`
 }
 
 // RefusedError is a policy refusal (ledger exit code 2).
@@ -122,7 +138,9 @@ func (e *RefusedError) Error() string { return "budget ledger refused: " + e.Rea
 // a failure to run it. Live calls must not proceed.
 var ErrLedger = errors.New("budget ledger unavailable or inconsistent")
 
-// Ledger is the campaign ledger.
+// Ledger is the budget authority every provider attempt reserves through:
+// the native PostgreSQL ledger (postgres.BudgetLedger, the normal
+// deployment) or the legacy campaign ledger CLI (CLI, explicit opt-in).
 type Ledger interface {
 	Reserve(ctx context.Context, r ReserveRequest) (Reservation, error)
 	Settle(ctx context.Context, s SettleRequest) error
@@ -158,6 +176,20 @@ func safeArg(name, v string) error {
 		return fmt.Errorf("budget: %s is not a safe ledger field", name)
 	}
 	return nil
+}
+
+// CheckReserve validates a reservation request the way every ledger
+// implementation must: printable identifiers, a plain decimal estimate and
+// no field that could carry content (prompts, images, keys).
+func CheckReserve(r ReserveRequest) error {
+	_, err := r.args()
+	return err
+}
+
+// CheckSettle validates a settlement request (see CheckReserve).
+func CheckSettle(s SettleRequest) error {
+	_, err := s.args()
+	return err
 }
 
 func (r ReserveRequest) args() ([]string, error) {
