@@ -91,3 +91,13 @@ See the run's `env/c1-stack.sh` and `env/c1-seed-mock.sh` (outside the repositor
 - The API listens on `http://127.0.0.1:55760`.
 - Sessions are enabled with `allow_admin`. The cookie is not Secure on loopback.
 - The Booru BFF is enabled with edits off. `C1_BOORU_EDITS=unguarded` enables edits on the disposable Booru only.
+
+## The web UI (`web/`)
+
+React + TypeScript + Vite with pnpm; see `web/package.json`.
+
+- `make web-install`, `make web-build` (output `web/dist`, usable as `api.ui.dir`), `make web-test` (typecheck, ESLint, Vitest), `make web-e2e` (Playwright).
+- `pnpm dev` in `web/` serves on `http://127.0.0.1:5173` with the `/v1` proxy above (`BOOELUO_API` overrides the target).
+- `pnpm gen:api` regenerates `src/core/api/schema.d.ts` from `api/openapi.yaml`; feature code imports the aliases in `src/core/api/types.ts`.
+- Structure: `src/core` (API client, errors, session, query keys, job event stream, shell, components) and one folder per area under `src/features` (Library, Upload, Explore, Processing, System). Each exports a `FeatureModule` (`src/core/routing/module.ts`) and is registered in `src/app/modules.ts`; core never imports a feature.
+- E2E runs against a running API. It reads `BOOELUO_E2E_CLIENT_TOKEN_FILE`, `BOOELUO_E2E_ADMIN_TOKEN_FILE` and `BOOELUO_E2E_PICTURES` (a directory of local JPEG fixtures; variants are made with Python Pillow) at run time. `PW_CHROMIUM_PATH` selects a system Chromium-based browser when Playwright has none; `SHOTS_DIR` enables the screenshot capture spec.
