@@ -437,3 +437,12 @@ fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
 .contents { display: contents; }
 .edge-table td li, .edge-table td:first-child, .edge-table td:nth-child(3) { white-space: nowrap; }
 .drawer .edge-table td li { white-space: normal; }
+
+/* Long status labels (error code · class) wrap inside narrow panels
+   instead of spilling past the step card. */
+.badge { max-width: 100%; white-space: normal; overflow-wrap: anywhere; border-radius: 10px; }
+.tl-step > * { min-width: 0; max-width: 100%; }
+/* Failure history: give the message column room; dates stay on one line. */
+.table.failures { table-layout: auto; }
+.table.failures td.when, .table.failures td.mono { white-space: nowrap; }
+.table.failures td.msg { min-width: 18rem; overflow-wrap: break-word; }

@@ -135,7 +135,8 @@ export function JobDetailPage() {
             ) : failures.data.items.length === 0 ? (
               <p className="muted">No attempt failed.</p>
             ) : (
-              <table className="table compact">
+              <div className="table-wrap">
+              <table className="table compact failures">
                 <caption className="sr-only">Safe failure history, oldest first</caption>
                 <thead>
                   <tr>
@@ -151,7 +152,7 @@ export function JobDetailPage() {
                 <tbody>
                   {failures.data.items.map((f) => (
                     <tr key={f.id}>
-                      <td className="num">{formatTime(f.occurred_at)}</td>
+                      <td className="num when">{formatTime(f.occurred_at)}</td>
                       <td className="mono">{f.source}</td>
                       <td className="num">{f.attempt}</td>
                       <td className="mono">{f.code}</td>
@@ -162,11 +163,12 @@ export function JobDetailPage() {
                         {f.next_action.replace(/_/g, ' ')}
                         {f.next_retry_at ? <span className="num"> at {formatTime(f.next_retry_at)}</span> : null}
                       </td>
-                      <td className="break">{f.message}</td>
+                      <td className="msg">{f.message}</td>
                     </tr>
                   ))}
                 </tbody>
               </table>
+              </div>
             )}
           </div>
         </div>
