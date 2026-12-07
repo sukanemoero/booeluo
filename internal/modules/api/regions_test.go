@@ -57,7 +57,10 @@ func (f *fakeRegions) ComparisonRuns(_ context.Context, v knowledge.Viewer, _ st
 			{Dimension: comparison.DimCharacter, Verdict: comparison.LikelySame, ModelVerdict: comparison.LikelySame, Confidence: &c},
 			{Dimension: comparison.DimWork, Verdict: comparison.Inconclusive, ModelVerdict: comparison.LikelySame, Adjustment: "no_work_specific_support"}},
 			Evidence: []comparison.Evidence{{Dimension: comparison.DimCharacter, Relation: comparison.Supporting, Cue: "hair", Image: "both"}},
-			Dropped:  comparison.EvidenceDrop{Duplicates: 15}}}}}, 1, nil
+			Dropped:  comparison.EvidenceDrop{Duplicates: 15}},
+			{Pair: comparison.Pair{ID: candB, Key: "p02", A: comparison.ImageRef{AssetID: assetID, Revision: 1},
+				B: comparison.ImageRef{AssetID: candA, Revision: 1}}, State: comparison.StateRefused,
+				Reason: comparison.ReasonTransferNotApproved}}}}, 1, nil
 }
 
 func (f *fakeRegions) ComparisonPair(_ context.Context, v knowledge.Viewer, id string) (comparison.PairView, error) {
@@ -122,7 +125,9 @@ func TestRegionRoutes(t *testing.T) {
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"hidden_pairs":1`) ||
 		!strings.Contains(rec.Body.String(), `"model_verdict":"likely_same"`) || !strings.Contains(rec.Body.String(), `"untrusted_notes":true`) ||
 		!strings.Contains(rec.Body.String(), `"score_kind":"model_confidence_uncalibrated"`) ||
-		!strings.Contains(rec.Body.String(), `"evidence_dropped":{"duplicates":15,"over_cap":0}`) {
+		!strings.Contains(rec.Body.String(), `"evidence_dropped":{"duplicates":15,"over_cap":0}`) ||
+		!strings.Contains(rec.Body.String(), `"state":"refused","reason":"transfer_not_approved"`) ||
+		strings.Count(rec.Body.String(), `"evidence_dropped"`) != 1 {
 		t.Fatalf("%d %s", rec.Code, rec.Body)
 	}
 	if rec := h.do("GET", "/v1/comparisons/pairs/"+candA, clientToken, "", nil); rec.Code != http.StatusNotFound {

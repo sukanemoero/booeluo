@@ -441,12 +441,32 @@ type Run struct {
 	Pairs           []PairView
 }
 
+// Pair states (PairView.State). judged, refused, failed and canceled are
+// terminal for the pair's step; pending covers a pair whose step has not
+// finished.
+const (
+	StatePending  = "pending"
+	StateJudged   = "judged"
+	StateRefused  = "refused"
+	StateFailed   = "failed"
+	StateCanceled = "canceled"
+)
+
+// PairStates lists the pair states.
+var PairStates = []string{StatePending, StateJudged, StateRefused, StateFailed, StateCanceled}
+
+// ReasonTransferNotApproved is the reason of a refused pair: an image of
+// the pair is not approved for external transfer and nothing was sent.
+const ReasonTransferNotApproved = "transfer_not_approved"
+
 // PairView is a persisted pair with its outcome.
 type PairView struct {
 	Pair
 	RunID string
-	// State: pending | judged.
+	// State is one of PairStates; Reason explains a refused, failed or
+	// canceled pair (the pair step's error code, or the step state).
 	State      string
+	Reason     string
 	ProfileID  string
 	RequestRef string
 	Policy     string

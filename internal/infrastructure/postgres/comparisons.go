@@ -211,7 +211,7 @@ func (s *ComparisonStore) CommitPairs(ctx context.Context, l jobs.Lease, p RunPl
 				pr.CandidateID).Scan(&pr.ID); err != nil {
 				return StepResult{}, mapErr(fmt.Errorf("postgres: insert comparison pair %s: %w", pr.Key, err))
 			}
-			run.Pairs = append(run.Pairs, comparison.PairView{Pair: pr, RunID: run.ID, State: "pending"})
+			run.Pairs = append(run.Pairs, comparison.PairView{Pair: pr, RunID: run.ID, State: comparison.StatePending})
 			children = append(children, jobs.BranchChild{Key: pr.Key, InputRef: pr.ID})
 		}
 		res, _ := json.Marshal(map[string]any{"comparison_run_id": run.ID, "outcome": p.Outcome, "reason": p.Reason,
@@ -229,21 +229,55 @@ const pairColumns = `p.id::text, p.run_id::text, p.pair_key, p.a_asset_id::text,
 	r.profile_id, r.request_ref, r.policy_version, r.real_person,
 	r.character_verdict, r.character_model_verdict, r.character_confidence, r.character_adjustment,
 	r.work_verdict, r.work_model_verdict, r.work_confidence, r.work_adjustment,
-	coalesce(r.evidence_duplicates_dropped, 0), coalesce(r.evidence_over_cap_dropped, 0)`
+	coalesce(r.evidence_duplicates_dropped, 0), coalesce(r.evidence_over_cap_dropped, 0),
+	coalesce(cs.state, ''), coalesce(cs.error_code, '')`
+
+// pairFrom joins a pair with its result and with the latest pair child
+// step of the selection step that planned it (the child's input reference
+// is the pair id). The step decides the state of a pair without a result.
+const pairFrom = `comparison_pairs p
+	JOIN comparison_runs cr ON cr.id = p.run_id
+	LEFT JOIN comparison_results r ON r.pair_id = p.id
+	LEFT JOIN LATERAL (SELECT s.state, s.error_code FROM job_steps s
+	    WHERE s.parent_step_id = cr.step_id AND s.branch_input_ref = p.id::text
+	    ORDER BY s.created_at DESC LIMIT 1) cs ON true`
+
+// pairState is the state of a pair (comparison.PairView.State) from its
+// result and its child step: judged with a result; without one, a failed
+// step is refused (transfer_not_approved: nothing was sent) or failed, a
+// canceled or superseded step is canceled, anything else is pending. The
+// reason is the step's error code (or its state when canceled).
+func pairState(judged bool, stepState, errorCode string) (string, string) {
+	switch {
+	case judged:
+		return comparison.StateJudged, ""
+	case stepState == string(jobs.StateFailed) && errorCode == comparison.ReasonTransferNotApproved:
+		return comparison.StateRefused, errorCode
+	case stepState == string(jobs.StateFailed):
+		if errorCode == "" {
+			errorCode = "failed"
+		}
+		return comparison.StateFailed, errorCode
+	case stepState == string(jobs.StateCanceled) || stepState == string(jobs.StateSuperseded):
+		return comparison.StateCanceled, stepState
+	}
+	return comparison.StatePending, ""
+}
 
 func scanPair(row pgx.Row) (comparison.PairView, error) {
 	var p comparison.PairView
 	var profile, reqRef, policy, cv, cmv, ca, wv, wmv, wa *string
 	var real *bool
 	var cc, wc *float64
+	var stepState, stepCode string
 	if err := row.Scan(&p.ID, &p.RunID, &p.Key, &p.A.AssetID, &p.A.Revision, &p.A.RegionID, &p.B.AssetID, &p.B.Revision,
 		&p.B.RegionID, &p.CandidateID, &profile, &reqRef, &policy, &real, &cv, &cmv, &cc, &ca, &wv, &wmv, &wc, &wa,
-		&p.Dropped.Duplicates, &p.Dropped.OverCap); err != nil {
+		&p.Dropped.Duplicates, &p.Dropped.OverCap, &stepState, &stepCode); err != nil {
 		return p, err
 	}
-	p.State = "pending"
+	p.State, p.Reason = pairState(profile != nil, stepState, stepCode)
 	if profile != nil {
-		p.State, p.ProfileID, p.Policy, p.RealPerson = "judged", *profile, *policy, *real
+		p.ProfileID, p.Policy, p.RealPerson = *profile, *policy, *real
 		if reqRef != nil {
 			p.RequestRef = *reqRef
 		}
@@ -275,12 +309,11 @@ func (s *ComparisonStore) Pair(ctx context.Context, id string) (comparison.PairV
 	if !corecontent.ValidUUID(id) {
 		return comparison.PairView{}, fmt.Errorf("%w: comparison pair", jobs.ErrNotFound)
 	}
-	p, err := scanPair(s.pool.QueryRow(ctx, `SELECT `+pairColumns+` FROM comparison_pairs p
-		LEFT JOIN comparison_results r ON r.pair_id = p.id WHERE p.id = $1`, id))
+	p, err := scanPair(s.pool.QueryRow(ctx, `SELECT `+pairColumns+` FROM `+pairFrom+` WHERE p.id = $1`, id))
 	if err != nil {
 		return comparison.PairView{}, mapErr(wrapNotFound(err, "comparison pair"))
 	}
-	if p.State == "judged" {
+	if p.State == comparison.StateJudged {
 		if p.Evidence, err = s.evidenceOf(ctx, p.ID); err != nil {
 			return comparison.PairView{}, err
 		}
@@ -301,12 +334,11 @@ func (s *ComparisonStore) PairView(ctx context.Context, v knowledge.Viewer, id s
 	if !corecontent.ValidUUID(id) {
 		return comparison.PairView{}, fmt.Errorf("%w: comparison pair", jobs.ErrNotFound)
 	}
-	p, err := scanPair(s.pool.QueryRow(ctx, `SELECT `+pairColumns+` FROM comparison_pairs p
-		LEFT JOIN comparison_results r ON r.pair_id = p.id WHERE p.id = $1 AND `+visiblePairFilter, id, ownerArg(v)))
+	p, err := scanPair(s.pool.QueryRow(ctx, `SELECT `+pairColumns+` FROM `+pairFrom+` WHERE p.id = $1 AND `+visiblePairFilter, id, ownerArg(v)))
 	if err != nil {
 		return comparison.PairView{}, mapErr(wrapNotFound(err, "comparison pair"))
 	}
-	if p.State == "judged" {
+	if p.State == comparison.StateJudged {
 		if p.Evidence, err = s.evidenceOf(ctx, p.ID); err != nil {
 			return comparison.PairView{}, err
 		}
@@ -350,8 +382,7 @@ func (s *ComparisonStore) Runs(ctx context.Context, v knowledge.Viewer, assetID 
 		if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM comparison_pairs WHERE run_id = $1`, runs[i].ID).Scan(&total); err != nil {
 			return nil, 0, mapErr(err)
 		}
-		rows, err := s.pool.Query(ctx, `SELECT `+pairColumns+` FROM comparison_pairs p
-			LEFT JOIN comparison_results r ON r.pair_id = p.id WHERE p.run_id = $1 AND `+visiblePairFilter+` ORDER BY p.pair_key`,
+		rows, err := s.pool.Query(ctx, `SELECT `+pairColumns+` FROM `+pairFrom+` WHERE p.run_id = $1 AND `+visiblePairFilter+` ORDER BY p.pair_key`,
 			runs[i].ID, ownerArg(v))
 		if err != nil {
 			return nil, 0, mapErr(err)
@@ -361,7 +392,7 @@ func (s *ComparisonStore) Runs(ctx context.Context, v knowledge.Viewer, assetID 
 			return nil, 0, mapErr(err)
 		}
 		for j := range pairs {
-			if pairs[j].State == "judged" {
+			if pairs[j].State == comparison.StateJudged {
 				if pairs[j].Evidence, err = s.evidenceOf(ctx, pairs[j].ID); err != nil {
 					return nil, 0, err
 				}

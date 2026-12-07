@@ -3183,7 +3183,18 @@ components:
         a: {$ref: '#/components/schemas/ComparisonImageRef'}
         b: {$ref: '#/components/schemas/ComparisonImageRef'}
         candidate_id: {type: string, format: uuid}
-        state: {type: string, enum: [pending, judged]}
+        state:
+          type: string
+          enum: [pending, judged, refused, failed, canceled]
+          description: >-
+            `judged`: a result exists. Without a result the pair step
+            decides: `refused` (reason `transfer_not_approved`: an image of
+            the pair is not approved for external transfer and nothing was
+            sent), `failed` (reason: the step's error code), `canceled`
+            (reason: `canceled` or `superseded`); `pending` until the step
+            finished. Only `pending` changes; after an approval, an analysis
+            refresh plans a new comparison run with new pairs.
+        reason: {type: string, description: Present for refused, failed and canceled pairs.}
         profile_id: {type: string}
         policy_version: {type: string}
         real_person_excluded: {type: boolean}

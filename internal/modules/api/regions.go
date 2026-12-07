@@ -185,6 +185,7 @@ type pairView struct {
 	B           imageRefView             `json:"b"`
 	CandidateID string                   `json:"candidate_id,omitempty"`
 	State       string                   `json:"state"`
+	Reason      string                   `json:"reason,omitempty"`
 	ProfileID   string                   `json:"profile_id,omitempty"`
 	Policy      string                   `json:"policy_version,omitempty"`
 	RealPerson  bool                     `json:"real_person_excluded"`
@@ -199,7 +200,7 @@ type pairView struct {
 
 func viewPair(p comparison.PairView) pairView {
 	v := pairView{ID: p.ID, RunID: p.RunID, Key: p.Key, A: imageRefView{p.A.AssetID, p.A.Revision, p.A.RegionID},
-		B: imageRefView{p.B.AssetID, p.B.Revision, p.B.RegionID}, CandidateID: p.CandidateID, State: p.State, ProfileID: p.ProfileID,
+		B: imageRefView{p.B.AssetID, p.B.Revision, p.B.RegionID}, CandidateID: p.CandidateID, State: p.State, Reason: p.Reason, ProfileID: p.ProfileID,
 		Policy: p.Policy, RealPerson: p.RealPerson, Judgments: []judgmentView{}, Evidence: []comparisonEvidenceView{}, UntrustedNotes: true}
 	for _, j := range p.Judgments {
 		v.Judgments = append(v.Judgments, judgmentView{Dimension: string(j.Dimension), Verdict: string(j.Verdict),
@@ -208,7 +209,7 @@ func viewPair(p comparison.PairView) pairView {
 	for _, e := range p.Evidence {
 		v.Evidence = append(v.Evidence, comparisonEvidenceView{string(e.Dimension), string(e.Relation), e.Cue, e.Image, e.Note})
 	}
-	if p.State == "judged" {
+	if p.State == comparison.StateJudged {
 		d := p.Dropped
 		v.EvidenceDropped = &d
 	}

@@ -46,7 +46,7 @@ const (
 
 // Error codes.
 const (
-	CodeTransferNotApproved  = "transfer_not_approved"
+	CodeTransferNotApproved  = comparison.ReasonTransferNotApproved
 	CodeProfileUnsupported   = "profile_unsupported"
 	CodeStoreUnavailable     = "store_unavailable"
 	CodeCandidateUnavailable = "candidate_unavailable"

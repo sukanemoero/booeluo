@@ -724,14 +724,27 @@ func TestRegionsAndComparisonEndToEnd(t *testing.T) {
 	if hidden != 1 || len(runs[0].Pairs) != 2 || runs[0].Skipped != 2 {
 		t.Fatalf("hidden %d pairs %d skipped %d", hidden, len(runs[0].Pairs), runs[0].Skipped)
 	}
-	var judged corecmp.PairView
+	var judged, refusedPair corecmp.PairView
 	for _, p := range runs[0].Pairs {
-		if p.B.AssetID == b.AssetID {
+		switch p.B.AssetID {
+		case b.AssetID:
 			judged = p
+		case c.AssetID:
+			refusedPair = p
 		}
-		if p.B.AssetID == c.AssetID && p.State != "pending" {
-			t.Fatal("unapproved pair must stay without result")
-		}
+	}
+	// The unapproved pair has no result and reaches a terminal, explicit
+	// state with its reason (it used to stay pending forever).
+	if refusedPair.State != corecmp.StateRefused || refusedPair.Reason != corecmp.ReasonTransferNotApproved ||
+		len(refusedPair.Judgments) != 0 || len(refusedPair.Evidence) != 0 || refusedPair.Dropped != (corecmp.EvidenceDrop{}) {
+		t.Fatalf("refused pair %+v", refusedPair)
+	}
+	if n := e.count(`SELECT count(*) FROM comparison_results WHERE pair_id = $1`, refusedPair.ID); n != 0 {
+		t.Fatal("a refused pair has no result")
+	}
+	if pv, err := e.reads.ComparisonPair(e.ctx, owner, refusedPair.ID); err != nil || pv.State != corecmp.StateRefused ||
+		pv.Reason != corecmp.ReasonTransferNotApproved {
+		t.Fatalf("pair view %+v %v", pv, err)
 	}
 	if judged.State != "judged" || len(judged.Judgments) != 2 || len(judged.Evidence) != 2 {
 		t.Fatalf("judged %+v", judged)
