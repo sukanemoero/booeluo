@@ -145,12 +145,16 @@ func (s *SecurityStore) Latest(ctx context.Context, assetID string, revision int
 		WHERE asset_id = $1 AND asset_revision = $2 ORDER BY decided_at DESC, id DESC LIMIT 1`, assetID, revision))
 }
 
-// Preview implements uploadsec.Reader.
+// Preview implements uploadsec.Reader. The preview of a quarantined
+// asset (lifecycle integrity status changed) is not served.
 func (s *SecurityStore) Preview(ctx context.Context, verdictID string) (uploadsec.Preview, error) {
 	var p uploadsec.Preview
 	var sum []byte
-	err := s.pool.QueryRow(ctx, `SELECT media_type, width, height, sha256, bytes FROM upload_security_previews
-		WHERE verdict_id = $1 AND lifecycle = 'active'`, verdictID).Scan(&p.MediaType, &p.Width, &p.Height, &sum, &p.Bytes)
+	err := s.pool.QueryRow(ctx, `SELECT p.media_type, p.width, p.height, p.sha256, p.bytes FROM upload_security_previews p
+		JOIN upload_security_verdicts v ON v.id = p.verdict_id
+		WHERE p.verdict_id = $1 AND p.lifecycle = 'active'
+		  AND NOT EXISTS (SELECT 1 FROM asset_integrity qi WHERE qi.asset_id = v.asset_id AND qi.quarantined)`, verdictID).
+		Scan(&p.MediaType, &p.Width, &p.Height, &sum, &p.Bytes)
 	if err != nil {
 		return uploadsec.Preview{}, mapErr(wrapNotFound(err, "security preview"))
 	}

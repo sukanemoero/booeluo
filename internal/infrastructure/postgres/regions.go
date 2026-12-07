@@ -172,14 +172,18 @@ func (s *RegionStore) Region(ctx context.Context, id string) (regions.Set, error
 	if !corecontent.ValidUUID(id) {
 		return regions.Set{}, fmt.Errorf("%w: region", jobs.ErrNotFound)
 	}
-	return s.regionVisible(ctx, knowledge.Viewer{Admin: true}, id)
+	return s.regionVisible(ctx, knowledge.Viewer{Admin: true}, id, false)
 }
 
-func (s *RegionStore) regionVisible(ctx context.Context, v knowledge.Viewer, id string) (regions.Set, error) {
+// regionVisible reads a region for the viewer. A read path (readPath)
+// denies a quarantined asset to every viewer, administrators included;
+// the pipeline's own lookup (Region) does not filter.
+func (s *RegionStore) regionVisible(ctx context.Context, v knowledge.Viewer, id string, readPath bool) (regions.Set, error) {
 	set, err := scanRegionSet(s.pool.QueryRow(ctx, `SELECT `+regionSetColumns+`
 		FROM regions rg JOIN region_sets s ON s.id = rg.set_id JOIN assets a ON a.id = s.asset_id
-		WHERE rg.id = $1 AND ($2::text IS NULL OR (a.owner_principal = $2::text AND a.lifecycle = 'active'
-		  AND NOT EXISTS (SELECT 1 FROM asset_integrity qi WHERE qi.asset_id = a.id AND qi.quarantined)))`, id, ownerArg(v)))
+		WHERE rg.id = $1 AND ($2::text IS NULL OR (a.owner_principal = $2::text AND a.lifecycle = 'active'))
+		  AND (NOT $3::boolean OR NOT EXISTS (SELECT 1 FROM asset_integrity qi WHERE qi.asset_id = a.id AND qi.quarantined))`,
+		id, ownerArg(v), readPath))
 	if err != nil {
 		return regions.Set{}, mapErr(wrapNotFound(err, "region"))
 	}
@@ -197,7 +201,7 @@ func (s *RegionStore) RegionView(ctx context.Context, v knowledge.Viewer, id str
 	if !corecontent.ValidUUID(id) {
 		return regions.Set{}, fmt.Errorf("%w: region", jobs.ErrNotFound)
 	}
-	return s.regionVisible(ctx, v, id)
+	return s.regionVisible(ctx, v, id, true)
 }
 
 // MaxRegionSetsPage bounds a region set listing.

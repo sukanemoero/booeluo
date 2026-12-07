@@ -17,6 +17,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"image"
 	"image/color"
@@ -780,6 +781,43 @@ func TestRegionsAndComparisonEndToEnd(t *testing.T) {
 	}
 	if _, err := e.reads.TransferApproval(e.ctx, owner, c.AssetID); err == nil {
 		t.Fatal("c was never approved")
+	}
+
+	// ---- quarantine (S5 integrity status changed) denies the region and
+	// comparison reads to owners and administrators alike.
+	quarantine := func(assetID string) {
+		t.Helper()
+		if _, err := e.pool.Exec(e.ctx, `INSERT INTO booru_instances (id, kind) VALUES ('qtest', 'moebooru') ON CONFLICT DO NOTHING`); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := e.pool.Exec(e.ctx, `INSERT INTO asset_integrity (asset_id, asset_revision, booru_instance_id, external_post_id, status, quarantined)
+			VALUES ($1, 1, 'qtest', 999999, 'changed', true)`, assetID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The candidate side of the judged pair is quarantined: the pair is
+	// denied, the origin's regions stay readable.
+	quarantine(b.AssetID)
+	for _, v := range []knowledge.Viewer{owner, adminV} {
+		if _, err := e.reads.ComparisonPair(e.ctx, v, judged.ID); !errors.Is(err, jobs.ErrNotFound) {
+			t.Fatalf("%s comparison pair with a quarantined side: %v", v.Principal, err)
+		}
+		if _, err := e.reads.RegionView(e.ctx, v, set.Regions[1].ID); err != nil {
+			t.Fatalf("%s region of an unquarantined asset: %v", v.Principal, err)
+		}
+	}
+	// The origin is quarantined: its regions and comparisons are denied.
+	quarantine(a.AssetID)
+	for _, v := range []knowledge.Viewer{owner, adminV} {
+		if _, err := e.reads.RegionView(e.ctx, v, set.Regions[1].ID); !errors.Is(err, jobs.ErrNotFound) {
+			t.Fatalf("%s region of a quarantined asset: %v", v.Principal, err)
+		}
+		if _, err := e.reads.RegionSets(e.ctx, v, a.AssetID, 0, 10); !errors.Is(err, jobs.ErrNotFound) {
+			t.Fatalf("%s region sets of a quarantined asset: %v", v.Principal, err)
+		}
+		if _, _, err := e.reads.ComparisonRuns(e.ctx, v, a.AssetID, 10); !errors.Is(err, jobs.ErrNotFound) {
+			t.Fatalf("%s comparisons of a quarantined asset: %v", v.Principal, err)
+		}
 	}
 }
 

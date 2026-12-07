@@ -92,6 +92,21 @@ func TestIntegrationSecurityVerdicts(t *testing.T) {
 	if _, err := sec.Preview(ctx, bv.ID); !errors.Is(err, jobs.ErrNotFound) {
 		t.Fatalf("blocked preview: %v", err)
 	}
+	// A quarantined asset's preview is not served (S5 integrity watchdog
+	// adopted "changed").
+	if _, err := f.pool.Exec(ctx, `INSERT INTO booru_instances (id, kind) VALUES ('qtest', 'moebooru') ON CONFLICT DO NOTHING`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.pool.Exec(ctx, `INSERT INTO asset_integrity (asset_id, asset_revision, booru_instance_id, external_post_id, status, quarantined)
+		VALUES ($1, 1, 'qtest', 999999, 'changed', true)`, j.AssetID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sec.Preview(ctx, pv.ID); !errors.Is(err, jobs.ErrNotFound) {
+		t.Fatalf("preview of a quarantined asset: %v", err)
+	}
+	if _, err := f.pool.Exec(ctx, `DELETE FROM asset_integrity WHERE asset_id = $1`, j.AssetID); err != nil {
+		t.Fatal(err)
+	}
 	// Events.
 	if n := f.count(t, `SELECT count(*) FROM job_events WHERE job_id = $1 AND type IN ('security.blocked', 'security.passed')`, j.ID); n != 2 {
 		t.Fatalf("events = %d", n)
