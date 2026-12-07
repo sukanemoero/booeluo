@@ -1,6 +1,6 @@
 # Testing
 
-> This page is for developers and maintainers. Normal users should follow [Installation](installation.md) and use the library; no test suite is required for everyday installation or startup.
+> This page is for developers and maintainers. Normal users should follow [Installation](installation.md) and [Getting Started](started.md) to verify deployment and use the library; no test suite is required for everyday installation or startup.
 
 This document is for developers and operators who run or extend booeluo's test suites: what each suite covers, how to run it, which gate variables enable it and how the suites stay away from real data. Results of the release acceptance runs are recorded in [acceptance.md](acceptance.md).
 

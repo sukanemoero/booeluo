@@ -6,7 +6,7 @@ application that talks only to `/v1/*` on the API. The contract is
 
 ## Local Web UI step by step
 
-The [installation guide](installation.md) deploys the API and image library without frontend build tools or browser configuration. Add the interface only if you want it. The following is a local HTTPS configuration for the same computer as the browser. A complete fresh-machine Compose/UI acceptance run is still outstanding.
+The [installation guide](installation.md) deploys the API and image library without frontend build tools or browser configuration. Complete the service verification in that guide before adding the interface. For API-based uploads and processing checks, see [Getting Started](started.md). Add the interface only if you want it. The following is a local HTTPS configuration for the same computer as the browser. A complete fresh-machine Compose/UI acceptance run is still outstanding.
 
 ### 1. Build the interface
 

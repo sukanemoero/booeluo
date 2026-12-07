@@ -28,7 +28,7 @@ How to run the booeluo stack with Compose, what the one-shot `migrate` step does
 
 ## Daily operations step by step
 
-After finishing the [installation guide](installation.md), keep the same project, engine, local configuration and secret directory. Ordinary users do not need the development acceptance commands later on this page.
+After finishing the [installation guide](installation.md), keep the same project, engine, local configuration and secret directory. For upload and job tracking commands, see [Getting Started](started.md). Ordinary users do not need the development acceptance commands later on this page.
 
 ### Start an existing library
 
@@ -198,7 +198,27 @@ The automated tests in [tests/bootstrap](../tests/bootstrap) do the same: `go te
 
 ### Cleanup
 
-`make compose-down` stops everything of the recorded topology and keeps all volumes. Removing data (`down -v`) and deleting the state file are deliberate, manual steps; delete the state file only together with the volumes it describes; otherwise the next bootstrap adopts the remaining volumes (same counts) or refuses (different counts).
+Use [Stop without losing images](#stop-without-losing-images) for ordinary shutdown. A fresh checkout does not remove previously built images, named volumes or shell exports. Before reinstalling, run `make bootstrap-plan` and `make booru-plan`, inspect the selected project and the engine's container and volume lists, and check whether any old host overrides are still exported:
+
+```bash
+ENGINE=${CONTAINER_ENGINE:-podman}
+"$ENGINE" ps -a
+"$ENGINE" volume ls
+env | cut -d= -f1 | grep -E '^(BOOELUO_|BOORU_|COMPOSE_|POSTGRES_INSTANCES$|NATS_INSTANCES$)'
+```
+
+The last command prints variable names only. If switching back to bundled Moebooru storage, remove obsolete external settings from the shell and local configuration:
+
+```bash
+unset BOOELUO_BOORU_POSTGRES_HOST BOOELUO_BOORU_POSTGRES_PORT
+unset BOOELUO_BOORU_CONFIG_FILE BOORU_DB_SERVER
+unset BOORU_DB_ADMIN_USER BOORU_DB_ADMIN_SECRET
+make bootstrap-plan
+```
+
+Do not unset settings that are still required. Review `deploy/.env` and mounted YAML too. Existing PostgreSQL data may require explicit role provisioning rather than replacement.
+
+For an intentional destructive reinstall, first back up the collection and verify the exact project, engine, volume names and bootstrap state. Stop all roles with the original overlays and profiles. Remove only the selected project's explicitly identified data volumes, then remove its recorded bootstrap state after the corresponding volumes are gone. Never use a global volume prune. Keep the existing secret directory and provider keys unless credential rotation is deliberate. Re-run the plan before bootstrap. A changed image tag or obsolete migrate binary is not a reason to delete any data; `make ai-check` builds the current migrate image. See [Backup and restore](#backup-and-restore) before removing anything.
 
 ## Processing database roles
 
@@ -347,11 +367,13 @@ The analysis plans store the image first, so they also need Moebooru, `worker-in
 
 | Goal | Commands | What happens |
 |---|---|---|
-| Validate the provider file | `make ai-check` | prints a non-secret summary or every problem; no database, no key, no provider call. Works with AI disabled too. |
+| Validate the provider file | `make ai-check` | builds the current migrate image, then prints a non-secret summary or every problem; no database, no key, no provider call. Works with AI disabled too. |
 | Start with AI | `make compose-up` (with `BOOELUO_AI_ENABLED=true`) | preflight of the provider file, key directory and Moebooru service key; `migrate` provisions the AI state; `worker-attributes` and `worker-vision` start with the rest |
 | Apply a changed provider file or key | `make ai-check`, then `make ai-up` | `migrate` runs again, then `api`, `worker-embedding`, `worker-attributes` and `worker-vision` are recreated so they read the current file and keys |
 | Stop only the AI workers | `make ai-down` | removes `worker-attributes` and `worker-vision`; `api` and `worker-embedding` keep their provider configuration |
 | Disable AI cleanly | `make ai-down`, set `BOOELUO_AI_ENABLED=false`, `make compose-up` | `api`, `worker-embedding` and `migrate` are recreated without the overlay; nothing AI-related stays mounted |
+
+For a new deployment, complete [Installation](installation.md#4-installation). `make ai-up` is not a replacement for first installation: it does not start coordinator or outbox, Moebooru, ingestion or metadata. When enabling AI on an existing library, configure the provider file and keys, enable the switch, verify that the full library is running, then run `make ai-check` and `make ai-up`. Verify ready instances and plan availability afterwards using [Getting Started](started.md).
 
 The provider file and the keys are read when a service starts. Editing the file changes nothing in a running service, so always finish a change with `make ai-up`. `api` is restarted by `make ai-up`: browser sessions are kept in memory, and users sign in again.
 
@@ -683,6 +705,8 @@ BOOELUO_ACC_PROJECT=booeluo-acc-storage BOOELUO_ACC_MOEBOORU_IMAGE_TAG=<tag> mak
 ```
 
 ## Recovery
+
+If an accepted upload remains entirely `pending` with zero attempts, first check `GET /v1/system/health` using the admin token and confirm that coordinator and outbox have ready instances. The API can accept jobs when those roles are absent. Check the container list and coordinator/outbox logs (using the same Compose project and overlays as the deployment). For storage plans also verify Moebooru, ClamAV, ingestion and metadata; for semantic plans verify attributes, vision and embedding. A role with zero ready instances may be reported as `ok` when optional. Finish the full [installation sequence](installation.md#4-installation) if services were omitted. Do not re-upload an accepted job just to restart processing; the coordinator resumes persisted work. See [Processing](started.md#processing) for status and event commands.
 
 What to do after common failures of a running stack. All of these keep the durable state in PostgreSQL; none of them needs deleting a volume.
 

@@ -17,15 +17,16 @@ booeluo is under active development. Permanent storage and the basic processing 
 
 ## Getting started
 
-On a Linux computer with Podman or Docker, follow the [installation guide](docs/installation.md). It covers local settings, database and message services, AI providers, permanent storage and your first upload. The browser interface can be added separately.
+On a Linux computer with Podman or Docker, follow the [installation guide](docs/installation.md). It covers local settings, database and message services, AI providers, permanent storage and service verification. Then follow [Getting Started](docs/started.md) to upload your first image, monitor processing and search your collection. The browser interface can be added separately.
 
-Already installed? See [daily operations](docs/operations.md#daily-operations-step-by-step) to start, stop or maintain your library. For custom ports and connections, see [configuration](docs/configuration.md#where-to-change-settings). To turn on AI, follow [AI providers](docs/installation.md#ai-providers) in the installation guide; every provider, model and budget setting is in the [AI reference](docs/configuration.md#ai-providers).
+Already installed? See [daily operations](docs/operations.md#daily-operations-step-by-step) to start, stop or maintain your library. For custom ports and connections, see [configuration](docs/configuration.md#where-to-change-settings). To turn on AI, configure [AI providers](docs/installation.md#ai-providers) and follow [AI services](docs/operations.md#ai-services) for an existing library; every provider, model and budget setting is in the [AI reference](docs/configuration.md#ai-providers).
 
 ## Documentation
 
 | Guide | What you will find |
 |---|---|
-| [Installation](docs/installation.md) | Install booeluo from scratch and upload your first image |
+| [Installation](docs/installation.md) | Configure, install and verify the complete stack |
+| [Getting Started](docs/started.md) | Upload images, follow processing, view results and search |
 | [Web UI](docs/ui-development.md#local-web-ui-step-by-step) | Optional browser interface and frontend development |
 | [Configuration](docs/configuration.md) | Customize settings, connections, ports, credentials and optional AI providers |
 | [Moebooru](docs/booru.md) | Set up and manage permanent image storage |

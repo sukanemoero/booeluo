@@ -24,9 +24,9 @@ For the normal installation, copy the environment and application templates as d
 | `deploy/config/booeluo.local.yaml` | Application settings | Login policy, storage limits, internal service connections |
 | `deploy/compose.override.yaml` | Optional container mounts | Certificates, extra secrets, advanced deployment or optional browser hosting |
 | `deploy/config/moebooru.local.yaml` | Optional native Booru configuration | External Moebooru database, selected with `BOOELUO_BOORU_CONFIG_FILE` |
-| `deploy/secrets/` | Private credential files | Generated passwords and login tokens; never commit them |
+| `deploy/secrets/` (or exported `BOOELUO_SECRETS_DIR`) | Private credential files | Generated passwords and login tokens; never commit them |
 | `deploy/config/providers.yaml` | AI provider file (optional; exists only when you use AI) | Connections, models, routing, budget caps; see [AI providers](#ai-providers) |
-| `deploy/secrets/ai/` | Provider API key files (optional) | One file per key, named by `api_key_file` in the provider file |
+| `ai/` inside the selected secrets directory (or `BOOELUO_AI_SECRETS_DIR`) | Provider API key files (optional) | One file per key, named by `api_key_file` in the provider file |
 
 <a id="example-change-the-browser-port"></a>
 
@@ -44,7 +44,7 @@ The normal limit is 16 MiB and 16,777,216 pixels. The API upload limit, security
 
 ### Example: enable or disable AI
 
-AI is off by default and the library works without it. To enable it you create a provider file and a key file and set `BOOELUO_AI_ENABLED=true` in `deploy/.env`; no application YAML has to be edited. The procedure is in [installation.md](installation.md#ai-providers) and every setting is described under [AI providers](#ai-providers).
+AI is off by default and the library works without it. To enable it you create a provider file and a key file and set `BOOELUO_AI_ENABLED=true` in `deploy/.env`; no application YAML has to be edited. The configuration procedure is in [installation.md](installation.md#ai-providers); for an existing library follow [AI services](operations.md#ai-services). Environment values override the relevant `.env` settings. Export an absolute `BOOELUO_SECRETS_DIR` in the shell, not just in `.env`; the default AI key directory follows it. Every AI setting is described under [AI providers](#ai-providers).
 
 Enabling AI does not by itself spend money or send an image anywhere: paid calls reserve an estimate against the configured budget before dispatch, and an image is sent to a provider only when external transfer was approved for it. Automatic AI tag writeback to Moebooru is off by default; do not bypass the production send restriction or its guard.
 
@@ -620,8 +620,9 @@ cp -n deploy/config/providers.example.yaml deploy/config/providers.yaml
 vi deploy/config/providers.yaml
 make secrets-init
 make booru-secrets-init
-vi deploy/secrets/ai/openrouter_api_key
-chmod 644 deploy/config/providers.yaml deploy/secrets/ai/openrouter_api_key
+AI_SECRETS_DIR="${BOOELUO_SECRETS_DIR:-deploy/secrets}/ai"
+vi "$AI_SECRETS_DIR/openrouter_api_key"
+chmod 644 deploy/config/providers.yaml "$AI_SECRETS_DIR/openrouter_api_key"
 make ai-check
 ```
 
@@ -940,13 +941,13 @@ The Makefile targets run the one-shot `migrate` image with the provider file mou
 
 | Command | What it does |
 |---|---|
-| `make ai-check` | validates the provider file and prints a non-secret JSON summary: format, connections (name, dialect, target, auth mode, billing, account), profiles with fingerprints, the vector space, budget accounts and whether the analysis plans can be bound. No database. Works before AI is enabled. |
+| `make ai-check` | builds the current migrate image, validates the provider file and prints a non-secret JSON summary: format, connections (name, dialect, target, auth mode, billing, account), profiles with fingerprints, the vector space, budget accounts and whether the analysis plans can be bound. No database. Works before AI is enabled. |
 | `make ai-status` | prints every budget account: `cap_usd`, `settled_usd`, `in_flight_reserved_usd`, `unresolved_usd`, `committed_usd`, `remaining_total_usd`, `attempts`, `max_attempts`, `remaining_attempts`, and the ids in `open_paid_reservations` and `unknown_reservations` |
 | `make ai-unresolved` | lists reservations that hold money without a known outcome (`open`, or `settled_unknown` and not yet resolved) with capability, model, reserved amount, creation time and, when recorded, job and step |
 | `make ai-up` | re-runs `migrate` and recreates `api`, `worker-embedding`, `worker-attributes` and `worker-vision` so they read the current provider file and keys |
 | `make ai-down` | stops and removes `worker-attributes` and `worker-vision` |
 
-`ai-status`, `ai-unresolved`, `ai-up` and `ai-down` need `BOOELUO_AI_ENABLED=true` and otherwise print how to enable AI.
+`ai-status`, `ai-unresolved`, `ai-up` and `ai-down` need `BOOELUO_AI_ENABLED=true` and otherwise print how to enable AI. `ai-up` is for a running complete deployment; it does not start coordinator, outbox or the storage services. For a new library follow [Installation](installation.md).
 
 Resolving a reservation has no Makefile target. Look up what the provider really charged (its dashboard or invoice; `0` when the request never ran) and run the `migrate` flags directly:
 

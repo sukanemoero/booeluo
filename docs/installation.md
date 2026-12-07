@@ -6,7 +6,7 @@ Install and configure booeluo with Podman or Docker. This guide covers the API, 
 
 - Linux x86_64, approximately 8 GB of RAM or more, and sufficient disk space for images and containers.
 - Podman or Docker with Docker Compose v2.20.2 or later as the Compose provider.
-- Git, GNU Make, Bash 4+, curl and vi.
+- Git, GNU Make, Bash 4+, curl and vi. The API examples in [Getting Started](started.md) additionally use jq and file; use curl 7.76 or later for `--fail-with-body`.
 
 PostgreSQL, NATS JetStream and Moebooru are provided by the container stack. A separate database installation, Go, Python and frontend build tools are not required for this guide.
 
@@ -64,22 +64,27 @@ BOOELUO_NATS_HOST_PORT=4222
 # For a separate bundled Moebooru PostgreSQL server
 #BOOELUO_BOORU_POSTGRES_HOST_PORT=5433
 
-# AI: set to false to skip provider configuration
-BOOELUO_AI_ENABLED=true
-BOOELUO_AI_CONFIG_FILE=./config/providers.yaml
-BOOELUO_AI_SECRETS_DIR=./secrets/ai
+# AI: uncomment to enable provider-backed processing
+#BOOELUO_AI_ENABLED=true
 ```
 
 Relative Compose paths are resolved against `deploy/`. See [the environment template](../deploy/.env.example) for additional options. The invoking environment can override supported values in this file.
 
 ### Secrets
 
+By default, credentials live in `deploy/secrets/`. To use another directory, export an absolute path before any Make command, in every terminal used for this deployment (do not set this variable only in `deploy/.env`):
+
 ```bash
+# Optional: export BOOELUO_SECRETS_DIR=/path/to/secrets
+SECRETS_DIR="${BOOELUO_SECRETS_DIR:-deploy/secrets}"
+AI_SECRETS_DIR="$SECRETS_DIR/ai"
 make secrets-init
 make booru-secrets-init
 ```
 
-These commands create missing credentials under `deploy/secrets/` and preserve existing files. For external services, supply the actual credentials before initialization. Do not commit secrets or put their values in YAML or `.env`.
+If you explicitly override `BOOELUO_AI_SECRETS_DIR`, create that directory with the required permissions and use its actual host path as `AI_SECRETS_DIR` in the examples below. Relative Compose paths are relative to `deploy/`.
+
+These commands create missing credentials in the selected secrets directory and preserve existing files. For external services, supply the actual credentials before initialization. Do not commit secrets or put their values in YAML or `.env`.
 
 ### PostgreSQL
 
@@ -103,9 +108,9 @@ postgres:
 ```
 
 ```bash
-vi deploy/secrets/postgres_password
-vi deploy/secrets/postgres_migrator_password
-vi deploy/secrets/postgres_app_password
+vi "$SECRETS_DIR/postgres_password"
+vi "$SECRETS_DIR/postgres_migrator_password"
+vi "$SECRETS_DIR/postgres_app_password"
 ```
 
 The external server must support pgvector. The administrator, migration and runtime roles have separate passwords; the containers mount their own role's password at `/run/secrets/postgres_password`. Complete [database provisioning](operations.md#processing-database-roles) before starting the application. If using `make processing-db-provision`, set its connection and administrator variables explicitly as documented there; it does not read the application YAML. For a private CA, see [TLS](#tls-optional).
@@ -125,7 +130,7 @@ nats:
 ```
 
 ```bash
-vi deploy/secrets/nats_password
+vi "$SECRETS_DIR/nats_password"
 ```
 
 The external server must have JetStream enabled.
@@ -152,8 +157,8 @@ booru:
 ```
 
 ```bash
-vi deploy/secrets/moebooru_app_password
-vi deploy/secrets/moebooru_owner_password
+vi "$SECRETS_DIR/moebooru_app_password"
+vi "$SECRETS_DIR/moebooru_owner_password"
 vi deploy/.env
 ```
 
@@ -168,14 +173,14 @@ export BOOELUO_BOORU_POSTGRES_HOST=postgres.example.com
 export BOORU_DB_SERVER=external
 export BOORU_DB_ADMIN_USER=postgres
 export BOORU_DB_ADMIN_SECRET=moebooru_db_admin_password
-vi deploy/secrets/moebooru_db_admin_password
+vi "$SECRETS_DIR/moebooru_db_admin_password"
 ```
 
 Processing and Moebooru use separate databases and roles, even on a shared PostgreSQL server. For existing collections, custom roles, external Booru connections and TLS, follow [Moebooru deployment](booru.md). Do not change an existing Booru instance ID.
 
 ### AI providers
 
-Skip this section if `BOOELUO_AI_ENABLED=false`.
+Skip this section unless you enabled AI in `deploy/.env`. An exported `BOOELUO_AI_ENABLED` takes precedence over that file.
 
 ```bash
 vi deploy/config/providers.yaml
@@ -270,11 +275,11 @@ profiles:
 #### Authentication
 
 ```bash
-vi deploy/secrets/ai/primary_api_key
-chmod 644 deploy/config/providers.yaml deploy/secrets/ai/primary_api_key
+vi "$AI_SECRETS_DIR/primary_api_key"
+chmod 644 deploy/config/providers.yaml "$AI_SECRETS_DIR/primary_api_key"
 ```
 
-Put the API key on one line in the file named by `api_key_file`. The container must be able to read the file; keep the parent `deploy/secrets/` directory private (mode 0700). Do not store the key in the provider YAML.
+Put the API key on one line in the file named by `api_key_file`. The container must be able to read the file; keep the parent secrets directory private (mode 0700). Do not store the key in the provider YAML.
 
 #### Multiple providers
 
@@ -306,8 +311,8 @@ Replace the existing `profiles.rerank` block:
 ```
 
 ```bash
-vi deploy/secrets/ai/secondary_api_key
-chmod 644 deploy/secrets/ai/secondary_api_key
+vi "$AI_SECRETS_DIR/secondary_api_key"
+chmod 644 "$AI_SECRETS_DIR/secondary_api_key"
 ```
 
 Both connections use the same cumulative budget. Use a different account under `budget.accounts` if separate caps are needed.
@@ -395,7 +400,7 @@ nats:
 
 These paths require the corresponding read-only mounts in **every** role using the connection, not just the API. Follow [TLS in Compose](operations.md#tls-in-compose) for migration, provisioning, workers and external Moebooru. Do not disable verification to fix a certificate error.
 
-For a provider's private CA, add the following to its connection in `providers.yaml` and place the referenced files in `deploy/secrets/ai/`:
+For a provider's private CA, add the following to its connection in `providers.yaml` and place the referenced files in the selected AI key directory:
 
 ```yaml
     tls:
@@ -428,7 +433,9 @@ Keep private keys in protected host directories and make them readable only as r
 make bootstrap-plan POSTGRES_INSTANCES=1 NATS_INSTANCES=1
 ```
 
-Choose the counts for your deployment. Continue only if the plan has no `REFUSED` line:
+Choose the counts for your deployment. Before applying the plan, verify the project name, effective PostgreSQL and NATS endpoints, Booru database endpoint, selected secrets directory, state and existing volumes. For the default shared local deployment, Processing and Booru use `postgres:5432` (separate databases), and Processing uses `nats://nats:4222`. A plan can be valid while targeting an external Booru database; check that this is intentional. Shell variables override applicable file settings. If the plan is refused or shows unexpected resources, stop and see [Cleanup and reinstall](operations.md#cleanup). Never delete data just to pass a check.
+
+Continue only when the plan matches your intended deployment and has no `REFUSED` line:
 
 ```bash
 make bootstrap POSTGRES_INSTANCES=1 NATS_INSTANCES=1
@@ -446,85 +453,53 @@ If AI is enabled:
 make ai-check
 ```
 
-Continue when the result includes `"ok": true`. This checks the provider file, not endpoint connectivity or the validity of the API key, and does not send a provider request.
+The target builds the current migrate image before checking the provider file, including on a fresh installation or after an update. Continue when the result includes `"ok": true`. This is an offline configuration check, not endpoint connectivity or a credential test, and does not send a provider request.
 
 ### Start services
 
 Run these commands in order, stopping if any command fails:
 
 ```bash
-make compose-up
+make compose-up &&
+make booru-image &&
+make booru-plan
 ```
 
-```bash
-make booru-image
-make booru-provision
-make booru-up
-```
+Verify the Booru database and administrator role in the plan, then continue:
 
 ```bash
-make ingestion-up
+make booru-provision &&
+make booru-up &&
+make ingestion-up &&
 make metadata-up
 ```
 
-The first start downloads and builds images, applies database migrations, starts the required services and prepares the malware scanner. With AI enabled, `make compose-up` also starts the semantic workers. Check [Operations](operations.md) if a command fails.
+The first start downloads and builds images, applies database migrations, starts the required services and prepares the malware scanner. With AI enabled, `make compose-up` also starts the semantic workers. Check the database target from `make booru-plan` before provisioning, especially with external databases. `make ai-up` is not a first-install command: it does not start the entire Processing and storage stack. Check [Operations](operations.md) if a command fails.
 
-## 5. Getting started
+## 5. Verify installation
 
-### Service status
-
-```bash
-curl -fsS http://127.0.0.1:8080/health/ready
-```
-
-Expected response:
-
-```json
-{"status":"ready"}
-```
-
-Use the configured host port and HTTPS with certificate verification if API TLS is enabled.
-
-### Upload
-
-Place a PNG named `image.png` in the current directory, or replace the path with your own image.
+Set the API address to the configured host port. For HTTPS, use a trusted certificate or `curl --cacert`; do not disable verification.
 
 ```bash
-TOKEN=$(cat deploy/secrets/api_client_token)
+BASE_URL=http://127.0.0.1:8080
+SECRETS_DIR="${BOOELUO_SECRETS_DIR:-deploy/secrets}"
+ADMIN_TOKEN=$(cat "$SECRETS_DIR/api_admin_token")
 
-curl -fsS -X POST \
-  'http://127.0.0.1:8080/v1/uploads?plan=p1-storage-v2' \
-  -H "Authorization: Bearer $TOKEN" \
-  -H 'Content-Type: image/png' \
-  -H 'Idempotency-Key: upload-001' \
-  --data-binary @image.png
+curl --fail-with-body -sS "$BASE_URL/health/ready"
+curl --fail-with-body -sS "$BASE_URL/v1/system/health" \
+  -H "Authorization: Bearer $ADMIN_TOKEN"
 ```
 
-### AI analysis
-
-For a configured and available analysis plan, with an image you approve for transfer to the selected providers:
+The API readiness endpoint must succeed. In the system health response, verify that `api`, `coordinator`, `outbox`, `worker-embedding`, `worker-ingestion` and `worker-metadata` each have at least one ready instance. With AI enabled, also verify `worker-attributes` and `worker-vision`. Check that Moebooru and ClamAV are running and healthy using the selected engine:
 
 ```bash
-curl -fsS -X POST \
-  'http://127.0.0.1:8080/v1/uploads?plan=p2-semantic-v3&external_transfer=approve' \
-  -H "Authorization: Bearer $TOKEN" \
-  -H 'Content-Type: image/png' \
-  -H 'Idempotency-Key: upload-002' \
-  --data-binary @image.png
+ENGINE=${CONTAINER_ENGINE:-podman}
+"$ENGINE" ps -a --filter name=booeluo
 ```
 
-`p2-semantic-v3` requires vision, embedding, regions and comparison; use `p2-semantic-v2` for vision and embedding without the region and comparison branches. `external_transfer=approve` explicitly authorizes sending the image to the configured providers, including self-hosted endpoints. Use a new idempotency key for a new request, or reuse the original key for a retry of that same request.
+Use your actual Compose project name instead of `booeluo` if customized. The one-shot migration and setup containers can exit successfully; the long-running services must remain running. A role marked `ok` with zero ready instances is not proof that it is running. If any required service is missing, follow [Operations](operations.md#recovery) before uploading.
 
-### Job status
-
-Replace `JOB_ID` with the ID returned by the upload:
-
-```bash
-curl -fsS "http://127.0.0.1:8080/v1/jobs/JOB_ID" \
-  -H "Authorization: Bearer $TOKEN"
-```
-
-Wait for the job to succeed. The first successful storage upload completes the basic installation. Other API operations and processing plans are described in [OpenAPI](../api/openapi.yaml).
+Continue to [Getting Started](started.md) for upload, processing progress, AI results and search. A successful readiness check alone does not prove an end-to-end upload or provider request works.
 
 ## 6. Operations
 
@@ -554,7 +529,7 @@ make ai-check
 make ai-up
 ```
 
-Use `make ai-up` after changing a provider key as well. For other settings, follow [Operations](operations.md#apply-a-local-setting-change).
+Use `make ai-up` after changing a provider key as well, on an already deployed and running library. For other settings, follow [Operations](operations.md#apply-a-local-setting-change).
 
 ### AI usage
 
@@ -576,6 +551,7 @@ Before upgrading, back up the databases, original images, local configuration an
 
 | Document | Purpose |
 |---|---|
+| [Getting Started](started.md) | Upload, processing progress, analysis and search |
 | [Configuration](configuration.md) | Complete settings, defaults and supported values |
 | [Moebooru](booru.md) | Image storage and advanced database deployment |
 | [Operations](operations.md) | Service management, troubleshooting, backups and upgrades |

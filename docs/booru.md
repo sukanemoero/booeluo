@@ -46,17 +46,17 @@ Files:
 
 ## Quick start (local)
 
-For a first installation, follow [Installation](installation.md), which configures and starts the API and storage services without requiring a browser build. This page describes Moebooru-specific settings and advanced deployments. A custom native database configuration can be copied to `deploy/config/moebooru.local.yaml` (Git-ignored) and selected with `BOOELUO_BOORU_CONFIG_FILE=./config/moebooru.local.yaml`. Use the explicit external-server provisioning variables below when the database is external.
+For a first installation, follow [Installation](installation.md), which configures and starts the API and storage services without requiring a browser build. For upload and processing examples, see [Getting Started](started.md). This page describes Moebooru-specific settings and advanced deployments. A custom native database configuration can be copied to `deploy/config/moebooru.local.yaml` (Git-ignored) and selected with `BOOELUO_BOORU_CONFIG_FILE=./config/moebooru.local.yaml`. Use the explicit external-server provisioning variables below when the database is external.
 
 This assumes the processing stack is already installed and running
-([installation.md](installation.md)); the first two commands are only
+([installation.md](installation.md)); the initial secrets and Processing commands are only
 repeated here for completeness.
 
 ```bash
+make booru-secrets-init                 # add-only Moebooru secrets
 make bootstrap                          # or POSTGRES_INSTANCES=2 for a separate Booru server
 make compose-up                         # Processing stack (unchanged)
 make booru-plan                         # redacted plan: server, admin role, secrets (names only)
-make booru-secrets-init                 # add-only Moebooru secrets
 make booru-image                        # builds localhost/booeluo/moebooru:fc5b4e28-b2
 make booru-provision                    # explicit, one-shot: database + roles (server admin credential)
 make booru-up                           # moebooru-setup (migrations + accounts), then moebooru
