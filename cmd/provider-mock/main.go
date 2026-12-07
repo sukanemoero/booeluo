@@ -21,13 +21,14 @@ import (
 func main() {
 	listen := flag.String("listen", "127.0.0.1:55740", "loopback listen address")
 	keyFile := flag.String("key-file", "", "expected bearer key file (optional)")
+	rerankDelay := flag.Duration("rerank-delay", 0, "hold every rerank answer this long (tests of the bounded optional rerank)")
 	flag.Parse()
 	host, _, err := net.SplitHostPort(*listen)
 	if ip := net.ParseIP(host); err != nil || ip == nil || !ip.IsLoopback() {
 		fmt.Fprintln(os.Stderr, "provider-mock: -listen must be a loopback IP:port")
 		os.Exit(2)
 	}
-	s := &providermock.Server{}
+	s := &providermock.Server{RerankDelay: *rerankDelay}
 	if *keyFile != "" {
 		b, err := os.ReadFile(*keyFile)
 		if err != nil {

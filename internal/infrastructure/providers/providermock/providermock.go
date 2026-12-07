@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"time"
 )
 
 // Counts are the requests served per endpoint.
@@ -40,6 +41,9 @@ type Server struct {
 	// Caption and Tags of the vision answer.
 	Caption string
 	Tags    []string
+	// RerankDelay holds every rerank answer this long (or until the
+	// client gives up), to exercise the bounded optional rerank.
+	RerankDelay time.Duration
 
 	mu sync.Mutex
 	c  Counts
@@ -93,6 +97,14 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case strings.HasSuffix(r.URL.Path, "/embeddings"):
 		s.embeddings(w, body)
 	case strings.HasSuffix(r.URL.Path, "/rerank"):
+		if s.RerankDelay > 0 {
+			select {
+			case <-time.After(s.RerankDelay):
+			case <-r.Context().Done():
+				s.count(func(c *Counts) { c.Rerank++ })
+				return
+			}
+		}
 		s.rerank(w, body)
 	default:
 		writeJSON(w, 404, map[string]any{"error": map[string]any{"message": "no endpoint"}})
