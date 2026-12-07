@@ -1182,6 +1182,28 @@ paths:
         '422': {$ref: '#/components/responses/KnowledgeUnprocessable'}
         '502': {$ref: '#/components/responses/RerankFailed'}
         '503': {$ref: '#/components/responses/Unavailable'}
+  /v1/search/spaces:
+    get:
+      tags: [knowledge]
+      operationId: getSearchCatalog
+      summary: Registered vector spaces, member profiles and rerank profiles (S7b)
+      description: |
+        Identity fields only (no endpoint, credential or provider
+        configuration): each space with its metric and dimension, its
+        member embedding profiles with their role (`query`, `document`,
+        `both`) and input scopes, and the rerank profile IDs. A search names
+        one space and a member profile; a scope missing from every member of
+        a space cannot be searched there (`422 incompatible_space`).
+      responses:
+        '200':
+          description: Catalog.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SearchCatalog'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '503': {$ref: '#/components/responses/Unavailable'}
   /v1/search/sets/{id}:
     get:
       tags: [knowledge]
@@ -3994,6 +4016,10 @@ components:
         generation: {type: integer}
         current_revision: {type: integer}
         created_at: {$ref: '#/components/schemas/Timestamp'}
+        graph_node_id:
+          type: string
+          format: uuid
+          description: The asset's image node in the knowledge graph (S7b); absent until the semantic pipeline created it. `links.graph` names its neighborhood.
         integrity:
           type: object
           description: Watchdog status of the current revision (absent when never scanned).
@@ -4129,6 +4155,39 @@ components:
       properties:
         receipts: {type: array, items: {$ref: '#/components/schemas/UploadReceipt'}}
         next_cursor: {type: string}
+    SearchCatalog:
+      type: object
+      required: [spaces, rerank_profiles]
+      properties:
+        spaces:
+          type: array
+          maxItems: 100
+          items:
+            type: object
+            required: [id, dimension, metric, description, members]
+            properties:
+              id: {type: string}
+              dimension: {type: integer}
+              metric: {type: string, enum: [cosine, l2, inner_product]}
+              description: {type: string}
+              members:
+                type: array
+                items:
+                  type: object
+                  required: [profile_id, role, input_scopes]
+                  properties:
+                    profile_id: {type: string}
+                    role: {type: string, enum: [query, document, both]}
+                    input_scopes: {type: array, items: {type: string, enum: [full, region, text, enriched]}}
+        rerank_profiles:
+          type: array
+          maxItems: 100
+          items:
+            type: object
+            required: [id, capability]
+            properties:
+              id: {type: string}
+              capability: {type: string, enum: [rerank]}
     UsageTotals:
       type: object
       required: [requests, succeeded, failed, unknown, not_sent, actual_usd, estimated_usd, unknown_cost_requests]

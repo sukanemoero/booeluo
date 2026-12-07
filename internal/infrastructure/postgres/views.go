@@ -220,10 +220,12 @@ func (s *ViewStore) AssetDetail(ctx context.Context, v knowledge.Viewer, assetID
 	var quarantined bool
 	err := s.pool.QueryRow(ctx, `
 		SELECT a.id::text, a.source_type, a.lifecycle, a.generation, a.current_revision, a.created_at,
-		       EXISTS (SELECT 1 FROM asset_integrity qi WHERE qi.asset_id = a.id AND qi.quarantined)
+		       EXISTS (SELECT 1 FROM asset_integrity qi WHERE qi.asset_id = a.id AND qi.quarantined),
+		       (SELECT n.id::text FROM graph_nodes n WHERE n.asset_id = a.id AND n.node_type = 'image')
 		FROM assets a
 		WHERE a.id = $1 AND a.lifecycle = 'active' AND ($2::text IS NULL OR a.owner_principal = $2::text)`,
-		assetID, ownerArg(v)).Scan(&d.ID, &d.SourceType, &d.Lifecycle, &d.Generation, &d.CurrentRevision, &d.CreatedAt, &quarantined)
+		assetID, ownerArg(v)).Scan(&d.ID, &d.SourceType, &d.Lifecycle, &d.Generation, &d.CurrentRevision, &d.CreatedAt, &quarantined,
+		&d.GraphNodeID)
 	if err != nil {
 		return views.AssetDetail{}, wrapNotFound(mapErr(err), "asset")
 	}
@@ -851,4 +853,69 @@ func (s *ViewStore) Events(ctx context.Context, limit int) (views.Events, error)
 		ev.Incidents = append(ev.Incidents, i)
 	}
 	return ev, mapErr(rows.Err())
+}
+
+// maxCatalogRows bounds the search catalog (spaces, members and rerank
+// profiles each).
+const maxCatalogRows = 100
+
+// SearchCatalog lists the registered vector spaces with their members and
+// the rerank profiles (S7b, GET /v1/search/spaces). Identity fields only.
+func (s *ViewStore) SearchCatalog(ctx context.Context) (views.SearchCatalog, error) {
+	c := views.SearchCatalog{Spaces: []views.SearchSpace{}, RerankProfiles: []views.ProfileRef{}}
+	rows, err := s.pool.Query(ctx, `
+		SELECT id, dimension, metric, description FROM vector_spaces ORDER BY id LIMIT $1`, maxCatalogRows)
+	if err != nil {
+		return c, mapErr(err)
+	}
+	idx := map[string]int{}
+	for rows.Next() {
+		var sp views.SearchSpace
+		if err := rows.Scan(&sp.ID, &sp.Dimension, &sp.Metric, &sp.Description); err != nil {
+			rows.Close()
+			return c, mapErr(err)
+		}
+		sp.Members = []views.SpaceMember{}
+		idx[sp.ID] = len(c.Spaces)
+		c.Spaces = append(c.Spaces, sp)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return c, mapErr(err)
+	}
+	rows, err = s.pool.Query(ctx, `
+		SELECT space_id, profile_id, role, input_scopes FROM vector_space_members
+		ORDER BY space_id, profile_id LIMIT $1`, maxCatalogRows)
+	if err != nil {
+		return c, mapErr(err)
+	}
+	for rows.Next() {
+		var spaceID string
+		var m views.SpaceMember
+		if err := rows.Scan(&spaceID, &m.ProfileID, &m.Role, &m.InputScopes); err != nil {
+			rows.Close()
+			return c, mapErr(err)
+		}
+		if i, ok := idx[spaceID]; ok {
+			c.Spaces[i].Members = append(c.Spaces[i].Members, m)
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return c, mapErr(err)
+	}
+	rows, err = s.pool.Query(ctx, `
+		SELECT id, capability FROM provider_profiles WHERE capability = 'rerank' ORDER BY id LIMIT $1`, maxCatalogRows)
+	if err != nil {
+		return c, mapErr(err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var p views.ProfileRef
+		if err := rows.Scan(&p.ID, &p.Capability); err != nil {
+			return c, mapErr(err)
+		}
+		c.RerankProfiles = append(c.RerankProfiles, p)
+	}
+	return c, mapErr(rows.Err())
 }

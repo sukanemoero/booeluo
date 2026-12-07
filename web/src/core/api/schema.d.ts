@@ -757,6 +757,31 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/search/spaces": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Registered vector spaces, member profiles and rerank profiles (S7b)
+         * @description Identity fields only (no endpoint, credential or provider
+         *     configuration): each space with its metric and dimension, its
+         *     member embedding profiles with their role (`query`, `document`,
+         *     `both`) and input scopes, and the rerank profile IDs. A search names
+         *     one space and a member profile; a scope missing from every member of
+         *     a space cannot be searched there (`422 incompatible_space`).
+         */
+        get: operations["getSearchCatalog"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/search/sets/{id}": {
         parameters: {
             query?: never;
@@ -3021,6 +3046,11 @@ export interface components {
             generation: number;
             current_revision: number;
             created_at?: components["schemas"]["Timestamp"];
+            /**
+             * Format: uuid
+             * @description The asset's image node in the knowledge graph (S7b); absent until the semantic pipeline created it. `links.graph` names its neighborhood.
+             */
+            graph_node_id?: string;
             /** @description Watchdog status of the current revision (absent when never scanned). */
             integrity?: {
                 /** @enum {string} */
@@ -3153,6 +3183,26 @@ export interface components {
         UploadReceiptList: {
             receipts: components["schemas"]["UploadReceipt"][];
             next_cursor?: string;
+        };
+        SearchCatalog: {
+            spaces: {
+                id: string;
+                dimension: number;
+                /** @enum {string} */
+                metric: "cosine" | "l2" | "inner_product";
+                description: string;
+                members: {
+                    profile_id: string;
+                    /** @enum {string} */
+                    role: "query" | "document" | "both";
+                    input_scopes: ("full" | "region" | "text" | "enriched")[];
+                }[];
+            }[];
+            rerank_profiles: {
+                id: string;
+                /** @enum {string} */
+                capability: "rerank";
+            }[];
         };
         UsageTotals: {
             requests: number;
@@ -4674,6 +4724,30 @@ export interface operations {
             404: components["responses"]["NotFound"];
             422: components["responses"]["KnowledgeUnprocessable"];
             502: components["responses"]["RerankFailed"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    getSearchCatalog: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Catalog. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SearchCatalog"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
             503: components["responses"]["Unavailable"];
         };
     };

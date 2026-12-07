@@ -20,14 +20,15 @@ import (
 )
 
 var (
-	_ booru.Browser        = (*moebooru.Client)(nil)
-	_ booru.Editor         = (*moebooru.Client)(nil)
-	_ api.BooruLinks       = (*postgres.ViewStore)(nil)
-	_ api.AssetMediaStore  = (*postgres.ViewStore)(nil)
-	_ api.AssetDetailStore = (*postgres.ViewStore)(nil)
-	_ api.ReceiptStore     = (*postgres.ViewStore)(nil)
-	_ api.SystemViewStore  = (*postgres.ViewStore)(nil)
-	_ api.ArtifactReader   = (*artifactfs.Store)(nil)
+	_ booru.Browser          = (*moebooru.Client)(nil)
+	_ booru.Editor           = (*moebooru.Client)(nil)
+	_ api.BooruLinks         = (*postgres.ViewStore)(nil)
+	_ api.AssetMediaStore    = (*postgres.ViewStore)(nil)
+	_ api.AssetDetailStore   = (*postgres.ViewStore)(nil)
+	_ api.ReceiptStore       = (*postgres.ViewStore)(nil)
+	_ api.SystemViewStore    = (*postgres.ViewStore)(nil)
+	_ api.SearchCatalogStore = (*postgres.ViewStore)(nil)
+	_ api.ArtifactReader     = (*artifactfs.Store)(nil)
 )
 
 // webWiring fills the S7a stores and options. The returned function
@@ -42,7 +43,7 @@ func webWiring(cfg *config.Config, pool *pgxpool.Pool, bc *moebooru.Client, st *
 	}
 	a := cfg.API
 	vs := postgres.NewViewStore(pool)
-	st.AssetDetails, st.Receipts, st.System, st.Media = vs, vs, vs, vs
+	st.AssetDetails, st.Receipts, st.System, st.Media, st.Catalog = vs, vs, vs, vs, vs
 	opts.ProvidersEnabled = cfg.Providers.ConfigFile != ""
 	if a.Booru.Enabled {
 		if bc == nil {

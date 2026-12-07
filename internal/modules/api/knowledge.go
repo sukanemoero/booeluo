@@ -86,7 +86,8 @@ func allRoutes() []routeSpec {
 	out = append(out, mediaRouteTable...)
 	out = append(out, assetRouteTable...)
 	out = append(out, receiptRouteTable...)
-	return append(out, systemRouteTable...)
+	out = append(out, systemRouteTable...)
+	return append(out, catalogRouteTable...)
 }
 
 var (

@@ -54,6 +54,9 @@ func (s *Server) getAsset(w http.ResponseWriter, r *http.Request, p *principal) 
 	if p.admin {
 		links["lifecycle"] = base + "/lifecycle"
 	}
+	if d.GraphNodeID != nil && uuidRe.MatchString(*d.GraphNodeID) {
+		links["graph"] = "/v1/graph/nodes/" + *d.GraphNodeID + "/neighborhood"
+	}
 	var cur *views.Revision
 	for i := range d.Revisions {
 		if d.Revisions[i].Revision == d.CurrentRevision {

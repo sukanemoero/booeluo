@@ -13,6 +13,7 @@ import (
 
 	"github.com/sukanemoero/booeluo/internal/core/jobs"
 	"github.com/sukanemoero/booeluo/internal/core/knowledge"
+	"github.com/sukanemoero/booeluo/internal/core/vectors"
 	"github.com/sukanemoero/booeluo/internal/core/views"
 )
 
@@ -141,6 +142,17 @@ func TestIntegrationViewsLinksMediaDetail(t *testing.T) {
 	if _, err := vs.AssetDetail(ctx, other, asset); !errors.Is(err, jobs.ErrNotFound) {
 		t.Fatalf("other detail %v", err)
 	}
+	if d.GraphNodeID != nil {
+		t.Fatalf("graph node before the pipeline created one: %v", *d.GraphNodeID)
+	}
+	// S7b: the image node of the asset is reported once it exists.
+	node, err := NewSemanticStore(f.pool).ImageNode(ctx, asset)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d, err = vs.AssetDetail(ctx, client, asset); err != nil || d.GraphNodeID == nil || *d.GraphNodeID != node {
+		t.Fatalf("graph node %v %v", d.GraphNodeID, err)
+	}
 
 	// Duplicate-post oracle: a binding the client's upload did not create
 	// hides the post, its provenance and the shared metadata.
@@ -234,5 +246,52 @@ func TestRedactConfig(t *testing.T) {
 		got["nested"].(map[string]any)["url"].(string), got["list"].([]any)[0].(map[string]any)["token"].(string)}, " "))
 	if strings.Contains(s, "s3cr3t") || strings.Contains(s, "bearer") || strings.Contains(s, "u:p") || got["model"] != "m" {
 		t.Fatalf("redacted %v", got)
+	}
+}
+
+func TestIntegrationViewsSearchCatalog(t *testing.T) {
+	f := newStorageFixture(t)
+	ctx := testCtx(t)
+	vs := NewViewStore(f.pool)
+	ps, vec := NewProfileStore(f.pool), NewVectorStore(f.pool)
+	for _, p := range []jobs.Profile{
+		{ID: "cat-emb", Capability: jobs.CapabilityEmbedding, Provider: "mock", Model: "m", ModelRevision: "1", Dimension: 4, PreprocessingFingerprint: "p1"},
+		{ID: "cat-rr", Capability: jobs.CapabilityRerank, Provider: "mock", Model: "rr", ModelRevision: "1", PreprocessingFingerprint: "none"},
+	} {
+		if _, err := ps.Register(ctx, p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := vec.CreateSpace(ctx, vectors.Space{ID: "cat-s4", Dimension: 4, Metric: vectors.Cosine, Normalization: vectors.NormNone,
+		Description: "catalog test"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := vec.AddMember(ctx, vectors.Member{SpaceID: "cat-s4", ProfileID: "cat-emb", Role: vectors.RoleBoth,
+		Scopes: []vectors.InputScope{vectors.ScopeFull, vectors.ScopeText}}); err != nil {
+		t.Fatal(err)
+	}
+	c, err := vs.SearchCatalog(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sp *views.SearchSpace
+	for i := range c.Spaces {
+		if c.Spaces[i].ID == "cat-s4" {
+			sp = &c.Spaces[i]
+		}
+	}
+	if sp == nil || sp.Dimension != 4 || sp.Metric != "cosine" || sp.Description != "catalog test" || len(sp.Members) != 1 ||
+		sp.Members[0].ProfileID != "cat-emb" || sp.Members[0].Role != "both" || strings.Join(sp.Members[0].InputScopes, ",") != "full,text" {
+		t.Fatalf("space %+v", sp)
+	}
+	found := false
+	for _, p := range c.RerankProfiles {
+		found = found || (p.ID == "cat-rr" && p.Capability == "rerank")
+		if p.Capability != "rerank" {
+			t.Fatalf("non-rerank profile %+v", p)
+		}
+	}
+	if !found {
+		t.Fatalf("rerank profiles %+v", c.RerankProfiles)
 	}
 }

@@ -50,18 +50,21 @@ type AssetMediaSource struct {
 
 // AssetDetail is GET /v1/assets/{id}.
 type AssetDetail struct {
-	ID              string            `json:"id"`
-	SourceType      string            `json:"source_type"`
-	Lifecycle       string            `json:"lifecycle"`
-	Generation      int64             `json:"generation"`
-	CurrentRevision int               `json:"current_revision"`
-	CreatedAt       time.Time         `json:"created_at"`
-	Integrity       *Integrity        `json:"integrity,omitempty"`
-	Revisions       []Revision        `json:"revisions"`
-	Attributes      Attributes        `json:"attributes"`
-	Tags            TagProvenance     `json:"tags"`
-	Jobs            []JobRef          `json:"jobs"`
-	Links           map[string]string `json:"links"`
+	ID              string        `json:"id"`
+	SourceType      string        `json:"source_type"`
+	Lifecycle       string        `json:"lifecycle"`
+	Generation      int64         `json:"generation"`
+	CurrentRevision int           `json:"current_revision"`
+	CreatedAt       time.Time     `json:"created_at"`
+	Integrity       *Integrity    `json:"integrity,omitempty"`
+	Revisions       []Revision    `json:"revisions"`
+	Attributes      Attributes    `json:"attributes"`
+	Tags            TagProvenance `json:"tags"`
+	Jobs            []JobRef      `json:"jobs"`
+	// GraphNodeID is the asset's image node in the knowledge graph (S7b;
+	// absent until the semantic pipeline created it).
+	GraphNodeID *string           `json:"graph_node_id,omitempty"`
+	Links       map[string]string `json:"links"`
 }
 
 // Integrity is the watchdog status of the current revision.
@@ -339,4 +342,36 @@ type IncidentEvent struct {
 	Kind   string    `json:"kind"`
 	PostID int64     `json:"post_id"`
 	Open   bool      `json:"open"`
+}
+
+// ---- Search catalog (S7b) --------------------------------------------------------
+
+// SearchCatalog is GET /v1/search/spaces: the registered vector spaces
+// with their member profiles and the rerank profiles a search may name.
+// Identity only: no endpoint, credential or provider configuration.
+type SearchCatalog struct {
+	Spaces         []SearchSpace `json:"spaces"`
+	RerankProfiles []ProfileRef  `json:"rerank_profiles"`
+}
+
+// SearchSpace is one immutable vector space.
+type SearchSpace struct {
+	ID          string        `json:"id"`
+	Dimension   int           `json:"dimension"`
+	Metric      string        `json:"metric"`
+	Description string        `json:"description"`
+	Members     []SpaceMember `json:"members"`
+}
+
+// SpaceMember binds an embedding profile into a space with a role.
+type SpaceMember struct {
+	ProfileID   string   `json:"profile_id"`
+	Role        string   `json:"role"`
+	InputScopes []string `json:"input_scopes"`
+}
+
+// ProfileRef names a provider profile.
+type ProfileRef struct {
+	ID         string `json:"id"`
+	Capability string `json:"capability"`
 }

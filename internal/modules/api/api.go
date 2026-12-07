@@ -155,6 +155,8 @@ type Stores struct {
 	AssetDetails AssetDetailStore
 	Receipts     ReceiptStore
 	System       SystemViewStore
+	// Catalog serves GET /v1/search/spaces (S7b; needs Knowledge too).
+	Catalog SearchCatalogStore
 }
 
 // PrincipalConfig declares one API caller.
