@@ -2,6 +2,8 @@
 // Hidden on the Upload page itself (which shows the full queue).
 import { useEffect, useState } from 'react'
 import { Link, useLocation } from 'react-router'
+import { planBlockReason } from '../../core/ai/status'
+import { useAiPlans } from '../../core/ai/useAiStatus'
 import { useCurrentSession } from '../../core/auth/session'
 import { Icon, IconButton, StatusBadge } from '../../core/ui'
 import { useQueue, useQueueCounts } from './hooks'
@@ -12,6 +14,7 @@ export function QueuePanel() {
   const loc = useLocation()
   const q = useQueue()
   const c = useQueueCounts()
+  const ai = useAiPlans()
   const [open, setOpen] = useState(false)
   if (loc.pathname === '/upload' || q.items.length === 0) return null
   const recent = q.items.slice(-8).reverse()
@@ -32,7 +35,7 @@ export function QueuePanel() {
         <div className="qpanel-body">
           <ul className="qmini">
             {recent.map((it) => {
-              const b = phaseBadge(it)
+              const b = phaseBadge(it, it.phase === 'waiting' ? planBlockReason(ai.options, it.plan) : null)
               return (
                 <li key={it.id}>
                   <span className="qname small" title={it.name}>
@@ -84,10 +87,17 @@ export function UploadActions() {
 export function UploadRuntime() {
   const s = useCurrentSession()
   const c = useQueueCounts()
+  const { options, refetch } = useAiPlans()
   useEffect(() => {
     uploadRunner.attach(s.principal)
     return () => uploadRunner.detach()
   }, [s.principal])
+  // Plans that cannot run on the server are never sent; a refusal by the
+  // server (plan_unavailable) means the status is stale, so it is re-read.
+  useEffect(() => {
+    uploadRunner.setPlanGate((plan) => planBlockReason(options, plan))
+  }, [options])
+  useEffect(() => uploadRunner.onPlanRefused(refetch), [refetch])
   useEffect(() => {
     if (c.transferring + c.waiting + c.hashing === 0) return
     const h = (e: BeforeUnloadEvent) => {

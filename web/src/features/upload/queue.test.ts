@@ -163,4 +163,34 @@ describe('upload queue', () => {
     expect(reducer(initialState, { type: 'concurrency', n: 9 }).concurrency).toBe(4)
     expect(reducer(initialState, { type: 'concurrency', n: 0 }).concurrency).toBe(2)
   })
+
+  it('holds waiting items whose plan cannot run: never started, never taking a slot', () => {
+    let s = add(initialState, 'a', 'b')
+    s = run(s, { type: 'hashed', id: 'a', sha256: SHA('a') }, { type: 'hashed', id: 'b', sha256: SHA('b') })
+    s = reducer(s, { type: 'setMeta', id: 'b', meta: { plan: 'p1-storage-v2' } })
+    s = reducer(s, { type: 'concurrency', n: 1 })
+    const held = (plan: string) => plan.startsWith('p2')
+    expect(nextToStart(s, held)).toEqual(['b'])
+    expect(phase(s, 'a')).toBe('waiting')
+    expect(nextToStart(s)).toEqual(['a'])
+    // changing the held item's plan releases it (new key: plan + content)
+    s = reducer(s, { type: 'setMeta', id: 'a', meta: { plan: 'p1-storage-v1' } })
+    expect(nextToStart(s, held)).toEqual(['a'])
+    expect(s.items[0]!.key).toBe(idempotencyKey('p1-storage-v1', SHA('a')))
+  })
+
+  it('an upload refused with plan_unavailable can be queued again under another plan only', () => {
+    const refused = { code: 'plan_unavailable', message: 'AI is disabled on this server', requestId: null, status: 400 }
+    let s = add(initialState, 'a', 'b')
+    s = run(s, { type: 'hashed', id: 'a', sha256: SHA('a') }, { type: 'start', id: 'a' }, { type: 'rejected', id: 'a', error: refused })
+    expect(phase(s, 'a')).toBe('rejected')
+    expect(s.items[0]!.error?.message).toBe('AI is disabled on this server')
+    expect(reducer(s, { type: 'replan', id: 'a', plan: 'p2-semantic-v3', hasFile: true })).toBe(s) // same plan
+    expect(reducer(s, { type: 'replan', id: 'a', plan: 'p1-storage-v2', hasFile: false })).toBe(s) // no bytes left
+    const t = reducer(s, { type: 'replan', id: 'a', plan: 'p1-storage-v2', hasFile: true })
+    expect(t.items[0]).toMatchObject({ phase: 'waiting', plan: 'p1-storage-v2', error: null, key: idempotencyKey('p1-storage-v2', SHA('a')) })
+    // any other rejection stays rejected
+    s = run(s, { type: 'hashed', id: 'b', sha256: SHA('b') }, { type: 'start', id: 'b' }, { type: 'rejected', id: 'b', error: { ...refused, code: 'invalid_image' } })
+    expect(reducer(s, { type: 'replan', id: 'b', plan: 'p1-storage-v2', hasFile: true })).toBe(s)
+  })
 })

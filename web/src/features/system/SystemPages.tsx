@@ -1,19 +1,25 @@
-// System (admin): health and workers, providers (redacted) with usage,
+// System (admin): health and workers, AI status (capabilities, plans and
+// budget; no secrets), providers (redacted) with usage,
 // messaging per backend, storage capacity and integrity, recent events,
 // the effective configuration the API exposes, and settings. A client
 // session is refused before any admin request is sent (settings excepted).
 import { useState, type ReactNode } from 'react'
 import { Link, NavLink } from 'react-router'
+import { blockedCodeInfo, budgetTone, planLabel } from '../../core/ai/status'
+import { useAiStatus } from '../../core/ai/useAiStatus'
 import { isAdmin, useCurrentSession } from '../../core/auth/session'
 import { formatBytes, formatCount, formatTime, shortId } from '../../core/format'
 import { setTheme, useTheme, type ThemePref } from '../../core/shell/theme'
 import { EmptyState, ErrorState, Select, Spinner, StatusBadge, Table, UsageCells, UsageTable, type Column } from '../../core/ui'
-import type { Instance } from '../../core/api/types'
+import type { AIBudgetAccount, AICapability, Instance } from '../../core/api/types'
+import { failureHelp } from '../../core/jobs/failureHelp'
+import { usd } from '../../core/usage'
 import { useBooruCaps, useEvents, useHealth, useLifecycle, useMessaging, useProviders, useStorage, useWorkers, useWritebackMode } from './api'
 import { instanceHealth, roleTone } from './health'
 
 const NAV = [
   { to: '/system', label: 'Health', end: true },
+  { to: '/system/ai', label: 'AI' },
   { to: '/system/providers', label: 'Providers' },
   { to: '/system/messaging', label: 'Messaging' },
   { to: '/system/storage', label: 'Storage' },
@@ -156,6 +162,172 @@ function HealthBody() {
 export const HealthPage = () => (
   <SystemPage title="System">
     <HealthBody />
+  </SystemPage>
+)
+
+function AIBody() {
+  const q = useAiStatus()
+  const capCols: Column<AICapability>[] = [
+    { id: 'cap', header: 'Capability', rowHeader: true, cell: (c) => <span className="mono">{c.capability}</span>, sortValue: (c) => c.capability },
+    { id: 'conf', header: 'Configured', cell: (c) => (c.configured ? 'yes' : 'no') },
+    {
+      id: 'ready',
+      header: 'State',
+      cell: (c) => {
+        const b = blockedCodeInfo(c.ready ? '' : c.blocked_code || 'unknown')
+        return <StatusBadge tone={b.tone} label={b.label} />
+      },
+      sortValue: (c) => (c.ready ? '' : c.blocked_code),
+    },
+    { id: 'profile', header: 'Profile', cell: (c) => <span className="mono break">{c.profile_id || '—'}</span> },
+    { id: 'model', header: 'Model', cell: (c) => <span className="mono break">{c.model || '—'}</span> },
+    { id: 'conn', header: 'Connection', cell: (c) => <span className="mono">{c.connection || '—'}</span> },
+    {
+      id: 'why',
+      header: 'Blocked reason',
+      cell: (c) =>
+        c.ready ? (
+          '—'
+        ) : (
+          <span className="break">
+            {c.blocked_reason || blockedCodeInfo(c.blocked_code).explanation}
+            {c.blocked_code && <span className="mono muted"> ({c.blocked_code})</span>}
+          </span>
+        ),
+    },
+  ]
+  const budgetCols: Column<AIBudgetAccount>[] = [
+    { id: 'acct', header: 'Account', rowHeader: true, cell: (a) => <span className="mono">{a.account}</span>, sortValue: (a) => a.account },
+    { id: 'state', header: 'State', cell: (a) => <StatusBadge tone={budgetTone(a)} label={a.available ? (a.unknown_reservations > 0 ? 'available, unknown reservations' : 'available') : 'budget blocked'} /> },
+    { id: 'cap', header: 'Cap', numeric: true, cell: (a) => usd(a.cap_usd), sortValue: (a) => Number(a.cap_usd) },
+    { id: 'settled', header: 'Settled', numeric: true, cell: (a) => usd(a.settled_usd), sortValue: (a) => Number(a.settled_usd) },
+    { id: 'reserved', header: 'Reserved', numeric: true, cell: (a) => usd(a.reserved_usd), sortValue: (a) => Number(a.reserved_usd) },
+    { id: 'unresolved', header: 'Unresolved', numeric: true, cell: (a) => usd(a.unresolved_usd), sortValue: (a) => Number(a.unresolved_usd) },
+    { id: 'remaining', header: 'Remaining', numeric: true, cell: (a) => usd(a.remaining_usd), sortValue: (a) => Number(a.remaining_usd) },
+    { id: 'attempts', header: 'Attempts', numeric: true, cell: (a) => `${formatCount(a.attempts)} of ${formatCount(a.max_attempts)}`, sortValue: (a) => a.attempts },
+    { id: 'open', header: 'Open reservations', numeric: true, cell: (a) => a.open_reservations, sortValue: (a) => a.open_reservations },
+    {
+      id: 'unknown',
+      header: 'Unknown reservations',
+      numeric: true,
+      cell: (a) => (a.unknown_reservations ? <StatusBadge tone="warn" label={`${a.unknown_reservations}, not free`} /> : '0'),
+      sortValue: (a) => a.unknown_reservations,
+    },
+    { id: 'why', header: 'Blocked reason', cell: (a) => (a.blocked_reason ? <span className="break">{a.blocked_reason}</span> : '—') },
+  ]
+  return (
+    <Loading q={q}>
+      {(d) => {
+        const blocked = d.capabilities.filter((c) => !c.ready).map((c) => blockedCodeInfo(c.blocked_code || 'unknown'))
+        const configProblem = blocked.some((b) => b.kind === 'provider_config')
+        const budgetProblem = blocked.some((b) => b.kind === 'budget') || d.budget.some((a) => !a.available)
+        const workerProblem = blocked.some((b) => b.kind === 'worker' || b.kind === 'unknown')
+        const runnable = d.plans.filter((p) => p.available)
+        const notRunnable = d.plans.filter((p) => !p.available)
+        return (
+          <div className="stack" data-ai-enabled={d.enabled}>
+            <div className="panel">
+              <div className="panel-head">
+                <h2>AI</h2>
+                <span className="row">
+                  {!d.enabled ? (
+                    <StatusBadge tone="neutral" label="AI disabled" />
+                  ) : configProblem || budgetProblem || workerProblem ? (
+                    <StatusBadge tone="warn" label="AI enabled, partly blocked" />
+                  ) : (
+                    <StatusBadge tone="ok" label="AI enabled" />
+                  )}
+                  <span className="small muted num">{formatTime(d.generated_at)}</span>
+                </span>
+              </div>
+              {!d.enabled && (
+                <p className="small muted">
+                  AI is switched off on this server. This is a setting, not a fault: storage plans work, AI plans are refused. To enable it, set up a provider file and turn AI on in the
+                  deployment settings.
+                </p>
+              )}
+              {d.enabled && configProblem && (
+                <p className="small" role="status">
+                  <StatusBadge tone="error" label="provider configuration problem" /> A capability has no profile or its provider configuration is invalid. Fix the provider file and re-run setup.
+                </p>
+              )}
+              {d.enabled && budgetProblem && (
+                <p className="small" role="status">
+                  <StatusBadge tone="warn" label="budget problem" /> A budget account refuses new paid requests. Raise its cap or resolve its open and unknown reservations.
+                </p>
+              )}
+              {d.enabled && workerProblem && (
+                <p className="small" role="status">
+                  <StatusBadge tone="warn" label="worker unavailable" /> A configured capability has no ready worker. See Health.
+                </p>
+              )}
+              <p className="small muted">No key, key file path, endpoint or header is shown here; the server does not send them.</p>
+            </div>
+            <div className="panel">
+              <h2>Capabilities</h2>
+              <Table compact caption="AI capabilities" rows={d.capabilities} columns={capCols} rowKey={(c) => c.capability} empty="The server reports no capabilities." />
+            </div>
+            <div className="panel">
+              <h2>Budget accounts</h2>
+              {d.budget.length === 0 ? (
+                <p className="muted">{d.enabled ? 'No budget account is reported.' : 'None while AI is disabled.'}</p>
+              ) : (
+                <Table compact caption="AI budget accounts" rows={d.budget} columns={budgetCols} rowKey={(a) => a.account} />
+              )}
+              <p className="small muted">Remaining is the cap minus settled, reserved and unresolved amounts. Unknown reservations keep their amount held until an operator resolves them.</p>
+            </div>
+            <div className="cols">
+              <div className="panel">
+                <h2>Executable plans</h2>
+                {runnable.length === 0 ? (
+                  <p className="muted">No plan can run.</p>
+                ) : (
+                  <ul className="rows">
+                    {runnable.map((p) => (
+                      <li key={p.version} className="row" data-plan={p.version}>
+                        <StatusBadge tone="ok" label={p.ai ? 'AI plan' : 'storage plan'} />
+                        <span>{planLabel(p.version)}</span>
+                        {p.version === d.default_plan && <span className="flag">default</span>}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                {notRunnable.length > 0 && (
+                  <>
+                    <h3 className="h-sub">Cannot run now</h3>
+                    <ul className="rows small">
+                      {notRunnable.map((p) => (
+                        <li key={p.version} data-plan={p.version}>
+                          <span className="mono">{p.version}</span>: {p.reason || 'not available'}
+                        </li>
+                      ))}
+                    </ul>
+                  </>
+                )}
+              </div>
+              <div className="panel">
+                <h2>Search</h2>
+                <dl className="kv">
+                  <dt>Text queries</dt>
+                  <dd>{d.search.text_query ? <StatusBadge tone="ok" label="available" /> : <StatusBadge tone="neutral" label="not configured" />}</dd>
+                  <dt>Vector space</dt>
+                  <dd className="mono break">{d.search.space_id || '—'}</dd>
+                  <dt>Query profile</dt>
+                  <dd className="mono break">{d.search.query_profile_id || '—'}</dd>
+                  <dt>Rerank profile</dt>
+                  <dd className="mono break">{d.search.rerank_profile_id || '—'}</dd>
+                </dl>
+              </div>
+            </div>
+          </div>
+        )
+      }}
+    </Loading>
+  )
+}
+export const AIPage = () => (
+  <SystemPage title="AI">
+    <AIBody />
   </SystemPage>
 )
 
@@ -374,8 +546,27 @@ function EventsBody() {
     { id: 'job', header: 'Job', cell: (f) => (f.job_id ? <Link to={`/processing/jobs/${f.job_id}`} className="mono">{shortId(f.job_id)}</Link> : '—') },
     { id: 'step', header: 'Step', cell: (f) => <span className="mono">{f.step}</span>, sortValue: (f) => f.step },
     { id: 'code', header: 'Code', cell: (f) => <span className="mono">{f.code}</span>, sortValue: (f) => f.code },
-    { id: 'class', header: 'Class', cell: (f) => f.class },
-    { id: 'msg', header: 'Message', cell: (f) => <span className="break">{f.message}</span> },
+    {
+      id: 'class',
+      header: 'Class',
+      cell: (f) => {
+        const h = failureHelp(f)
+        return h ? <StatusBadge tone={h.tone} label={h.label} title={f.class} /> : f.class
+      },
+    },
+    {
+      id: 'msg',
+      header: 'Message',
+      cell: (f) => {
+        const h = failureHelp(f)
+        return (
+          <span className="break">
+            {f.message}
+            {h && <span className="muted"> {h.next}</span>}
+          </span>
+        )
+      },
+    },
   ]
   return (
     <Loading q={q}>

@@ -4,6 +4,7 @@
 // percentage or ETA.
 import type { JobSnapshot, Failure, Step } from '../api/types'
 import { formatTime } from '../format'
+import { failureHelp } from '../jobs/failureHelp'
 import { BLOCKED_LABEL, buildTimeline, type TimelineStep } from '../jobs/timeline'
 import { StateBadge, StatusBadge } from './Status'
 
@@ -43,6 +44,17 @@ function StepFacts({ s }: { s: Step }) {
   )
 }
 
+/** Budget, provider-configuration and transfer refusals: what it is and what to do. */
+function BlockedHelp({ f }: { f: { class?: string | null | undefined; code?: string | null | undefined } | null | undefined }) {
+  const h = failureHelp(f)
+  if (!h) return null
+  return (
+    <p className="small tl-help" data-failure-kind={h.kind}>
+      <StatusBadge tone={h.tone} label={h.label} /> {h.explanation} <span className="muted">{h.next}</span>
+    </p>
+  )
+}
+
 function StepBadges({ s }: { s: Step }) {
   return (
     <div className="row">
@@ -71,6 +83,7 @@ function FailureList({ items }: { items: Failure[] }) {
             <span className="muted">next: {f.next_action.replace(/_/g, ' ')}</span>
             {f.next_retry_at && <span className="num">retry at {formatTime(f.next_retry_at)}</span>}
             <span className="muted break">{f.message}</span>
+            {failureHelp(f) && <span className="break">{failureHelp(f)!.label}: {failureHelp(f)!.next}</span>}
           </li>
         ))}
       </ul>
@@ -87,6 +100,7 @@ function Lane({ t }: { t: TimelineStep }) {
         <StepBadges s={s} />
       </div>
       <StepFacts s={s} />
+      <BlockedHelp f={s.error} />
       {s.depends_on.length > 0 && <p className="small muted">after {s.depends_on.join(', ')}</p>}
       {t.branch && (
         <p className="small">
@@ -107,6 +121,7 @@ function Lane({ t }: { t: TimelineStep }) {
               <li key={c.id ?? c.branch_key ?? c.name} className="tl-branch">
                 <span className="mono">{c.branch_key ?? c.name}</span>
                 <StepBadges s={c} />
+                {failureHelp(c.error) && <StatusBadge tone={failureHelp(c.error)!.tone} label={failureHelp(c.error)!.label} title={failureHelp(c.error)!.next} />}
                 <span className="small muted num">
                   attempt {c.attempt}/{c.max_attempts}
                   {c.due_at ? ` · next retry ${formatTime(c.due_at)}` : ''}

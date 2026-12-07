@@ -2,15 +2,17 @@
 // states (accepted, security, stored, AI). No percentage for server work.
 import { Link } from 'react-router'
 import { formatBytes } from '../../core/format'
+import { failureHelp } from '../../core/jobs/failureHelp'
 import { StatusBadge, Thumbnail, type Tone } from '../../core/ui'
-import type { QueueItem } from './queue'
+import { PLAN_UNAVAILABLE, type QueueItem } from './queue'
 
-export function phaseBadge(it: QueueItem): { tone: Tone; label: string } {
+/** `held`: why the item's plan cannot be sent now (from the AI status), if so. */
+export function phaseBadge(it: QueueItem, held?: string | null): { tone: Tone; label: string } {
   switch (it.phase) {
     case 'hashing':
       return { tone: 'pending', label: 'reading' }
     case 'waiting':
-      return { tone: 'pending', label: 'waiting' }
+      return held ? { tone: 'warn', label: 'held: plan unavailable' } : { tone: 'pending', label: 'waiting' }
     case 'checking':
       return { tone: 'pending', label: 'checking receipt' }
     case 'transferring':
@@ -18,7 +20,8 @@ export function phaseBadge(it: QueueItem): { tone: Tone; label: string } {
     case 'accepted':
       return { tone: 'ok', label: it.replayed ? 'already uploaded' : 'accepted' }
     case 'rejected':
-      return { tone: 'error', label: 'rejected' }
+      // Refused because the plan cannot run on this server: not a bad file.
+      return it.error?.code === PLAN_UNAVAILABLE ? { tone: 'warn', label: 'plan unavailable' } : { tone: 'error', label: 'rejected' }
     case 'failed':
       return { tone: 'error', label: 'not sent' }
     case 'canceled':
@@ -66,8 +69,10 @@ function storeBadge(ing: string | null, storage: string | null): { tone: Tone; l
   return { tone: 'pending', label: `storage ${s.replace(/_/g, ' ')}` }
 }
 
-function aiBadge(ai: string | null, notSent: boolean): { tone: Tone; label: string } {
+export function aiBadge(ai: string | null, notSent: boolean, blockedCode?: string | null): { tone: Tone; label: string; title?: string } {
   if (notSent) return { tone: 'warn', label: 'AI not sent (transfer not approved)' }
+  const help = blockedCode ? failureHelp({ code: blockedCode }) : null
+  if (help && ai !== 'succeeded') return { tone: help.tone, label: `AI blocked: ${help.label}`, title: `${help.explanation} ${help.next}` }
   if (!ai) return { tone: 'pending', label: 'AI pending' }
   if (ai === 'disabled') return { tone: 'neutral', label: 'AI disabled' }
   if (ai === 'succeeded') return { tone: 'ok', label: 'AI done' }
@@ -99,7 +104,7 @@ export function ServerStates({ it, compact }: { it: QueueItem; compact?: boolean
             <StatusBadge {...storeBadge(s.ingestion, s.storageState)} />
           </li>
           <li>
-            <StatusBadge {...aiBadge(s.ai, s.aiNotSent)} />
+            <StatusBadge {...aiBadge(s.ai, s.aiNotSent, s.aiBlocked)} />
           </li>
         </>
       )}

@@ -7,6 +7,7 @@ import { Link, useNavigate, useParams } from 'react-router'
 import type { JobSnapshot } from '../../core/api/types'
 import { isAdmin, useCurrentSession } from '../../core/auth/session'
 import { formatTime, shortId } from '../../core/format'
+import { failureHelp } from '../../core/jobs/failureHelp'
 import { isTerminal, jobActions, progressText } from '../../core/jobs/timeline'
 import { Button, Dialog, ErrorState, Spinner, StateBadge, StatusBadge, StepTimeline, toast, type Tone } from '../../core/ui'
 import { useAnalysisRefresh, useJob, useJobAction, useJobFailures } from './api'
@@ -150,22 +151,33 @@ export function JobDetailPage() {
                   </tr>
                 </thead>
                 <tbody>
-                  {failures.data.items.map((f) => (
-                    <tr key={f.id}>
+                  {failures.data.items.map((f) => {
+                    const help = failureHelp(f)
+                    return (
+                    <tr key={f.id} data-failure-kind={help?.kind}>
                       <td className="num when">{formatTime(f.occurred_at)}</td>
                       <td className="mono">{f.source}</td>
                       <td className="num">{f.attempt}</td>
                       <td className="mono">{f.code}</td>
                       <td>
-                        {f.class} <span className="muted">({f.category})</span>
+                        {help ? <StatusBadge tone={help.tone} label={help.label} title={f.class} /> : f.class} <span className="muted">({f.category})</span>
                       </td>
                       <td>
                         {f.next_action.replace(/_/g, ' ')}
                         {f.next_retry_at ? <span className="num"> at {formatTime(f.next_retry_at)}</span> : null}
                       </td>
-                      <td className="msg">{f.message}</td>
+                      <td className="msg">
+                        {f.message}
+                        {help && (
+                          <span className="small">
+                            {' '}
+                            {help.explanation} <span className="muted">{help.next}</span>
+                          </span>
+                        )}
+                      </td>
                     </tr>
-                  ))}
+                    )
+                  })}
                 </tbody>
               </table>
               </div>

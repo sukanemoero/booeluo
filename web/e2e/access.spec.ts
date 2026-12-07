@@ -3,7 +3,9 @@
 import { expect, test } from '@playwright/test'
 import { login } from './helpers'
 
-const ADMIN_API = /\/v1\/(system\/|workers|transfer-approvals|writeback\/)/
+// GET /v1/system/ai is readable by every principal (the upload page needs
+// it to offer only plans that can run); every other /v1/system/ path is admin.
+const ADMIN_API = /\/v1\/(system\/(?!ai$)|workers|transfer-approvals|writeback\/)/
 
 test('client: System and admin Processing views are refused without admin requests', async ({ page }) => {
   const adminCalls: string[] = []
@@ -12,7 +14,7 @@ test('client: System and admin Processing views are refused without admin reques
   })
   await login(page, 'client', '/posts')
   await expect(page.getByRole('link', { name: 'System' })).toHaveCount(0)
-  for (const p of ['/system', '/system/providers', '/system/messaging', '/system/storage', '/system/events', '/system/config', '/processing/transfers', '/processing/writeback']) {
+  for (const p of ['/system', '/system/ai', '/system/providers', '/system/messaging', '/system/storage', '/system/events', '/system/config', '/processing/transfers', '/processing/writeback']) {
     await page.goto(p)
     await expect(page.getByText('Administrators only').first()).toBeVisible()
   }
@@ -24,12 +26,17 @@ test('client: System and admin Processing views are refused without admin reques
   expect(adminCalls).toEqual([])
 })
 
-test('admin: System views show health, providers (redacted), messaging per backend, storage, events and config', async ({ page }) => {
+test('admin: System views show health, AI status, providers (redacted), messaging per backend, storage, events and config', async ({ page }) => {
   await login(page, 'admin', '/system')
   await expect(page.getByRole('link', { name: 'System' })).toBeVisible()
   await expect(page.locator('tr[data-role="api"]')).toBeVisible()
   await expect(page.getByText(/^Stale means no heartbeat/)).toBeVisible()
   await expect(page.locator('[data-instance-kind]').first()).toBeVisible()
+  await page.getByRole('link', { name: 'AI', exact: true }).click()
+  await expect(page.getByRole('heading', { name: 'Capabilities' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Budget accounts' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Executable plans' })).toBeVisible()
+  expect(await page.locator('main').innerText()).not.toMatch(/sk-[A-Za-z0-9]{8,}|Bearer |https?:\/\//)
   await page.getByRole('link', { name: 'Providers' }).click()
   await expect(page.getByRole('heading', { name: 'Profiles (redacted)' })).toBeVisible()
   const body = await page.locator('main').innerText()

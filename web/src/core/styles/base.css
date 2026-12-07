@@ -287,6 +287,9 @@ select.input { padding-right: var(--s5); max-width: 100%; }
 .qname { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; min-width: 0; }
 .qactions { display: flex; flex-direction: column; gap: var(--s1); align-items: stretch; }
 .qerr { color: var(--error); }
+/* Held or refused because of the plan (not a bad file): warning, not error. */
+.qheld { color: var(--warn); display: flex; flex-direction: column; gap: var(--s1); }
+p.qheld { display: block; }
 .qmeta summary { cursor: pointer; color: var(--muted); }
 .qmeta { display: flex; flex-direction: column; gap: var(--s2); }
 .xfer { display: flex; align-items: center; gap: var(--s2); }

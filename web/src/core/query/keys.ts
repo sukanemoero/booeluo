@@ -45,6 +45,7 @@ export const qk = {
     health: ['system', 'health'] as const,
     workers: ['system', 'workers'] as const,
     providers: (window: string) => ['system', 'providers', window] as const,
+    ai: ['system', 'ai'] as const,
     messaging: ['system', 'messaging'] as const,
     storage: ['system', 'storage'] as const,
     lifecycle: ['system', 'lifecycle'] as const,

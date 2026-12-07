@@ -7,9 +7,10 @@
 //   any pre-accept phase -> canceled; transferring -> failed (retryable) | rejected (validation)
 //   hashing -> duplicate (same content + plan already in the queue)
 //   restored without its File -> interrupted (re-add the file)
+//   rejected with plan_unavailable -> waiting (replan: same bytes, another plan)
 // Server states (accepted, security, stored, AI) live in `server`, never
-// folded into the byte percentage.
-import type { UploadPlan } from '../../core/api/types'
+// folded into the byte percentage. A waiting item whose plan cannot run on
+// the server (see core/ai/status.ts) is held: it is never started with it.
 
 export type Phase =
   | 'hashing'
@@ -38,6 +39,8 @@ export interface ServerView {
   attributes: string | null
   ai: string | null
   aiNotSent: boolean
+  /** Code of a budget / provider-configuration failure that blocked an AI step. */
+  aiBlocked: string | null
   storageState: string | null
   postId: number | null
   previewAvailable: boolean
@@ -46,7 +49,8 @@ export interface ServerView {
 }
 
 export interface ItemMeta {
-  plan: UploadPlan
+  /** Plan version as listed by GET /v1/system/ai (or a known storage plan). */
+  plan: string
   batch: string
   externalTransfer: boolean
 }
@@ -89,6 +93,7 @@ export type Action =
   | { type: 'hashed'; id: string; sha256: string }
   | { type: 'localReject'; id: string; code: string; message: string }
   | { type: 'setMeta'; id: string; meta: Partial<ItemMeta> }
+  | { type: 'replan'; id: string; plan: string; hasFile: boolean }
   | { type: 'start'; id: string }
   | { type: 'progress'; id: string; sent: number }
   | { type: 'accepted'; id: string; jobId: string; assetId: string; replayed: boolean; jobState: string }
@@ -111,6 +116,9 @@ export function idempotencyKey(plan: string, sha256: string): string {
   // re-added identical file a replay instead of a second job.
   return `ui-${plan}-${sha256.slice(0, 48)}`
 }
+
+/** The server refused the upload because the plan cannot run there (400). */
+export const PLAN_UNAVAILABLE = 'plan_unavailable'
 
 const TERMINAL_JOB = new Set(['succeeded', 'failed', 'canceled', 'superseded'])
 
@@ -199,6 +207,16 @@ export function reducer(s: QueueState, a: Action): QueueState {
         }
         return n
       })
+    case 'replan':
+      // Only for an upload the server refused because its plan cannot run:
+      // the same bytes are queued again under another plan (a new key).
+      return upd(s, a.id, (it) => {
+        if (it.phase !== 'rejected' || it.error?.code !== PLAN_UNAVAILABLE || !it.sha256 || !a.hasFile || a.plan === it.plan) return it
+        const key = idempotencyKey(a.plan, it.sha256)
+        const n: QueueItem = { ...it, plan: a.plan, key, error: null, sent: 0 }
+        const twin = findActiveTwin(s, n, key)
+        return twin ? { ...n, phase: 'duplicate', duplicateOf: twin.id } : { ...n, phase: 'waiting' }
+      })
     case 'start':
       return upd(s, a.id, (it) => (it.phase === 'waiting' ? { ...it, phase: 'transferring', sent: 0, attempts: it.attempts + 1, error: null } : it))
     case 'progress':
@@ -277,6 +295,7 @@ export function emptyServer(): ServerView {
     attributes: null,
     ai: null,
     aiNotSent: false,
+    aiBlocked: null,
     storageState: null,
     postId: null,
     previewAvailable: false,
@@ -285,12 +304,16 @@ export function emptyServer(): ServerView {
   }
 }
 
-/** Waiting items to start now (FIFO), respecting pause and concurrency. */
-export function nextToStart(s: QueueState): string[] {
+/**
+ * Waiting items to start now (FIFO), respecting pause and concurrency. Items
+ * whose plan is `held` (cannot run on the server right now) are skipped: they
+ * stay waiting and never take a slot.
+ */
+export function nextToStart(s: QueueState, held?: (plan: string) => boolean): string[] {
   if (s.paused) return []
   const busy = s.items.filter((it) => it.phase === 'transferring').length
   const free = Math.max(0, s.concurrency - busy)
-  return s.items.filter((it) => it.phase === 'waiting').slice(0, free).map((it) => it.id)
+  return s.items.filter((it) => it.phase === 'waiting' && !held?.(it.plan)).slice(0, free).map((it) => it.id)
 }
 
 export interface Counts {
@@ -323,7 +346,7 @@ export function counts(s: QueueState): Counts {
 /** Restores persisted records: nothing without a File can still transfer. */
 export function rehydrate(items: QueueItem[]): QueueItem[] {
   return items.map((it) => {
-    if (it.phase === 'accepted') return { ...it, server: it.server ? { ...it.server, follow: 'idle' } : emptyServer() }
+    if (it.phase === 'accepted') return { ...it, server: it.server ? { ...emptyServer(), ...it.server, follow: 'idle' } : emptyServer() }
     if (it.phase === 'transferring' || it.phase === 'checking') {
       // The response may have been lost: resolve by receipt before anything else.
       return it.key ? { ...it, phase: 'checking', sent: 0 } : { ...it, phase: 'interrupted', sent: 0 }

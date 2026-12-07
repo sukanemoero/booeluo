@@ -7,7 +7,9 @@ import { api, getCsrfToken } from '../../core/api/client'
 import { errorFromResponse, networkError, type ApiError } from '../../core/api/errors'
 import type { JobSnapshot, UploadReceiptList, UploadResponse } from '../../core/api/types'
 import { followJobEvents, type JobEventSubscription } from '../../core/events/jobEvents'
+import { failureHelp } from '../../core/jobs/failureHelp'
 import {
+  PLAN_UNAVAILABLE,
   guessType,
   initialState,
   isServerDone,
@@ -40,6 +42,9 @@ export class UploadRunner {
   private principal: string | null = null
   private saveTimer: ReturnType<typeof setTimeout> | null = null
   private seq = 0
+  /** Why a plan cannot be sent now (null: it can). Set from the AI status. */
+  private planGate: (plan: string) => string | null = () => null
+  private planRefusedListeners = new Set<() => void>()
 
   getState = (): QueueState => this.state
   subscribe = (l: Listener): (() => void) => {
@@ -125,6 +130,28 @@ export class UploadRunner {
 
   hasFile(id: string): boolean {
     return this.files.has(id)
+  }
+
+  /**
+   * Plan availability from GET /v1/system/ai. A waiting item whose plan is
+   * unavailable is held (never sent with that plan) until the plan becomes
+   * available or the user picks another one.
+   */
+  setPlanGate(gate: (plan: string) => string | null): void {
+    this.planGate = gate
+    queueMicrotask(() => this.pump())
+  }
+
+  /** Called when the server refuses an upload with plan_unavailable (the status is stale). */
+  onPlanRefused(fn: () => void): () => void {
+    this.planRefusedListeners.add(fn)
+    return () => this.planRefusedListeners.delete(fn)
+  }
+
+  /** Queue a refused (plan_unavailable) file again under another plan. */
+  replan(id: string, plan: string): void {
+    if (this.planGate(plan) !== null) return
+    this.dispatch({ type: 'replan', id, plan, hasFile: this.files.has(id) })
   }
 
   cancel(id: string): void {
@@ -228,7 +255,7 @@ export class UploadRunner {
 
   private pump(): void {
     if (!this.principal) return
-    for (const id of nextToStart(this.state)) {
+    for (const id of nextToStart(this.state, (plan) => this.planGate(plan) !== null)) {
       const f = this.files.get(id)
       if (!f) {
         // Lost its File (should not happen while the page lives).
@@ -323,6 +350,7 @@ export class UploadRunner {
       }
       if (err.retryable) this.dispatch({ type: 'failed', id, error: toItemError(err) })
       else this.dispatch({ type: 'rejected', id, error: toItemError(err) })
+      if (err.code === PLAN_UNAVAILABLE) this.planRefusedListeners.forEach((l) => l())
     }
     x.onerror = () => {
       this.xhrs.delete(id)
@@ -421,6 +449,11 @@ function toItemError(e: ApiError): ItemError {
 export function viewFromSnapshot(j: JobSnapshot): Partial<ServerView> {
   const d = j.dimensions
   const notSent = j.steps.some((s) => s.error?.code === 'transfer_not_approved')
+  // A budget or provider-configuration refusal is not an ordinary AI failure.
+  const blocked = j.steps.find((s) => {
+    const h = failureHelp(s.error)
+    return h !== null && h.kind !== 'transfer'
+  })
   return {
     jobState: j.state,
     security: d?.security?.state ?? null,
@@ -429,6 +462,7 @@ export function viewFromSnapshot(j: JobSnapshot): Partial<ServerView> {
     attributes: d?.attributes ?? null,
     ai: d?.ai ?? null,
     aiNotSent: notSent,
+    aiBlocked: blocked?.error?.code ?? null,
     storageState: j.storage?.state ?? null,
     postId: j.storage?.post_id ?? null,
     previewAvailable: !!d?.security?.preview_available && j.storage?.state === 'stored',

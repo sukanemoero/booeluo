@@ -5,11 +5,20 @@ import { login, pictures, uniqueVariant } from './helpers'
 
 const row = (page: Page, name: string) => page.locator('.qrow', { has: page.locator('.qname', { hasText: name }) })
 const JOB_TIMEOUT = 150_000
+const AI_PLAN = 'p2-semantic-v3'
 
+// The plan list comes from GET /v1/system/ai. These tests need the seeded
+// mock stack with AI enabled; the full-analysis plan is selected explicitly
+// (the server's default may be a storage plan) once the server offers it.
 async function openUpload(page: Page, approve: boolean) {
   await login(page, 'client', '/upload')
   await expect(page.getByRole('heading', { name: 'Upload', exact: true })).toBeVisible()
+  const plan = page.getByLabel('Processing plan')
+  await expect(plan.locator(`option[value="${AI_PLAN}"]`)).toBeEnabled()
+  await plan.selectOption(AI_PLAN)
   const box = page.getByLabel('Approve sending these images to the configured external AI provider')
+  // approval is never pre-checked, also with AI enabled
+  await expect(box).not.toBeChecked()
   if (approve) await box.check()
   else await box.uncheck()
 }
@@ -124,13 +133,13 @@ test.describe('upload', () => {
     const pics = pictures()
     const f = uniqueVariant(pics[1]!, info.outputDir, 'lost-d.jpg')
     const bytes = readFileSync(f)
-    const key = `ui-p2-semantic-v3-${createHash('sha256').update(bytes).digest('hex').slice(0, 48)}`
+    const key = `ui-${AI_PLAN}-${createHash('sha256').update(bytes).digest('hex').slice(0, 48)}`
     await openUpload(page, true)
     // The server accepts the upload under the key the UI derives, but the
     // browser's own request fails on the way: from the UI's point of view the
     // response was lost.
     const sess = await (await page.request.get('/v1/session')).json()
-    const accepted = await page.request.post('/v1/uploads?plan=p2-semantic-v3&external_transfer=approve', {
+    const accepted = await page.request.post(`/v1/uploads?plan=${AI_PLAN}&external_transfer=approve`, {
       headers: { 'Idempotency-Key': key, 'Content-Type': 'image/jpeg', 'X-CSRF-Token': sess.csrf_token, Origin: 'http://127.0.0.1:5173' },
       data: bytes,
     })
@@ -153,6 +162,46 @@ test.describe('upload', () => {
     await page.getByLabel('Idempotency-Key').fill(key)
     await page.getByRole('button', { name: 'Look up' }).click()
     await expect(page.locator('.kv[role=status]')).toContainText('p2-semantic-v3')
+  })
+
+  test('AI disabled or unknown: storage plan by default, AI plans unavailable with the reason, refusal shown as such', async ({ page }) => {
+    const reason = 'AI is disabled on this server'
+    await page.route('**/v1/system/ai', async (route) => {
+      await route.fulfill({
+        json: {
+          enabled: false,
+          generated_at: new Date().toISOString(),
+          capabilities: [{ capability: 'vision', configured: false, ready: false, profile_id: '', model: '', connection: '', blocked_reason: reason, blocked_code: 'ai_disabled' }],
+          plans: [
+            { version: 'p1-storage-v2', ai: false, available: true, reason: '' },
+            { version: 'p1-storage-v1', ai: false, available: true, reason: '' },
+            { version: AI_PLAN, ai: true, available: false, reason },
+          ],
+          default_plan: 'p1-storage-v2',
+          search: { text_query: false, space_id: '', query_profile_id: '', rerank_profile_id: '' },
+          budget: [],
+        },
+      })
+    })
+    // a plan remembered from an earlier visit that can no longer run
+    await page.addInitScript((plan) => localStorage.setItem('booeluo.upload.meta', JSON.stringify({ plan, externalTransfer: true })), AI_PLAN)
+    await login(page, 'client', '/upload')
+    const plan = page.getByLabel('Processing plan')
+    await expect(plan).toHaveValue('p1-storage-v2')
+    await expect(plan.locator(`option[value="${AI_PLAN}"]`)).toBeDisabled()
+    await expect(page.getByTestId('plan-switched')).toContainText(AI_PLAN)
+    await expect(page.getByTestId('plans-unavailable')).toContainText(reason)
+    await expect(page.getByLabel('Approve sending these images to the configured external AI provider')).not.toBeChecked()
+    // the server's own refusal is shown as a plan problem, not a rejected file
+    await page.route('**/v1/uploads?**', async (route) => {
+      if (route.request().method() !== 'POST') return route.continue()
+      await route.fulfill({ status: 400, json: { error: { code: 'plan_unavailable', message: reason, request_id: '6e0c8a56-2b8b-4f35-9a63-1d2b0c7f9e10' } } })
+    })
+    await page.getByTestId('file-input').setInputFiles({ name: 'refused-f.png', mimeType: 'image/png', buffer: Buffer.from('not sent anywhere') })
+    const r = row(page, 'refused-f.png')
+    await expect(r).toContainText('plan unavailable', { timeout: 30_000 })
+    await expect(r.getByTestId('plan-refused')).toContainText(reason)
+    await expect(r.locator('.qerr')).toHaveCount(0)
   })
 
   test('blocked and degraded: invalid image, unsupported type, AI not sent without approval', async ({ page }, info) => {

@@ -1,57 +1,123 @@
 // Upload page: add files or a folder (also while transferring), shared and
 // per-item metadata, bounded concurrency, pause, per-item cancel/retry,
-// receipt lookup and the full queue.
-import { useRef, useState, type DragEvent } from 'react'
+// receipt lookup and the full queue. The plan list, its default and the
+// reason a plan cannot run come from the server (GET /v1/system/ai); the
+// page never preselects an AI plan the server did not offer.
+import { useEffect, useRef, useState, type DragEvent } from 'react'
+import { isAiPlan, planBlockReason, resolvePlan, selectablePlans, type PlanOption } from '../../core/ai/status'
+import { useAiPlans, type AiPlans } from '../../core/ai/useAiStatus'
 import { api } from '../../core/api/client'
 import { toApiError, type ApiError } from '../../core/api/errors'
-import type { UploadPlan, UploadReceipt, UploadReceiptList } from '../../core/api/types'
+import type { UploadReceipt, UploadReceiptList } from '../../core/api/types'
 import { useCurrentSession } from '../../core/auth/session'
 import { formatBytes, formatTime, shortId } from '../../core/format'
 import { Button, EmptyState, ErrorState, Icon, Select, StateBadge, StatusBadge, TextField, toast } from '../../core/ui'
 import { useQueue, useQueueCounts } from './hooks'
 import { ItemPreview, phaseBadge, PostLink, ServerStates, TransferBar } from './ItemStatus'
-import { BATCH_RE, newBatchLabel, type ItemMeta, type QueueItem } from './queue'
+import { BATCH_RE, newBatchLabel, PLAN_UNAVAILABLE, type ItemMeta, type QueueItem } from './queue'
 import { uploadRunner } from './runner'
 
-export const PLANS: ReadonlyArray<{ value: UploadPlan; label: string }> = [
-  { value: 'p2-semantic-v3', label: 'Store + full analysis (p2-semantic-v3)' },
-  { value: 'p2-semantic-v2', label: 'Store + analysis (p2-semantic-v2)' },
-  { value: 'p1-storage-v2', label: 'Store + source metadata, no AI (p1-storage-v2)' },
-  { value: 'p1-storage-v1', label: 'Store only (p1-storage-v1)' },
-]
-
 const META_KEY = 'booeluo.upload.meta'
+const PLAN_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/
 
-function loadMeta(): ItemMeta {
+/** Only the plan is remembered. External transfer approval is never restored. */
+function loadRememberedPlan(): string | null {
   try {
-    const m = JSON.parse(localStorage.getItem(META_KEY) ?? '{}') as Partial<ItemMeta>
-    return {
-      plan: PLANS.some((p) => p.value === m.plan) ? (m.plan as UploadPlan) : 'p2-semantic-v3',
-      batch: newBatchLabel(),
-      externalTransfer: m.externalTransfer === true,
-    }
+    const m = JSON.parse(localStorage.getItem(META_KEY) ?? '{}') as { plan?: unknown }
+    return typeof m.plan === 'string' && PLAN_RE.test(m.plan) ? m.plan : null
   } catch {
-    return { plan: 'p2-semantic-v3', batch: newBatchLabel(), externalTransfer: false }
+    return null
   }
+}
+
+function rememberPlan(plan: string): void {
+  try {
+    localStorage.setItem(META_KEY, JSON.stringify({ plan }))
+  } catch {
+    /* storage unavailable: the choice lasts for this page only */
+  }
+}
+
+/** Select options: unavailable plans stay visible but cannot be chosen. */
+function selectOptions(options: readonly PlanOption[], current?: string): Array<{ value: string; label: string; disabled?: boolean }> {
+  const out = options.map((o) => ({ value: o.version, label: o.available ? o.label : `${o.label} (unavailable)`, disabled: !o.available }))
+  if (current && !options.some((o) => o.version === current)) out.unshift({ value: current, label: `${current} (unavailable)`, disabled: true })
+  return out
+}
+
+/** The reasons behind the disabled options, grouped; never hidden in a tooltip. */
+function UnavailablePlans({ ai }: { ai: AiPlans }) {
+  const off = ai.options.filter((o) => !o.available)
+  if (ai.state === 'loading') return <p className="small muted" role="status">Checking which plans can run on this server. Until then only storage plans can be selected.</p>
+  if (off.length === 0) return null
+  const byReason = new Map<string, string[]>()
+  for (const o of off) byReason.set(o.reason, [...(byReason.get(o.reason) ?? []), o.version])
+  return (
+    <div className="subpanel small" data-testid="plans-unavailable">
+      <strong>{ai.state === 'unknown' ? 'AI status unknown' : 'Unavailable plans'}</strong>
+      {ai.state === 'unknown' && (
+        <>
+          <p className="muted">The server did not report which AI plans can run, so only storage plans can be selected.</p>
+          <div className="row-actions">
+            <Button icon="retry" onClick={ai.refetch}>
+              Check again
+            </Button>
+          </div>
+        </>
+      )}
+      <ul className="rows">
+        {[...byReason].map(([reason, versions]) => (
+          <li key={reason}>
+            <span className="mono">{versions.join(', ')}</span>: {reason}
+          </li>
+        ))}
+      </ul>
+    </div>
+  )
 }
 
 export function UploadPage() {
   const session = useCurrentSession()
   const q = useQueue()
   const c = useQueueCounts()
-  const [meta, setMeta] = useState<ItemMeta>(loadMeta)
+  const ai = useAiPlans()
+  // The user's own choice (or the remembered one); validated on every render.
+  const [chosen, setChosen] = useState<string | null>(loadRememberedPlan)
+  const [batch, setBatch] = useState(newBatchLabel)
+  // Explicit per page visit: never pre-checked, never implied by AI being enabled.
+  const [externalTransfer, setExternalTransfer] = useState(false)
+  const [switched, setSwitched] = useState<{ from: string; to: string; reason: string } | null>(null)
   const [drag, setDrag] = useState(false)
   const files = useRef<HTMLInputElement>(null)
   const folder = useRef<HTMLInputElement>(null)
-  const batchOk = meta.batch === '' || BATCH_RE.test(meta.batch)
+  const batchOk = batch === '' || BATCH_RE.test(batch)
 
-  const updateMeta = (m: Partial<ItemMeta>) => {
-    const n = { ...meta, ...m }
-    setMeta(n)
-    localStorage.setItem(META_KEY, JSON.stringify({ plan: n.plan, externalTransfer: n.externalTransfer }))
+  const choice = resolvePlan(ai.options, ai.status?.default_plan, chosen)
+  const plan = choice.plan
+  // The remembered plan can no longer run (the server said so): switch to the
+  // effective default once and say so. While the status is merely unknown
+  // the preference is kept and a storage plan is used meanwhile.
+  if (ai.state === 'known' && choice.replaced && plan) {
+    setChosen(plan)
+    setSwitched({ from: choice.replaced.from, to: plan, reason: choice.replaced.reason })
   }
+  useEffect(() => {
+    if (!switched) return
+    rememberPlan(switched.to)
+    toast(`Plan ${switched.from} is no longer available (${switched.reason}). Using ${switched.to}.`, 'warn')
+  }, [switched])
+
+  const aiPlan = plan !== null && isAiPlan(ai.options, plan)
+  const choosePlan = (v: string) => {
+    if (planBlockReason(ai.options, v) !== null) return
+    setChosen(v)
+    setSwitched(null)
+    rememberPlan(v)
+  }
+  const canAdd = batchOk && plan !== null
   const add = (list: FileList | File[] | null) => {
-    if (!list || !batchOk) return
+    if (!list || !batchOk || plan === null) return
+    const meta: ItemMeta = { plan, batch, externalTransfer }
     const n = uploadRunner.addFiles(Array.from(list), meta)
     if (n) toast(`${n} file${n === 1 ? '' : 's'} added to the queue`, 'info')
   }
@@ -92,10 +158,10 @@ export function UploadPage() {
           <Icon name="upload" size={28} />
           <p>Drop PNG or JPEG files here, up to 16 MiB each. You can keep adding while files are sending.</p>
           <div className="row-actions">
-            <Button variant="primary" icon="file" onClick={() => files.current?.click()} disabled={!batchOk}>
+            <Button variant="primary" icon="file" onClick={() => files.current?.click()} disabled={!canAdd}>
               Choose files
             </Button>
-            <Button icon="library" onClick={() => folder.current?.click()} disabled={!batchOk}>
+            <Button icon="library" onClick={() => folder.current?.click()} disabled={!canAdd}>
               Choose folder
             </Button>
           </div>
@@ -135,22 +201,39 @@ export function UploadPage() {
           <h2 id="meta-h" className="h-sub">
             For files added next
           </h2>
-          <Select label="Processing plan" value={meta.plan} onChange={(e) => updateMeta({ plan: e.target.value as UploadPlan })} options={PLANS} />
+          <Select label="Processing plan" value={plan ?? ''} onChange={(e) => choosePlan(e.target.value)} options={selectOptions(ai.options)} disabled={plan === null} />
+          {plan === null && (
+            <p className="small qheld" role="alert">
+              No upload plan can run on this server right now, so files cannot be added.
+            </p>
+          )}
+          {switched && (
+            <p className="small qheld" role="status" data-testid="plan-switched">
+              Your previous plan <span className="mono">{switched.from}</span> is no longer available ({switched.reason}). Now using <span className="mono">{switched.to}</span>.
+            </p>
+          )}
+          {!switched && ai.state !== 'known' && choice.replaced && plan && (
+            <p className="small muted" role="status">
+              Your previous plan <span className="mono">{choice.replaced.from}</span> cannot be confirmed yet; <span className="mono">{plan}</span> is used meanwhile.
+            </p>
+          )}
+          <UnavailablePlans ai={ai} />
           <TextField
             label="Batch label"
-            value={meta.batch}
-            onChange={(e) => updateMeta({ batch: e.target.value })}
+            value={batch}
+            onChange={(e) => setBatch(e.target.value)}
             error={batchOk ? null : 'Letters, digits, . _ - (max 64), starting with a letter or digit.'}
             hint="Lets you find these uploads later by batch."
             spellCheck={false}
           />
           <label className="check">
-            <input type="checkbox" checked={meta.externalTransfer} onChange={(e) => updateMeta({ externalTransfer: e.target.checked })} />
+            <input type="checkbox" checked={externalTransfer} onChange={(e) => setExternalTransfer(e.target.checked)} />
             <span>Approve sending these images to the configured external AI provider</span>
           </label>
-          {!meta.externalTransfer && meta.plan.startsWith('p2') && (
+          {!externalTransfer && aiPlan && (
             <p className="small muted">Without approval, AI steps that need an external provider are not sent and are shown as “not sent”.</p>
           )}
+          {!aiPlan && plan !== null && <p className="small muted">The selected plan runs no AI step and sends nothing to an AI provider; the approval only matters for AI plans.</p>}
           <div className="subpanel small">
             <strong>Tags, rating and source</strong>
             <p className="muted">
@@ -191,7 +274,7 @@ export function UploadPage() {
       ) : (
         <ol className="queue" aria-label="Upload queue">
           {q.items.map((it) => (
-            <QueueRow key={it.id} it={it} />
+            <QueueRow key={it.id} it={it} plans={ai.options} />
           ))}
         </ol>
       )}
@@ -201,10 +284,14 @@ export function UploadPage() {
   )
 }
 
-function QueueRow({ it }: { it: QueueItem }) {
-  const pb = phaseBadge(it)
+function QueueRow({ it, plans }: { it: QueueItem; plans: readonly PlanOption[] }) {
   const [err, setErr] = useState<ApiError | null>(null)
   const editable = it.phase === 'waiting' || it.phase === 'hashing'
+  // Not sent with a plan the server cannot run: held until changed or available.
+  const held = editable ? planBlockReason(plans, it.plan) : null
+  const pb = phaseBadge(it, held)
+  const refused = it.phase === 'rejected' && it.error?.code === PLAN_UNAVAILABLE
+  const others = selectablePlans(plans).filter((o) => o.version !== it.plan)
   const jobDone = it.server && ['succeeded', 'failed', 'canceled', 'superseded'].includes(it.server.jobState)
   return (
     <li className="qrow" data-phase={it.phase} aria-label={it.name}>
@@ -218,7 +305,31 @@ function QueueRow({ it }: { it: QueueItem }) {
         </div>
         <TransferBar it={it} />
         <ServerStates it={it} />
-        {it.error && (
+        {held && (
+          <p className="qheld small" role="status" data-testid="plan-held">
+            Not sent: plan <span className="mono">{it.plan}</span> is unavailable ({held}). Choose another plan under “Settings for this file”, or remove the file.
+          </p>
+        )}
+        {refused && it.error && (
+          <div className="qheld small" role="alert" data-testid="plan-refused">
+            <p>
+              The server cannot run plan <span className="mono">{it.plan}</span>: {it.error.message} <span className="mono muted">({it.error.code})</span>
+              {it.error.requestId && <span className="muted mono"> · request {it.error.requestId}</span>}
+            </p>
+            <p className="muted">Nothing was stored and the file itself was not rejected.</p>
+            {uploadRunner.hasFile(it.id) && others.length > 0 ? (
+              <Select
+                label="Send with an available plan"
+                value=""
+                onChange={(e) => e.target.value && uploadRunner.replan(it.id, e.target.value)}
+                options={[{ value: '', label: 'Choose a plan…' }, ...others.map((o) => ({ value: o.version, label: o.label }))]}
+              />
+            ) : (
+              <p className="muted">Add the file again with an available plan.</p>
+            )}
+          </div>
+        )}
+        {it.error && !refused && (
           <p className="qerr small" role="alert">
             <span className="mono">{it.error.code}</span> {it.error.message}
             {it.error.requestId && <span className="muted mono"> · request {it.error.requestId}</span>}
@@ -247,13 +358,15 @@ function QueueRow({ it }: { it: QueueItem }) {
           <PostLink it={it} />
         </p>
         {editable && (
-          <details className="qmeta">
+          <details className="qmeta" open={held ? true : undefined}>
             <summary className="small">Settings for this file</summary>
             <Select
               label="Plan"
               value={it.plan}
-              onChange={(e) => uploadRunner.dispatch({ type: 'setMeta', id: it.id, meta: { plan: e.target.value as UploadPlan } })}
-              options={PLANS}
+              onChange={(e) => {
+                if (planBlockReason(plans, e.target.value) === null) uploadRunner.dispatch({ type: 'setMeta', id: it.id, meta: { plan: e.target.value } })
+              }}
+              options={selectOptions(plans, it.plan)}
             />
             <label className="check">
               <input
