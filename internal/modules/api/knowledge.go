@@ -79,7 +79,14 @@ func allRoutes() []routeSpec {
 	out = append(out, knowledgeRouteTable...)
 	out = append(out, regionRouteTable...)
 	out = append(out, transferRouteTable...)
-	return append(out, writebackRouteTable...)
+	out = append(out, writebackRouteTable...)
+	// S7a (session.go, booru.go, media.go, assets.go, receipts.go, system.go).
+	out = append(out, sessionRouteTable...)
+	out = append(out, booruRouteTable...)
+	out = append(out, mediaRouteTable...)
+	out = append(out, assetRouteTable...)
+	out = append(out, receiptRouteTable...)
+	return append(out, systemRouteTable...)
 }
 
 var (

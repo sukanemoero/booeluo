@@ -106,9 +106,10 @@ func run(args []string) int {
 		return 2
 	}
 	cfg, err := config.Load(config.LoadOptions{Role: config.RoleAPI, Path: *configPath})
-	if err == nil && cfg.NeedsBooruForS5() {
-		// S5 writeback (mode other than off) or the integrity watchdog
-		// need the Booru HTTP client: load it as an extra dependency.
+	if err == nil && cfg.NeedsBooruForAPI() {
+		// S5 writeback (mode other than off), the integrity watchdog or the
+		// S7a Booru BFF (api.booru.enabled) need the Booru HTTP client: load
+		// it as an extra dependency.
 		cfg, err = config.Load(config.LoadOptions{Role: config.RoleAPI, Path: *configPath,
 			AlsoRequire: []config.Dependency{config.DependencyBooru}})
 	}
@@ -197,6 +198,13 @@ func options(a config.APIConfig, log *slog.Logger) api.Options {
 		MetadataStaleAfter:         a.MetadataStale(),
 		MetadataRefreshMinInterval: a.MetadataRefreshMinInterval,
 		Logger:                     log,
+		// S7a browser sessions, CORS, Booru BFF and media (off by default).
+		Session: api.SessionOptions{Enabled: a.Session.Enabled, TTL: a.Session.TTL, IdleTimeout: a.Session.IdleTimeout,
+			AllowAdmin: a.Session.AllowAdmin, AdminTTL: a.Session.AdminTTL, Secure: a.Session.Secure(),
+			MaxSessions: a.Session.MaxSessions, MaxLoginFailures: a.Session.MaxLoginFailures},
+		CORSOrigins:   a.CORS.AllowedOrigins,
+		Booru:         api.BooruOptions{EditMode: a.Booru.EditMode()},
+		MediaMaxBytes: a.Media.MaxBytes,
 	}
 }
 
@@ -293,7 +301,7 @@ func serve(ctx context.Context, cfg *config.Config, log *slog.Logger) (err error
 	// the integrity watchdog's status/operator routes. The watchdog loop
 	// itself runs in worker-metadata.
 	var booruClient *moebooru.Client
-	if cfg.NeedsBooruForS5() {
+	if cfg.NeedsBooruForAPI() {
 		if booruClient, err = moebooru.New(cfg.Booru); err != nil {
 			return err
 		}
@@ -305,6 +313,11 @@ func serve(ctx context.Context, cfg *config.Config, log *slog.Logger) (err error
 	stores.Writeback, stores.Lifecycle = s5.Writeback, s5.Lifecycle
 	log.Info("writeback and lifecycle routes enabled", "writeback_mode", cfg.Writeback.Mode,
 		"writeback_production", cfg.Writeback.IsProduction(), "booru_client", booruClient != nil)
+	closeWeb, err := webWiring(cfg, pool, booruClient, &stores, &opts, log)
+	if err != nil {
+		return err
+	}
+	defer closeWeb()
 	tasks := []lifecycle.Task{}
 	if up := cfg.API.Uploads; up.Enabled {
 		st, err := staging.Open(up.StagingRoot, up.QuotaBytes)

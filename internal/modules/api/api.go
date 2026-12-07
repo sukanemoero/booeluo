@@ -31,11 +31,13 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"os"
 	"regexp"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/sukanemoero/booeluo/internal/core/booru"
 	"github.com/sukanemoero/booeluo/internal/core/events"
 	"github.com/sukanemoero/booeluo/internal/core/health"
 	"github.com/sukanemoero/booeluo/internal/core/heartbeat"
@@ -139,6 +141,20 @@ type Stores struct {
 	// Optional; without them those routes answer 503 not_enabled.
 	Transfers TransferService
 	Analysis  AnalysisService
+	// S7a BFF (all optional; their routes answer 503 not_enabled without
+	// them). Booru serves /v1/booru reads through the Moebooru adapter and
+	// BooruEditor its edits (nil: edits unsupported); BooruLinks adds the
+	// Processing bindings of posts. Media resolves asset media sources and
+	// Artifacts reads sample/crop bytes. AssetDetails, Receipts and System
+	// serve the asset detail, upload receipts and admin system views.
+	Booru        booru.Browser
+	BooruEditor  booru.Editor
+	BooruLinks   BooruLinks
+	Media        AssetMediaStore
+	Artifacts    ArtifactReader
+	AssetDetails AssetDetailStore
+	Receipts     ReceiptStore
+	System       SystemViewStore
 }
 
 // PrincipalConfig declares one API caller.
@@ -196,6 +212,24 @@ type Options struct {
 	// counters); each writes complete Prometheus text-format families.
 	ExtraMetrics []func(io.Writer) error
 	Logger       *slog.Logger
+	// Session configures browser sessions (S7a, off by default);
+	// CORSOrigins lists the exact origins allowed cross-origin with
+	// credentials (empty: same origin only); UI optionally serves a built
+	// single-page application (OpenUI).
+	Session     SessionOptions
+	CORSOrigins []string
+	UI          *os.Root
+	// Booru configures the Booru BFF routes (booru.go).
+	Booru BooruOptions
+	// MediaMaxBytes bounds one artifact media body (default 64 MiB).
+	MediaMaxBytes int64
+	// ProvidersEnabled is reported by GET /v1/system/providers.
+	ProvidersEnabled bool
+	// BrokerMonitors read JetStream streams/consumers per messaging
+	// backend for GET /v1/system/messaging (optional).
+	BrokerMonitors map[string]BrokerMonitor
+	// ArtifactCapacity reports the artifact volume capacity (optional).
+	ArtifactCapacity Capacity
 	// Now and NewTicker default to the real clock; tests inject fakes.
 	Now       func() time.Time
 	NewTicker func(time.Duration) Ticker
@@ -241,6 +275,10 @@ func (o Options) Validate() error {
 		add("api: metadata refresh min interval must not be negative")
 	}
 	errs = append(errs, o.Uploads.validate()...)
+	if ss := o.Session; ss.Enabled && (ss.TTL <= 0 || ss.IdleTimeout <= 0 || ss.AdminTTL <= 0 || ss.MaxSessions < 1 || ss.MaxLoginFailures < 1) {
+		add("api: session TTLs, idle timeout, max sessions and max login failures must be positive")
+	}
+	errs = append(errs, o.Booru.validate()...)
 	return errors.Join(errs...)
 }
 
@@ -265,6 +303,13 @@ type Server struct {
 
 	streamsCtx   context.Context
 	closeStreams context.CancelFunc
+
+	// sessions is nil unless Options.Session.Enabled; ui is nil unless
+	// Options.UI is set.
+	sessions *sessionStore
+	ui       *staticUI
+	// guard caches the Booru writeback guard detection (booru.go).
+	guard guardState
 }
 
 // New validates the options and builds the server.
@@ -295,7 +340,13 @@ func New(st Stores, opts Options) (*Server, error) {
 	}
 	s := &Server{st: st, opts: opts, log: opts.Logger, auth: newAuthenticator(opts.Principals), metrics: newMetrics()}
 	s.streamsCtx, s.closeStreams = context.WithCancel(context.Background())
-	s.handler = s.routes()
+	if opts.Session.Enabled {
+		s.sessions = newSessionStore(opts.Session)
+	}
+	if opts.UI != nil {
+		s.ui = &staticUI{root: opts.UI}
+	}
+	s.handler = s.outer(s.routes())
 	return s, nil
 }
 

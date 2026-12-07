@@ -5,6 +5,7 @@ import (
 	"crypto/subtle"
 	"net/http"
 	"strings"
+	"time"
 )
 
 // maxTokenLen bounds a presented bearer token (config.MaxAPITokenLen).
@@ -14,6 +15,11 @@ const maxTokenLen = 1024
 type principal struct {
 	name  string
 	admin bool
+	// session is the cookie value when the request was authenticated by a
+	// browser session (S7a), with its CSRF token and expiry.
+	session string
+	csrf    string
+	expires time.Time
 }
 
 // canSee reports whether p may read or act on a job owned by owner.
@@ -76,13 +82,21 @@ func bearerToken(r *http.Request) (string, bool) {
 // authorize authenticates the request (401 when the token is missing or
 // unknown) and checks the route's access level (403).
 func (s *Server) authorize(r *http.Request, level authLevel) (*principal, *apiError) {
-	token, ok := bearerToken(r)
-	if !ok {
-		return nil, errUnauthorized
-	}
-	p, ok := s.auth.lookup(token)
-	if !ok {
-		return nil, errUnauthorized
+	var p *principal
+	if len(r.Header.Values("Authorization")) == 0 && s.sessions != nil {
+		// Browser session (S7a): cookie plus CSRF for unsafe methods.
+		var e *apiError
+		if p, e = s.sessionPrincipal(r); e != nil {
+			return nil, e
+		}
+	} else {
+		token, ok := bearerToken(r)
+		if !ok {
+			return nil, errUnauthorized
+		}
+		if p, ok = s.auth.lookup(token); !ok {
+			return nil, errUnauthorized
+		}
 	}
 	if level == authAdmin && !p.admin {
 		return p, errForbidden
