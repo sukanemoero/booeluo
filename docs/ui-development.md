@@ -20,7 +20,9 @@ Do not overwrite existing local files with a fresh-install template. Build the U
 
 Open the configured HTTPS address (default https://127.0.0.1:8080). Use the token from `deploy/secrets/api_client_token`. For administrator access, explicitly enable `api.session.allow_admin` in the local YAML and use the admin token. Keep secure cookies enabled.
 
-On Upload, select **Store + source metadata, no AI (p1-storage-v2)** before choosing images, unless the AI deployment is separately configured and verified. The current UI's initial selection is the full-analysis plan. Leave external AI transfer unchecked for local-only storage.
+On Upload, the plan list comes from the server (`GET /v1/system/ai`). Without AI the initial selection is **Store + source metadata, no AI (p1-storage-v2)**, and the AI plans are listed as unavailable with the server's reason. The browser remembers the last selected plan; if that plan can no longer run, the page switches to the server's default and says so. External AI transfer approval is never pre-checked: leave it unchecked for local-only storage.
+
+Administrators can open **System > AI** to see whether AI is enabled, each capability's profile, model, connection and blocked reason, the budget accounts, and which plans can run. A disabled AI is shown as a setting, not as a fault; provider configuration problems and budget problems are labelled separately.
 
 ### Troubleshooting
 
@@ -31,6 +33,7 @@ On Upload, select **Store + source metadata, no AI (p1-storage-v2)** before choo
 | Login rejected | Use the correct API token and HTTPS origin. |
 | Library cannot load | Confirm Booru is running, the service key is mounted and `api.booru.enabled` is true. |
 | Upload is waiting | Verify ingestion, metadata and ClamAV, and use the storage-only plan. |
+| Upload is held or shows "plan unavailable" | The selected plan cannot run on this server; the row shows the reason. Pick an available plan, or see System > AI. |
 
 The following sections are for UI developers and advanced operators.
 
@@ -129,6 +132,7 @@ React + TypeScript + Vite with pnpm; see `web/package.json`.
 - `make web-install`, `make web-build` (output `web/dist`, usable as `api.ui.dir`), `make web-test` (typecheck, ESLint, Vitest), `make web-e2e` (Playwright).
 - `pnpm dev` in `web/` serves on `http://127.0.0.1:5173` with the `/v1` proxy above (`BOOELUO_API` overrides the target).
 - `pnpm gen:api` regenerates `src/core/api/schema.d.ts` from `api/openapi.yaml`; feature code imports the aliases in `src/core/api/types.ts`.
+- Plan selection: `src/core/ai` reads `GET /v1/system/ai` (any signed-in principal). The Upload page offers only plans the server reports as available and defaults to the server's `default_plan`; while the status is loading or unavailable (for example an older server) only storage plans are selectable. Waiting queue items whose plan became unavailable are held, not sent. `src/core/jobs/failureHelp.ts` gives budget, provider-configuration and transfer-approval failures their own wording.
 - Structure: `src/core` (API client, errors, session, query keys, job event stream, shell, components) and one folder per area under `src/features` (Library, Upload, Explore, Processing, System). Each exports a `FeatureModule` (`src/core/routing/module.ts`) and is registered in `src/app/modules.ts`; core never imports a feature.
 - E2E runs against a running API. It reads `BOOELUO_E2E_CLIENT_TOKEN_FILE`, `BOOELUO_E2E_ADMIN_TOKEN_FILE` and `BOOELUO_E2E_PICTURES` (a directory of local JPEG fixtures; variants are made with Python Pillow) at run time. `PW_CHROMIUM_PATH` selects a system Chromium-based browser when Playwright has none; `SHOTS_DIR` enables the screenshot capture spec.
-- Part-2 E2E (Explore, Processing, System) also reads `BOOELUO_E2E_PROVIDER_MOCK` (default `http://127.0.0.1:55750`; its `/healthz` request counts prove that navigation repeats no model request) and `BOOELUO_E2E_C1_DIR` (the mock stack's directory; the provider-outage test stops and restarts the provider mock there and is skipped without it). `SHOTS2_DIR` enables the part-2 screenshot spec. The specs expect a seeded mock stack, for example `C1_REGION_MODE=always env/c1-stack.sh up --mock && env/c1-seed-mock.sh 4 seed-2`.
+- Part-2 E2E (Explore, Processing, System) also reads `BOOELUO_E2E_PROVIDER_MOCK` (default `http://127.0.0.1:55750`; its `/healthz` request counts prove that navigation repeats no model request) and `BOOELUO_E2E_C1_DIR` (the mock stack's directory; the provider-outage test stops and restarts the provider mock there and is skipped without it). `SHOTS2_DIR` enables the part-2 screenshot spec. The upload specs select `p2-semantic-v3` explicitly and therefore need AI enabled on that stack. The specs expect a seeded mock stack, for example `C1_REGION_MODE=always env/c1-stack.sh up --mock && env/c1-seed-mock.sh 4 seed-2`.

@@ -11,6 +11,7 @@ booeluo has four levels of tests: unit tests that need nothing, integration test
 - [Integration tests](#integration-tests)
 - [End-to-end test](#end-to-end-test)
 - [Bootstrap tests](#bootstrap-tests)
+- [AI configuration tests](#ai-configuration-tests)
 - [Database privilege tests](#database-privilege-tests)
 - [Booru tests](#booru-tests)
 - [Acceptance tests](#acceptance-tests)
@@ -115,6 +116,31 @@ BOOELUO_BOOTSTRAP_LIVE_PORT_BASE=56400 BOOELUO_BOOTSTRAP_LIVE_DIR=/tmp/booeluo-b
 ```
 
 It bootstraps `<project>-pg1` (1/1) and `<project>-pg2` (2/1) to healthy, reruns them to show that secrets, volumes and containers are unchanged, shows that a count change is refused, and removes both projects with their volumes.
+
+## AI configuration tests
+
+All of these use mock providers (an `httptest` server on loopback) and never contact a real provider or read a real key. No test in the repository makes a paid call.
+
+| What | Where | Needs |
+|---|---|---|
+| Provider file: version 2, legacy format, strict decoding, all problems reported together, authentication modes, key from file or environment, relative path anchoring, secrets never in errors, the three committed templates | `internal/infrastructure/providers` (`TestRegistry*`) | nothing |
+| Budget account limits and the budget gate | `internal/infrastructure/budget` | nothing |
+| `providers` application settings and environment overrides | `internal/core/config` (`config_providers_test.go`) | nothing |
+| Plan bindings: default bindings keep the plan identity, custom bindings, missing bindings | `internal/core/jobs` (`plan_bindings_test.go`) | nothing |
+| Wiring: the templates bind as documented, only the keys of the requested capabilities are read, gates follow the budget accounts, an exhausted budget sends nothing, billing decides the settlement, plan availability | `internal/modules/aiwire` | nothing |
+| Upload refusal of unavailable plans, replay stability across a binding change, the status endpoint | `internal/modules/api` (`uploads_bindings_test.go`, `system_ai_test.go`) | nothing |
+| Compose overlay and Makefile: provider file and key mounts per service, nothing AI-related without the overlay, the `BOOELUO_AI_ENABLED` switch, the `ai-*` targets, the preflight, the key directory of `secrets-init`, ignored files | `tests/bootstrap` (`ai_test.go`: `TestAIOverlayWiring`, `TestNoAIWithoutOverlay`, `TestMakeAISwitch`, `TestMakeAITargets`, `TestAIPreflight`, `TestSecretsInitAIDirectory`, `TestAIFilesIgnored`) | a compose provider for the render tests |
+| Native budget ledger in PostgreSQL: reserve and settle, unknown outcome held until resolved, limits, concurrent reservations against one cap, legacy spending needs an opening balance, the gate on the ledger | `internal/infrastructure/postgres` (`budget_ledger_integration_test.go`, `TestIntegrationBudget*`) | `BOOELUO_TEST_POSTGRES_DSN` |
+| Provision, open and call against a mock provider with the ledger | `internal/modules/aiwire` (`TestIntegrationProvisionOpenAndCall`) | `BOOELUO_TEST_POSTGRES_DSN` |
+
+The ledger tests are skipped unless `BOOELUO_TEST_POSTGRES_DSN` points at a disposable PostgreSQL with pgvector, exactly like the other [integration tests](#integration-tests); `make test-integration` starts one and sets it. Without the variable, `go test ./...` reports them as skipped, which is not a pass of the ledger.
+
+```bash
+go test ./internal/infrastructure/providers/ ./internal/infrastructure/budget/ ./internal/modules/aiwire/ ./tests/bootstrap/
+BOOELUO_TEST_POSTGRES_DSN='postgres://it:it@127.0.0.1:55432/it?sslmode=disable' \
+  go test -count=1 -run 'TestIntegrationBudget|TestIntegrationProvisionOpenAndCall' \
+  ./internal/infrastructure/postgres/ ./internal/modules/aiwire/
+```
 
 ## Database privilege tests
 

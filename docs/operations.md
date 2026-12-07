@@ -8,6 +8,7 @@ How to run the booeluo stack with Compose, what the one-shot `migrate` step does
 - [Processing database roles](#processing-database-roles)
 - [Storage ingestion](#storage-ingestion)
 - [Source metadata](#source-metadata)
+- [AI services](#ai-services)
 - [Rootless Podman](#rootless-podman)
 - [Images](#images)
 - [TLS in Compose](#tls-in-compose)
@@ -39,6 +40,8 @@ make ingestion-up
 make metadata-up
 ```
 
+With `BOOELUO_AI_ENABLED=true` in `deploy/.env`, `make compose-up` also starts the AI workers ([AI services](#ai-services)).
+
 Open the configured URL. For the local library template, it is https://127.0.0.1:8080 unless you changed the port. A restart may require signing in again. Do not repeat bootstrap or database provisioning just to restart.
 
 ### Stop without losing images
@@ -50,7 +53,7 @@ make booru-down
 make compose-down
 ```
 
-If you explicitly started semantic workers, stop them first with `make semantic-down`. These commands keep all data volumes and credentials. Do not run a volume prune or use `down -v` unless you deliberately intend to erase the library.
+With AI enabled, `make compose-down` also stops `worker-attributes` and `worker-vision`. If you started them explicitly with `make semantic-up` while AI was disabled, stop them first with `make semantic-down`. These commands keep all data volumes and credentials. Do not run a volume prune or use `down -v` unless you deliberately intend to erase the library.
 
 ### Apply a local setting change
 
@@ -62,11 +65,11 @@ ENGINE=${CONTAINER_ENGINE:-podman}
   up -d --no-deps --force-recreate --wait api
 ```
 
-For topology, database credentials, storage or AI settings, follow the relevant reference rather than blindly recreating services. Do not change server counts to troubleshoot an existing library. Rebuild the browser with `make web-build` when its source changes.
+After a change to the AI provider file or a provider key file, run `make ai-check` and then `make ai-up` ([AI services](#ai-services)). For topology, database credentials or storage settings, follow the relevant reference rather than blindly recreating services. Do not change server counts to troubleshoot an existing library. Rebuild the browser with `make web-build` when its source changes.
 
 ## Running with Compose
 
-The install sequence (`make secrets-init`, `make bootstrap`, `make compose-up`, checks, `make compose-down`) is in [installation.md](installation.md#quick-install). Without `make bootstrap`, `make compose-up` still creates missing secrets and starts everything, but on a new database `migrate` fails until the database roles exist: run `make processing-db-provision` once the `postgres` service is healthy and `make compose-up` again (see [Processing database roles](#processing-database-roles)).
+The install sequence (`make secrets-init`, `make bootstrap`, `make compose-up`, checks, `make compose-down`) is in [installation.md](installation.md#5-initialize-and-start-services). Without `make bootstrap`, `make compose-up` still creates missing secrets and starts everything, but on a new database `migrate` fails until the database roles exist: run `make processing-db-provision` once the `postgres` service is healthy and `make compose-up` again (see [Processing database roles](#processing-database-roles)).
 
 The `compose-*` targets use Podman by default (`podman compose`, which delegates to the installed compose provider). Set `CONTAINER_ENGINE=docker` to use Docker Compose. The compose provider must be Docker Compose v2.20.2 or later, because the Compose file uses `depends_on.required`.
 
@@ -78,13 +81,17 @@ The `compose-*` targets use Podman by default (`podman compose`, which delegates
 | `postgres-booru` | second, independent PostgreSQL server reserved for Booru's native database (profile `bundled-postgres-booru`, only with `make bootstrap POSTGRES_INSTANCES=2`), volume `postgres-booru-data`, secret `booru_postgres_password`, host port `127.0.0.1:${BOOELUO_BOORU_POSTGRES_HOST_PORT:-5433}`; no Processing role connects to it |
 | `nats` | NATS 2.15.3 with JetStream (profiles `bundled`, `bundled-nats`), volume `nats-data`, host port `127.0.0.1:${BOOELUO_NATS_HOST_PORT:-4222}`; monitoring is not published |
 | `db-provision` | one-shot, profile `provision` only (never started by `up`): explicit privileged provisioning of the Processing database roles; run by `make processing-db-provision` / `make processing-db-check` and by `make bootstrap` on a new `postgres` volume |
-| `migrate` | one-shot, as the migration role `booeluo_migrator`: migrations, profile seeding, fixture registration, JetStream provisioning |
+| `migrate` | one-shot, as the migration role `booeluo_migrator`: migrations, profile seeding, fixture registration, JetStream provisioning; with the AI overlay also the AI state of the provider file (profiles, vector space, budget accounts) |
 | `api` | HTTP API, published on `127.0.0.1:${BOOELUO_API_HOST_PORT:-8080}` |
 | `coordinator` | scheduling role |
 | `outbox` | outbox publisher |
 | `worker-embedding` | embedding worker |
 | `worker-ingestion` | storage ingestion worker, profile `ingestion` only (opt-in, `make ingestion-up`; [Storage ingestion](#storage-ingestion)) |
 | `worker-metadata` | source metadata worker, profile `metadata` only (opt-in, `make metadata-up`; [Source metadata](#source-metadata)) |
+| `worker-attributes` | attributes worker, profile `semantic` only: measures stored originals of the analysis plans and writes the derivative images the AI steps send ([AI services](#ai-services)) |
+| `worker-vision` | vision worker, profile `semantic` only: the provider calls for vision, region detection and comparison; needs the AI overlay `deploy/compose.ai.yaml` and refuses to start without it |
+
+The optional overlay [deploy/compose.ai.yaml](../deploy/compose.ai.yaml) adds the AI provider file, the provider key directory and the `BOOELUO_PROVIDERS_*` settings to `migrate`, `api`, `worker-vision` and `worker-embedding`. The Makefile adds it, and the profile `semantic`, when `BOOELUO_AI_ENABLED=true` ([AI services](#ai-services)).
 
 - `make compose-up` runs `up -d --build --wait` with the profiles recorded by `make bootstrap` (see [Bootstrap](#bootstrap)) or, when nothing is recorded, `COMPOSE_PROFILES=bundled` (override with `COMPOSE_PROFILES=`, `bundled-postgres` or `bundled-nats`). Start order: `migrate` waits until the bundled `postgres` and `nats` are healthy; `api`, `coordinator`, `outbox` and `worker-embedding` wait until `migrate` exited 0 (`service_completed_successfully`) and until the bundled services they use are healthy. All dependencies on `postgres` and `nats` are `required: false`, so a disabled profile does not block anything. `--wait` accepts the exited one-shot `migrate` and returns once every long-running service reports healthy; a failed `migrate` or a role that never becomes healthy makes it fail.
 - Every long-running role has a health check that runs the role binary itself, `/app -healthcheck`, because the scratch images contain no shell or HTTP client (see [Health and metrics](#health-and-metrics)). Interval 10s, timeout 8s, 3 retries, 60s start period.
@@ -94,7 +101,7 @@ The `compose-*` targets use Podman by default (`podman compose`, which delegates
 - Role containers run as one replica each with a read-only root file system, no capabilities, `no-new-privileges`, as a non-root user (UID/GID 65532), with memory and PID limits and `restart: unless-stopped`. The bundled PostgreSQL and NATS containers also run with `no-new-privileges`, a PID limit and all capabilities dropped; PostgreSQL keeps only `CHOWN`, `DAC_OVERRIDE`, `SETUID` and `SETGID`, which its entrypoint needs to prepare the data directory before it drops to the `postgres` user (the server itself then has no effective capabilities), and NATS keeps none. Every stop grace period exceeds the configured `shutdown.timeout` (30s): 40s for the four roles, `migrate` and NATS, 60s for PostgreSQL. Configuration is mounted at `/etc/booeluo/config.yaml` (`BOOELUO_CONFIG_FILE` selects another host file) and passwords and tokens as Compose secrets under `/run/secrets/`.
 - `make compose-down` stops and removes the containers with the same profiles (the recorded ones when present, so a second PostgreSQL server is not left running) and keeps the volumes. `podman compose -f deploy/compose.yaml down -v` deletes all data, including the database; use it only on purpose.
 - Use `podman compose -p <name> -f deploy/compose.yaml ...` for an isolated project. Volume and network names are project-scoped, so a test project never touches the default project's data. The acceptance runner does this for you (see [Acceptance test stack](#acceptance-test-stack)).
-- `make compose-config` validates the Compose file without profiles, with `bundled`, with a non-default schema, with the TLS overlay plus TLS variables, with the committed `deploy/.env.example` and `deploy/compose.override.example.yaml`, and with the acceptance overlays, and then every bootstrap topology (`POSTGRES_INSTANCES` 0/1/2 × `NATS_INSTANCES` 0/1, through `deploy/bootstrap.sh render` with placeholder external hosts) (a local `deploy/compose.override.yaml` is included when present); it starts nothing.
+- `make compose-config` validates the Compose file without profiles, with `bundled`, with a non-default schema, with the TLS overlay plus TLS variables, with the committed `deploy/.env.example` and `deploy/compose.override.example.yaml`, with the acceptance overlays, with the AI overlay plus the profile `semantic` (default and explicit provider paths), and then every bootstrap topology (`POSTGRES_INSTANCES` 0/1/2 × `NATS_INSTANCES` 0/1, through `deploy/bootstrap.sh render` with placeholder external hosts) (a local `deploy/compose.override.yaml` is included when present); it starts nothing.
 
 To use external PostgreSQL or NATS instead of the bundled containers, see [configuration.md](configuration.md#external-services-and-compose-profiles).
 
@@ -248,7 +255,7 @@ Not automated. For the migration or runtime role: generate a new value, set it i
 
 P1 B3. `worker-ingestion` stores storage-plan uploads (`POST /v1/uploads?plan=p1-storage-v1`) in Moebooru and verifies them; the algorithm, transformation and retention rules are in [booru.md](booru.md#storage-ingestion). It is opt-in: without the Compose profile `ingestion` the stack keeps the P0 behavior, and storage-plan jobs simply wait (the step is dispatched but nobody consumes it until the worker runs, then it is picked up; a step whose redispatch budget runs out ends `redispatch_exhausted` and can be retried).
 
-Start it after the Processing stack and Moebooru; the commands are in [installation.md, step 11](installation.md#11-enable-permanent-storage-in-moebooru-optional). `migrate` provisions its JetStream consumer (`worker-ingestion` on the `IMAGEGRAPH_JOBS` stream). `make ingestion-up` builds and starts `worker-ingestion` with the recorded profiles plus `booru,ingestion`; `make ingestion-down` stops and removes only that container.
+Start it after the Processing stack and Moebooru; the commands are in [installation.md, section 5](installation.md#5-initialize-and-start-services). `migrate` provisions its JetStream consumer (`worker-ingestion` on the `IMAGEGRAPH_JOBS` stream). `make ingestion-up` builds and starts `worker-ingestion` with the recorded profiles plus `booru,ingestion`; `make ingestion-down` stops and removes only that container.
 
 `make ingestion-up` adds `deploy/compose.booru.yaml` (where the `moebooru` service lives) and refuses to start without `moebooru_service_api_key`. Moebooru is not a Compose dependency of the worker: with an external Booru set `BOOELUO_BOORU_ENDPOINT` (and `booru.tls.*` for https), and while the Booru is unreachable uploads are retried with backoff, never dropped.
 
@@ -297,7 +304,7 @@ P1 B4. `worker-metadata` reads the original metadata of stored posts (tags, the 
 
 It is opt-in: without the Compose profile `metadata`, `p1-storage-v2` jobs store the image and then wait at the metadata step (storage stays `stored`; the step is picked up once the worker runs, or ends `redispatch_exhausted` and can be retried). AI workers are not needed for either plan.
 
-Start it after the Processing stack and Moebooru, usually together with the ingestion worker ([installation.md](installation.md#optional-permanent-storage-in-moebooru)). `make metadata-up` builds and starts `worker-metadata` with the recorded profiles plus `booru,metadata`; `make metadata-down` stops and removes only that container.
+Start it after the Processing stack and Moebooru, usually together with the ingestion worker ([installation.md](installation.md#5-initialize-and-start-services)). `make metadata-up` builds and starts `worker-metadata` with the recorded profiles plus `booru,metadata`; `make metadata-down` stops and removes only that container.
 
 `make metadata-up` adds `deploy/compose.booru.yaml` and refuses to start without `moebooru_service_api_key`. Moebooru is not a Compose dependency of the worker: with an external Booru set `BOOELUO_BOORU_ENDPOINT` (and `booru.tls.*` for https). While the Booru or PostgreSQL is unreachable the step is retried with backoff (`metadata.worker.retry_backoff_*`, at most 6 attempts); a failed metadata step never changes the storage result and never deletes or re-uploads anything.
 
@@ -312,6 +319,92 @@ Following a job: `GET /v1/jobs/<id>` shows a `metadata` object next to `storage`
 | `stale` | available, but the last success is older than `api.metadata_stale_after` (default 30 days; derived by the API when read) | request a refresh if you need current data |
 | `failed` | the last attempt failed (safe code); an earlier snapshot stays readable | fix the cause (Booru reachable, service account valid: `make booru-check`), then refresh |
 | `content_conflict` | the post's reported MD5 differs from the verified stored content: the post was replaced in Moebooru. No snapshot is applied, storage stays as verified, the step fails with `metadata_content_conflict` | inspect the post in Moebooru by hand; booeluo does not handle content replacement in P1 (deferred), so neither a refresh nor a retry resolves it while the post differs |
+
+## AI services
+
+AI is optional. It is enabled by `BOOELUO_AI_ENABLED=true` in `deploy/.env`, a provider file and provider key files; the first-time procedure is in [installation.md](installation.md#ai-providers) and every setting in [configuration.md](configuration.md#ai-providers). This section covers running it.
+
+Which service does what:
+
+| Service | AI work | Reads provider keys |
+|---|---|---|
+| `migrate` (one-shot) | validates the provider file and registers its profiles, vector space and budget accounts on every run | never |
+| `api` | embeds text search queries, reranks text results, decides which upload plans can run, serves `GET /v1/system/ai` | yes |
+| `worker-attributes` | prepares the reduced image copies (derivatives) that are sent; calls no provider | no |
+| `worker-vision` | vision, region detection and comparison calls | yes |
+| `worker-embedding` | image embedding and indexing calls | yes |
+
+The analysis plans store the image first, so they also need Moebooru, `worker-ingestion` and, for the metadata step, `worker-metadata`. `make compose-up` and `make ai-up` never start those: use `make booru-up`, `make ingestion-up` and `make metadata-up`.
+
+### Enable, restart and disable
+
+| Goal | Commands | What happens |
+|---|---|---|
+| Validate the provider file | `make ai-check` | prints a non-secret summary or every problem; no database, no key, no provider call. Works with AI disabled too. |
+| Start with AI | `make compose-up` (with `BOOELUO_AI_ENABLED=true`) | preflight of the provider file, key directory and Moebooru service key; `migrate` provisions the AI state; `worker-attributes` and `worker-vision` start with the rest |
+| Apply a changed provider file or key | `make ai-check`, then `make ai-up` | `migrate` runs again, then `api`, `worker-embedding`, `worker-attributes` and `worker-vision` are recreated so they read the current file and keys |
+| Stop only the AI workers | `make ai-down` | removes `worker-attributes` and `worker-vision`; `api` and `worker-embedding` keep their provider configuration |
+| Disable AI cleanly | `make ai-down`, set `BOOELUO_AI_ENABLED=false`, `make compose-up` | `api`, `worker-embedding` and `migrate` are recreated without the overlay; nothing AI-related stays mounted |
+
+The provider file and the keys are read when a service starts. Editing the file changes nothing in a running service, so always finish a change with `make ai-up`. `api` is restarted by `make ai-up`: browser sessions are kept in memory, and users sign in again.
+
+When AI is enabled, an unusable provider file stops `migrate`, and the services that wait for it do not start. This includes `api`, so a broken AI configuration also takes the library offline until it is fixed or AI is disabled. Run `make ai-check` before every `make compose-up` or `make ai-up` after an edit.
+
+After disabling AI, uploads that select an analysis plan are refused with `400 plan_unavailable` (`AI is disabled on this server`), and jobs already waiting at an AI step stay there until AI is enabled again or they are canceled. Stored results, vectors, the provider file, the keys and the budget history are kept.
+
+### AI status
+
+- `make ai-status` prints the budget accounts (below).
+- `GET /v1/system/ai` (any signed-in principal) reports the capabilities, the plans that can run and the budget summary; the browser shows it under **System > AI** for administrators. A configured capability whose worker (`worker-vision`, or `worker-embedding` for embeddings) has no ready heartbeat is reported with `blocked_code` `worker_unavailable`.
+- `GET /v1/system/health` (admin) shows the heartbeats of `worker-attributes` and `worker-vision` like those of every other role.
+
+### AI budget
+
+Every provider call is reserved against a budget account in PostgreSQL before it is sent and settled afterwards ([configuration.md](configuration.md#budget)). Nothing here reads a key or contacts a provider.
+
+```bash
+make ai-status        # cap, settled, reserved, unresolved, remaining, attempts per account
+make ai-unresolved    # reservations that hold money without a known outcome
+```
+
+Reading `make ai-status`:
+
+| Field | Meaning |
+|---|---|
+| `cap_usd` | the configured cap |
+| `settled_usd` | what finished calls cost |
+| `in_flight_reserved_usd` | reserved by calls in flight |
+| `unresolved_usd` | held by calls whose outcome is unknown |
+| `remaining_total_usd` | `cap_usd` minus the three amounts above |
+| `attempts`, `max_attempts`, `remaining_attempts` | calls admitted so far and the limit |
+| `open_paid_reservations` | ids of paid reservations not yet settled: normally calls in flight |
+| `unknown_reservations` | ids of reservations settled as unknown and not yet resolved |
+
+**When calls are blocked for budget.** A job step that fails with `budget_refused` is not retried automatically. Raise the limit in the provider file (`make ai-check`, `make ai-up`) or resolve unknown reservations, then retry the job (`POST /v1/jobs/{id}/retry`, or the retry button).
+
+**Resolving a reservation.** An unknown outcome (for example a connection lost after the request was sent) keeps its reserved amount held; nothing expires. To release it:
+
+1. `make ai-unresolved` and note the `reservation_id`, model and creation time.
+2. Find out what the provider charged for that request (its activity page or invoice). Use `0` when the request never ran.
+3. Record it:
+
+   ```bash
+   ENGINE=${CONTAINER_ENGINE:-podman}
+   "$ENGINE" compose -f deploy/compose.yaml -f deploy/compose.ai.yaml run --rm --no-deps migrate \
+     -budget-resolve res-0123456789abcdef -actual-usd 0.0042 -note "provider activity page, 2026-12-08"
+   ```
+
+   Add `-f deploy/compose.override.yaml` after the AI overlay when you use a local override.
+
+Expected result: a JSON document with `"resolved"` and the updated account. The stated amount is added to `settled_usd`, the held amount leaves `unresolved_usd`, and the note is stored with the resolution. A reservation is resolved exactly once.
+
+A reservation listed as `open` normally belongs to a call in flight and settles by itself. If it stays `open` although no AI service is working (for example after a crash between reserving and settling), resolve it the same way. While it is open it occupies one of the account's `max_concurrent_paid` slots, so a stuck open reservation can make every further paid call wait.
+
+**Lowering or raising a cap, and the opening balance:** see [configuration.md](configuration.md#budget). Usage is never reset by a restart, a recreated container, a replaced key or a changed limit.
+
+### Rotating a provider key
+
+Replace the key file under `deploy/secrets/ai/` (one line, mode 0644) and run `make ai-up`. Revoke the old key at the provider. The budget account is not affected.
 
 ## Rootless Podman
 
@@ -398,6 +491,10 @@ go run ./cmd/migrate -config configs/booeluo.example.yaml \
 - Fixtures must be small, synthetic, non-private files.
 
 `migrate -seed-profiles` registers the built-in `mock-embedding-v1` provider profile. It is idempotent; a different definition under the same ID fails, since profiles are immutable. Workers verify the profile at startup and refuse to start without it.
+
+`-seed-profiles` also registers the reviewed AI profiles and their vector space; they are inert while AI is disabled. With AI enabled and a version-2 provider file, every `migrate` run additionally registers what the file declares, without a flag: its profiles, the vector space of its embedding profile and its budget accounts with their limits. This is idempotent; a profile or space that exists with another definition, or a new budget account on a database with earlier paid calls and no opening balance, makes `migrate` fail with the reason ([configuration.md](configuration.md#error-messages)). The long-running roles never write this state; they verify it at startup.
+
+`migrate` also has four operator flags that run instead of a migration and exit: `-ai-check` (validate the provider file, print its non-secret summary; no database), `-budget-status`, `-budget-unresolved` and `-budget-resolve <reservation-id> -actual-usd <decimal> -note <text>` ([AI budget](#ai-budget)).
 
 In Compose, the `migrate` service runs `-provision-nats -seed-profiles -fixture-root /var/lib/booeluo/fixtures -register-fixture ${BOOELUO_FIXTURE_REF:-images/gradient-4x4.ppm}`.
 
@@ -602,6 +699,7 @@ make backup-verify BACKUP_PATH=$BACKUP_DIR/bk-… BACKUP_EXPECT_SHA256=<digest>
 `BACKUP_PROJECT` defaults to `COMPOSE_PROJECT_NAME`, else `booeluo`. Both tools refuse output directories inside the repository and a secrets directory inside `BACKUP_DIR`. A directory they create is mode 0700, every file 0600; an existing parent directory is not changed. Secret values are never printed.
 
 - **Record the backup digest out of band.** `make backup` prints `backup digest (sha256 of SHA256SUMS…)`. `SHA256SUMS` covers `manifest.json` and every dump and archive, so this one value pins the whole backup. Keep it somewhere other than the backup medium (a ticket, a password manager). Without it, the checksums inside the directory only detect accidental damage, not a deliberate rewrite, and the restore has to trust the directory as it is.
+- **AI files are not in either artifact.** The secrets bundle copies the files directly inside the secrets directory, `deploy/.env`, `deploy/compose.override.yaml`, `deploy/config/booeluo.local.yaml` and the bootstrap state. It does **not** include the provider key directory `deploy/secrets/ai/` or the provider file `deploy/config/providers.yaml`. Keep your own protected copy of the provider file, and keep the provider keys in your password manager (or issue new ones after a restore). The budget ledger, the registered profiles and the vectors are tables of the Processing database and are part of the data backup.
 - **Protect both artifacts.** The data backup contains the private images and the Moebooru database (user password hashes and the service account's API key). The secrets bundle contains every password and token. Neither is encrypted by these tools: encrypt them (e.g. `gpg --encrypt`) and store them apart.
 
 ### Restoring (into a new project only)

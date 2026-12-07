@@ -13,13 +13,13 @@ Keep your illustrations in a private collection, organize them with tags, and ex
 - **Private by design.** Keep the library on your own server. External image analysis requires explicit transfer approval.
 - **Browser interface.** Browse the library, manage uploads, explore analysis results and monitor processing.
 
-booeluo is under active development. Permanent storage and the basic processing pipeline can run without an AI subscription. The web interface and real AI providers require additional setup; automatic tag writeback is currently disabled.
+booeluo is under active development. Permanent storage and the basic processing pipeline run without any AI account. **AI is optional and off by default**: you enable it with one switch, a provider file and an API key file, each provider call is checked against a spending cap you set, and you can use a hosted provider such as OpenRouter, a self-hosted endpoint, or a mix. Automatic tag writeback is currently disabled.
 
 ## Getting started
 
 On a Linux computer with Podman or Docker, follow the [installation guide](docs/installation.md). It includes ready-to-copy settings, permanent storage, the browser interface and your first upload. No AI account or developer test suite is required.
 
-Already installed? See [daily operations](docs/operations.md#daily-operations-step-by-step) to start, stop or maintain your library. For custom ports, connections and optional AI configuration, see [configuration](docs/configuration.md#where-to-change-settings).
+Already installed? See [daily operations](docs/operations.md#daily-operations-step-by-step) to start, stop or maintain your library. For custom ports and connections, see [configuration](docs/configuration.md#where-to-change-settings). To turn on AI, follow [AI providers](docs/installation.md#ai-providers) in the installation guide; every provider, model and budget setting is in the [AI reference](docs/configuration.md#ai-providers).
 
 ## Documentation
 
@@ -27,7 +27,7 @@ Already installed? See [daily operations](docs/operations.md#daily-operations-st
 |---|---|
 | [Installation](docs/installation.md) | Install booeluo from scratch and upload your first image |
 | [Web UI](docs/ui-development.md#local-web-ui-step-by-step) | Set up the browser interface and sign in |
-| [Configuration](docs/configuration.md) | Customize settings, connections, ports and credentials |
+| [Configuration](docs/configuration.md) | Customize settings, connections, ports, credentials and optional AI providers |
 | [Moebooru](docs/booru.md) | Set up and manage permanent image storage |
 | [Operations](docs/operations.md) | Start, stop, maintain, back up and restore your collection |
 | [Security](docs/security.md) | Understand exposure, credentials and image privacy |

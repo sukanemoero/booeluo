@@ -21,6 +21,7 @@ This document describes how booeluo processes a job: which component owns what, 
 - [Source metadata flow](#source-metadata-flow)
 - [Inputs and fixtures](#inputs-and-fixtures)
 - [Mock embedder](#mock-embedder)
+- [AI providers and budget](#ai-providers-and-budget)
 - [Database schema](#database-schema)
 
 ## Components
@@ -423,9 +424,33 @@ Fixtures are registered explicitly with `migrate -register-fixture`, never from 
 
 ## Mock embedder
 
-The only provider profile is `mock-embedding-v1`: provider `booeluo-mock`, model `sha256-mock-embedding` version `v1`, dimension 8, preprocessing `raw-bytes.v1`. It exists so the pipeline can be exercised without a model, and its vectors carry no semantic meaning.
+The built-in profile of the default plan is `mock-embedding-v1`: provider `booeluo-mock`, model `sha256-mock-embedding` version `v1`, dimension 8, preprocessing `raw-bytes.v1`. It exists so the pipeline can be exercised without a model, and its vectors carry no semantic meaning.
 
 `seed = SHA-256("booeluo/mock-embedding.v1" ‖ 0x00 ‖ profile fingerprint ‖ SHA-256(bytes))`; component *i* is `2·u_i/2^32 − 1`, where `u_i` is the first 4 bytes (big endian) of `SHA-256(seed ‖ uint32be(i))`, with the magnitude raised to at least 2^-10, and the vector is then L2-normalized to float32. The same bytes and profile always give the same vector, any change to either changes it, and every component is finite, non-zero and normal.
+
+## AI providers and budget
+
+Real provider calls are optional and configured by a provider file ([configuration.md](configuration.md#ai-providers)). The parts:
+
+| Part | Package | Responsibility |
+|---|---|---|
+| Provider registry | `internal/infrastructure/providers` (`registry.go`) | parses and validates the provider file: named **connections** (endpoint, dialect, authentication, TLS, declared capabilities, budget account, billing mode) and **profiles** that bind each capability (`vision`, `embedding`, `rerank`, `regions`, `compare`) to one connection and model. A file without `version` is read as the legacy single-connection format. |
+| Adapters | `internal/infrastructure/providers` | one HTTP client per connection and one adapter per capability; a request is built only from the profile and the stored input, so neither a request nor model output can select another endpoint |
+| Budget gate | `internal/infrastructure/budget` | wraps every call: reserve, record the attempt, send, settle. One gate per budget account. |
+| Budget ledger | `internal/infrastructure/postgres` (`budget_ledger.go`, migrations `0025`, `0026`) | the accounts, reservations and account events in PostgreSQL; each operation is one transaction that locks the account row |
+| Wiring | `internal/modules/aiwire` | builds the runtime from the registry (`Catalog` without keys, `Open` with the keys of the requested capabilities), provisions the database state (`Provision`), decides plan availability and produces the status of `GET /v1/system/ai` |
+
+**Several connections.** Each capability resolves its own connection, so one deployment can use different endpoints for vision, embeddings and reranking. A role opens only the connections of the capabilities it runs (`api`: embedding for text queries, rerank; `worker-vision`: vision, regions, compare; `worker-embedding`: embedding) and therefore reads only their keys. The embedding profile serves image documents and text queries in one vector space; a separate text-only query embedder is not part of the model.
+
+**Profile identity.** A profile is registered in `provider_profiles` with a fingerprint over its id, capability, connection name, target, model, dimension, preprocessing, output contract and canonical request parameters. Profiles are immutable: `migrate` refuses a changed definition under an existing id, and a role refuses to start when the registered profile differs from its file. The embedding profile names its vector space; another dimension needs another space.
+
+**Plans bind profiles when a job is accepted.** The plans `p2-semantic-v2`, `p2-semantic-v3` and `p2-semantic-v3-refresh` take their provider profile ids from the provider file at acceptance (`internal/core/jobs/plan_bindings.go`). The resulting plan document is stored with the job, and the job's request hash is computed from that stored document, so a later change of the provider file never reinterprets an accepted job and an idempotent replay stays stable. A plan whose capabilities are not all bound is refused at upload (`400 plan_unavailable`).
+
+**Who writes shared AI state.** Only `migrate` registers profiles, the vector space and the budget accounts with their limits (on every run, for a version-2 file). The long-running roles verify that state at startup and never rewrite it, so a changed provider file takes effect through `migrate` and a restart.
+
+**The native ledger.** An account row holds the cap, the attempt limits, the concurrency limit and running totals. `Reserve` locks the row and admits the reservation only if `settled + reserved + unresolved + estimate` stays within the cap and the attempt and paid-concurrency limits hold; because the lock serializes all services, concurrent workers cannot overspend together. `Settle` replaces the reservation with the reported cost (or the estimate, for `billing: estimated`). An unknown outcome moves the amount to unresolved, where it stays committed until an operator resolves it. A free call reserves nothing and holds no paid slot but counts as an attempt. Limits changed in the file are applied by `migrate` and audited in `budget_account_events`; usage is never reset. A provider step maps a refused reservation to the blocked step error `budget_refused` (or the retryable `budget_concurrency`) and an unusable ledger to `budget_unavailable`; in each case nothing is sent.
+
+The legacy single-connection file keeps the earlier external campaign ledger as its budget authority; the two authorities cannot be combined.
 
 ## Database schema
 

@@ -10,20 +10,22 @@ All booeluo binaries read one YAML file, given with `-config <file>` or the `BOO
 - [Secrets](#secrets)
 - [Sections](#sections)
 - [Cross-section rules](#cross-section-rules)
+- [AI providers](#ai-providers)
 - [TLS](#tls)
 - [External services and Compose profiles](#external-services-and-compose-profiles)
 
 ## Where to change settings
 
-For the normal personal-library installation, copy the three local templates as described in [Installation](installation.md#step-2-choose-your-settings). The examples contain no secret values. No edits are necessary if you accept the defaults.
+For the normal personal-library installation, copy the three local templates as described in [Installation](installation.md#3-create-local-configuration-files). The examples contain no secret values. No edits are necessary if you accept the defaults.
 
 | File | Purpose | Common changes |
 |---|---|---|
-| `deploy/.env` | Host-side choices | Published ports, chosen application YAML, TLS directory |
-| `deploy/config/booeluo.local.yaml` | Application settings | Login policy, storage limits, internal service connections, optional AI |
+| `deploy/.env` | Host-side choices | Published ports, chosen application YAML, TLS directory, the AI switch `BOOELUO_AI_ENABLED` |
+| `deploy/config/booeluo.local.yaml` | Application settings | Login policy, storage limits, internal service connections |
 | `deploy/compose.override.yaml` | Container mounts | Web build, certificates, service secrets; normally keep the library template unchanged |
 | `deploy/secrets/` | Private credential files | Generated passwords and login tokens; never commit them |
-| `deploy/config/providers.local.yaml` | Future provider configuration | Connection and model routing, copied from the reference example only when deployment support is ready |
+| `deploy/config/providers.yaml` | AI provider file (optional; exists only when you use AI) | Connections, models, routing, budget caps; see [AI providers](#ai-providers) |
+| `deploy/secrets/ai/` | Provider API key files (optional) | One file per key, named by `api_key_file` in the provider file |
 
 ### Example: change the browser port
 
@@ -37,53 +39,39 @@ Open `deploy/config/booeluo.local.yaml` and change only `api.session.allow_admin
 
 The normal limit is 16 MiB and 16,777,216 pixels. The API upload limit, security-gate limit, scanner stream limit, decoder bounds and worker input limit must remain compatible. Do not increase just the API limit; see the role settings and [Cross-section rules](#cross-section-rules). Large-image support should be planned, not achieved by bypassing the scanner.
 
-### AI provider and writeback status
+### Example: enable or disable AI
 
-The standard installation intentionally leaves `providers.config_file` empty. Actual provider-backed execution still uses a mandatory external campaign ledger; the current scratch images do not include its Python runtime. The native ledger schema is not yet a wired replacement. There is no complete supported one-click AI deployment or Web UI provider setup at present.
+AI is off by default and the library works without it. To enable it you create a provider file and a key file and set `BOOELUO_AI_ENABLED=true` in `deploy/.env`; no application YAML has to be edited. The procedure is in [installation.md](installation.md#ai-providers) and every setting is described under [AI providers](#ai-providers).
 
-The [provider reference template](../deploy/config/providers.example.yaml) contains the reviewed OpenRouter connection and model defaults. It is not loaded automatically. The model and routing values are tied to reviewed immutable profiles: arbitrary replacement models may fail startup checks. Price values are the repository's recorded snapshot, not a current price quote. When the deployment path is ready, the local provider file and key must be mounted into the API and provider workers, and the budget ledger must be operational. Do not enable the commented provider path simply by adding a key.
-
-The reviewed paid text-reranker alternative is:
-
-```yaml
-rerank:
-  id: or-qwen3-rerank-8b-zdr-v1
-  model: qwen/qwen3-reranker-8b
-  routing:
-    only: [fireworks, primeintellect]
-    data_collection: deny
-    zdr: true
-  prices:
-    prompt_per_m: "0.20"
-    snapshot: openrouter-2026-12-07
-```
-
-The provider file is a reference for configuration and development, not permission to spend money or transfer images. Keep external image transfer opt-in. Automatic AI tag writeback is off by default; do not bypass the production send restriction or guard.
+Enabling AI does not by itself spend money or send an image anywhere: every call is reserved against the budget cap of the provider file first, and an image is sent to a provider only when external transfer was approved for it. Automatic AI tag writeback to Moebooru is off by default; do not bypass the production send restriction or its guard.
 
 ### Root configuration preview
 
-The version-2 root configuration example is a preview for the read-only `booeluoctl config`, `validate` and `plan` commands. It does not replace the live Compose installation settings yet. See [ADR 0002](adr/0002-root-config-w1-slice.md).
+The version-2 root configuration example ([configs/booeluo.v2.example.yaml](../configs/booeluo.v2.example.yaml)) is a preview for the read-only `booeluoctl config`, `validate` and `plan` commands (`make booeluoctl`, then `make config`, `make validate`, `make plan`). These commands install, start and change nothing, and no service reads that file: its `ai.enabled` key does not enable AI. The supported deployment path is `deploy/.env`, the application YAML under `deploy/config/` and, for AI, the provider file. See [ADR 0002](adr/0002-root-config-w1-slice.md).
+
+The "version 2" of the root configuration preview and the `version: 2` of the [provider file](#provider-file-version-2) are unrelated numbers of two different files.
 
 ## How configuration is loaded
 
 - The file is decoded strictly: unknown keys, multiple YAML documents and files over 1 MiB are rejected.
 - Built-in defaults apply to keys the file leaves out; they are listed in the tables below. Connection settings (host, database, user, URL, passwords, API principals) have no defaults and must be configured.
-- Every key listed below can be overridden with an environment variable named `BOOELUO_` plus the upper-cased path, for example `BOOELUO_POSTGRES_HOST`, `BOOELUO_WORKER_CONCURRENCY` or `BOOELUO_API_SSE_MAX_DURATION`. Durations use Go syntax (`30s`, `5m`), lists are comma-separated (`BOOELUO_API_UPLOADS_ALLOWED_FORMATS=png,jpeg`). The API principal list itself is YAML only; each principal's token can be overridden with `BOOELUO_API_PRINCIPAL_<NAME>_TOKEN_FILE` or `BOOELUO_API_PRINCIPAL_<NAME>_TOKEN` (name upper-cased).
+- **Environment over file.** The loader starts from the built-in defaults, applies the YAML file and then applies environment variables, so a variable always wins over the same key in the file. Every key listed below can be overridden with an environment variable named `BOOELUO_` plus the upper-cased path, for example `BOOELUO_POSTGRES_HOST`, `BOOELUO_WORKER_CONCURRENCY` or `BOOELUO_API_SSE_MAX_DURATION`. Durations use Go syntax (`30s`, `5m`), lists are comma-separated (`BOOELUO_API_UPLOADS_ALLOWED_FORMATS=png,jpeg`). The API principal list itself is YAML only; each principal's token can be overridden with `BOOELUO_API_PRINCIPAL_<NAME>_TOKEN_FILE` or `BOOELUO_API_PRINCIPAL_<NAME>_TOKEN` (name upper-cased).
 - A variable that is set but empty is an error, so a typo cannot silently fall back to a default.
-- Each role resolves and validates only what it needs. `api`, `coordinator` and `migrate` use PostgreSQL; `outbox` and `worker-embedding` use PostgreSQL and NATS; `worker-ingestion` and `worker-metadata` use PostgreSQL, NATS and the Booru HTTP client (`booru:`); `migrate -provision-nats` also loads NATS. Role sections (`outbox:`, `coordinator:`, `worker:`, `ingestion:`, `metadata:`, `api:`, and `health:` for the roles without an HTTP API) are validated only for the roles that use them, so one shared file can hold all of them.
+- Each role resolves and validates only what it needs. `api`, `coordinator` and `migrate` use PostgreSQL; `outbox` and `worker-embedding` use PostgreSQL and NATS; `worker-ingestion` and `worker-metadata` use PostgreSQL, NATS and the Booru HTTP client (`booru:`); `migrate -provision-nats` also loads NATS. The `providers` section is read by `api`, `worker-vision`, `worker-embedding` and `migrate` only; every other role ignores it. Role sections (`outbox:`, `coordinator:`, `worker:`, `ingestion:`, `metadata:`, `api:`, and `health:` for the roles without an HTTP API) are validated only for the roles that use them, so one shared file can hold all of them.
 - All validation errors are reported together at startup, and the process exits non-zero.
 
 ## Local Compose files
 
-Three git-ignored files customize the Compose stack; each has a committed template:
+Three git-ignored files customize the Compose stack, and a fourth exists when AI is used; each has a committed template:
 
 | File (template) | Holds | Not for |
 |---|---|---|
-| `deploy/.env` ([deploy/.env.example](../deploy/.env.example)) | Compose-level knobs only: `BOOELUO_CONFIG_FILE`, `BOOELUO_IMAGE_TAG`, `BOOELUO_API_HOST_PORT`, `BOOELUO_POSTGRES_HOST_PORT`, `BOOELUO_BOORU_POSTGRES_HOST_PORT`, `BOOELUO_NATS_HOST_PORT`, `BOOELUO_FIXTURE_DIR`, `BOOELUO_FIXTURE_REF`, `BOOELUO_TLS_DIR`, `COMPOSE_PROFILES`, `BOOELUO_MIGRATE_CREATE_SCHEMA`, `BOOELUO_MIGRATE_POSTGRES_USER`, `BOOELUO_POSTGRES_ADMIN_USER`, `BOOELUO_POSTGRES_SCHEMA`, `BOOELUO_INGESTION_HEALTH_ADDRESS`, `BOOELUO_METADATA_HEALTH_ADDRESS` | secrets, application settings |
+| `deploy/.env` ([deploy/.env.example](../deploy/.env.example)) | Compose-level knobs only: `BOOELUO_CONFIG_FILE`, `BOOELUO_IMAGE_TAG`, `BOOELUO_API_HOST_PORT`, `BOOELUO_POSTGRES_HOST_PORT`, `BOOELUO_BOORU_POSTGRES_HOST_PORT`, `BOOELUO_NATS_HOST_PORT`, `BOOELUO_FIXTURE_DIR`, `BOOELUO_FIXTURE_REF`, `BOOELUO_TLS_DIR`, `COMPOSE_PROFILES`, `BOOELUO_MIGRATE_CREATE_SCHEMA`, `BOOELUO_MIGRATE_POSTGRES_USER`, `BOOELUO_POSTGRES_ADMIN_USER`, `BOOELUO_POSTGRES_SCHEMA`, `BOOELUO_INGESTION_HEALTH_ADDRESS`, `BOOELUO_METADATA_HEALTH_ADDRESS`, and the AI switch `BOOELUO_AI_ENABLED`, `BOOELUO_AI_CONFIG_FILE`, `BOOELUO_AI_SECRETS_DIR` ([Deployment switch](#deployment-switch-deployenv)) | secrets, application settings |
 | `deploy/config/booeluo.local.yaml` ([booeluo.local.example.yaml](../deploy/config/booeluo.local.example.yaml)) | application settings (the YAML file of this page), selected with `BOOELUO_CONFIG_FILE=./config/booeluo.local.yaml` in `deploy/.env` | secret values |
 | `deploy/compose.override.yaml` ([compose.override.example.yaml](../deploy/compose.override.example.yaml)) | structural Compose changes: extra mounts (a secret directory, a TLS directory), extra environment of a service | settings that fit the two files above |
+| `deploy/config/providers.yaml` ([providers.example.yaml](../deploy/config/providers.example.yaml)), only with AI | the [AI provider file](#provider-file-version-2): connections, models, budget accounts | keys (they are files under `deploy/secrets/ai/`) |
 
-Compose reads `deploy/.env` by itself because `deploy/` is the project directory of `-f deploy/compose.yaml`; relative paths in it resolve against `deploy/`. The Makefile adds `-f deploy/compose.override.yaml` to every compose command when the file exists; direct `podman compose` / `docker compose` calls must pass it explicitly. The acceptance runner (`tests/acceptance/stack.sh`) ignores `deploy/.env`.
+Compose reads `deploy/.env` by itself because `deploy/` is the project directory of `-f deploy/compose.yaml`; relative paths in it resolve against `deploy/`. The Makefile adds `-f deploy/compose.ai.yaml` when `BOOELUO_AI_ENABLED=true` and then `-f deploy/compose.override.yaml` when the file exists (the override comes last and therefore wins); direct `podman compose` / `docker compose` calls must pass it explicitly. The acceptance runner (`tests/acceptance/stack.sh`) ignores `deploy/.env`.
 
 Override merge rules ([Compose merge reference](https://docs.docker.com/reference/compose-file/merge/)): mappings such as `environment:` merge key by key; `volumes:` and `secrets:` entries merge by container target (same target replaces, others are appended) and `ports:` by host IP, published port, target and protocol; other lists are appended. To replace a whole list, tag it with `!override` (`!reset` removes it). Both tags need Docker Compose v2.24.4 or later as the provider (it bundles compose-go v2.0.0-rc.3, which introduced `!override`).
 
@@ -95,6 +83,8 @@ Precedence, highest first:
 4. built-in defaults.
 
 Within the application configuration (items 1 to 3), a role's `<module>.postgres` settings and `BOOELUO_<MODULE>_POSTGRES_*` variables outrank the top-level `postgres` settings and `BOOELUO_POSTGRES_*` variables; see [Module overrides](#module-overrides-modulepostgres).
+
+For AI the same order applies in two steps: on the host, `BOOELUO_AI_ENABLED`, `BOOELUO_AI_CONFIG_FILE` and `BOOELUO_AI_SECRETS_DIR` are taken from the shell first and from `deploy/.env` second; in the containers, the overlay sets `BOOELUO_PROVIDERS_*` variables, which override the `providers` section of the mounted YAML file. The provider file itself has no environment overrides: what it says is what is used.
 
 Within one secret setting a file always wins over a direct value (see below). A Makefile variable given on the command line (`make compose-up COMPOSE_PROFILES=`) is an environment variable of the compose process and therefore beats `deploy/.env`; note that the Makefile sets `COMPOSE_PROFILES=bundled` by default.
 
@@ -110,6 +100,8 @@ Every secret setting accepts both a **file** and a **direct value**:
 | PostgreSQL CA, client certificate, client key | `postgres.sslrootcert`, `sslcert`, `sslkey` / `BOOELUO_POSTGRES_SSLROOTCERT`, `_SSLCERT`, `_SSLKEY` | `postgres.sslrootcert_pem`, `sslcert_pem`, `sslkey_pem` / `BOOELUO_POSTGRES_SSLROOTCERT_PEM`, `_SSLCERT_PEM`, `_SSLKEY_PEM` | `ca.crt`, `tls.crt`, `tls.key` of `postgres.tls_dir` / `BOOELUO_POSTGRES_TLS_DIR` |
 | NATS CA, client certificate, client key | `nats.tls.ca_file`, `cert_file`, `key_file` / `BOOELUO_NATS_TLS_CA_FILE`, `_CERT_FILE`, `_KEY_FILE` | `nats.tls.ca`, `cert`, `key` / `BOOELUO_NATS_TLS_CA`, `_CERT`, `_KEY` | `ca.crt`, `tls.crt`, `tls.key` of `nats.tls.dir` / `BOOELUO_NATS_TLS_DIR` |
 | API listener certificate and key | `api.tls.cert_file`, `key_file` / `BOOELUO_API_TLS_CERT_FILE`, `_KEY_FILE` | `api.tls.cert`, `key` / `BOOELUO_API_TLS_CERT`, `_KEY` | `tls.crt`, `tls.key` of `api.tls.dir` / `BOOELUO_API_TLS_DIR` |
+
+Provider API keys for AI are not settings of this file: they are referenced from the provider file by `api_key_file` or `api_key_env`, where configuring both is an error instead of a precedence ([Authentication and secret references](#authentication-and-secret-references)).
 
 Rules (implemented once, in `internal/core/secrets`, for every setting and for future integrations):
 
@@ -161,7 +153,7 @@ Single files can also be Compose secrets (`secrets:` with `file:`), mounted at `
 
 Processing PostgreSQL credentials are three separate files ([operations.md](operations.md#processing-database-roles)): `postgres_password` (the bundled server's administrator, used only by the server and the provisioning step), `postgres_migrator_password` (`migrate`, role `booeluo_migrator`) and `postgres_app_password` (`api`, `coordinator`, `outbox`, `worker-embedding`, `worker-ingestion`, `worker-metadata`, role `booeluo_app`). `make bootstrap` and `make processing-db-secrets` (also run by `make processing-db-provision` and, with the Make fragment, by `make compose-up`) create the two role files add-only. Compose mounts each container's own file at `/run/secrets/postgres_password`, which is why the mounted configuration uses that path with `user: booeluo_app`; `migrate` overrides the user with `BOOELUO_MIGRATE_POSTGRES_USER` (default `booeluo_migrator`). `BOOELUO_POSTGRES_USER` (passed to the long-running roles) and `BOOELUO_MIGRATE_POSTGRES_USER` also name the roles that provisioning creates; `BOOELUO_POSTGRES_ADMIN_USER` (default `booeluo_processing`) names the administrator it logs in as.
 
-`make secrets-init` creates `deploy/secrets/postgres_password`, `postgres_migrator_password`, `postgres_app_password`, `nats_password`, `api_admin_token` and `api_client_token` (48 characters each) with random alphanumeric values (starting with a letter, as NATS variable resolution requires). It never overwrites an existing file. The directory is made private to your user, while the files are world-readable so the container users can read the bind-mounted secrets. Only the `*.example` templates in that directory are committed. The Booru secrets are created separately by `make booru-secrets-init` ([booru.md](booru.md#secrets)).
+`make secrets-init` creates `deploy/secrets/postgres_password`, `postgres_migrator_password`, `postgres_app_password`, `nats_password`, `api_admin_token` and `api_client_token` (48 characters each) with random alphanumeric values (starting with a letter, as NATS variable resolution requires). It never overwrites an existing file. The directory is made private to your user, while the files are world-readable so the container users can read the bind-mounted secrets. Only the `*.example` templates in that directory are committed. It also creates the directory `deploy/secrets/ai` for provider key files when it is missing (mode 0755 inside the private secrets directory) and never creates or reads a key file there. The Booru secrets are created separately by `make booru-secrets-init` ([booru.md](booru.md#secrets)).
 
 ## Sections
 
@@ -531,12 +523,518 @@ Behavior of the client (verified against the pinned Moebooru revision):
 - **Uploads** go to `POST <endpoint>/post/create.json`, always with the file (a source URL is only an attribution string; empty files are refused because Moebooru would otherwise download an `http(s)` source itself). Tags must not contain whitespace and must not be Moebooru metatags (`pool:`, `-pool:`, `rating:`, `parent:`, `child:`, bare `q`/`s`/`e`). `md5=` is never sent (Moebooru deletes the new post when it differs, which JPEG metadata stripping causes). Outcomes: new post; duplicate (HTTP 423, the existing post, whose tags Moebooru merges with the submitted ones); invalid input (420, 424); throttled (421); unauthorized (403); unavailable (nothing sent: connection refused, DNS, TLS handshake); **uncertain** (anything after the request body may have reached Moebooru: timeout, connection loss, 5xx, an unexpected or unparsable answer). An uncertain upload may still create a post, possibly visible only a moment later; it is never retried blindly.
 - **Stored content.** Moebooru strips JPEG comment/IPTC/XMP segments and the EXIF thumbnail before storing, so the reported MD5 (and the bytes served) can differ from the uploaded bytes; other formats are stored unchanged. Lookups by content use the stored MD5.
 
+### `providers` (api, worker-vision, worker-embedding, migrate)
+
+Tells a role whether AI is enabled and where the provider file is. In Compose, leave the section as it is in the YAML file: the AI overlay sets it through the environment ([Deployment switch](#deployment-switch-deployenv)). Set it by hand only for a role started outside Compose. Every other role ignores the section.
+
+| Key | Environment | Default | Allowed |
+|---|---|---|---|
+| `enabled` | `BOOELUO_PROVIDERS_ENABLED` | unset | `true` or `false`. Unset: AI is enabled exactly when `config_file` is set. `false` disables every provider-backed feature even with a file configured, so the file can stay in place. `true` requires `config_file`. |
+| `config_file` | `BOOELUO_PROVIDERS_CONFIG_FILE` | empty | absolute path of the [provider file](#provider-file-version-2) (Compose: `/etc/booeluo/providers.yaml`) |
+| `secrets_dir` | `BOOELUO_PROVIDERS_SECRETS_DIR` | the directory of `config_file` | absolute directory that relative `api_key_file` and `tls` paths of a version-2 provider file are resolved against (Compose: `/run/secrets/ai`) |
+| `artifact_root` | `BOOELUO_PROVIDERS_ARTIFACT_ROOT` | empty | absolute root of the stored derivatives, the same directory as `attributes.artifact_root`; required for `worker-vision` and, when AI is enabled, `worker-embedding` (Compose: `/var/lib/booeluo/artifacts`) |
+| `ledger.script` | `BOOELUO_PROVIDERS_LEDGER_SCRIPT` | empty | absolute path of the legacy campaign ledger script. Only for a [legacy provider file](#legacy-provider-file); an error with a version-2 file |
+| `ledger.dir` | `BOOELUO_PROVIDERS_LEDGER_DIR` | empty | legacy test ledger directory; accepted only for a loopback provider endpoint |
+| `ledger.python` | none | `python3` | legacy ledger interpreter |
+| `ledger.phase` | none | `smoke` | `smoke` or `campaign` (legacy ledger) |
+| `ledger.timeout` | none | `30s` | 1s .. 5m per legacy ledger call |
+
+What each role does with it:
+
+| Role | Uses |
+|---|---|
+| `migrate` | validates the provider file and, for a version-2 file, registers its profiles, vector space and budget accounts on every run. It never reads a key. |
+| `api` | text query embedding, text rerank, the plan availability of uploads and `GET /v1/system/ai` |
+| `worker-vision` | the vision, region detection and comparison steps. It only runs provider steps, so it refuses to start while AI is disabled. |
+| `worker-embedding` | with AI enabled, additionally the `embed_image` and `index` steps |
+
+When AI is enabled, a provider file that cannot be used stops `migrate`, and the roles above do not start: fix the file (`make ai-check` lists every problem) or disable AI. Enabling AI never authorizes a paid call or an image transfer by itself; the budget account and the per-asset transfer approval still decide.
+
+### `vision` (worker-vision role only)
+
+| Key | Default | Allowed |
+|---|---|---|
+| `region_mode` | `characters` | when the region detection and comparison steps of `p2-semantic-v3` run: `always`, `characters` (only when the vision result reports an anime/comics/games or mixed domain, or a character subject) or `never` |
+| `compare_candidates` | `8` | 1 .. 8 retrieval candidates that comparison pairs are planned from |
+| `worker.*` | `concurrency` 1, `lease_duration` 60s, `renew_interval` 20s, `handler_timeout` 4m, `retry_backoff_base` 30s, `retry_backoff_max` 10m, `max_input_bytes` 4 MiB; otherwise as [`worker`](#worker-worker-embedding-role-only) | the keys and bounds of `worker`, reported as `vision.worker.*`; `fixture_root` and `staging_root` are unused. `shutdown.timeout` must exceed `vision.worker.drain_deadline` + 2 x `vision.worker.store_timeout`. |
+
 ## Cross-section rules
 
 - `worker.max_input_bytes` must be at least `api.uploads.max_bytes`, or the worker could not read accepted uploads. When one file configures both (uploads enabled and `worker.staging_root` set, as the Compose configuration does), the loader rejects a violation for both the api and the worker role. With separate files per role, keep it by hand.
 - `worker.staging_root` must point at the same directory (volume) as `api.uploads.staging_root`; the worker mounts it read-only.
 - `ingestion.worker.max_input_bytes` must be at least `api.uploads.max_bytes` (uploads enabled and `ingestion.worker.staging_root` set); checked for the api and worker-ingestion roles when one file configures both, like the rule above. `ingestion.worker.staging_root` must point at the same volume as `api.uploads.staging_root`.
 - `booru.auth.username` must name the account the Moebooru setup task creates (`booru.auth.username` of the Moebooru containers' configuration, [booru.md](booru.md#configuration)).
+
+## AI providers
+
+AI (provider-backed vision, embeddings, text rerank, region detection and image comparison) is optional and off by default. This section is the reference for everything that configures it. The step-by-step procedure is in [installation.md](installation.md#ai-providers); operating it is in [operations.md](operations.md#ai-services).
+
+Three layers are involved, and each has one job:
+
+| Layer | File | Job |
+|---|---|---|
+| Deployment switch | `deploy/.env` | turns the AI overlay on and says where the provider file and the key directory are on the host |
+| Application setting | the `providers` section, set through the environment by the overlay | tells each service whether AI is enabled and where the provider file and key directory are inside the container |
+| Provider file | `deploy/config/providers.yaml` | connections, models, routing and budget accounts. It never holds a key. |
+
+Verification status: this configuration path was verified with mock providers and disposable infrastructure only. No live call to a paid provider was made for it ([acceptance.md](acceptance.md#ai-provider-configuration-2026-12-08)).
+
+### Deployment switch (`deploy/.env`)
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `BOOELUO_AI_ENABLED` | `false` | `true` adds the overlay [deploy/compose.ai.yaml](../deploy/compose.ai.yaml) to every Makefile compose command and the Compose profile `semantic` (services `worker-attributes` and `worker-vision`) to `make compose-up` and `make compose-down`. Any value other than `true` or `false` stops `make` with `BOOELUO_AI_ENABLED must be true or false`. |
+| `BOOELUO_AI_CONFIG_FILE` | `./config/providers.yaml` | host path of the provider file; a relative path is relative to `deploy/` |
+| `BOOELUO_AI_SECRETS_DIR` | `<secrets directory>/ai`, normally `deploy/secrets/ai` | host directory of the provider key files |
+
+The Makefile reads the three variables from the environment (or the `make` command line) first, then from `deploy/.env`.
+
+What the overlay does when the switch is on:
+
+| Service | Provider file at `/etc/booeluo/providers.yaml` (read-only) | Key directory at `/run/secrets/ai` (read-only) | Environment set |
+|---|---|---|---|
+| `migrate` | yes | **no** | `BOOELUO_PROVIDERS_ENABLED=true`, `BOOELUO_PROVIDERS_CONFIG_FILE` |
+| `api` | yes | yes | the two above and `BOOELUO_PROVIDERS_SECRETS_DIR=/run/secrets/ai` |
+| `worker-vision` | yes | yes | the three above and `BOOELUO_PROVIDERS_ARTIFACT_ROOT=/var/lib/booeluo/artifacts` |
+| `worker-embedding` | yes | yes | the same four; it also gets the `artifacts` volume read-only |
+
+No other service receives the provider file, a key or a `BOOELUO_PROVIDERS_*` variable. Without the switch, [deploy/compose.yaml](../deploy/compose.yaml) carries no provider setting at all.
+
+The containers run as UID/GID 65532: the provider file and every key file must be readable by that user (mode 0644) and the key directory listable (mode 0755). The default directory is protected on the host by its private parent `deploy/secrets` (mode 0700). `make secrets-init` creates the default key directory when it is missing; it never creates, reads or changes a key file.
+
+`make compose-up` runs a preflight when the switch is on and stops before any container is created if the provider file, the key directory or `deploy/secrets/moebooru_service_api_key` (needed by `worker-attributes`; `make booru-secrets-init`) is missing. It warns about key files the container user cannot read.
+
+Storage chain: the analysis plans store the image through Moebooru before analysing it. `make compose-up` does not start Moebooru, `worker-ingestion` or `worker-metadata`; start them with `make booru-up`, `make ingestion-up` and `make metadata-up` ([booru.md](booru.md)).
+
+### Provider file, version 2
+
+The provider file is YAML, at most 64 KiB, decoded strictly: an unknown key is an error. Validation reports every problem at once, each with the path of the setting, and never echoes a value that might be a credential. Templates: [providers.example.yaml](../deploy/config/providers.example.yaml) (OpenRouter for everything), [providers.mixed.example.yaml](../deploy/config/providers.mixed.example.yaml) (two connections, one budget), [providers.selfhosted.example.yaml](../deploy/config/providers.selfhosted.example.yaml) (one keyless local endpoint).
+
+```yaml
+version: 2
+
+budget:
+  accounts:
+    default:
+      cap_usd: "5.00"
+
+connections:
+  openrouter:
+    dialect: openrouter
+    target: openrouter
+    base_url: https://openrouter.ai/api/v1
+    auth: api_key
+    api_key_file: openrouter_api_key
+    budget_account: default
+    billing: reported
+
+profiles:
+  vision:
+    id: or-qwen4-vision-v1
+    connection: openrouter
+    model: qwen/qwen4-35b-a3b
+    routing:
+      only: [featherless]
+      require_parameters: true
+      data_collection: deny
+      zdr: true
+    max_tokens: 768
+    temperature: 0.2
+    reasoning_effort: none
+    prices:
+      prompt_per_m: "0.06"
+      completion_per_m: "0.36"
+      snapshot: openrouter-2026-12-07
+```
+
+| Top-level key | Required | Meaning |
+|---|---|---|
+| `version` | yes | must be the integer `2`. A file without `version` is the [legacy format](#legacy-provider-file); any other value is an error. |
+| `budget.accounts` | yes, for every account a connection names | spending caps; see [`budget.accounts`](#budgetaccounts) |
+| `connections` | at least one | named endpoints; see [`connections`](#connections) |
+| `profiles` | at least one block | which model serves which capability; see [`profiles`](#profiles) |
+
+#### `budget.accounts`
+
+A map from account id (`^[a-z][a-z0-9_-]{0,62}$`) to its limits. Behaviour is described under [Budget](#budget).
+
+| Key | Default | Allowed |
+|---|---|---|
+| `cap_usd` | none (required) | total spending cap in US dollars: a quoted plain decimal such as `"5.00"`, at most 5 digits before and 9 after the point (at most `99999.999999999`) |
+| `max_attempts` | `10000` | at least 1; reservations the account may ever admit, free ones included |
+| `max_logical_attempts` | `5` | at least 1; reservations of one logical request (one job step across its retries) |
+| `max_concurrent_paid` | `1` | 1 .. 64; open paid reservations at the same time, across every service that shares the account |
+| `opening.ref` | none | 1 .. 128 printable characters without spaces; a name for the imported earlier spending |
+| `opening.spent_usd` | none | plain decimal string; what was already spent |
+| `opening.attempts` | `0` | not negative; calls already made |
+
+`opening` is optional and only meaningful when the account is created; see [Opening balance and legacy spending](#opening-balance-and-legacy-spending).
+
+#### `connections`
+
+A map from connection name (`^[a-z][a-z0-9_-]{0,62}$`) to an endpoint. The name is the map key; a `name:` field inside the block is an error unless it equals the key.
+
+| Key | Default | Allowed |
+|---|---|---|
+| `dialect` | none (required) | `openrouter` (OpenRouter's API with its provider routing object and reported cost) or `openai_compatible` (a plain OpenAI-shaped API; sends no routing object) |
+| `target` | none (required) | `openrouter`, `groq`, `litellm`, `ollama`, `vllm`, `openai` or `custom`. It only selects the default `capabilities`. `dialect: openrouter` requires `target: openrouter` and the reverse. |
+| `base_url` | none (required) | absolute URL without credentials, query or fragment. `https` is required; `http` is accepted only for a loopback host (`localhost`, `127.0.0.0/8`, `::1`) together with `allow_loopback_http: true` |
+| `allow_loopback_http` | `false` | see `base_url` |
+| `paths.chat`, `paths.embeddings`, `paths.rerank` | `chat/completions`, `embeddings`, `rerank` | relative paths appended to `base_url`, without query, scheme, empty, `.` or `..` segments. A path must not repeat a version segment of the base URL (`/v1` + `v1/embeddings` is refused). |
+| `auth` | `api_key` | `api_key` or `none`; see [Authentication and secret references](#authentication-and-secret-references) |
+| `api_key_file` | empty | file holding the key |
+| `api_key_env` | empty | name of the environment variable holding the key: `^[A-Z_][A-Z0-9_]{0,127}$` |
+| `budget_account` | none (required) | an id declared under `budget.accounts` |
+| `billing` | none (required) | `reported`, `estimated` or `free`; see [Billing modes](#billing-modes) |
+| `capabilities` | the target's defaults | list of `vision`, `embedding.text`, `embedding.image`, `embedding.mixed`, `rerank.text`: the request classes this endpoint may be sent |
+| `headers` | none | extra static headers (name `^[A-Za-z0-9-]{1,64}$`, value at most 256 characters without line breaks). Security-relevant headers cannot be set: `Authorization`, `Proxy-*`, `Host`, `Content-Type`, `Content-Length`, `Transfer-Encoding`, `Cookie`, `Connection`, `Accept-Encoding`, `TE`, `Upgrade`, `Forwarded`, `X-Forwarded-For`, `X-Forwarded-Host`, `X-Forwarded-Proto`, `X-Real-IP`. |
+| `tls.ca_file`, `tls.cert_file`, `tls.key_file`, `tls.server_name` | system roots, no client certificate | see [AI provider connections](#ai-provider-connections) |
+| `proxy_url` | none | explicit `http` or `https` proxy without credentials. Proxy environment variables are ignored. |
+| `connect_timeout` | `10s` | not negative; TCP connect and TLS handshake |
+| `request_timeout` | `120s` | above 0, at most `10m` |
+| `max_request_bytes` | `12582912` (12 MiB) | 1024 .. 33554432 (32 MiB) |
+| `max_response_bytes` | `8388608` (8 MiB) | 1024 .. 67108864 (64 MiB) |
+
+Default `capabilities` per target, used when the key is left out:
+
+| Target | Declared by default |
+|---|---|
+| `openrouter` | `vision`, `embedding.text`, `embedding.image`, `embedding.mixed`, `rerank.text` |
+| `openai`, `ollama` | `vision`, `embedding.text` |
+| `groq` | `vision` |
+| `litellm`, `vllm`, `custom` | nothing: list what the endpoint serves |
+
+A declared capability is a ceiling, not a proof: booeluo never sends a request class the connection does not declare, but declaring one does not make the endpoint support it.
+
+Fixed behaviour of every connection: TLS verification cannot be disabled, redirects are refused (a provider cannot forward a request and its key to another origin), request and response bodies are bounded, and nothing in a request or in model output can change the destination.
+
+#### `profiles`
+
+A profile binds one capability to a connection, a model and its request parameters. Every block is optional.
+
+| Block | Capability | The connection must declare |
+|---|---|---|
+| `profiles.vision` | caption, tags and classification of one image | `vision` |
+| `profiles.embedding` | image vectors and text query vectors | `embedding.image` and `embedding.text` |
+| `profiles.rerank` | re-ordering of text search results (documents are text only) | `rerank.text` |
+| `profiles.regions` | region detection with a vision-language model | `vision` |
+| `profiles.compare` | comparison of two images | `vision` |
+
+Keys common to every block:
+
+| Key | Default | Allowed |
+|---|---|---|
+| `id` | none (required) | the immutable profile id: `^[a-z0-9][a-z0-9._-]{0,63}$`, different for every block; see [Profile identity and immutability](#profile-identity-and-immutability) |
+| `connection` | none (required) | a name declared under `connections` |
+| `model` | none (required) | the provider's model name: 1 .. 128 printable ASCII characters without spaces |
+| `routing.only` | none | **`openrouter` dialect: required**, 1 .. 4 upstream provider slugs; unrestricted routing is never used and fallbacks are always disabled. Other dialects: the whole `routing` block must be absent, because they cannot enforce it. |
+| `routing.require_parameters` | not sent | `true` or `false` |
+| `routing.data_collection` | not sent | `deny` |
+| `routing.zdr` | not sent | `true` restricts to zero-data-retention endpoints |
+| `prices.prompt_per_m`, `prices.completion_per_m`, `prices.image_per_m` | empty | non-negative decimal strings, US dollars per million tokens |
+| `prices.request_usd` | empty | non-negative decimal string, flat US dollars per request |
+| `prices.snapshot` | empty | free text naming when and where the prices were looked up |
+
+Prices are a recorded snapshot used for the budget estimate, not a quote. Update them when the provider's prices change; they are not part of the profile identity.
+
+Keys of individual blocks:
+
+| Block | Key | Default | Allowed |
+|---|---|---|---|
+| `vision` | `max_tokens` | `768` | 16 .. 768 |
+| `vision`, `regions`, `compare` | `temperature` | `0` | 0 .. 1 |
+| `vision`, `regions`, `compare` | `reasoning_effort` | `none` | `none` or `low` (sent by the `openrouter` dialect) |
+| `vision`, `embedding`, `regions`, `compare` | `max_long_side` | `1536` | 64 .. 1536 pixels of the image sent |
+| `vision`, `embedding`, `regions`, `compare` | `max_image_bytes` | `4194304` (4 MiB) | 1024 .. 4194304 |
+| `embedding` | `space` | none (required) | id of the vector space the vectors are written to: `^[a-z0-9][a-z0-9._-]{0,63}$` |
+| `embedding` | `dimensions` | none (required) | 1 .. 16000: the vector length requested from the model. A response of another length is refused, never truncated. |
+| `embedding` | `input_type` | not sent | optional role hint (lower-case slug) |
+| `regions` | `max_regions` | `8` | 1 .. 64 |
+| `regions` | `max_tokens` | `512` | 16 .. 768 |
+| `compare` | `max_tokens` | `1536` | 16 .. 1536 |
+
+`rerank` has only the common keys. `embedding` uses `prices.prompt_per_m` for text tokens and `prices.image_per_m` for image tokens.
+
+### Authentication and secret references
+
+Each connection states how it authenticates. Nothing is inferred from a missing key.
+
+| Configuration | Result |
+|---|---|
+| `auth: api_key` (or `auth` left out) and `api_key_file` | the key is read from the file and sent as a bearer token |
+| `auth: api_key` and `api_key_env` | the key is read from the named environment variable of the service |
+| `auth: none` | no credentials are sent. Allowed for any endpoint, including a remote one, only because it is written explicitly. |
+| `auth: api_key` without a key source | error: `no key is configured; set api_key_file or api_key_env, or set auth: none explicitly ...` |
+| both `api_key_file` and `api_key_env` | error: `set exactly one of api_key_file and api_key_env, not both` |
+| `auth: none` with a key source | error: `none conflicts with api_key_file/api_key_env; ...` |
+
+**Key files.** A relative `api_key_file` (and a relative `tls.*` file) is resolved against `providers.secrets_dir`; when that is not set, against the directory of the provider file. In Compose the directory is `/run/secrets/ai` in the container, which is `deploy/secrets/ai/` on the host (or `BOOELUO_AI_SECRETS_DIR`). An absolute path is used as written and is a path **inside the container**. A key file holds exactly one non-empty line (one trailing newline is removed), at most 4 KiB.
+
+**Environment variables.** `api_key_env` names a variable of the service process. It must reach `api`, `worker-vision` and `worker-embedding` and no other service; the commented example in [compose.override.example.yaml](../deploy/compose.override.example.yaml) passes it through from the invoking shell. Environment values are visible to `inspect`, `/proc/<pid>/environ` and `compose config`, so prefer a key file. The value of `api_key_env` must be the variable's name in upper case; a key pasted there by mistake fails the shape check and is not echoed.
+
+**When keys are read.** A key is read when a service opens the connection at startup, and only by a service that uses it: `api` opens the connections of `embedding` and `rerank`, `worker-vision` those of `vision`, `regions` and `compare`, `worker-embedding` that of `embedding`. `migrate`, `make ai-check` and the status endpoint never read a key. Restart the services after replacing a key (`make ai-up`).
+
+**Rotation and budget.** A budget account is identified by its id, not by a connection or a key. Replacing a key, or pointing several connections at one account, never creates a fresh allowance.
+
+Keys never appear in errors, logs, `-print-config` output or API responses.
+
+### Capability assignment and model selection
+
+Each of the five capabilities is assigned independently, so different providers per capability are supported: for example vision on one connection, embeddings on a second and the reranker on a third. A capability without a profile block is reported as "not configured" and the features that need it are unavailable:
+
+| Feature | Needs profiles |
+|---|---|
+| Upload plan `p2-semantic-v2` | `vision`, `embedding` |
+| Upload plan `p2-semantic-v3` | `vision`, `embedding`, `regions`, `compare` |
+| Analysis refresh (`p2-semantic-v3-refresh`) | `regions`, `compare` |
+| Text search | `embedding` |
+| Reranked search | `rerank` (without it a rerank request falls back to the retrieval order, or fails with `reranker_not_configured` when the request requires reranking) |
+| Storage plans `p1-storage-v1`, `p1-storage-v2` | none |
+
+A plan whose profiles are not all configured is refused at upload with `400 plan_unavailable` and the reason, and is listed as unavailable by `GET /v1/system/ai`.
+
+Requirements of the services in the Compose deployment: with AI enabled, `worker-vision` refuses to start without `profiles.vision`. `worker-embedding` starts without `profiles.embedding`, logs `embed_image and index steps are not served: ...` and keeps serving only its built-in mock plan. `providers.selfhosted.example.yaml` binds neither an embedding nor a rerank profile, so with it alone both analysis upload plans and text search are unavailable until an embedding profile is added ([installation.md](installation.md#self-hosted-example)).
+
+**One vector space for images and text.** The embedding profile serves both the stored images and the text of a search query: a text query is embedded with the same model into the same vector space, and compared with the image vectors there. Vectors of different models are not comparable, so a separate text-only embedding provider cannot query image vectors and is not a supported assignment. The embedding model must accept images and text, and its connection must declare `embedding.image` and `embedding.text`.
+
+### Profile identity and immutability
+
+A profile id names one exact definition forever. `migrate` registers each profile of the provider file in the database with a fingerprint of its definition: capability, connection name, target, model, vector dimension, output contract and the request parameters that affect results (for example `max_tokens`, `temperature`, `reasoning_effort`, `max_long_side`, `max_regions` and the routing allowlist).
+
+- **Changing any of those under an existing id is refused.** `migrate` fails with `provider profile "<id>" is already registered with another definition; profiles are immutable, so a changed model, parameter, routing or connection needs a new profile id in the provider file`, and no service starts with the changed file.
+- **A new model means a new profile id.** Choose a new `id` whenever the model, its routing or a request parameter changes.
+- **A new dimension or embedding model means a new vector space id.** Choose a new `profiles.embedding.space` as well. A space that exists with another dimension is refused: `vector space "<id>" already exists with another dimension or metric; ...`.
+- **Existing work keeps its identity.** An accepted job stores the plan document with the profile ids it was accepted under and runs with them, whatever the file says later. Stored vectors stay in the space they were written to. Only newly accepted jobs use the new profile. Searches in a new space do not see vectors of the old one until those images are processed again.
+- **Not part of the identity:** `base_url`, keys, `prices`, timeouts, size limits, `budget_account` and `billing`. Change them freely.
+
+`make ai-check` prints the fingerprint of every profile. If a fingerprint changes after an edit, the edit needs a new id.
+
+Reviewed ids. Six ids are bound to their reviewed OpenRouter definitions, including the connection name `openrouter`. A file that uses one of them with another definition is refused with `... is a reviewed profile id and its definition here differs from the reviewed one ...; use a new id`:
+
+| Id | Capability | Model |
+|---|---|---|
+| `or-qwen4-vision-v1` | vision | `qwen/qwen4-35b-a3b` |
+| `or-gemini-embed2-1536-v1` | embedding (space `p2-visual-gemini2-1536-v1`, 1536 dimensions) | `google/gemini-embedding-2` |
+| `or-nemotron-rerank-text-v1` | rerank | `nvidia/nemotron-3.5-rerank-8b:free` |
+| `or-qwen3-rerank-8b-zdr-v1` | rerank (paid, zero data retention) | `qwen/qwen3-reranker-8b` |
+| `or-qwen4-detect-v1` | regions | `qwen/qwen4-35b-a3b` |
+| `or-qwen4-compare-v2` | compare | `qwen/qwen4-35b-a3b` |
+
+The space id `p2-visual-gemini2-1536-v1` belongs to `or-gemini-embed2-1536-v1`; any other embedding profile needs its own space id. The reviewed paid reranker is configured like this:
+
+```yaml
+  rerank:
+    id: or-qwen3-rerank-8b-zdr-v1
+    connection: openrouter
+    model: qwen/qwen3-reranker-8b
+    routing:
+      only: [fireworks, primeintellect]
+      data_collection: deny
+      zdr: true
+    prices:
+      prompt_per_m: "0.20"
+      snapshot: openrouter-2026-12-07
+```
+
+### Budget
+
+Every provider call goes through a budget ledger in the Processing PostgreSQL database (migrations `0025` and `0026`). It is shared by all services, survives restarts and recreated containers, and needs no extra runtime. `migrate` creates the accounts of the provider file and applies their limits; the services only verify them.
+
+**The life of one call:**
+
+1. **Reserve.** Before anything is sent, the service reserves the estimated cost of the call in the account, in one transaction that locks the account. The estimate is conservative and derived from the profile's `prices` (image size, prompt overhead and `max_tokens` for chat-style calls; text length and image tiles for embeddings; text length and `request_usd` for rerank). A refused reservation means nothing is sent.
+2. **Record and send.** The attempt is recorded (metadata only, never content), then the request is sent.
+3. **Settle.** The reservation is replaced by the result:
+
+| Outcome | Charged to the account |
+|---|---|
+| Completed, cost reported by the provider | the reported cost |
+| Completed on a `billing: estimated` connection | the reserved estimate |
+| Not sent, or rejected by the provider before running | 0 |
+| Free call (`billing: free`, or a model whose name ends in `:free`) | 0; nothing was reserved, but the attempt is counted |
+| Outcome unknown (timeout or connection loss after sending), or a completed paid call without a reported cost on a `billing: reported` connection | the reserved amount **stays held** as unresolved until an operator resolves it |
+
+**Refusals.** A reservation is refused when it would exceed a limit:
+
+| Reason reported | Effect on the job step |
+|---|---|
+| `spending cap of the budget account would be exceeded` | blocked (`budget_refused`); not retried until an operator acts |
+| `attempt limit of the budget account is reached` | blocked (`budget_refused`) |
+| `attempt limit of this logical request is reached` | blocked (`budget_refused`) |
+| `paid concurrency limit of the budget account is reached` | retried later (`budget_concurrency`, after about 30 seconds) |
+| the ledger cannot be read, or the account is missing | blocked (`budget_unavailable`); nothing is sent |
+
+Committed money is `settled + reserved + unresolved`; the remaining budget is `cap_usd` minus that. Nothing times out into free budget.
+
+**Concurrency.** `max_concurrent_paid` limits open paid reservations across all services that share the account; the ledger enforces it in the database, and each service additionally runs at most that many paid calls at once. Free calls do not occupy a slot.
+
+**Changing limits.** Edit the account in the provider file, then run `make ai-check` and `make ai-up`: `migrate` applies the new limits and records the change. Usage is never reset or lowered. A raised cap applies to the next reservation. A cap lowered below the committed amount refuses every further paid reservation until the cap is raised again; history and earlier limits stay recorded. Until `migrate` has applied a change, services that start refuse to run with `budget account "<id>" has other limits in the database than in the provider file`.
+
+**Account identity.** An account is its id. Renaming an account in the file creates a new account that starts at zero (or at its `opening` balance); the old one keeps its history in the database. Keep the id to keep the cap meaningful.
+
+#### Opening balance and legacy spending
+
+A new account starts at zero only when that is true. If the database already records paid provider requests that no account of this ledger covers (calls made under the [legacy campaign ledger](#legacy-provider-file)), `migrate` refuses to create the account without an explicit statement of what was spent:
+
+```yaml
+budget:
+  accounts:
+    default:
+      cap_usd: "5.00"
+      opening:
+        ref: legacy-campaign-2026-12
+        spent_usd: "1.25"
+        attempts: 40
+```
+
+The opening balance is applied once, when the account is created, and recorded with it. On an existing account, an `opening` block must name the same `ref` as the recorded one (it is then ignored); a different one is refused. You may remove the block after the account exists.
+
+#### Operator commands
+
+The Makefile targets run the one-shot `migrate` image with the provider file mounted. None of them reads a key or contacts a provider.
+
+| Command | What it does |
+|---|---|
+| `make ai-check` | validates the provider file and prints a non-secret JSON summary: format, connections (name, dialect, target, auth mode, billing, account), profiles with fingerprints, the vector space, budget accounts and whether the analysis plans can be bound. No database. Works before AI is enabled. |
+| `make ai-status` | prints every budget account: `cap_usd`, `settled_usd`, `in_flight_reserved_usd`, `unresolved_usd`, `committed_usd`, `remaining_total_usd`, `attempts`, `max_attempts`, `remaining_attempts`, and the ids in `open_paid_reservations` and `unknown_reservations` |
+| `make ai-unresolved` | lists reservations that hold money without a known outcome (`open`, or `settled_unknown` and not yet resolved) with capability, model, reserved amount, creation time and, when recorded, job and step |
+| `make ai-up` | re-runs `migrate` and recreates `api`, `worker-embedding`, `worker-attributes` and `worker-vision` so they read the current provider file and keys |
+| `make ai-down` | stops and removes `worker-attributes` and `worker-vision` |
+
+`ai-status`, `ai-unresolved`, `ai-up` and `ai-down` need `BOOELUO_AI_ENABLED=true` and otherwise print how to enable AI.
+
+Resolving a reservation has no Makefile target. Look up what the provider really charged (its dashboard or invoice; `0` when the request never ran) and run the `migrate` flags directly:
+
+```bash
+ENGINE=${CONTAINER_ENGINE:-podman}
+"$ENGINE" compose -f deploy/compose.yaml -f deploy/compose.ai.yaml run --rm --no-deps migrate \
+  -budget-resolve res-0123456789abcdef -actual-usd 0.0042 -note "provider activity page, 2026-12-08"
+```
+
+Add `-f deploy/compose.override.yaml` after the AI overlay when you use a local override. `-actual-usd` and `-note` (1 .. 512 bytes, saying how the cost was established) are required. The held amount is released, the stated amount is added to the settled total, and the reservation is resolved exactly once: a second attempt is refused. Resolve a reservation in state `open` only when the service that made the call is no longer working on it; an `open` reservation normally belongs to a call in flight.
+
+The same flags work outside Compose: `migrate -config <file> -ai-check | -budget-status | -budget-unresolved | -budget-resolve <id> -actual-usd <decimal> -note <text>`.
+
+#### Billing modes
+
+| `billing` | Use for | Settlement |
+|---|---|---|
+| `reported` | `dialect: openrouter` only (the only dialect that reports the cost of a call) | the reported cost |
+| `estimated` | a metered endpoint that reports no cost | the reserved estimate. Every profile on the connection must set at least one price; otherwise validation fails, because every call would settle at zero. |
+| `free` | an endpoint that really costs nothing (self-hosted) | nothing is reserved or charged; attempts are still counted against `max_attempts` |
+
+### AI status endpoint
+
+`GET /v1/system/ai` is readable by any authenticated principal. It reports whether AI is enabled, each capability (`configured`, `ready`, profile id, model, connection name, `blocked_code`, `blocked_reason`), the upload plans with `available` and the reason, the plan to preselect, the text-search bindings and one summary per budget account. It never returns a key, a key file path, a base URL or a header. The schema is in [api/openapi.yaml](../api/openapi.yaml).
+
+| `blocked_code` | Meaning |
+|---|---|
+| `ai_disabled` | AI is off on this server (a normal state, not a fault) |
+| `not_configured` | the provider file has no profile for this capability |
+| `provider_config` | the provider file could not be used, the profile is not registered yet, or the registered profile differs from the file |
+| `budget_exhausted` | the cap or the attempt limit of the account is reached, or the limits in the database differ from the file |
+| `budget_unavailable` | the account is not provisioned or the ledger cannot be read |
+| `worker_unavailable` | no instance of the worker that runs this capability's steps has a ready, current heartbeat: `worker-vision` for `vision`, `regions` and `compare`, `worker-embedding` for `embedding`. Start it (`make compose-up` or `make ai-up`). `rerank` runs inside `api` and needs no worker. |
+
+### Legacy provider file
+
+A provider file **without** `version` is the earlier single-connection format with the top-level keys `connection`, `vision`, `embedding`, `rerank`, `regions` and `compare`. It keeps working unchanged, as an explicit option:
+
+- Its budget authority is the external campaign ledger script, so `providers.ledger.script` is required. Without it the services refuse to start: `the provider file has no version (legacy single-connection format), which requires the legacy campaign ledger (providers.ledger.script); ...`. The role images contain no Python runtime and the Compose overlay does not provide the script, so this format is for a run outside the shipped Compose deployment.
+- Its profile ids are the fixed reviewed ids and are registered with `migrate -seed-profiles`. `make ai-status` and the other budget commands do not apply to it.
+- Its file paths are used as written; they are not resolved against `providers.secrets_dir`.
+- A remote endpoint needs `api_key_file`; only a loopback endpoint may be unauthenticated.
+
+Mixing the two is refused: a version-2 file together with `providers.ledger.script` or `providers.ledger.dir` fails with `conflicting AI configuration: ...`, and a version-2 file that still contains a legacy top-level key reports `<key>: this is a setting of the legacy unversioned format; ...`.
+
+**Converting a legacy file to version 2:**
+
+1. Add `version: 2` as the first line.
+2. Move the `connection:` block to `connections.<name>:`, using its `name` as the key and deleting the `name` line. Add `auth: api_key` (or `auth: none` for an unauthenticated loopback endpoint), `budget_account: default` and `billing: reported` (OpenRouter) or `estimated` / `free`.
+3. Move each capability block under `profiles:` and add `connection: <name>` and an `id`. To keep the identities of existing data, use the reviewed ids: `or-qwen4-vision-v1` for `vision`, `or-gemini-embed2-1536-v1` with `space: p2-visual-gemini2-1536-v1` for `embedding`, `or-qwen4-compare-v2` for `compare`; `regions` already has its `id`; give `rerank` the id `or-nemotron-rerank-text-v1` if it had none. The reviewed ids require the connection name `openrouter`.
+4. Add `budget.accounts.default` with `cap_usd`. If paid calls were already made on this database, add `opening` with the amount and attempt count from the old ledger's status ([Opening balance and legacy spending](#opening-balance-and-legacy-spending)).
+5. Remove `providers.ledger` from the application file and unset `BOOELUO_PROVIDERS_LEDGER_SCRIPT` and `BOOELUO_PROVIDERS_LEDGER_DIR`.
+6. Run `make ai-check` and compare the result with [providers.example.yaml](../deploy/config/providers.example.yaml), then `make compose-up`.
+
+### Error messages
+
+Messages are quoted from the software; `<...>` stands for a name from your file. Validation messages of the provider file are prefixed with `provider config:` and the path of the setting.
+
+| Message | Cause | Remedy |
+|---|---|---|
+| `BOOELUO_AI_ENABLED must be true or false, not '<value>'` | the switch has another value | set `true` or `false` in `deploy/.env` or the shell |
+| `AI is not enabled (BOOELUO_AI_ENABLED=false). To enable it: ...` | `make ai-status`, `ai-unresolved`, `ai-up` or `ai-down` without the switch | follow the printed steps, or do not use the target |
+| `ai: the provider file <path> does not exist: ...` | no provider file at `BOOELUO_AI_CONFIG_FILE` | copy a template to `deploy/config/providers.yaml` |
+| `ai: the provider key directory <path> does not exist: ...` | `BOOELUO_AI_SECRETS_DIR` points nowhere | create it (mode 0755), or unset the variable and run `make secrets-init` |
+| `ai: <dir>/moebooru_service_api_key is missing: ...` | the Moebooru service key was never created | `make booru-secrets-init`, then set up Moebooru |
+| `ai: warning: <file> is not readable by the container user (UID 65532)` | key file mode too strict | `chmod 644 <file>` |
+| `AI is disabled: set providers.enabled / providers.config_file (with Compose: BOOELUO_AI_ENABLED=true in deploy/.env)` | a `migrate` AI flag was used while AI is off | enable AI, or use `make ai-check`, which validates the file anyway |
+| `providers.enabled is true but providers.config_file is not set` | the switch is on without a file | set `providers.config_file` / `BOOELUO_PROVIDERS_CONFIG_FILE` |
+| `providers.config_file must be an absolute path` (also `secrets_dir`, `artifact_root`) | a relative path in the application setting | use an absolute path (the overlay does) |
+| `BOOELUO_PROVIDERS_ENABLED: must be true or false` | invalid value of the container variable | correct it |
+| `version: must be 2 (the only supported provider file version); remove the line only for a legacy single-connection file` | `version` is not the integer 2 | write `version: 2` |
+| `<key>: this is a setting of the legacy unversioned format; in a version 2 file declare the endpoint under connections.<name> and the capability under profiles.<capability>` | a legacy top-level key in a version-2 file | convert the block ([Legacy provider file](#legacy-provider-file)) |
+| `connections: declare at least one connection ...` | no `connections` | add one |
+| `connections.<name>.name: remove this field (the connection name is the map key ...)` | a differing `name:` inside the block | delete the line |
+| `connections.<name>.dialect: must be openrouter or openai_compatible` | unknown dialect | correct it |
+| `connections.<name>.target: must be one of openrouter, groq, litellm, ollama, vllm, openai, custom` | unknown target | correct it |
+| `connections.<name>: dialect openrouter requires target openrouter` / `target openrouter must use dialect openrouter (routing restrictions)` | dialect and target do not match | use both, or neither |
+| `connections.<name>: base_url must use https (http only for loopback with allow_loopback_http)` | plain http to a non-loopback host, or loopback without the flag | use https; for a loopback endpoint set `allow_loopback_http: true` |
+| `connections.<name>: base_url must be an absolute URL` / `base_url must not carry credentials, a query or a fragment` | malformed URL | correct it |
+| `connections.<name>.auth: must be api_key or none` | unknown mode | correct it |
+| `connections.<name>.auth: none conflicts with api_key_file/api_key_env; remove the key source, or set auth: api_key` | key source with `auth: none` | remove one of them |
+| `connections.<name>: set exactly one of api_key_file and api_key_env, not both` | both key sources | keep one |
+| `connections.<name>: no key is configured; set api_key_file or api_key_env, or set auth: none explicitly if this endpoint really takes no credentials` | no key source | add one, or write `auth: none` |
+| `connections.<name>.api_key_env: must be the NAME of an environment variable (upper-case letters, digits and _), not the key itself` | not a variable name | write the variable's name; never the key |
+| `connections.<name>.api_key_env: environment variable <NAME> is not set; export it for this process or use api_key_file` | the variable does not reach the service | pass it to `api`, `worker-vision` and `worker-embedding`, or use a key file |
+| `connections.<name>.api_key_file: the key file cannot be used: it does not exist (relative paths are resolved against the provider secrets directory)` | the file is not in the key directory, or an absolute host path was used | put the file in `deploy/secrets/ai/` and use its bare name |
+| `connections.<name>.api_key_file: the key file cannot be used: permission denied` | not readable by UID 65532 | `chmod 644` the file, `chmod 755` the directory |
+| `connections.<name>.api_key_file: the key file must hold one non-empty line` | empty file or several lines | store the key as exactly one line |
+| `connections.<name>.budget_account: is required; name one of budget.accounts` / `account "<id>" is not declared under budget.accounts` | missing or unknown account | declare the account and name it |
+| `connections.<name>.billing: is required; choose reported (openrouter), estimated (settle with the configured prices) or free` | no billing mode | choose one |
+| `connections.<name>.billing: reported needs dialect openrouter ...; use estimated with prices, or free` | `reported` on another dialect | use `estimated` or `free` |
+| `connections.<name>.capabilities: every entry must be one of vision, embedding.text, embedding.image, embedding.mixed, rerank.text` | unknown capability | correct the list |
+| `connections.<name>: tls cert_file and key_file go together` | only one of the two | set both or neither |
+| `connections.<name>: timeouts out of range` / `max_response_bytes out of range` / `max_request_bytes out of range` | value outside the allowed range | see [`connections`](#connections) |
+| `connections.<name>: header "<name>" is not allowed` | a security-relevant header | remove it |
+| `budget.accounts.<id>: cap_usd must be a plain decimal string such as "5.00" (at most 99999.999999999)` | missing, unquoted exponent form or too large | write a quoted decimal |
+| `budget.accounts.<id>: max_concurrent_paid must be between 1 and 64` | out of range | correct it |
+| `profiles: bind at least one capability (vision, embedding, rerank, regions or compare) to a connection` | no profile block | add one |
+| `profiles.<cap>.id: is required (an immutable profile id; choose a new id whenever the model, routing or parameters change)` | no id | add one |
+| `profiles.<cap>.id: "<id>" is already used by profiles.<other>; every capability needs its own profile id` | duplicate id | use different ids |
+| `profiles.<cap>.connection: connection "<name>" is not declared under connections` | unknown connection | correct the name |
+| `profiles.<cap>.connection: connection "<name>" does not declare capability <capability>; add it to connections.<name>.capabilities if the endpoint really serves it, or bind <cap> to another connection` | the connection's capabilities do not cover the block | add the capability, or use another connection |
+| `profiles.embedding.space: is required: the id of the vector space this profile writes to ...` | no space | add `space` |
+| `profiles.embedding.space: "p2-visual-gemini2-1536-v1" is the reviewed 1536-dimensional space; use a new space id for <n> dimensions` | reviewed space with another dimension | choose a new space id |
+| `profiles.embedding.dimensions: is required: the vector length the model returns ...` | no dimensions | add `dimensions` |
+| `profiles.<cap>: routing.only must list 1..4 approved upstreams (unrestricted routing is not allowed)` | OpenRouter profile without `routing.only` | add the allowlist |
+| `profiles.<cap>: routing restrictions need the openrouter dialect; this dialect cannot enforce them` | `routing` on another dialect | remove the block |
+| `profiles.<cap>: max_tokens must be 16..<limit>` / `temperature must be 0..1` / `reasoning_effort must be "none" or "low"` / `image bounds out of range` / `model is required` | value outside the allowed range | see [`profiles`](#profiles) |
+| `profiles.<cap>.prices: connection "<name>" uses billing: estimated, but this profile sets no price, ...` | estimated billing without a price | set a price, or use a `billing: free` connection |
+| `profiles.<cap>.id: "<id>" is a reviewed profile id and its definition here differs from the reviewed one ...; use a new id` | a reviewed id with changed model, routing, parameters or connection name | choose a new id |
+| `aiwire: vector space "<id>" is the reviewed space of profile "or-gemini-embed2-1536-v1"; give embedding profile "<id>" its own space id (profiles.embedding.space)` | the reviewed space with another embedding profile | choose a new space id |
+| `aiwire: the provider file has no version (legacy single-connection format), which requires the legacy campaign ledger (providers.ledger.script); convert the file to version: 2 ...` | unversioned file without the legacy ledger | convert the file ([Legacy provider file](#legacy-provider-file)) |
+| `aiwire: conflicting AI configuration: a version-2 provider file uses the built-in PostgreSQL budget ledger, but providers.ledger.script/dir (legacy campaign ledger) is also set; ...` | both budget authorities configured | remove `providers.ledger` and the `BOOELUO_PROVIDERS_LEDGER_*` variables |
+| `provider profile "<id>" is already registered with another definition; profiles are immutable, ...` (from `migrate`) | the definition under an existing id changed | choose a new profile id |
+| `vector space "<id>" already exists with another dimension or metric; ...` (from `migrate`) | another dimension under an existing space id | choose a new space id |
+| `budget account "<id>" is new, but this database records <n> paid provider requests made under another budget ledger; state what was already spent with budget.accounts.<id>.opening (ref, spent_usd, attempts) ...` (from `migrate`) | a new account on a database with earlier paid calls | add the `opening` block |
+| `budget account "<id>" already exists; an opening balance is applied only when an account is created (recorded import: <ref>)` (from `migrate`) | a new or changed `opening` on an existing account | remove the `opening` block |
+| `aiwire: budget account "<id>" is not provisioned in the database (run migrate; with Compose: make compose-up)` | a service started before `migrate` created the account | `make compose-up` or `make ai-up` |
+| `aiwire: budget account "<id>" has other limits in the database than in the provider file (run migrate to apply the configured limits; with Compose: make compose-up)` | the file changed and `migrate` has not run | `make ai-up` |
+| `the provider file configures no vision profile (profiles.vision)` | `worker-vision` without a vision profile | add `profiles.vision` |
+| `embed_image and index steps are not served: the provider file configures no embedding profile (profiles.embedding)` (warning in the `worker-embedding` log) | AI is enabled without an embedding profile; the worker runs, the analysis plans are unavailable | add `profiles.embedding` when you want them |
+| `providers.artifact_root is required for worker-vision (model inputs are stored derivatives)` / `providers.artifact_root is required when providers.config_file is set (embed_image reads stored derivatives)` | no artifact root outside Compose | set `providers.artifact_root` |
+| `provider profile "<id>" is not registered (run migrate; with a legacy provider file: migrate -seed-profiles)` | a service started before provisioning | run `migrate` (`make compose-up`) |
+| `registered provider profile "<id>" differs from this worker's configuration (profiles are immutable: use a new profile id in the provider file)` | the file changed under an existing id | choose a new profile id |
+| `reservation <id> was not found in any configured budget account` | wrong id for `-budget-resolve` | copy the id from `make ai-unresolved` |
+| `reservation <id> is already settled (...); nothing to resolve` / `reservation <id> is already resolved` | the reservation has a known outcome | nothing to do |
+| `migrate: -budget-resolve requires -actual-usd and -note` | a flag is missing | give both |
+| HTTP `400 plan_unavailable`: `this plan is not enabled on this server: AI is disabled on this server` | an analysis plan while AI is off | select a storage plan, or enable AI |
+| HTTP `400 plan_unavailable`: `...: no provider profile is configured for [<capabilities>]` | the plan needs a capability without a profile | add the profile, or select another plan |
+| HTTP `400 plan_unavailable`: `...: the AI provider configuration could not be loaded: <problem>` | the API could not use the provider file | `make ai-check`, fix the file, `make ai-up` |
+| Job step failure `budget_refused` | a budget limit refused the call | `make ai-status`; raise the limit or resolve unknown reservations, then retry the job |
+| Job step failure `budget_unavailable` | the ledger could not be read or the account is missing | check PostgreSQL and run `make ai-up` |
+| Job step failure `transfer_not_approved` | the image has no external transfer approval | approve transfer for the asset, then retry the job |
 
 ## TLS
 
@@ -575,6 +1073,18 @@ Set a certificate and its key to serve HTTPS directly (TLS 1.2 or later): `api.t
 
 In Compose, certificate files are mounted with the overlay [deploy/compose.tls.yaml](../deploy/compose.tls.yaml); see [operations.md](operations.md#tls-in-compose).
 
+### AI provider connections
+
+Connections of the [provider file](#connections) always verify the server certificate; there is no setting to disable verification. TLS 1.2 is the minimum.
+
+| Setting in `connections.<name>.tls` | Meaning |
+|---|---|
+| `ca_file` | PEM CA bundle used to verify the endpoint instead of the system trust store, for example for a self-hosted endpoint with a private CA |
+| `cert_file` + `key_file` | client certificate and key for mutual TLS; set both or neither |
+| `server_name` | host name verified in the server certificate (default: the host of `base_url`) |
+
+Relative file names are resolved against the provider secrets directory (`deploy/secrets/ai/` on the host in Compose), like key files. Plain `http` is accepted only for a loopback host with `allow_loopback_http: true`; from inside a container a loopback address is the container itself, so a model server on the Docker or Podman host needs an HTTPS address the containers can reach. Redirects are refused, and proxies are used only when `proxy_url` is set.
+
 ## External services and Compose profiles
 
 The bundled PostgreSQL and NATS containers are optional and selected with Compose profiles:
@@ -588,6 +1098,7 @@ The bundled PostgreSQL and NATS containers are optional and selected with Compos
 | none | only `migrate` and the roles, which must reach external services |
 | `ingestion` (role profile, opt-in) | additionally `worker-ingestion` (storage ingestion into the Booru; `make ingestion-up` adds it together with the Booru overlay, see [operations](operations.md#storage-ingestion)) |
 | `metadata` (role profile, opt-in) | additionally `worker-metadata` (source metadata of stored posts; `make metadata-up` adds it together with the Booru overlay, see [operations](operations.md#source-metadata)) |
+| `semantic` (role profile, opt-in) | additionally `worker-attributes` and `worker-vision`. The Makefile adds it, together with the overlay `deploy/compose.ai.yaml`, when `BOOELUO_AI_ENABLED=true` ([AI providers](#ai-providers)); `worker-vision` refuses to start without the overlay |
 
 The role containers mount [deploy/config/booeluo.compose.yaml](../deploy/config/booeluo.compose.yaml), which targets the bundled services. To use external ones, start without the corresponding profile and point the roles at them with environment variables. Compose passes each supported variable through only when it is set in the invoking shell; otherwise the value from the mounted file applies.
 

@@ -27,6 +27,7 @@ P1 Storage First:
 - [P1 security review](#p1-security-review)
 - [P1 final run](#p1-final-run)
 - [P1 unmet, deferred and out of scope](#p1-unmet-deferred-and-out-of-scope)
+- [AI provider configuration (2026-12-08)](#ai-provider-configuration-2026-12-08)
 
 ## Environments
 
@@ -355,3 +356,34 @@ The release runs: all suites on 2febcd9, and the backup drill and the P0 → P1 
 ## Semantic Booru acceptance
 
 Later semantic and Web UI acceptance runs are recorded in the [first handoff](handoff/2026-12-07-semantic-booru.zh-TW.md) and [second live acceptance report](handoff/2026-12-07-live-acceptance-round2.zh-TW.md). These reports document their historical run conditions and remaining limitations, not a guarantee for a new Compose installation. The complete beginner installation and real-provider Compose path still require a fresh deployment check.
+
+## AI provider configuration (2026-12-08)
+
+This section was added on 2026-12-08 and covers one change: the version-2 AI provider file with several connections, the capability-to-profile bindings, the budget ledger in PostgreSQL, and the Compose AI overlay with its Makefile targets. Everything above it is earlier history and is unchanged.
+
+**Scope: mock providers and disposable infrastructure only.** The provider endpoints in every check are local mock servers, and the database is a disposable test PostgreSQL. No request was sent to a live or paid provider, no real provider key was read, and no existing installation or its data was used. Provider-side behaviour (model output, reported cost, routing, rate limits, billing) is therefore **not** verified by this section.
+
+What the checks are, and where they live, is described in [testing.md](testing.md#ai-configuration-tests).
+
+Results of the run on 2026-12-08 (Podman 6.2 with the Docker Compose provider, Go toolchain of the repository, disposable `pgvector` PostgreSQL 18 and NATS 2.15 containers on loopback ports):
+
+| Check | Result |
+|---|---|
+| `make fmt-check vet test build` | passed (78 packages) |
+| `make test-race` | passed (78 packages, no race reported) |
+| `make test-integration` with `BOOELUO_TEST_POSTGRES_DSN` and `BOOELUO_TEST_NATS_URL` set | passed (21 packages, race detector on); includes the ledger tests (`TestIntegrationBudget*`: settlement, unknown outcomes held until resolved, limits and a lowered cap, 8 concurrent workers against one cap, legacy opening balance) and `TestIntegrationProvisionOpenAndCall` (provider file, provisioning, a call through the budget gate to the mock, restart, exhausted budget, immutable profile and vector space) |
+| `make compose-config` | passed |
+| `make web-install`, `make web-test web-build` | passed (13 test files, 78 tests; production build) |
+| `pnpm gen:api` | regenerated `schema.d.ts` is identical to the committed file |
+| `make acceptance` in an isolated project (AI disabled, the default) | passed; the project, its volumes and network were removed afterwards |
+| `make ai-check` through Compose for `providers.example.yaml`, `providers.mixed.example.yaml` and `providers.selfhosted.example.yaml` | each printed `"ok": true`; with the stack secrets missing the target refused before starting a container |
+| Process-level smoke with AI enabled (host binaries, mock provider on loopback): `migrate` with provisioning, `api`, `worker-vision`, `worker-embedding` | `GET /v1/system/ai` returned 401 without credentials; with a client token it reported `worker_unavailable` for the worker capabilities before the workers started and every capability ready afterwards; two `POST /v1/search/text` requests returned 200 and `migrate -budget-status` then showed 2 attempts and a settled amount; no log file contained the test key |
+
+Not run: the Playwright browser tests (`make web-e2e`), and a Compose stack with AI enabled (the semantic roles together with Moebooru, ingestion and a mock provider reachable from the containers).
+
+Not covered by this section:
+
+- any call to a real provider, including OpenRouter, and the correctness of reported costs;
+- a running Compose deployment with AI enabled against real endpoints;
+- the self-hosted template against a real local model server;
+- the legacy single-connection provider file with its external campaign ledger, beyond the unit tests that load it.
