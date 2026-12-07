@@ -28,6 +28,18 @@ This page describes what booeluo protects against today, how, and what it delibe
 
 - Every `/v1/*` route and `/metrics` requires `Authorization: Bearer <token>`. Principals are configured in `api.principals` with a name, a role (`client` or `admin`) and a token. Tokens must be 32..1024 printable ASCII characters. Only their SHA-256 digests are kept in memory, and a presented token is compared with every digest in constant time without an early exit.
 - A missing, malformed or unknown token is `401` with `WWW-Authenticate`; a client on an admin route is `403`.
+- **Browser sessions (S7a, off by default).** These rules apply:
+  - `POST /v1/session` exchanges a principal token once for a random session ID in an `HttpOnly`, `SameSite=Strict`, `Path=/` cookie. The cookie is `__Host-` prefixed and Secure unless `secure_cookie: false`, which is allowed only on a loopback listener.
+  - The server keeps only the ID's SHA-256, in memory, with an absolute and an idle expiry.
+  - Unsafe methods authenticated by the cookie need the session's CSRF token in `X-CSRF-Token` and a same-host or allowed `Origin`.
+  - CORS is off unless exact origins are listed.
+  - Administrator sessions need `api.session.allow_admin` and use a shorter TTL. The admin token itself is never stored in the browser or returned.
+  - A request carrying `Authorization` is always authenticated by the bearer token and never by the cookie.
+  - Every API response carries `Content-Security-Policy: default-src 'none'`, `X-Frame-Options: DENY`, `nosniff` and `Referrer-Policy: no-referrer`.
+- **Media.** Media responses are `private, no-cache` with `Vary: Cookie, Authorization`, so no shared cache keeps them, and authorization is checked on every revalidation.
+  - Only sniffed image types are served inline.
+  - Staged (unvalidated) uploads are never served. The sources are the verified stored original as the Booru serves it (checked against the stored MD5), derivatives the isolated decoder produced, and the Booru's own sample and preview.
+  - No path, storage reference or upstream URL appears in any response.
 - Clients see only their own jobs. Another principal's job is `404`, the same as a job that does not exist, for reads, events, retry and cancel. Admins see all jobs.
 - `POST /v1/jobs` by `asset_id`: fixture assets are shared, but a staged upload can be named only by the principal that uploaded it (`assets.owner_principal`, migration 0006) or by an admin. Anyone else gets `422 asset_not_found`, exactly like an unknown asset, also when the upload is no longer active. Idempotency is decided before the asset is resolved, so a stored job still replays. Ownership is recorded by principal name: renaming a principal in the configuration makes its earlier uploads usable only by an admin. `POST /v1/jobs` creates only `p0-embedding-v1` jobs and refuses a `staged_upload` input (uploaded for permanent storage) with `422 plan_source_mismatch` — after the access check, so another principal's upload still reads as `asset_not_found`.
 - **Duplicate-post oracle closed for clients.** Identical bytes uploaded by two principals end up in one Moebooru post; the second upload is bound as `duplicate_existing` (Moebooru answered 423 with the existing post). Showing that provenance or the post ID would tell a client that someone else stored the same image, and which post it is. A binding reached by md5 lookup or by the tagless re-send after an uncertain send (`reconciled`) can point at another principal's post as well. For non-admin principals the API therefore reports the post only when the principal's own upload created it (`provenance: created`): for `duplicate_existing` and `reconciled` bindings `GET /v1/jobs/{id}` returns `post_id: null` and `provenance: null` (the storage `state` and hashes are still shown) and strips `post_id`/`provenance` from that job's event payloads; administrators see everything. Residual: a client still learns that its upload completed as stored, and the shared hashes are its own content; and an unresolved upload's safe error code (for example `booru_post_deleted`, when Moebooru answers with a deleted post holding the same content) can tell a client that the same image was stored and deleted earlier.
@@ -49,6 +61,14 @@ This page describes what booeluo protects against today, how, and what it delibe
 | `POST /v1/jobs/{id}/storage/reconcile` | admin | re-arms an `uncertain` or `unresolved` storage job; requires `acknowledge_duplicate_risk` |
 | `GET /v1/workers` | admin | worker instances and their leases |
 | `GET /v1/system/health` | admin | per-role heartbeats and readiness checks |
+| `POST /v1/session` | none | browser login (when `api.session.enabled`): exchanges a principal token for an `HttpOnly`, `SameSite=Strict` cookie; Origin checked; failed logins throttled per address |
+| `GET`/`DELETE /v1/session` | client | caller identity, role, CSRF token and features / logout |
+| `GET /v1/booru/*` | client | Booru BFF reads through the adapter (shared collection); `md5:` search is admin only; the Processing link of a post only for its owner when the owner's upload created the post (admin: all) |
+| `PATCH /v1/booru/posts/{id}` | client | tag/rating/source edit when `api.booru.edits` is not `off`; `expected_change` required; frozen while a writeback incident is open |
+| `DELETE /v1/booru/posts/{id}` | admin | soft delete; a post backing an active asset needs an open deletion intent |
+| `GET /v1/assets/{id}`, `/media/*`, `/v1/regions/{id}/crop` | client | own active assets (admin: all); quarantined assets refused to everyone for media |
+| `GET /v1/uploads` | client | own upload receipts by idempotency key or batch |
+| `GET /v1/system/{providers,messaging,storage,events}` | admin | redacted provider profiles and usage, outbox/streams, capacity, recent safe events |
 
 The role health listeners of coordinator, outbox, worker-embedding, worker-ingestion and worker-metadata (`health.listen_address`) serve only `/health/live` and `/health/ready` and must be loopback addresses inside the container.
 
