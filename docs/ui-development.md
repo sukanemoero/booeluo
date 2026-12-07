@@ -6,19 +6,89 @@ application that talks only to `/v1/*` on the API. The contract is
 
 ## Local Web UI step by step
 
-The normal [installation guide](installation.md) prepares the browser configuration before starting the backend. Follow its steps for a new library. The ready-made templates enable secure sessions, a read-only Booru BFF, and serving the built UI over local HTTPS. You do not need to create an additional override or repeat the configuration step.
+The [installation guide](installation.md) deploys the API and image library without frontend build tools or browser configuration. Add the interface only if you want it. The following is a local HTTPS configuration for the same computer as the browser. A complete fresh-machine Compose/UI acceptance run is still outstanding.
 
-For an existing headless installation, first back up the current configuration and data. Keep the existing database, secret directory, topology and any custom settings. Review and merge the changes from:
+### 1. Build the interface
 
-- [Local library configuration](../deploy/config/booeluo.library.example.yaml): API session, TLS, BFF, UI directory and the storage-and-metadata upload default.
-- [Local Compose overlay](../deploy/compose.library.example.yaml): service key, built UI and TLS mounts.
-- [Host settings template](../deploy/library.env.example): config selection, published port and certificate directory.
+Install Node.js 24, pnpm 10 and [mkcert](https://github.com/FiloSottile/mkcert#installation). From the repository root:
 
-Do not overwrite existing local files with a fresh-install template. Build the UI and prepare the certificate as in [installation step 3](installation.md#step-3-prepare-the-browser-interface), then recreate the API using the correct local Compose configuration. A full fresh-machine Compose/UI acceptance run remains outstanding.
+```bash
+make web-install && make web-build
+```
+
+Confirm `web/dist/index.html` exists.
+
+### 2. Prepare a trusted certificate
+
+Create a private host directory and a local certificate. Keep existing certificate/key pairs; generate a new pair only if both files are absent.
+
+```bash
+mkcert -install
+mkdir -p "$HOME/.local/share/booeluo-private/ui-tls"
+chmod 700 "$HOME/.local/share/booeluo-private"
+chmod 755 "$HOME/.local/share/booeluo-private/ui-tls"
+(
+  set -eu
+  tls_dir="$HOME/.local/share/booeluo-private/ui-tls"
+  if [ -e "$tls_dir/tls.crt" ] || [ -e "$tls_dir/tls.key" ]; then
+    if [ ! -s "$tls_dir/tls.crt" ] || [ ! -s "$tls_dir/tls.key" ]; then
+      echo "STOP: incomplete certificate/key pair."
+      exit 1
+    fi
+  else
+    mkcert -cert-file "$tls_dir/tls.crt" -key-file "$tls_dir/tls.key" 127.0.0.1 localhost
+  fi
+  chmod 644 "$tls_dir/tls.crt" "$tls_dir/tls.key"
+)
+```
+
+The private parent directory protects the leaf key on the host. The container needs to read the mounted files. Keep certificate verification enabled and never share the mkcert CA private key.
+
+### 3. Configure the API and mounts
+
+Back up your existing local configuration. Review the [library YAML template](../deploy/config/booeluo.library.example.yaml), [host settings template](../deploy/library.env.example) and [library Compose overlay](../deploy/compose.library.example.yaml). These are optional browser templates, not replacements for an existing database or provider configuration.
+
+Edit `deploy/.env` with `vi` and set the certificate directory (use your actual absolute path):
+
+```dotenv
+BOOELUO_UI_TLS_DIR=${HOME}/.local/share/booeluo-private/ui-tls
+```
+
+Merge the following into the existing `api` section of `deploy/config/booeluo.local.yaml`:
+
+```yaml
+api:
+  tls:
+    cert_file: /run/booeluo-ui-tls/tls.crt
+    key_file: /run/booeluo-ui-tls/tls.key
+  session:
+    enabled: true
+    secure_cookie: true
+    allow_admin: false
+  booru:
+    enabled: true
+    edits: "off"
+  ui:
+    dir: /opt/booeluo-ui
+```
+
+Add the library overlay if there is no existing local override:
+
+```bash
+cp -n deploy/compose.library.example.yaml deploy/compose.override.yaml
+```
+
+Otherwise use `vi deploy/compose.override.yaml` and merge the API's UI, TLS and Booru service-key mounts from the template. Do not overwrite or duplicate existing mounts. The API uses the existing service account key, not the Moebooru administrator password. Ensure the storage services are running and the UI certificate is trusted. Recreate the API with the matching Compose files, as described in [Operations](operations.md#apply-a-local-setting-change).
+
+```bash
+curl --cacert "$(mkcert -CAROOT)/rootCA.pem" -fsS https://127.0.0.1:8080/health/ready
+```
+
+Use the configured host port if changed. For a browser on another host or a different deployment topology, configure an appropriate trusted certificate and exposure policy rather than using this loopback recipe.
 
 ### Sign in
 
-Open the configured HTTPS address (default https://127.0.0.1:8080). Use the token from `deploy/secrets/api_client_token`. For administrator access, explicitly enable `api.session.allow_admin` in the local YAML and use the admin token. Keep secure cookies enabled.
+Open <https://127.0.0.1:8080> and sign in using `deploy/secrets/api_client_token`. For administrator access, explicitly enable `api.session.allow_admin` and use the admin token. Keep secure cookies enabled. API restarts discard in-memory sessions.
 
 On Upload, the plan list comes from the server (`GET /v1/system/ai`). Without AI the initial selection is **Store + source metadata, no AI (p1-storage-v2)**, and the AI plans are listed as unavailable with the server's reason. The browser remembers the last selected plan; if that plan can no longer run, the page switches to the server's default and says so. External AI transfer approval is never pre-checked: leave it unchecked for local-only storage.
 

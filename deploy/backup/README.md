@@ -20,6 +20,8 @@ drill [tests/backup/drill.sh](../../tests/backup/drill.sh).
 
 ## What a complete backup is
 
+**AI configuration:** the current backup format includes the PostgreSQL budget history but does not bundle `deploy/config/providers.yaml` or the provider key directory (`deploy/secrets/ai/` by default). Keep a separate protected backup of the actual provider file and credential directory when AI is enabled. Restore them deliberately with matching profile IDs and budget-account identities; do not create fresh accounts to discard historical usage. See [AI services](../../docs/operations.md#ai-services).
+
 A database dump alone is not an image collection backup. The consistency
 unit is the whole installation at one quiesced point:
 

@@ -42,7 +42,7 @@ make metadata-up
 
 With `BOOELUO_AI_ENABLED=true` in `deploy/.env`, `make compose-up` also starts the AI workers ([AI services](#ai-services)).
 
-Open the configured URL. For the local library template, it is https://127.0.0.1:8080 unless you changed the port. A restart may require signing in again. Do not repeat bootstrap or database provisioning just to restart.
+The default API address is http://127.0.0.1:8080, or HTTPS if API TLS is configured. An optional browser session may require signing in again after an API restart. Do not repeat bootstrap or database provisioning just to restart.
 
 ### Stop without losing images
 
@@ -57,19 +57,26 @@ With AI enabled, `make compose-down` also stops `worker-attributes` and `worker-
 
 ### Apply a local setting change
 
-Back up your settings first. Edit the appropriate local file (see [Configuration](configuration.md#where-to-change-settings)), and use `make bootstrap-plan` if changing deployment settings. For a browser-only API configuration change with the standard library override, recreate just the API:
+Back up local settings before editing them with `vi`. For changes to the provider file or a key, run `make ai-check` and then `make ai-up` ([AI services](#ai-services)). For published ports, run `make compose-up`. For settings read from mounted YAML or TLS files, recreate the affected roles; simply editing a file does not reload it.
+
+For an API-only change, use the same Compose overlays as the running stack:
 
 ```bash
 ENGINE=${CONTAINER_ENGINE:-podman}
-"$ENGINE" compose -f deploy/compose.yaml -f deploy/compose.override.yaml \
-  up -d --no-deps --force-recreate --wait api
+compose_files=(-f deploy/compose.yaml)
+# If AI is enabled, add its overlay before the local override.
+# compose_files+=(-f deploy/compose.ai.yaml)
+if [ -f deploy/compose.override.yaml ]; then
+  compose_files+=(-f deploy/compose.override.yaml)
+fi
+"$ENGINE" compose "${compose_files[@]}" up -d --no-deps --force-recreate --wait api
 ```
 
-After a change to the AI provider file or a provider key file, run `make ai-check` and then `make ai-up` ([AI services](#ai-services)). For topology, database credentials or storage settings, follow the relevant reference rather than blindly recreating services. Do not change server counts to troubleshoot an existing library. Rebuild the browser with `make web-build` when its source changes.
+Use the same project and topology as the original installation. For database credentials, topology and storage changes, follow the relevant sections below. For browser hosting, see [UI development](ui-development.md).
 
 ## Running with Compose
 
-The install sequence (`make secrets-init`, `make bootstrap`, `make compose-up`, checks, `make compose-down`) is in [installation.md](installation.md#5-initialize-and-start-services). Without `make bootstrap`, `make compose-up` still creates missing secrets and starts everything, but on a new database `migrate` fails until the database roles exist: run `make processing-db-provision` once the `postgres` service is healthy and `make compose-up` again (see [Processing database roles](#processing-database-roles)).
+The install sequence (`make secrets-init`, `make bootstrap`, `make compose-up`, checks, `make compose-down`) is in [installation.md](installation.md#4-installation). Without `make bootstrap`, `make compose-up` still creates missing secrets and starts everything, but on a new database `migrate` fails until the database roles exist: run `make processing-db-provision` once the `postgres` service is healthy and `make compose-up` again (see [Processing database roles](#processing-database-roles)).
 
 The `compose-*` targets use Podman by default (`podman compose`, which delegates to the installed compose provider). Set `CONTAINER_ENGINE=docker` to use Docker Compose. The compose provider must be Docker Compose v2.20.2 or later, because the Compose file uses `depends_on.required`.
 
@@ -255,7 +262,7 @@ Not automated. For the migration or runtime role: generate a new value, set it i
 
 P1 B3. `worker-ingestion` stores storage-plan uploads (`POST /v1/uploads?plan=p1-storage-v1`) in Moebooru and verifies them; the algorithm, transformation and retention rules are in [booru.md](booru.md#storage-ingestion). It is opt-in: without the Compose profile `ingestion` the stack keeps the P0 behavior, and storage-plan jobs simply wait (the step is dispatched but nobody consumes it until the worker runs, then it is picked up; a step whose redispatch budget runs out ends `redispatch_exhausted` and can be retried).
 
-Start it after the Processing stack and Moebooru; the commands are in [installation.md, section 5](installation.md#5-initialize-and-start-services). `migrate` provisions its JetStream consumer (`worker-ingestion` on the `IMAGEGRAPH_JOBS` stream). `make ingestion-up` builds and starts `worker-ingestion` with the recorded profiles plus `booru,ingestion`; `make ingestion-down` stops and removes only that container.
+Start it after the Processing stack and Moebooru; the commands are in [installation.md, section 4](installation.md#4-installation). `migrate` provisions its JetStream consumer (`worker-ingestion` on the `IMAGEGRAPH_JOBS` stream). `make ingestion-up` builds and starts `worker-ingestion` with the recorded profiles plus `booru,ingestion`; `make ingestion-down` stops and removes only that container.
 
 `make ingestion-up` adds `deploy/compose.booru.yaml` (where the `moebooru` service lives) and refuses to start without `moebooru_service_api_key`. Moebooru is not a Compose dependency of the worker: with an external Booru set `BOOELUO_BOORU_ENDPOINT` (and `booru.tls.*` for https), and while the Booru is unreachable uploads are retried with backoff, never dropped.
 
@@ -304,7 +311,7 @@ P1 B4. `worker-metadata` reads the original metadata of stored posts (tags, the 
 
 It is opt-in: without the Compose profile `metadata`, `p1-storage-v2` jobs store the image and then wait at the metadata step (storage stays `stored`; the step is picked up once the worker runs, or ends `redispatch_exhausted` and can be retried). AI workers are not needed for either plan.
 
-Start it after the Processing stack and Moebooru, usually together with the ingestion worker ([installation.md](installation.md#5-initialize-and-start-services)). `make metadata-up` builds and starts `worker-metadata` with the recorded profiles plus `booru,metadata`; `make metadata-down` stops and removes only that container.
+Start it after the Processing stack and Moebooru, usually together with the ingestion worker ([installation.md](installation.md#4-installation)). `make metadata-up` builds and starts `worker-metadata` with the recorded profiles plus `booru,metadata`; `make metadata-down` stops and removes only that container.
 
 `make metadata-up` adds `deploy/compose.booru.yaml` and refuses to start without `moebooru_service_api_key`. Moebooru is not a Compose dependency of the worker: with an external Booru set `BOOELUO_BOORU_ENDPOINT` (and `booru.tls.*` for https). While the Booru or PostgreSQL is unreachable the step is retried with backoff (`metadata.worker.retry_backoff_*`, at most 6 attempts); a failed metadata step never changes the storage result and never deletes or re-uploads anything.
 
@@ -348,7 +355,7 @@ The analysis plans store the image first, so they also need Moebooru, `worker-in
 
 The provider file and the keys are read when a service starts. Editing the file changes nothing in a running service, so always finish a change with `make ai-up`. `api` is restarted by `make ai-up`: browser sessions are kept in memory, and users sign in again.
 
-When AI is enabled, an unusable provider file stops `migrate`, and the services that wait for it do not start. This includes `api`, so a broken AI configuration also takes the library offline until it is fixed or AI is disabled. Run `make ai-check` before every `make compose-up` or `make ai-up` after an edit.
+When AI is enabled, an unusable provider file stops `migrate`, and the services that wait for it do not start. This includes `api`, so a broken AI configuration also takes the library offline until it is fixed or AI is disabled. Run `make ai-check` before every `make compose-up` or `make ai-up` after an edit. This is an offline configuration check, not a provider connectivity or credential test.
 
 After disabling AI, uploads that select an analysis plan are refused with `400 plan_unavailable` (`AI is disabled on this server`), and jobs already waiting at an AI step stay there until AI is enabled again or they are canceled. Stored results, vectors, the provider file, the keys and the budget history are kept.
 
@@ -430,7 +437,21 @@ BOOELUO_NATS_URL=tls://nats.internal:4222 BOOELUO_NATS_TLS_CA_FILE=/run/tls/nats
   podman compose -f deploy/compose.yaml -f deploy/compose.tls.yaml up -d --build --wait
 ```
 
-Add `BOOELUO_API_TLS_CERT_FILE=/run/tls/api.pem BOOELUO_API_TLS_KEY_FILE=/run/tls/api.key` to serve the API over HTTPS. The TLS settings themselves are described in [configuration.md](configuration.md#tls).
+Add `BOOELUO_API_TLS_CERT_FILE=/run/tls/api.pem BOOELUO_API_TLS_KEY_FILE=/run/tls/api.key` to serve the API over HTTPS. TLS is optional for the loopback API. The TLS settings themselves are described in [configuration.md](configuration.md#tls).
+
+**For the Makefile installation:** setting `BOOELUO_TLS_DIR` alone does not load `compose.tls.yaml`. Add only the required read-only mounts to the Git-ignored `deploy/compose.override.yaml`, which Make loads automatically. The shipped TLS overlay covers the listed base roles; it does not cover every optional role. For external PostgreSQL or NATS, ensure each connecting role can read its own CA and, if needed, client certificate/key. Include `worker-attributes` and `worker-vision` when their connections require those files. For an external PostgreSQL provisioning container, use a role-specific mount and the appropriate libpq settings; for example:
+
+```yaml
+services:
+  db-provision:
+    volumes:
+      - "${BOOELUO_TLS_DIR}/postgres-ca.crt:/run/tls/postgres-ca.crt:ro"
+    environment:
+      PGSSLMODE: verify-full
+      PGSSLROOTCERT: /run/tls/postgres-ca.crt
+```
+
+Set the PostgreSQL connection variables as described under [Provisioning](#provisioning). The native Moebooru provision, setup and server containers need their own mounts and Booru database TLS settings; see [booru.md](booru.md#configuration). Do not mount administrator secrets or unrelated private keys into long-running roles. The provider overlay already mounts its separate key directory; place provider CA and client credentials there and reference them in the provider file.
 
 Alternatives without the overlay:
 

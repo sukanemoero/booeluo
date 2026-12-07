@@ -16,24 +16,27 @@ All booeluo binaries read one YAML file, given with `-config <file>` or the `BOO
 
 ## Where to change settings
 
-For the normal personal-library installation, copy the three local templates as described in [Installation](installation.md#3-create-local-configuration-files). The examples contain no secret values. No edits are necessary if you accept the defaults.
+For the normal installation, copy the environment and application templates as described in [Installation](installation.md#3-create-local-configuration-files). Edit only the settings relevant to your deployment. Create a Compose override only for additional mounts or advanced settings. The optional browser templates and setup are documented in [UI development](ui-development.md#local-web-ui-step-by-step).
 
 | File | Purpose | Common changes |
 |---|---|---|
 | `deploy/.env` | Host-side choices | Published ports, chosen application YAML, TLS directory, the AI switch `BOOELUO_AI_ENABLED` |
 | `deploy/config/booeluo.local.yaml` | Application settings | Login policy, storage limits, internal service connections |
-| `deploy/compose.override.yaml` | Container mounts | Web build, certificates, service secrets; normally keep the library template unchanged |
+| `deploy/compose.override.yaml` | Optional container mounts | Certificates, extra secrets, advanced deployment or optional browser hosting |
+| `deploy/config/moebooru.local.yaml` | Optional native Booru configuration | External Moebooru database, selected with `BOOELUO_BOORU_CONFIG_FILE` |
 | `deploy/secrets/` | Private credential files | Generated passwords and login tokens; never commit them |
 | `deploy/config/providers.yaml` | AI provider file (optional; exists only when you use AI) | Connections, models, routing, budget caps; see [AI providers](#ai-providers) |
 | `deploy/secrets/ai/` | Provider API key files (optional) | One file per key, named by `api_key_file` in the provider file |
 
-### Example: change the browser port
+<a id="example-change-the-browser-port"></a>
 
-Open `deploy/.env` and change `BOOELUO_API_HOST_PORT=8080` to `BOOELUO_API_HOST_PORT=8090`. Start or recreate the API with the same local configuration and open https://127.0.0.1:8090. Do not change the internal API listen port or the database hostnames.
+### Example: change the API port
+
+Open `deploy/.env` with `vi` and change `BOOELUO_API_HOST_PORT=8080` to `BOOELUO_API_HOST_PORT=8090`. Start or recreate the API with the same local configuration and use http://127.0.0.1:8090 (HTTPS if API TLS is configured). Do not change the internal API listen port or the database hostnames.
 
 ### Example: allow administrator sign-in
 
-Open `deploy/config/booeluo.local.yaml` and change only `api.session.allow_admin` from `false` to `true`. Recreate the API with the same Compose files; use the private admin token to sign in. The default client token is sufficient for normal library use. Keep secure cookies enabled.
+After configuring the optional browser interface in [UI development](ui-development.md#local-web-ui-step-by-step), open `deploy/config/booeluo.local.yaml` and change only `api.session.allow_admin` from `false` to `true`. Recreate the API with the same Compose files; use the private admin token to sign in. The default client token is sufficient for normal library use. Keep secure cookies enabled.
 
 ### Example: image upload limits
 
@@ -43,7 +46,7 @@ The normal limit is 16 MiB and 16,777,216 pixels. The API upload limit, security
 
 AI is off by default and the library works without it. To enable it you create a provider file and a key file and set `BOOELUO_AI_ENABLED=true` in `deploy/.env`; no application YAML has to be edited. The procedure is in [installation.md](installation.md#ai-providers) and every setting is described under [AI providers](#ai-providers).
 
-Enabling AI does not by itself spend money or send an image anywhere: every call is reserved against the budget cap of the provider file first, and an image is sent to a provider only when external transfer was approved for it. Automatic AI tag writeback to Moebooru is off by default; do not bypass the production send restriction or its guard.
+Enabling AI does not by itself spend money or send an image anywhere: paid calls reserve an estimate against the configured budget before dispatch, and an image is sent to a provider only when external transfer was approved for it. Automatic AI tag writeback to Moebooru is off by default; do not bypass the production send restriction or its guard.
 
 ### Root configuration preview
 
@@ -606,6 +609,48 @@ The containers run as UID/GID 65532: the provider file and every key file must b
 
 Storage chain: the analysis plans store the image through Moebooru before analysing it. `make compose-up` does not start Moebooru, `worker-ingestion` or `worker-metadata`; start them with `make booru-up`, `make ingestion-up` and `make metadata-up` ([booru.md](booru.md)).
 
+### Provider examples
+
+The [installation guide](installation.md#ai-providers) uses a generic OpenAI-compatible connection and explicit capability declarations. These additional templates are under `deploy/config/`. Use a new local `providers.yaml` or merge changes into an existing configuration; never overwrite an active provider file unintentionally.
+
+#### OpenRouter example
+
+```bash
+cp -n deploy/config/providers.example.yaml deploy/config/providers.yaml
+vi deploy/config/providers.yaml
+make secrets-init
+make booru-secrets-init
+vi deploy/secrets/ai/openrouter_api_key
+chmod 644 deploy/config/providers.yaml deploy/secrets/ai/openrouter_api_key
+make ai-check
+```
+
+Review the budget, model availability, price snapshots, and routing restrictions before enabling the AI switch in `deploy/.env`. The template uses the reviewed OpenRouter profiles. No provider key is stored in the YAML. Follow [Installation](installation.md#4-installation) for a new stack or [AI services](operations.md#ai-services) for an existing one.
+
+#### Mixed-provider example
+
+The [mixed template](../deploy/config/providers.mixed.example.yaml) uses OpenRouter for vision, embedding, regions and comparison, and a separate endpoint for text reranking. Set the second connection's base URL, rerank model, supported capability and estimated prices, and create the corresponding `reranker_api_key` file under `deploy/secrets/ai/`. Both connections share one budget account unless you configure distinct accounts. The example endpoint and model are placeholders.
+
+#### Self-hosted example
+
+The [self-hosted template](../deploy/config/providers.selfhosted.example.yaml) describes a local endpoint with explicit `auth: none` and `billing: free`. Its loopback HTTP URL is appropriate only for processes running where the model server is reachable on loopback. From the standard Compose containers, use an HTTPS address reachable by the containers and configure a private CA if needed; host networking is not provided by the standard deployment.
+
+```yaml
+connections:
+  local:
+    dialect: openai_compatible
+    target: ollama
+    base_url: https://models.example.internal/v1
+    tls:
+      ca_file: models_ca.pem
+    auth: none
+    budget_account: local
+    billing: free
+    request_timeout: 5m
+```
+
+The self-hosted template has vision, regions and comparison but no embedding or rerank profile. Add a compatible image-and-text embedding connection and profile to use semantic analysis upload plans and text search. Do not declare capabilities the endpoint does not serve. Even a free connection needs a named budget account; attempts remain bounded. Image-transfer approval still applies.
+
 ### Provider file, version 2
 
 The provider file is YAML, at most 64 KiB, decoded strictly: an unknown key is an error. Validation reports every problem at once, each with the path of the setting, and never echoes a value that might be a credential. Templates: [providers.example.yaml](../deploy/config/providers.example.yaml) (OpenRouter for everything), [providers.mixed.example.yaml](../deploy/config/providers.mixed.example.yaml) (two connections, one budget), [providers.selfhosted.example.yaml](../deploy/config/providers.selfhosted.example.yaml) (one keyless local endpoint).
@@ -793,7 +838,7 @@ Each of the five capabilities is assigned independently, so different providers 
 
 A plan whose profiles are not all configured is refused at upload with `400 plan_unavailable` and the reason, and is listed as unavailable by `GET /v1/system/ai`.
 
-Requirements of the services in the Compose deployment: with AI enabled, `worker-vision` refuses to start without `profiles.vision`. `worker-embedding` starts without `profiles.embedding`, logs `embed_image and index steps are not served: ...` and keeps serving only its built-in mock plan. `providers.selfhosted.example.yaml` binds neither an embedding nor a rerank profile, so with it alone both analysis upload plans and text search are unavailable until an embedding profile is added ([installation.md](installation.md#self-hosted-example)).
+Requirements of the services in the Compose deployment: with AI enabled, `worker-vision` refuses to start without `profiles.vision`. `worker-embedding` starts without `profiles.embedding`, logs `embed_image and index steps are not served: ...` and keeps serving only its built-in mock plan. `providers.selfhosted.example.yaml` binds neither an embedding nor a rerank profile, so with it alone both analysis upload plans and text search are unavailable until an embedding profile is added ([Self-hosted example](#self-hosted-example)).
 
 **One vector space for images and text.** The embedding profile serves both the stored images and the text of a search query: a text query is embedded with the same model into the same vector space, and compared with the image vectors there. Vectors of different models are not comparable, so a separate text-only embedding provider cannot query image vectors and is not a supported assignment. The embedding model must accept images and text, and its connection must declare `embedding.image` and `embedding.text`.
 
@@ -1068,6 +1113,8 @@ TLS is enabled exactly by a `tls://` URL.
 Any `tls.*` setting with a `nats://` URL is rejected. A server that itself requires TLS still upgrades a `nats://` connection, verified against the system trust store.
 
 ### API listener
+
+TLS for the API listener is optional in the standard headless, loopback-only deployment. The optional browser configuration uses secure cookies over HTTPS; follow [UI development](ui-development.md#local-web-ui-step-by-step) for that separate setup.
 
 Set a certificate and its key to serve HTTPS directly (TLS 1.2 or later): `api.tls.cert_file` and `api.tls.key_file` (`BOOELUO_API_TLS_CERT_FILE`, `BOOELUO_API_TLS_KEY_FILE`), inline `api.tls.cert` and `api.tls.key` (`BOOELUO_API_TLS_CERT`, `BOOELUO_API_TLS_KEY`), or a TLS directory `api.tls.dir` (`BOOELUO_API_TLS_DIR`). Otherwise the API serves plain HTTP, and the usual alternative is a TLS-terminating reverse proxy in front of the loopback listener.
 

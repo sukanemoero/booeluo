@@ -46,6 +46,8 @@ Files:
 
 ## Quick start (local)
 
+For a first installation, follow [Installation](installation.md), which configures and starts the API and storage services without requiring a browser build. This page describes Moebooru-specific settings and advanced deployments. A custom native database configuration can be copied to `deploy/config/moebooru.local.yaml` (Git-ignored) and selected with `BOOELUO_BOORU_CONFIG_FILE=./config/moebooru.local.yaml`. Use the explicit external-server provisioning variables below when the database is external.
+
 This assumes the processing stack is already installed and running
 ([installation.md](installation.md)); the first two commands are only
 repeated here for completeness.
