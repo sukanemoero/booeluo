@@ -1,0 +1,18 @@
+# Root configuration for booeluoctl config, validate and plan.
+version: 2
+deployment:
+  engine: auto
+  postgres:
+    processing: bundled
+    booru: shared
+  nats: bundled
+  booru: bundled
+server:
+  host: 127.0.0.1
+  port: 8080
+booru:
+  enabled: true
+ai:
+  enabled: false
+monitoring:
+  enabled: false

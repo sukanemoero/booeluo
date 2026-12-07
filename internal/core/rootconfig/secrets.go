@@ -21,7 +21,12 @@ import (
 // (environment variable name or file path), never its content.
 func ResolveProviderSecret(p AIProviderConfig, overlay func(string) (string, bool), readFile func(string) ([]byte, error)) (secrets.Secret, error) {
 	if p.Auth == AuthNone {
+		if p.APIKeyEnv != "" || p.APIKeyFile != "" {
+			return secrets.Secret{}, fmt.Errorf("auth: none conflicts with a credential source")
+		}
 		return secrets.Secret{}, nil
+	} else if p.Auth != AuthDefault {
+		return secrets.Secret{}, fmt.Errorf("unsupported authentication mode")
 	}
 	if readFile == nil {
 		readFile = func(path string) ([]byte, error) { return secrets.ReadFileLimited(path, secrets.MaxLineBytes) }
@@ -45,7 +50,7 @@ func ResolveProviderSecret(p AIProviderConfig, overlay func(string) (string, boo
 	case p.APIKeyFile != "":
 		raw, err := readFile(p.APIKeyFile)
 		if err != nil {
-			return secrets.Secret{}, fmt.Errorf("api_key_file: read: %w", err)
+			return secrets.Secret{}, fmt.Errorf("could not read api_key_file")
 		}
 		norm, err := secrets.Normalize(raw, secrets.ModeLine)
 		if err != nil {

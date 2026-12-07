@@ -309,10 +309,10 @@ func (c *RootConfig) Validate() error {
 	switch d.Engine {
 	case EngineAuto, EngineDocker, EnginePodman:
 	default:
-		add("deployment.engine %q must be one of auto, docker, podman", d.Engine)
+		add("deployment.engine must be one of auto, docker, podman")
 	}
 	if !ProjectNamePattern.MatchString(d.Project) {
-		add("deployment.project %q must match %s", d.Project, ProjectNamePattern)
+		add("deployment.project must match %s", ProjectNamePattern)
 	}
 	if strings.TrimSpace(d.StateDir) == "" {
 		add("deployment.state_dir is required")
@@ -322,36 +322,33 @@ func (c *RootConfig) Validate() error {
 	switch d.Postgres.Processing {
 	case TopologyBundled, TopologyExternal:
 	default:
-		add("deployment.postgres.processing %q must be one of bundled, external", d.Postgres.Processing)
+		add("deployment.postgres.processing must be one of bundled, external")
 	}
 	switch d.Postgres.Booru {
 	case TopologyShared, TopologyBundled, TopologyExternal:
 	default:
-		add("deployment.postgres.booru %q must be one of shared, bundled, external", d.Postgres.Booru)
-	}
-	if d.Postgres.Booru == TopologyShared && d.Postgres.Processing == TopologyExternal {
-		add("deployment.postgres.booru shared requires deployment.postgres.processing bundled (there is no bundled server to share)")
+		add("deployment.postgres.booru must be one of shared, bundled, external")
 	}
 	switch d.NATS {
 	case TopologyBundled, TopologyExternal:
 	default:
-		add("deployment.nats %q must be one of bundled, external", d.NATS)
+		add("deployment.nats must be one of bundled, external")
 	}
 	switch d.Booru {
 	case TopologyBundled, TopologyExternal:
 	default:
-		add("deployment.booru %q must be one of bundled, external", d.Booru)
+		add("deployment.booru must be one of bundled, external")
 	}
-	if d.Booru == TopologyExternal && d.Postgres.Booru == TopologyShared {
-		add("deployment.postgres.booru cannot be shared when deployment.booru is external: an external Booru does not use this install's bundled server")
+	booruServer := d.Postgres.Booru
+	if booruServer == TopologyShared {
+		booruServer = d.Postgres.Processing
 	}
-
 	errs = append(errs, validateProvisioning("deployment.provisioning.processing", d.Provisioning.Processing, d.Postgres.Processing)...)
-	errs = append(errs, validateProvisioning("deployment.provisioning.booru", d.Provisioning.Booru, d.Postgres.Booru)...)
+	errs = append(errs, validateProvisioning("deployment.provisioning.booru", d.Provisioning.Booru, booruServer)...)
 
 	if host := c.Server.Host; net.ParseIP(host) == nil {
 		if err := validHostname(host); err != nil {
-			add("server.host %q must be an IP address or host name: %w", host, err)
+			add("server.host must be an IP address or host name: %w", err)
 		}
 	}
 	if c.Server.Port < 1 || c.Server.Port > 65535 {
@@ -373,7 +370,7 @@ func validateProvisioning(path string, t ProvisioningTarget, topo Topology) []er
 	switch t.Mode {
 	case ModeVerify, ModeManaged:
 	default:
-		add("%s.mode %q must be verify or managed", path, t.Mode)
+		add("%s.mode must be verify or managed", path)
 		return errs
 	}
 	switch {
@@ -401,7 +398,8 @@ func (a AIConfig) validate() []error {
 	add := func(format string, args ...any) { errs = append(errs, fmt.Errorf(format, args...)) }
 	for id, p := range a.Providers {
 		if !ProviderIDPattern.MatchString(id) {
-			add("ai.providers key %q must match %s", id, ProviderIDPattern)
+			add("ai.providers keys must match %s", ProviderIDPattern)
+			continue
 		}
 		path := fmt.Sprintf("ai.providers.%s", id)
 		switch p.Auth {
@@ -417,7 +415,7 @@ func (a AIConfig) validate() []error {
 				add("%s: auth: none must not also set api_key_env or api_key_file", path)
 			}
 		default:
-			add("%s.auth %q must be unset or none", path, p.Auth)
+			add("%s.auth must be unset or none", path)
 		}
 		if p.APIKeyFile != "" && strings.ContainsAny(p.APIKeyFile, "\x00\n\r") {
 			add("%s.api_key_file must be a single path", path)
@@ -440,9 +438,11 @@ func (c *RootConfig) ConflictsWithLegacyProviders(legacyProvidersConfigFile stri
 	if !c.AI.Enabled && len(c.AI.Providers) == 0 {
 		return nil
 	}
-	return fmt.Errorf("conflicting AI configuration: legacy providers.config_file %q and version-2 ai.* are both set; "+
-		"convert the legacy file explicitly and remove one of the two", legacyProvidersConfigFile)
+	return fmt.Errorf("conflicting AI configuration: legacy providers.config_file and version-2 ai.* are both set; " +
+		"convert the legacy file explicitly and remove one of the two")
 }
+
+var hostnameLabel = regexp.MustCompile(`^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$`)
 
 func validHostname(host string) error {
 	if host == "" {
@@ -455,7 +455,7 @@ func validHostname(host string) error {
 		return fmt.Errorf("must be a bare host name")
 	}
 	for _, label := range strings.Split(host, ".") {
-		if label == "" || len(label) > 63 {
+		if !hostnameLabel.MatchString(label) {
 			return fmt.Errorf("must be a bare host name")
 		}
 	}

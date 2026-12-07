@@ -56,3 +56,8 @@ coverage.*
 
 # Local tool state (e.g. Serena) is not project content.
 /.serena/
+
+# Local operator configuration and generated deployment state.
+/booeluo.yaml
+/.booeluo/
+/booeluoctl

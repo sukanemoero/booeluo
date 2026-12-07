@@ -8,8 +8,8 @@ import (
 // EffectiveSetting is one effective top-level scalar setting and its
 // provenance.
 type EffectiveSetting struct {
-	Value  string `yaml:"value"`
-	Source Source `yaml:"source"`
+	Value  string `yaml:"value" json:"value"`
+	Source Source `yaml:"source" json:"source"`
 }
 
 // Effective renders every effective scalar setting Load tracks
@@ -20,8 +20,9 @@ type EffectiveSetting struct {
 // explicit path that reads an actual value.
 func (c *RootConfig) Effective() map[string]EffectiveSetting {
 	out := make(map[string]EffectiveSetting, len(c.sources))
+	values := c.scalarValues()
 	for k, v := range c.sources {
-		out[k] = EffectiveSetting{Value: effectiveValue(c, k), Source: v}
+		out[k] = EffectiveSetting{Value: values[k], Source: v}
 	}
 	return out
 }
@@ -37,26 +38,17 @@ func (c *RootConfig) EffectiveKeys() []string {
 	return keys
 }
 
-func effectiveValue(c *RootConfig, key string) string {
-	switch key {
-	case "version":
-		return strconv.Itoa(c.Version)
-	case "deployment.engine":
-		return string(c.Deployment.Engine)
-	case "deployment.project":
-		return c.Deployment.Project
-	case "deployment.state_dir":
-		return c.Deployment.StateDir
-	case "deployment.nats":
-		return string(c.Deployment.NATS)
-	case "deployment.booru":
-		return string(c.Deployment.Booru)
-	case "server.host":
-		return c.Server.Host
-	case "server.port":
-		return strconv.Itoa(c.Server.Port)
-	case "monitoring.enabled":
-		return strconv.FormatBool(c.Monitoring.Enabled)
+// Only explicitly public scalar values may be rendered. In particular,
+// neither the role configuration nor provider credentials are serialized.
+func (c *RootConfig) scalarValues() map[string]string {
+	d := c.Deployment
+	return map[string]string{
+		"version":           strconv.Itoa(c.Version),
+		"deployment.engine": string(d.Engine), "deployment.project": d.Project, "deployment.state_dir": d.StateDir,
+		"deployment.postgres.processing": string(d.Postgres.Processing), "deployment.postgres.booru": string(d.Postgres.Booru),
+		"deployment.nats": string(d.NATS), "deployment.booru": string(d.Booru),
+		"deployment.provisioning.processing.mode": string(d.Provisioning.Processing.Mode), "deployment.provisioning.booru.mode": string(d.Provisioning.Booru.Mode),
+		"server.host": c.Server.Host, "server.port": strconv.Itoa(c.Server.Port),
+		"booru.enabled": strconv.FormatBool(c.Booru.Enabled), "ai.enabled": strconv.FormatBool(c.AI.Enabled), "monitoring.enabled": strconv.FormatBool(c.Monitoring.Enabled),
 	}
-	return ""
 }
