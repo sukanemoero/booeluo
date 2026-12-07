@@ -365,7 +365,7 @@ func TestMakeAITargets(t *testing.T) {
 	e := newEnv(t)
 	on := map[string]string{"BOOELUO_AI_ENABLED": "true"}
 	want := map[string]string{
-		"ai-check":      "run --rm --no-deps migrate -ai-check",
+		"ai-check":      "run --build --rm --no-deps migrate -ai-check",
 		"ai-status":     "run --rm --no-deps migrate -budget-status",
 		"ai-unresolved": "run --rm --no-deps migrate -budget-unresolved",
 		"ai-up":         "up -d --build --wait --force-recreate api worker-embedding worker-attributes worker-vision",
@@ -402,7 +402,7 @@ func TestMakeAITargets(t *testing.T) {
 		t.Errorf("ai-check without a provider file: exit %d\n%s", code, out)
 	}
 	out, code = e.aiMake("", nil, "-n", "ai-check")
-	if line := composeLine(out, "run --rm --no-deps migrate -ai-check"); code != 0 || strings.Count(line, "-f "+aiOverlay) != 1 ||
+	if line := composeLine(out, "run --build --rm --no-deps migrate -ai-check"); code != 0 || strings.Count(line, "-f "+aiOverlay) != 1 ||
 		!strings.HasPrefix(line, "COMPOSE_PROFILES=bundled ") {
 		t.Errorf("ai-check while disabled: exit %d, line %q\n%s", code, line, out)
 	}
@@ -410,7 +410,8 @@ func TestMakeAITargets(t *testing.T) {
 		t.Errorf("refused or dry runs called the engine:\n%s", log)
 	}
 
-	// Enabled and complete: the one-shot reaches the engine with the overlay.
+	// Enabled and complete: the one-shot builds the current image before
+	// validation, even if a previous image uses the same tag.
 	file := filepath.Join(e.dir, "providers.yaml")
 	if err := os.WriteFile(file, []byte("version: 2\n"), 0o644); err != nil {
 		t.Fatal(err)
@@ -441,8 +442,16 @@ func TestMakeAITargets(t *testing.T) {
 	if out, code := e.aiMake("", full, "ai-check"); code != 0 {
 		t.Fatalf("ai-check: exit %d\n%s", code, out)
 	}
-	if log := e.engineLog(); !strings.Contains(log, "-f "+aiOverlay+" run --rm --no-deps migrate -ai-check profiles=bundled,semantic") {
+	if log := e.engineLog(); !strings.Contains(log, "-f "+aiOverlay+" run --build --rm --no-deps migrate -ai-check profiles=bundled,semantic") {
 		t.Errorf("engine log:\n%s", log)
+	}
+	// A pre-enable check must also rebuild, without starting dependencies.
+	full["BOOELUO_AI_ENABLED"] = "false"
+	if out, code := e.aiMake("", full, "ai-check"); code != 0 {
+		t.Fatalf("ai-check while disabled: exit %d\n%s", code, out)
+	}
+	if log := e.engineLog(); !strings.Contains(log, "-f "+aiOverlay+" run --build --rm --no-deps migrate -ai-check profiles=bundled\n") || len(e.upCalls()) != 0 {
+		t.Errorf("pre-enable check started dependencies or did not rebuild:\n%s", log)
 	}
 }
 

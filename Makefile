@@ -249,9 +249,9 @@ compose-down:
 
 # Optional AI (deploy/compose.ai.yaml; switch BOOELUO_AI_ENABLED, see the top
 # of this file and deploy/.env.example).
-#   make ai-check       validate the provider file and print its non-secret
-#                       summary (migrate -ai-check; no database, no key, no
-#                       provider call). Works before AI is enabled.
+#   make ai-check       build the current migrate image, validate the provider
+#                       file and print its non-secret summary (no database,
+#                       no key, no provider call). Works before AI is enabled.
 #   make ai-status      budget accounts: cap, settled, reserved, remaining
 #                       (migrate -budget-status; needs PostgreSQL)
 #   make ai-unresolved  reservations whose outcome is unknown
@@ -265,6 +265,8 @@ compose-down:
 # otherwise they print how to enable AI and fail. Each one-shot runs the
 # migrate image with --no-deps: nothing else is started.
 #
+# ai-up is for an already deployed library; it does not start coordinator
+# or outbox. For first installation follow docs/installation.md.
 # Prerequisites of the semantic plans, which this Makefile never starts
 # implicitly: Moebooru (make booru-secrets-init booru-image booru-provision
 # booru-up; docs/booru.md), worker-ingestion (make ingestion-up) and, for the
@@ -275,9 +277,9 @@ AI_HOWTO = { echo "AI is not enabled (BOOELUO_AI_ENABLED=$(AI_ENABLED)). To enab
   echo "  2. put the provider API key in a file under $(AI_SECRETS_HOST)/ (make secrets-init creates the directory;"; \
   echo "     the file name is api_key_file of the provider file; mode 0644)"; \
   echo "  3. set BOOELUO_AI_ENABLED=true in deploy/.env"; \
-  echo "  4. make ai-check && make compose-up"; }
+  echo "  4. make ai-check, then follow docs/installation.md for a new library or docs/operations.md for an existing one"; }
 AI_NOTE = echo "ai: enabled (provider file $(AI_CONFIG_HOST), keys $(AI_SECRETS_HOST)); worker-attributes and worker-vision run with the profile semantic."; \
-  echo "ai: the semantic plans store through the Booru first and are NOT started here: Moebooru (make booru-up), worker-ingestion (make ingestion-up) and, for the metadata step, worker-metadata (make metadata-up). Status: make ai-status"
+  echo "ai: analysis requires a complete Processing and Booru deployment, including coordinator, outbox (make compose-up), Moebooru (make booru-up), worker-ingestion (make ingestion-up) and worker-metadata (make metadata-up). See docs/installation.md. Status: make ai-status"
 
 ai-require-enabled:
 	@if [ '$(AI_ENABLED)' != true ]; then $(AI_HOWTO) >&2; exit 1; fi
@@ -307,7 +309,7 @@ ai-preflight: secrets-init ai-require-file
 
 ai-check: ai-require-file ai-require-secrets
 	$(if $(AI_ON),,@echo "ai-check: BOOELUO_AI_ENABLED is not true: validating $(AI_CONFIG_HOST) only; nothing uses it until AI is enabled")
-	COMPOSE_PROFILES=$(UP_PROFILES) $(AI_COMPOSE) run --rm --no-deps migrate -ai-check
+	COMPOSE_PROFILES=$(UP_PROFILES) $(AI_COMPOSE) run --build --rm --no-deps migrate -ai-check
 
 ai-status: ai-require-enabled ai-require-file ai-require-secrets
 	COMPOSE_PROFILES=$(UP_PROFILES) $(COMPOSE) run --rm --no-deps migrate -budget-status
