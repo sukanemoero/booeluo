@@ -9,6 +9,7 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -287,11 +288,15 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request, p *principal) {
 	}
 	key, e := idempotencyKey(r)
 	var sel uploadPlan
+	var batch string
 	approveTransfer := false
 	if e == nil {
 		var q map[string][]string
 		if q, e = parseQuery(r); e == nil {
-			e = onlyParams(q, "plan", "external_transfer")
+			e = onlyParams(q, "plan", "external_transfer", "batch")
+		}
+		if e == nil {
+			batch, e = uploadBatchParam(q)
 		}
 		if e == nil {
 			sel, e = s.selectPlan(q)
@@ -465,8 +470,10 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request, p *principal) {
 	content := jobs.AssetContent{SourceType: sel.source, StorageRef: storageKey, Size: size, SHA256: sum}
 	traceID := requestID(r.Context())
 	job, created, err := s.st.Uploads.CreateStagedWithin(r.Context(), content, quota, func(assetID string, revision int) (jobs.NewJob, error) {
-		return plan.NewStagedJob(jobs.Submission{Principal: p.name, Scope: ScopeUpload, IdempotencyKey: key,
+		nj, err := plan.NewStagedJob(jobs.Submission{Principal: p.name, Scope: ScopeUpload, IdempotencyKey: key,
 			AssetID: assetID, AssetRevision: revision, TraceID: traceID}, reqHash)
+		nj.UploadBatch = batch
+		return nj, err
 	})
 	switch {
 	case errors.Is(err, jobs.ErrConflict):
@@ -654,4 +661,19 @@ func copyBody(dst io.Writer, src io.Reader) (n int64, rerr, werr error) {
 			return n, err, nil
 		}
 	}
+}
+
+// uploadBatchRe bounds a client batch label (migration 0024).
+var uploadBatchRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+
+// uploadBatchParam reads the optional ?batch= label (S7a upload receipts).
+func uploadBatchParam(q map[string][]string) (string, *apiError) {
+	vs, ok := q["batch"]
+	if !ok {
+		return "", nil
+	}
+	if !uploadBatchRe.MatchString(vs[0]) {
+		return "", badRequest("invalid_parameter", "batch must match ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+	}
+	return vs[0], nil
 }

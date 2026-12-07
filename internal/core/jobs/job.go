@@ -93,6 +93,11 @@ type NewJob struct {
 	// asset is reported as ErrNotFound, exactly like an unknown one. It is
 	// an authorization decision, not part of the request hash.
 	AnyStagedOwner bool
+
+	// UploadBatch is the optional client batch label of an upload (S7a,
+	// POST /v1/uploads?batch=). It is metadata, not part of the request
+	// identity: a replay returns the original job and its batch.
+	UploadBatch string
 }
 
 // Validate checks the request and its plan.

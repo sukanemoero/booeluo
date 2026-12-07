@@ -130,12 +130,12 @@ func insertJob(ctx context.Context, tx pgx.Tx, nj jobs.NewJob, gen int64) (job j
 	var id string
 	err = tx.QueryRow(ctx, `
 		INSERT INTO jobs (principal, scope, idempotency_key, request_hash, asset_id, asset_revision,
-		                  asset_generation, plan_version, plan, trace_id)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, coalesce(NULLIF($10, '')::uuid, gen_random_uuid()))
+		                  asset_generation, plan_version, plan, trace_id, upload_batch)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, coalesce(NULLIF($10, '')::uuid, gen_random_uuid()), NULLIF($11, ''))
 		ON CONFLICT (principal, scope, idempotency_key) DO NOTHING
 		RETURNING id`,
 		nj.Principal, nj.Scope, nj.IdempotencyKey, nj.RequestHash[:], nj.AssetID, nj.AssetRevision,
-		gen, nj.PlanVersion, []byte(nj.Plan), nj.TraceID).Scan(&id)
+		gen, nj.PlanVersion, []byte(nj.Plan), nj.TraceID, nj.UploadBatch).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		// A concurrent request with the same key committed first.
 		existing, found, err := findJobByKey(ctx, tx, nj)
