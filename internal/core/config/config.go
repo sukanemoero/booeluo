@@ -298,6 +298,10 @@ type Config struct {
 	Providers ProvidersConfig `yaml:"providers"`
 	// Vision configures the worker-vision role.
 	Vision VisionConfig `yaml:"vision"`
+	// Writeback (tag writeback ledger, off by default) and Lifecycle (the
+	// integrity watchdog) configure S5 (api, worker-metadata).
+	Writeback WritebackConfig `yaml:"writeback"`
+	Lifecycle LifecycleConfig `yaml:"lifecycle"`
 	// Health is the heartbeat of every long-running role and the loopback
 	// readiness listener of the roles without an HTTP API (coordinator,
 	// outbox, worker-embedding). The api keeps the heartbeat settings only
@@ -725,6 +729,8 @@ func defaults() Config {
 		Attributes: defaultAttributes(),
 		Providers:  defaultProviders(),
 		Vision:     defaultVision(),
+		Writeback:  defaultWriteback(),
+		Lifecycle:  defaultLifecycle(),
 		API: APIConfig{
 			ListenAddress: DefaultAPIListenAddress, MaxBodyBytes: 16 << 10,
 			ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 30 * time.Second,
@@ -834,6 +840,10 @@ func (c *Config) Validate() error {
 	}
 	if c.Role == RoleWorkerVision {
 		errs = append(errs, c.validateVision()...)
+	}
+	if c.Role.usesS5() {
+		errs = append(errs, c.Writeback.validate()...)
+		errs = append(errs, c.Lifecycle.validate()...)
 	}
 	if c.Role == RoleWorkerEmbedding {
 		errs = append(errs, c.Worker.validate()...)

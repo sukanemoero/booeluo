@@ -57,10 +57,12 @@ import (
 	"github.com/sukanemoero/booeluo/internal/core/jobs"
 	"github.com/sukanemoero/booeluo/internal/core/lifecycle"
 	"github.com/sukanemoero/booeluo/internal/core/logging"
+	"github.com/sukanemoero/booeluo/internal/infrastructure/moebooru"
 	"github.com/sukanemoero/booeluo/internal/infrastructure/postgres"
 	"github.com/sukanemoero/booeluo/internal/infrastructure/staging"
 	"github.com/sukanemoero/booeluo/internal/modules/api"
 	"github.com/sukanemoero/booeluo/internal/modules/cleanup"
+	"github.com/sukanemoero/booeluo/internal/modules/s5wire"
 	"github.com/sukanemoero/booeluo/internal/runtime/health"
 	"github.com/sukanemoero/booeluo/internal/runtime/heartbeat"
 )
@@ -104,6 +106,12 @@ func run(args []string) int {
 		return 2
 	}
 	cfg, err := config.Load(config.LoadOptions{Role: config.RoleAPI, Path: *configPath})
+	if err == nil && cfg.NeedsBooruForS5() {
+		// S5 writeback (mode other than off) or the integrity watchdog
+		// need the Booru HTTP client: load it as an extra dependency.
+		cfg, err = config.Load(config.LoadOptions{Role: config.RoleAPI, Path: *configPath,
+			AlsoRequire: []config.Dependency{config.DependencyBooru}})
+	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
@@ -281,6 +289,22 @@ func serve(ctx context.Context, cfg *config.Config, log *slog.Logger) (err error
 	stores.Regions = postgres.NewRegionReadService(pool)
 	stores.Transfers = postgres.NewTransferStore(pool)
 	stores.Analysis = jobStore
+	// S5: writeback ledger (off by default; production refuses sends) and
+	// the integrity watchdog's status/operator routes. The watchdog loop
+	// itself runs in worker-metadata.
+	var booruClient *moebooru.Client
+	if cfg.NeedsBooruForS5() {
+		if booruClient, err = moebooru.New(cfg.Booru); err != nil {
+			return err
+		}
+	}
+	s5, err := s5wire.Open(pool, booruClient, cfg.Writeback, cfg.Lifecycle, log)
+	if err != nil {
+		return err
+	}
+	stores.Writeback, stores.Lifecycle = s5.Writeback, s5.Lifecycle
+	log.Info("writeback and lifecycle routes enabled", "writeback_mode", cfg.Writeback.Mode,
+		"writeback_production", cfg.Writeback.IsProduction(), "booru_client", booruClient != nil)
 	tasks := []lifecycle.Task{}
 	if up := cfg.API.Uploads; up.Enabled {
 		st, err := staging.Open(up.StagingRoot, up.QuotaBytes)

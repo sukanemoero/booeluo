@@ -329,3 +329,23 @@ vision:
   worker:
     concurrency: 1
     handler_timeout: 3m
+
+# S5 tag writeback (api, worker-metadata). OFF by default: mode off
+# proposes, exports and sends nothing; production (default true) refuses
+# every send in any mode. A mode other than off (or lifecycle.enabled)
+# makes the api load the booru client section as well.
+# writeback:
+#   mode: off            # off | dry_run | export | review | guarded_auto
+#   production: true
+#   interval: 1m
+#   batch: 16
+
+# S5 integrity watchdog (runs in worker-metadata; enable on ONE replica).
+# A single 404 never changes a status (thresholds >= 2); an absent post
+# becomes unknown, never deleted; content changes quarantine the asset
+# (excluded from search, detail, similar and comparison reads).
+# lifecycle:
+#   enabled: false
+#   interval: 10m
+#   batch_size: 50
+#   thresholds: {missing: 3, changed: 2, deletion_pending: 2, unknown: 3, recover: 2}

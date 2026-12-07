@@ -162,6 +162,9 @@ func Load(opts LoadOptions) (*Config, error) {
 	if cfg.Role != RoleWorkerVision {
 		cfg.Vision = VisionConfig{}
 	}
+	if !cfg.Role.usesS5() {
+		cfg.Writeback, cfg.Lifecycle = WritebackConfig{}, LifecycleConfig{}
+	}
 	if cfg.Role != RoleAPI {
 		cfg.API = APIConfig{}
 	}
