@@ -702,7 +702,7 @@ type WorkerConfig struct {
 // Values with security impact (credentials, hosts) have no default. TLS to
 // PostgreSQL is off by default (sslmode disable) and enabled by configuration.
 func defaults() Config {
-	return Config{
+	c := Config{
 		Log:      LogConfig{Level: "info", Format: "json"},
 		Shutdown: ShutdownConfig{Timeout: 30 * time.Second},
 		Health:   HealthConfig{HeartbeatInterval: DefaultHeartbeatInterval, Retention: DefaultHeartbeatRetention},
@@ -746,6 +746,8 @@ func defaults() Config {
 			},
 		},
 	}
+	defaultAPIWeb(&c.API)
+	return c
 }
 
 // DefaultPostgresSchema is the default postgres.schema.
@@ -824,6 +826,7 @@ func (c *Config) Validate() error {
 	}
 	if c.Role == RoleAPI {
 		errs = append(errs, c.API.validate()...)
+		errs = append(errs, c.API.validateWeb(c.Writeback.IsProduction())...)
 	}
 	if c.Role == RoleWorkerMetadata {
 		errs = append(errs, c.validateMetadata()...)

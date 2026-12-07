@@ -144,6 +144,14 @@ type APIConfig struct {
 	// Default DefaultAPIMetadataRefreshMinInterval; 0 disables it
 	// (environment: BOOELUO_API_METADATA_REFRESH_MIN_INTERVAL).
 	MetadataRefreshMinInterval time.Duration `yaml:"metadata_refresh_min_interval"`
+	// S7a (config_api_web.go): browser sessions, CORS, static UI, the Booru
+	// BFF, media artifact reads and admin system views. All off by default.
+	Session APISessionConfig `yaml:"session"`
+	CORS    APICORSConfig    `yaml:"cors"`
+	UI      APIUIConfig      `yaml:"ui"`
+	Booru   APIBooruConfig   `yaml:"booru"`
+	Media   APIMediaConfig   `yaml:"media"`
+	System  APISystemConfig  `yaml:"system"`
 }
 
 // Bounds and default of api.metadata_refresh_min_interval.
