@@ -16,8 +16,16 @@ import (
 // RerankConfig configures the rerank adapter. Documents are text only
 // (owner decision): the adapter has no way to send an image.
 type RerankConfig struct {
+	// ID is the provider profile id this reranker serves ("" = the pinned
+	// default, aiwire.RerankProfileID). Profiles are immutable: another
+	// model or routing needs another id.
+	ID      string  `yaml:"id"`
 	Model   string  `yaml:"model"`
 	Routing Routing `yaml:"routing"`
+	// Prices for the budget estimate: prompt_per_m (tokens; text is
+	// counted as at most one token per byte) and/or request_usd (flat per
+	// request). Empty for a free model.
+	Prices Prices `yaml:"prices"`
 }
 
 // Rerank is the text rerank adapter.
@@ -37,6 +45,12 @@ func NewRerank(c *Client, cfg RerankConfig) (*Rerank, error) {
 	if err := cfg.Routing.validate(c.conn.Dialect); err != nil {
 		return nil, fmt.Errorf("rerank: %w", err)
 	}
+	if cfg.ID != "" && !safeIDRe.MatchString(cfg.ID) {
+		return nil, errors.New("rerank: id is invalid")
+	}
+	if err := cfg.Prices.validate(); err != nil {
+		return nil, fmt.Errorf("rerank: %w", err)
+	}
 	return &Rerank{c: c, cfg: cfg}, nil
 }
 
@@ -45,7 +59,28 @@ func (r *Rerank) Config() RerankConfig { return r.cfg }
 
 // Params are the result-affecting request parameters (for the profile).
 func (r *Rerank) Params() map[string]any {
-	return map[string]any{"documents": "text_only", "routing_only": r.cfg.Routing.Only}
+	p := map[string]any{"documents": "text_only", "routing_only": r.cfg.Routing.Only}
+	// Data-policy routing is part of the profile when set (omitted for the
+	// original profile, whose params must not change).
+	if r.cfg.Routing.DataCollection != "" {
+		p["routing_data_collection"] = r.cfg.Routing.DataCollection
+	}
+	if r.cfg.Routing.ZDR != nil {
+		p["routing_zdr"] = *r.cfg.Routing.ZDR
+	}
+	return p
+}
+
+// Estimate returns a conservative USD upper estimate of a request: one
+// token per byte of query and documents at prompt_per_m, plus request_usd.
+func (r *Rerank) Estimate(req provider.RerankRequest) string {
+	n := int64(len(req.Query.Text))
+	for _, c := range req.Candidates {
+		n += int64(len(c.Text))
+	}
+	total := cost(n, r.cfg.Prices.PromptPerM)
+	total.Add(total, rat(r.cfg.Prices.RequestUSD))
+	return usd(total)
 }
 
 func (r *Rerank) body(req provider.RerankRequest) map[string]any {
@@ -65,7 +100,7 @@ func (r *Rerank) Plan(req provider.RerankRequest) map[string]any {
 	ep, _ := r.c.conn.endpoint(r.c.conn.Paths.Rerank)
 	p := map[string]any{"capability": "rerank", "endpoint": ep, "dialect": r.c.conn.Dialect, "model": r.cfg.Model,
 		"query_origin": req.Query.Origin, "documents": len(req.Candidates), "document_kind": "text", "top_n": req.TopN,
-		"estimate_usd": "0"}
+		"estimate_usd": r.Estimate(req)}
 	if r.c.conn.Dialect == DialectOpenRouter {
 		p["provider"] = r.cfg.Routing.body()
 	}

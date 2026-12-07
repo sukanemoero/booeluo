@@ -758,3 +758,36 @@ func TestCallerDeadlineIsTimeoutWithDuration(t *testing.T) {
 	_, err = build(t, c).Rerank.Rerank(cctx, req)
 	wantClass(t, err, jobs.ClassTransient, "canceled")
 }
+
+// A paid reranker carries a real estimate (it used to be a fixed "0"),
+// and the original free profile keeps exactly its params (profiles are
+// immutable: a changed param set would conflict with the seeded profile).
+func TestRerankEstimateAndStableParams(t *testing.T) {
+	_, c := newMock(t, nil)
+	def := build(t, c).Rerank
+	if got := def.Params(); len(got) != 2 || got["documents"] != "text_only" {
+		t.Fatalf("default rerank params changed: %v", got)
+	}
+	req := provider.RerankRequest{Query: provider.RerankQuery{Text: "girl", Origin: provider.QueryText},
+		Candidates: []provider.RerankCandidate{{ID: "a", Text: "a girl with a hood"}, {ID: "b", Text: "winter"}}, TopN: 2}
+	if got := def.Estimate(req); got != "0" {
+		t.Fatalf("free estimate %s", got)
+	}
+	c.Rerank = QwenZDRRerank()
+	q := build(t, c).Rerank
+	// 4 + 18 + 6 = 28 bytes at $0.20/M.
+	if got := q.Estimate(req); got != "0.0000056" {
+		t.Fatalf("qwen estimate %s", got)
+	}
+	if p := q.Params(); p["routing_zdr"] != true || p["routing_data_collection"] != "deny" {
+		t.Fatalf("qwen params %v", p)
+	}
+	c.Rerank.Prices = Prices{RequestUSD: "0.0022"}
+	if got := build(t, c).Rerank.Estimate(req); got != "0.0022" {
+		t.Fatalf("per-request estimate %s", got)
+	}
+	c.Rerank.ID = "Bad ID!"
+	if _, err := Build(c); err == nil {
+		t.Fatal("invalid rerank id accepted")
+	}
+}

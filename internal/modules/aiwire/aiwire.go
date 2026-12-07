@@ -144,10 +144,34 @@ func RerankProfile(cfg providers.Config, ad providers.Adapters) (jobs.Profile, e
 	if err != nil {
 		return jobs.Profile{}, err
 	}
-	pr := jobs.Profile{ID: RerankProfileID, Capability: jobs.CapabilityRerank, Provider: cfg.Connection.Target,
+	id := cfg.Rerank.ID
+	if id == "" {
+		id = RerankProfileID
+	}
+	pr := jobs.Profile{ID: id, Capability: jobs.CapabilityRerank, Provider: cfg.Connection.Target,
 		Model: cfg.Rerank.Model, ModelRevision: "unpinned", PreprocessingFingerprint: "text-only",
 		Connection: cfg.Connection.Name, ContractVersion: "rerank-text.v1", Params: params}
 	return pr, pr.Validate()
+}
+
+// CheckPinned fails unless p equals the reviewed pinned profile with the
+// same id: profiles are immutable, so a config that changes a model,
+// routing or price-relevant param under an existing id is refused at
+// startup instead of recording requests against the wrong definition.
+func CheckPinned(p jobs.Profile) error {
+	pinned, err := PinnedProfiles()
+	if err != nil {
+		return err
+	}
+	for _, q := range pinned {
+		if q.ID == p.ID {
+			if q.Fingerprint() != p.Fingerprint() {
+				return fmt.Errorf("aiwire: profile %q differs from its reviewed definition (use a new id)", p.ID)
+			}
+			return nil
+		}
+	}
+	return fmt.Errorf("aiwire: profile %q is not a reviewed profile", p.ID)
 }
 
 // DetectionProfile is the profile p's VLM region detector serves
@@ -213,7 +237,16 @@ func PinnedProfiles() ([]jobs.Profile, error) {
 	if err != nil {
 		return nil, err
 	}
-	return []jobs.Profile{v, e, r, d, c}, nil
+	cfg.Rerank = providers.QwenZDRRerank()
+	qad, err := providers.BuildPlanOnly(cfg)
+	if err != nil {
+		return nil, err
+	}
+	q, err := RerankProfile(cfg, qad)
+	if err != nil {
+		return nil, err
+	}
+	return []jobs.Profile{v, e, r, d, c, q}, nil
 }
 
 // VisualSpace is the vector space of the pinned embedding profile.
@@ -346,8 +379,8 @@ func (r *TextReranker) Rerank(ctx context.Context, req rerank.Request) (rerank.R
 	_, err = r.P.Gate.Execute(ctx, r.P.Recorder, budget.Spec{Record: budget.RequestRecord{
 		Capability: jobs.CapabilityRerank, RequestClass: "rerank.text", Connection: r.P.Config.Connection.Name,
 		Dialect: string(r.P.Config.Connection.Dialect), ProfileID: r.Profile.ID, Model: r.Profile.Model, Routing: routing,
-		LogicalID: lid, EstimatedUSD: "0", InputDigest: providerstep.InputDigest("rerank_text", lid), InputSummary: summary},
-		Upstream: r.P.Config.Rerank.Routing.Upstream(), Purpose: "search rerank (text only)"},
+		LogicalID: lid, EstimatedUSD: r.P.Adapters.Rerank.Estimate(preq), InputDigest: providerstep.InputDigest("rerank_text", lid), InputSummary: summary},
+		Upstream: r.P.Config.Rerank.Routing.Upstream(), Purpose: "search rerank (text only)", PriceSnapshot: r.P.Config.Rerank.Prices.Snapshot},
 		func(ctx context.Context) (provider.CallInfo, json.RawMessage, error) {
 			res, err := r.P.Adapters.Rerank.Rerank(ctx, preq)
 			if err != nil {
