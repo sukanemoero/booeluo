@@ -17,12 +17,17 @@ jobs:
   core:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
+    env:
+      GIT_DEFAULT_HASH: sha256
     steps:
       - name: Checkout feature branch
         uses: actions/checkout@v4
         with:
           ref: ${{ github.ref_name }}
           persist-credentials: false
+      - name: Verify exact event commit
+        shell: bash
+        run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
       - name: Archive tracked source for isolated review
         shell: bash
         run: |
