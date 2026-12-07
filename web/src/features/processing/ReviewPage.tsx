@@ -2,7 +2,7 @@
 // explicit entity merge and split, and human corrections. Every action is
 // what the API offers; nothing is merged automatically.
 import { useState } from 'react'
-import { Link } from 'react-router'
+import { Link, useSearchParams } from 'react-router'
 import type { ReviewItem } from '../../core/api/types'
 import { formatTime, shortId } from '../../core/format'
 import { Button, Dialog, ErrorState, Select, Spinner, StateBadge, Table, TextField, toast, type Column } from '../../core/ui'
@@ -211,6 +211,18 @@ export function CorrectionForm({ assetId }: { assetId: string }) {
   )
 }
 
+function CorrectionSection() {
+  const [sp] = useSearchParams()
+  const [asset, setAsset] = useState(sp.get('asset') ?? '')
+  const id = asset.trim().toLowerCase()
+  return (
+    <div className="stack">
+      <TextField label="Asset to correct" value={asset} onChange={(e) => setAsset(e.target.value)} hint={UUID.test(id) ? <Link to={`/explore/assets/${id}`}>open the image</Link> : 'an asset ID'} />
+      {UUID.test(id) && <CorrectionForm key={id} assetId={id} />}
+    </div>
+  )
+}
+
 export function ReviewPage() {
   const [state, setState] = useState('open')
   const [sel, setSel] = useState<ReviewItem | null>(null)
@@ -222,6 +234,7 @@ export function ReviewPage() {
         <div className="cols">
           <MergeForm />
           <SplitForm />
+          <CorrectionSection />
         </div>
       </AdminOnly>
     </ProcessingPage>
