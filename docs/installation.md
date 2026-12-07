@@ -1,12 +1,27 @@
 # Installation
 
-This guide takes you from an empty machine to a running booeluo stack with Compose. It covers the default installation (one local PostgreSQL and one local NATS server, both started for you), external PostgreSQL or NATS servers, and the optional permanent image storage in Moebooru. Reference material lives elsewhere: [operations.md](operations.md) (how the stack runs, backups, upgrades) and [configuration.md](configuration.md) (every setting).
+Start here if you have never installed booeluo. This guide describes the current `dev` branch, not a promise that every configuration is production-ready. The existing Compose installation remains the supported starting point; the new version-2 root configuration CLI is a read-only preview.
+
+**Choose your goal first.**
+
+| Goal | Follow |
+|---|---|
+| Check that the backend works without AI credentials | Steps 1–10; skip the steps explicitly marked optional |
+| Keep actual images in a private collection | Steps 1–11, then [upload your first image](#optional-permanent-storage-in-moebooru) |
+| Use the new React Web UI | Complete the permanent-storage path first, then [local Web UI setup](ui-development.md#local-web-ui-step-by-step) |
+| Use real AI providers | Complete and verify storage first; read [AI and deployment limits](#ai-and-deployment-limits) |
+| Upgrade a working installation or use an external server | Read [Upgrades and backups](#upgrades-and-backups) or [Bootstrap choices](#bootstrap-choices) before making changes |
+
+The recommended first installation uses one Linux computer, one bundled PostgreSQL server, one bundled NATS server, and the default secret directory and ports. Moebooru uses a separate database on the same server. Do not install PostgreSQL or NATS separately for this route.
+
+Run commands in Bash from the repository root, one block at a time. Do not proceed after a failed command or a `REFUSED` message. The examples use default paths and ports; substitute your actual values if you intentionally change them. Never delete volumes, state files, or secrets to fix a startup problem. Each section explains what success looks like. The detailed references are [operations.md](operations.md) and [configuration.md](configuration.md).
 
 - [What you will get](#what-you-will-get)
 - [What you need](#what-you-need)
 - [Quick install](#quick-install)
 - [Bootstrap choices](#bootstrap-choices)
 - [Optional: permanent storage in Moebooru](#optional-permanent-storage-in-moebooru)
+- [AI and deployment limits](#ai-and-deployment-limits)
 - [Upgrades and backups](#upgrades-and-backups)
 - [Troubleshooting](#troubleshooting)
 - [Uninstall](#uninstall)
@@ -45,46 +60,70 @@ Every port is published on `127.0.0.1` only. Nothing is reachable from other hos
 
 - Linux with 4 GB of RAM
 - Podman or Docker, with Docker Compose v2.20.2 or later
-- GNU make, bash 4 or later, git and curl
+- GNU make, Bash 4 or later, Git, curl and jq (used by the copy-and-paste checks)
 - Free local ports 8080, 5432 and 4222
 
 ### Optional
 
-- `jq`, to read the JSON output of the checks
+- Node.js 24, pnpm 10 and mkcert only for the optional local Web UI setup (see [ui-development.md](ui-development.md#local-web-ui-step-by-step))
 - An existing PostgreSQL with pgvector, or NATS with JetStream, if you do not want the bundled servers (step 5)
 - For permanent storage in Moebooru: an x86_64 host and 8 GB of RAM (step 11)
 
+Before cloning, check your tools:
+
+```bash
+git --version
+make --version
+bash --version
+curl --version
+jq --version
+podman --version
+podman compose version
+podman info
+```
+
+If you use Docker, replace the last three commands with `docker --version`, `docker compose version` and `docker info`. You need a working engine and Docker Compose v2.20.2 or newer as the provider. If commands are missing, install the tools through your Linux distribution or the official [Podman](https://podman.io/docs/installation), [Docker Engine](https://docs.docker.com/engine/install/) and [Compose](https://docs.docker.com/compose/install/) instructions. No host Go toolchain is required for this Compose path. For Podman, use a normal logged-in systemd user session; do not mix rootless and sudo installations.
+
+Check local ports with `ss -ltn`. If 8080, 5432 or 4222 is already in use, follow step 3 before starting the stack. For the full storage path, also reserve port 3000 for the optional local Moebooru page.
+
 ## Quick install
 
-One sequence from an empty checkout to a running stack. Run every command from the repository root. Steps marked **(optional)** can be skipped; the default is one local PostgreSQL and one local NATS server, started for you.
+For a fresh default installation, follow steps 1, 6, 7, 9 and 10, plus step 2 if you use Docker. Steps 3–5 and 8 are only for non-default configurations; do not copy their external-server placeholders into a normal local installation. Step 11 adds permanent storage (recommended for an actual image library). Step 12 explains how to stop and restart safely.
 
 ### 1. Get the code
 
 ```bash
-git clone https://github.com/sukanemoero/booeluo.git
+git clone --branch dev --single-branch https://github.com/sukanemoero/booeluo.git
 cd booeluo
+git branch --show-current
+git rev-parse --short HEAD
 ```
 
-Clones the repository; `main` is the stable branch.
+The branch should be `dev`. Keep this terminal in the repository root. `main` is the stable branch and may not contain the functionality described here. If you already have an installation, do not clone over it or start a second stack using the same Compose project name; back up and follow the upgrade instructions instead.
 
 ### 2. Choose the engine and secrets directory (optional)
 
-Skip this unless you use Docker or want the secrets outside `deploy/secrets/`.
+Podman is the default. Docker users must run this in the same terminal before **every later make command** (repeat the export in new terminals):
 
 ```bash
-export CONTAINER_ENGINE=docker                     # Docker instead of Podman
-export BOOELUO_SECRETS_DIR=/srv/booeluo/secrets    # absolute path; export it in every shell you run make from
+export CONTAINER_ENGINE=docker
 ```
 
-Sets both for every later `make` command in this shell. With `BOOELUO_SECRETS_DIR`, read `deploy/secrets/` in the steps below as that directory.
+Only if you intentionally want a different secret location:
+
+```bash
+export BOOELUO_SECRETS_DIR=/srv/booeluo/secrets
+```
+
+The latter is an example absolute path; ensure the location is private, writable and consistently exported in every shell. When it is set, replace every occurrence of `deploy/secrets/` in the following examples with that directory. Do not move or regenerate an existing installation's secrets.
 
 ### 3. Set Compose options (optional)
 
-Skip this unless you want your own image tag (recommended) or other ports.
+Skip this entirely for a first installation using the default ports. If you need other ports or your own image tag, copy the template only if you do not already have a local file. Never overwrite an existing local configuration.
 
 ```bash
-cp deploy/.env.example deploy/.env
-vim deploy/.env
+test -e deploy/.env || cp deploy/.env.example deploy/.env
+${EDITOR:-nano} deploy/.env
 ```
 
 Uncomment and set the lines you need; Compose reads this git-ignored file automatically:
@@ -104,9 +143,11 @@ BOOELUO_IMAGE_TAG=0.2.0-p1
 Skip this unless you need settings other than the defaults (log level, TLS files, worker tuning).
 
 ```bash
-cp deploy/config/booeluo.local.example.yaml deploy/config/booeluo.local.yaml
-vim deploy/config/booeluo.local.yaml
-echo 'BOOELUO_CONFIG_FILE=./config/booeluo.local.yaml' >> deploy/.env
+test -e deploy/config/booeluo.local.yaml || cp deploy/config/booeluo.compose.yaml deploy/config/booeluo.local.yaml
+${EDITOR:-nano} deploy/config/booeluo.local.yaml
+# In deploy/.env, add or update exactly one line:
+# BOOELUO_CONFIG_FILE=./config/booeluo.local.yaml
+${EDITOR:-nano} deploy/.env
 ```
 
 Edit the keys you need, for example `log.level`, or for TLS `postgres.sslmode` and `postgres.sslrootcert` and `nats.tls.ca_file`; the last line mounts this file into every role instead of the default. Every key: [configuration.md](configuration.md).
@@ -148,16 +189,20 @@ Writes the passwords before step 6, which would otherwise create random ones tha
 make secrets-init
 ```
 
-Writes random passwords and the two API tokens (`api_admin_token`, `api_client_token`) to `deploy/secrets/`, never overwriting an existing file.
+Writes random passwords and the two API tokens (`api_admin_token`, `api_client_token`) to `deploy/secrets/`, never overwriting an existing file. The directory is private to the installer. The client token is for normal use; the admin token has higher permissions. Neither is the Moebooru password or an AI provider key. Keep the files private and out of Git, logs, screenshots and support requests.
 
 ### 7. Plan and run the bootstrap
 
 ```bash
 make bootstrap-plan
-make bootstrap
 ```
 
-The plan prints what would happen (counts, local servers, role provisioning) and changes nothing; continue only if it shows no `REFUSED` line. The bootstrap starts the local PostgreSQL and NATS, waits until they are healthy, creates the database roles on a new database and ends with `bootstrap complete. Next: make compose-up`.
+The plan prints what would happen (counts, local servers, role provisioning) and changes nothing; continue only if it shows no `REFUSED` line. Check that it lists one bundled PostgreSQL server and one bundled NATS server for the default route. Then execute:
+
+```bash
+make bootstrap
+```
+ The bootstrap starts the local PostgreSQL and NATS, waits until they are healthy, creates the database roles on a new database and ends with `bootstrap complete. Next: make compose-up`.
 
 Not the default topology? Pass the same counts to both commands ([Bootstrap choices](#bootstrap-choices)):
 
@@ -189,61 +234,110 @@ Builds the images on the first run (a few minutes), runs `migrate`, starts `api`
 
 ### 10. Check that it works
 
-```bash
-curl -s http://127.0.0.1:8080/health/ready
-# {"status":"ready"}
+First check the API. Port 8080 is an HTTP API at this stage, not automatically a browser application.
 
-ADMIN=$(cat deploy/secrets/api_admin_token)
-curl -s http://127.0.0.1:8080/v1/system/health -H "Authorization: Bearer $ADMIN" | jq .status
-# "ok"
+```bash
+curl -fsS http://127.0.0.1:8080/health/ready
 ```
 
-Checks that the API is ready and every component is healthy.
+Expected: a JSON readiness response with status `ready`.
+
+```bash
+ADMIN=$(cat deploy/secrets/api_admin_token)
+curl -fsS http://127.0.0.1:8080/v1/system/health \
+  -H "Authorization: Bearer $ADMIN" | jq .status
+```
+
+Expected: `"ok"` for the default stack. If readiness or health fails, go to [Troubleshooting](#troubleshooting) before submitting jobs.
+
+Now submit a job using the bundled synthetic image. No external AI call or provider key is needed.
 
 ```bash
 TOKEN=$(cat deploy/secrets/api_client_token)
-JOB=$(curl -s -X POST http://127.0.0.1:8080/v1/jobs \
+JOB=$(curl -fsS -X POST http://127.0.0.1:8080/v1/jobs \
   -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
   -H 'Idempotency-Key: install-check-1' \
-  -d '{"source_key":"images/gradient-4x4.ppm"}' | jq -r .id)
-curl -s http://127.0.0.1:8080/v1/jobs/$JOB -H "Authorization: Bearer $TOKEN" | jq .state
+  -d '{"source_key":"images/gradient-4x4.ppm"}' | jq -er .id)
+printf 'Job ID: %s\n' "$JOB"
 ```
 
-Submits a first job on the test image `migrate` registers (`images/gradient-4x4.ppm`); after a few seconds the state is `"succeeded"`.
+Continue only if you have a nonempty Job ID. Query it:
 
 ```bash
-curl -s -X POST http://127.0.0.1:8080/v1/uploads \
-  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: image/x-portable-pixmap' \
+curl -fsS "http://127.0.0.1:8080/v1/jobs/$JOB" \
+  -H "Authorization: Bearer $TOKEN" | jq .state
+```
+
+Repeat the query until `"succeeded"`. If it fails, run the same command with `jq` instead of `jq .state` to inspect the job and its steps. The default plan uses mock embeddings; this verifies job execution, not meaningful AI search.
+
+Optional: try a staged upload of the same fixture:
+
+```bash
+curl -fsS -X POST 'http://127.0.0.1:8080/v1/uploads?plan=p0-embedding-v1' \
+  -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: image/x-portable-pixmap' \
   -H 'Idempotency-Key: install-check-2' \
   --data-binary @testdata/fixtures/images/gradient-4x4.ppm | jq
 ```
 
-Uploads an image; the body is the raw image, not a multipart form. More requests: [README](../README.md) and [api/openapi.yaml](../api/openapi.yaml).
+The upload body is the raw image, not multipart form data. This is temporary staging, **not permanent image storage**. If a response is lost, repeat the same request with the same idempotency key; use a new key only for a new request. See [api/openapi.yaml](../api/openapi.yaml).
+
+The basic backend is now ready. Continue with step 11 for a real image collection.
 
 ### 11. Enable permanent storage in Moebooru (optional)
 
-Skip this unless uploads must be kept permanently (needs an x86_64 host; details in [Optional: permanent storage in Moebooru](#optional-permanent-storage-in-moebooru)).
+For an actual collection, complete this step. It needs a linux/amd64 host, more disk space, and the already healthy Processing stack. The full reference is [booru.md](booru.md).
+
+Run these commands individually:
 
 ```bash
-make booru-plan            # shows the image, the database server, the admin role and the secret files; changes nothing
-make booru-secrets-init    # Moebooru passwords and the service API key (add-only)
-make booru-image           # builds localhost/booeluo/moebooru:fc5b4e28-b2 (takes a while)
-make booru-provision       # creates the database moebooru and its two roles, once
-make booru-up              # prepares the database and the accounts, then starts moebooru
-make ingestion-up          # starts worker-ingestion: stores uploads in Moebooru
-make metadata-up           # starts worker-metadata: reads their metadata back
+make booru-plan
+make booru-secrets-init
+make booru-image
+make booru-provision
 ```
 
-Builds and starts Moebooru and the two storage workers on top of the running stack.
+The plan is read-only; secrets are add-only. The image build can take a while. Provisioning creates Moebooru's own database and database roles; it does not merge the two databases.
+
+```bash
+export BOOELUO_MOEBOORU_HOST_PORT=3000
+make booru-up
+make booru-check
+make ingestion-up
+make metadata-up
+```
+
+The first export publishes the native Moebooru interface on host loopback only; repeat it in later terminals if you want that interface. Omit it if you only want private backend access. `booru-up` runs native migrations and the account task. `ingestion-up` starts ClamAV and the storage worker; `metadata-up` starts the source-metadata worker. Wait for each command to succeed. ClamAV requires current signatures and a ready scanner; never disable the upload gate just to continue.
+
+To use the native image library, open <http://127.0.0.1:3000> in a browser on the same computer. The default username is `booeluo_admin`. Its initial password is in:
+
+```bash
+cat deploy/secrets/moebooru_admin_password
+```
+
+Paste that password only into the local login page. The backend service account and API token are separate credentials. Account registration is disabled. Moebooru's original-file paths do not enforce complete access control, so keep the native service off LAN/public networks.
+
+Do not use the native upload form as a substitute for the booeluo upload path; it bypasses Processing's validation and security gate. Follow [Upload your first image](#optional-permanent-storage-in-moebooru) to verify permanent storage.
 
 ### 12. Stop and start
 
+For the basic backend only:
+
 ```bash
-make compose-down   # stops and removes the containers; all data volumes are kept
-make compose-up     # starts again; migrate reruns safely
+make compose-down
 ```
 
-Stops and restarts the stack without losing data. With rootless Podman, enable the restart service once so containers come back after a reboot: `systemctl --user enable podman-restart.service` ([Rootless Podman](operations.md#rootless-podman)).
+If you installed Moebooru, stop the optional workers and Booru first:
+
+```bash
+# Run make semantic-down first only if you started semantic workers.
+make metadata-down
+make ingestion-down
+make booru-down
+make compose-down
+```
+
+Data volumes, local configuration and passwords remain. For the full restart sequence, see [Daily operations](operations.md#daily-operations-step-by-step). Do not repeat provisioning or recreate secrets on each restart. Rootless Podman users may enable `podman-restart.service` in their user session; see [Rootless Podman](operations.md#rootless-podman).
 
 ## Bootstrap choices
 
@@ -280,29 +374,70 @@ Every rule is listed in [Bootstrap](operations.md#bootstrap).
 
 ## Optional: permanent storage in Moebooru
 
-Without this part, uploads live only in a bounded scratch area. With it, Moebooru (a self-hosted image board) stores each original permanently: `worker-ingestion` uploads and verifies it, and `worker-metadata` reads its tags and other source metadata back. The commands are in [step 11](#11-enable-permanent-storage-in-moebooru-optional), run after the default stack is up. Details:
+After step 11, prepare a small, non-sensitive PNG that you have permission to use. For the example, place it outside the repository at `$HOME/my-image.png`. Use a different path if needed. The default input limit is 16 MiB and 16,777,216 pixels.
 
-- `booru-plan` and `booru-provision` pick the database server from the recorded bootstrap: the shared `postgres` with `POSTGRES_INSTANCES=1`, or `postgres-booru` with `POSTGRES_INSTANCES=2`. Either way Moebooru gets its own database, `moebooru`, and its own roles, never the Processing database. For an external server, see [docs/booru.md](booru.md#quick-start-local).
-- Moebooru publishes no port. To open it in a local browser, start it with a loopback port: `make booru-up BOOELUO_MOEBOORU_HOST_PORT=3000`, then open `http://127.0.0.1:3000`. The administrator account is `booeluo_admin`, with the password in `deploy/secrets/moebooru_admin_password`. Moebooru does not protect the original files, so keep it off public networks ([Exposure](booru.md#exposure)).
-- Store an upload by choosing the storage plan:
+```bash
+ls -lh "$HOME/my-image.png"
+TOKEN=$(cat deploy/secrets/api_client_token)
+STORE_JOB=$(curl -fsS -X POST \
+  'http://127.0.0.1:8080/v1/uploads?plan=p1-storage-v2' \
+  -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: image/png' \
+  -H 'Idempotency-Key: first-storage-upload-1' \
+  --data-binary @"$HOME/my-image.png" | jq -er .id)
+printf 'Storage Job ID: %s\n' "$STORE_JOB"
+```
 
-  ```bash
-  curl -s -X POST 'http://127.0.0.1:8080/v1/uploads?plan=p1-storage-v2' \
-    -H "Authorization: Bearer $TOKEN" -H 'Content-Type: image/png' \
-    -H 'Idempotency-Key: store-1' --data-binary @my-image.png | jq
-  ```
+This plan stores and verifies the original, then reads native metadata. It does not send the image to an external AI provider. If the upload returns an error, inspect it before retrying. Once the ID exists, poll the same job:
 
-  `GET /v1/jobs/<id>` then shows the Moebooru post (`storage`) and the metadata state (`metadata`).
-- `make ingestion-down`, `make metadata-down` and `make booru-down` stop these parts again. Their data stays.
+```bash
+curl -fsS "http://127.0.0.1:8080/v1/jobs/$STORE_JOB" \
+  -H "Authorization: Bearer $TOKEN" | jq '{state,storage,metadata}'
+```
 
-How storage, retries and reconciliation work: [Storage ingestion](operations.md#storage-ingestion), [Source metadata](operations.md#source-metadata) and [docs/booru.md](booru.md).
+Success means the job succeeds, storage is verified (including a verified duplicate where applicable), and metadata is available. Open the native Moebooru page and confirm the post. If you get a failed or unresolved job, see [Storage ingestion](operations.md#storage-ingestion) and [Source metadata](operations.md#source-metadata); do not blindly resubmit with a different key.
+
+**You now have a minimal private library.** For the React interface, continue to [Local Web UI step by step](ui-development.md#local-web-ui-step-by-step). The default Compose stack does not yet enable its browser sessions, static build, or Booru BFF.
+
+## AI and deployment limits
+
+| Upload plan | Use it for |
+|---|---|
+| `p0-embedding-v1` | Temporary or fixture-based mock embedding |
+| `p1-storage-v1` | Permanent verified storage |
+| `p1-storage-v2` | Storage and native metadata, no external AI (recommended for the first upload) |
+| `p2-semantic-v1` / `p2-semantic-v2` | Semantic analysis with additional workers and provider configuration |
+| `p2-semantic-v3` | Semantic analysis with region and comparison branches |
+
+The real AI, retrieval, graph, regions, comparison and UI code exists; some live tests passed. The default Compose deployment is not a complete real-provider installer. `make semantic-up` is a worker-start target, not a provider provisioning command. The current scratch images lack Python for the older campaign ledger; the native budget-ledger migration 0025 is a schema checkpoint, not a replacement of the execution path. Do not enter a paid key, start real-provider jobs or relax image transfer approval until a compatible provider/ledger configuration has been validated in an isolated environment. See [configuration.md](configuration.md#ai-provider-and-writeback-status) and [the live acceptance reports](acceptance.md#semantic-booru-acceptance).
+
+AI tag writeback is currently off by default and production sends are refused. The new automatic OR-writeback feature is not on this dev baseline; the merged branch contains a CI checkpoint only. Do not bypass the guard or production flag.
+
+The version-2 root configuration CLI is a read-only preview; the existing Compose bootstrap and configuration files remain the installation path. Full human-account integration and personal favorites management are deferred.
 
 ## Upgrades and backups
 
 - **Upgrading an existing P0 installation:** follow [Upgrading from P0](operations.md#upgrading-from-p0) step by step. Do not run the [Quick install](#quick-install) over it.
-- **Backups:** `make backup` and `make restore`; see [Backup and restore](operations.md#backup-and-restore). Back up before every upgrade or topology change.
+- **Backups:** follow [Backup and restore](operations.md#backup-and-restore), including the separate secrets bundle and a verification/restore drill. Back up before every upgrade or topology change. Do not pull a new version or run migrations over important data until you have a verified backup.
 
 ## Troubleshooting
+
+Use the same container engine, project, configuration and profiles as the installation. From the repository root:
+
+```bash
+ENGINE=${CONTAINER_ENGINE:-podman}
+"$ENGINE" compose -f deploy/compose.yaml ps -a
+"$ENGINE" compose -f deploy/compose.yaml logs --tail 100 api migrate
+```
+
+If you created `deploy/compose.override.yaml`, include `-f deploy/compose.override.yaml` in direct Compose commands. For Moebooru and storage-worker logs, also include `-f deploy/compose.booru.yaml`:
+
+```bash
+"$ENGINE" compose -f deploy/compose.yaml -f deploy/compose.booru.yaml \
+  logs --tail 100 moebooru worker-ingestion worker-metadata clamav
+```
+
+The one-shot `migrate` and `moebooru-setup` containers should exit successfully; they are not expected to remain running. Redact credentials, keys, private image paths and personal data before sharing logs. Check the first failure instead of trying unrelated fixes.
 
 | Symptom | Cause and fix |
 |---|---|
@@ -313,14 +448,20 @@ How storage, retries and reconciliation work: [Storage ingestion](operations.md#
 | `processing-db-preflight: the Processing database roles are not provisioned` | The roles were never created on this database (an older volume or an external server). Run `make processing-db-provision`. For a P0 installation, follow [Upgrading from P0](operations.md#upgrading-from-p0) instead. |
 | `migrate` fails on a new database | `make compose-up` ran without `make bootstrap`. Run `make bootstrap`, or `make processing-db-provision` while `postgres` is running, then `make compose-up` again. |
 | `/health/ready` is `not_ready`, or `/v1/system/health` is not `ok` | The response names the failing checks (`postgres`, `schema`, `nats`, `jetstream`, ...). Look at the logs: `podman compose -f deploy/compose.yaml logs --tail 50 <service>`. The meaning of every check is in [Health and metrics](operations.md#health-and-metrics). A storage-only stack without `worker-embedding` is reported as `failing`. That is expected; see [System health view](operations.md#system-health-view). |
-| `ingestion: .../moebooru_service_api_key is missing` | Run `make booru-secrets-init`, then `make booru-up` before `make ingestion-up`. |
+| `ingestion: .../moebooru_service_api_key is missing` | Run `make booru-secrets-init`, then `make booru-up` before `make ingestion-up`. Do not regenerate an existing service key. |
+| 401 / 403 from API | Use the correct client/admin token; for browser sessions, check Origin, CSRF, HTTPS and role. A Moebooru password is not a booeluo token. |
+| Upload stuck or rejected | Inspect the job and ingestion/ClamAV logs; check image type, size, scanner readiness/signature age and metadata worker. Do not bypass the security gate. |
+| UI opens but login/library does not work | Check the [UI setup and troubleshooting](ui-development.md#local-web-ui-step-by-step), TLS, Session/BFF and the mounted service credential. |
+| Provider analysis or writeback does not run | Check [AI and deployment limits](#ai-and-deployment-limits); these are not enabled by the basic install. |
 
 ## Uninstall
 
 Stopping is always safe and keeps every volume:
 
 ```bash
-make metadata-down ingestion-down booru-down   # only if you installed Moebooru
+make metadata-down   # only if you installed Moebooru
+make ingestion-down
+make booru-down
 make compose-down
 ```
 
@@ -337,7 +478,8 @@ Delete the state file only together with the volumes it describes; otherwise the
 
 ## Where to go next
 
-- [README](../README.md): what booeluo does, more API examples.
+- [README](../README.md): project overview and documentation index.
+- [ui-development.md](ui-development.md#local-web-ui-step-by-step): optional local Web UI setup and login.
 - [operations.md](operations.md): services, health and metrics, recovery, backup and restore, upgrades, known limits.
 - [configuration.md](configuration.md): every setting, secrets, TLS, external services.
 - [booru.md](booru.md): the Moebooru deployment in detail.
