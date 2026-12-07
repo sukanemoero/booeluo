@@ -276,6 +276,11 @@ func serve(ctx context.Context, cfg *config.Config, log *slog.Logger) (err error
 		return err
 	}
 	stores.Knowledge = knowledge
+	// S4: region/comparison reads, external transfer approvals and the
+	// p2-semantic-v3 analysis refresh.
+	stores.Regions = postgres.NewRegionReadService(pool)
+	stores.Transfers = postgres.NewTransferStore(pool)
+	stores.Analysis = jobStore
 	tasks := []lifecycle.Task{}
 	if up := cfg.API.Uploads; up.Enabled {
 		st, err := staging.Open(up.StagingRoot, up.QuotaBytes)

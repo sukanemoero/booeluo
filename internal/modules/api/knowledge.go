@@ -78,6 +78,7 @@ func allRoutes() []routeSpec {
 	out := append([]routeSpec(nil), routeTable...)
 	out = append(out, knowledgeRouteTable...)
 	out = append(out, regionRouteTable...)
+	out = append(out, transferRouteTable...)
 	return append(out, writebackRouteTable...)
 }
 
@@ -100,6 +101,8 @@ func viewer(p *principal) knowledge.Viewer {
 func (s *Server) knowledgeError(w http.ResponseWriter, r *http.Request, op string, err error) {
 	var e *apiError
 	switch {
+	case errors.Is(err, jobs.ErrQuarantined):
+		e = errQuarantined
 	case errors.Is(err, knowledge.ErrNoCaption):
 		e = errNoCaption
 	case errors.Is(err, knowledge.ErrIncompatibleSpace):

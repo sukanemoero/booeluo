@@ -134,6 +134,11 @@ type Stores struct {
 	// those routes answer 503 not_enabled.
 	Writeback WritebackService
 	Lifecycle LifecycleService
+	// Transfers grants and revokes external transfer approvals and
+	// Analysis creates p2-semantic-v3-refresh jobs (transfer.go).
+	// Optional; without them those routes answer 503 not_enabled.
+	Transfers TransferService
+	Analysis  AnalysisService
 }
 
 // PrincipalConfig declares one API caller.

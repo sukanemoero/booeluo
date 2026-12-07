@@ -35,6 +35,10 @@ var (
 	// ErrInputInvalidated: the bound asset revision or generation is no longer
 	// active; results for it are not accepted.
 	ErrInputInvalidated = errors.New("input invalidated")
+	// ErrQuarantined: the asset's stored content no longer matches its
+	// verified digest (lifecycle integrity status changed); read paths
+	// exclude or deny it and nothing is processed or sent for it.
+	ErrQuarantined = errors.New("asset quarantined")
 	// ErrInvalidVector: an embedding vector is malformed or does not match
 	// the profile's dimension.
 	ErrInvalidVector = errors.New("invalid vector")

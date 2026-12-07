@@ -308,7 +308,18 @@ paths:
           in: query
           required: false
           description: Execution plan of the job (default `api.uploads.default_plan`).
-          schema: {type: string, enum: [p0-embedding-v1, p1-storage-v1, p1-storage-v2]}
+          schema: {type: string, enum: [p0-embedding-v1, p1-storage-v1, p1-storage-v2, p2-semantic-v1, p2-semantic-v2, p2-semantic-v3]}
+        - name: external_transfer
+          in: query
+          required: false
+          description: |
+            `approve`: the uploader grants the new asset's external transfer
+            approval (scope `external_model`) right after the job is
+            accepted, before any provider step can run. Without an approval
+            the plan's provider steps (vision, embed_image, region_detect,
+            compare_pair) fail with `transfer_not_approved` and send
+            nothing. The outcome is reported as `external_transfer`.
+          schema: {type: string, enum: [approve]}
       requestBody:
         required: true
         content:
@@ -1640,6 +1651,162 @@ paths:
         '401': {$ref: '#/components/responses/Unauthorized'}
         '404': {$ref: '#/components/responses/NotFound'}
         '503': {$ref: '#/components/responses/Unavailable'}
+    post:
+      tags: [knowledge]
+      operationId: approveTransfer
+      summary: Approve external transfer of an asset (owner or admin)
+      description: |
+        Grants scope `external_model`: the asset's image bytes and
+        derivatives may be sent to the configured external model provider
+        by the vision, embed_image, region_detect and compare_pair steps.
+        Every provider step re-checks the approval immediately before it
+        reserves budget or sends; without it the step fails with
+        `transfer_not_approved` and nothing is sent. Optional body
+        `{"note": "..."}` (at most 512 bytes). An existing active approval
+        is returned unchanged (`200`).
+      parameters:
+        - {$ref: '#/components/parameters/ResourceId'}
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                note: {type: string, maxLength: 512}
+      responses:
+        '201':
+          description: Approved.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/TransferApproval'}
+        '200':
+          description: Already approved (unchanged).
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/TransferApproval'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409':
+          description: '`asset_quarantined`.'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+    delete:
+      tags: [knowledge]
+      operationId: revokeTransfer
+      summary: Revoke the active external transfer approval (owner or admin)
+      description: The revocation is final (kept for audit); a later approval is a new grant. 404 when no approval is active.
+      parameters:
+        - {$ref: '#/components/parameters/ResourceId'}
+      responses:
+        '200':
+          description: Revoked.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/TransferApproval'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /v1/admin/transfer-approvals:
+    post:
+      tags: [knowledge]
+      operationId: approveTransfers
+      summary: Approve external transfer for specific asset IDs (admin)
+      description: |
+        Grants scope `external_model` for each listed asset (1..50
+        distinct UUIDs), independently; the response lists every outcome
+        (`approved`, `already_approved`, `not_found`, `error`).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [asset_ids]
+              properties:
+                asset_ids:
+                  type: array
+                  minItems: 1
+                  maxItems: 50
+                  items: {type: string, format: uuid}
+                note: {type: string, maxLength: 512}
+      responses:
+        '200':
+          description: Per-asset outcomes.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  results:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        asset_id: {type: string, format: uuid}
+                        status: {type: string, enum: [approved, already_approved, not_found, error]}
+                        approval: {$ref: '#/components/schemas/TransferApproval'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /v1/assets/{id}/analysis/refresh:
+    post:
+      tags: [jobs]
+      operationId: refreshAnalysis
+      summary: Run the p2-semantic-v3 region and comparison branches for a stored asset
+      description: |
+        Owner or admin of the asset (anyone else gets 404). Creates a
+        `p2-semantic-v3-refresh` job for the asset's current revision:
+        `verify_stored`, then `region_detect` (fan-out of at most 8
+        `region_analyze` crops) and `compare_select` (fan-out of at most 8
+        `compare_pair` comparisons against image-origin retrieval
+        candidates the caller can see). It needs the revision's
+        whole-image derivative and indexed vector from an earlier
+        p2-semantic-v2/v3 job and repeats no vision or embedding call.
+        Provider steps send only approved assets (a pair needs both).
+        Takes no body; `Idempotency-Key` is required. At most one refresh
+        per revision is in progress (returned with `200`).
+      parameters:
+        - {$ref: '#/components/parameters/ResourceId'}
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '202':
+          description: Refresh job accepted.
+          headers:
+            Location: {$ref: '#/components/headers/Location'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/JobSummary'}
+        '200':
+          description: Idempotent replay, or the refresh already in progress for this revision.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/JobSummary'}
+        '400':
+          description: '`idempotency_key_required`, `invalid_idempotency_key` or `unexpected_body`.'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409':
+          description: '`storage_not_stored`, `input_invalidated`, `asset_quarantined`, `analysis_refresh_in_progress` or `idempotency_conflict`.'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+        '422':
+          description: '`plan_source_mismatch`: only stored uploads can be analysed.'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+        '503': {$ref: '#/components/responses/Unavailable'}
   # ---- end of the regions + comparison block
   # ---- Writeback and lifecycle (S5; all admin; 503 not_enabled while the
   # service is not wired). Added by the writeback team; the lead merges.
@@ -2193,6 +2360,10 @@ components:
         - type: object
           required: [input]
           properties:
+            external_transfer:
+              type: string
+              enum: [approved, failed]
+              description: Outcome of `?external_transfer=approve` (omitted when not requested).
             input:
               type: object
               required: [source_type, sha256, size_bytes, format, width, height, storage, permanent]
