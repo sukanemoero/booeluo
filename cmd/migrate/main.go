@@ -91,6 +91,12 @@ func run(args []string) int {
 	createSchema := fs.Bool("create-schema", false, "create postgres.schema if it does not exist (CREATE SCHEMA IF NOT EXISTS) before migrating")
 	provisionNATS := fs.Bool("provision-nats", false, "also provision (or with -verify, verify) the JetStream streams and consumers")
 	printConfig := fs.Bool("print-config", false, "print the redacted effective configuration with the source of each postgres setting and exit 0 (connects to nothing)")
+	aiCheckFlag := fs.Bool("ai-check", false, "validate the AI provider file and print its non-secret summary (no database, no key) and exit")
+	budgetStatus := fs.Bool("budget-status", false, "print the spending summary of every configured budget account and exit")
+	budgetUnresolved := fs.Bool("budget-unresolved", false, "list reservations that hold money without a known outcome and exit")
+	budgetResolve := fs.String("budget-resolve", "", "reservation id (res-...) to resolve with -actual-usd and -note, then exit")
+	actualUSD := fs.String("actual-usd", "", "with -budget-resolve: what the provider really charged (decimal; 0 when the request never ran)")
+	resolveNote := fs.String("note", "", "with -budget-resolve: how the cost was established (recorded)")
 	var fixtures stringList
 	fs.Var(&fixtures, "register-fixture", "fixture path relative to -fixture-root to register (repeatable)")
 	if err := fs.Parse(args); err != nil {
@@ -124,6 +130,10 @@ func run(args []string) int {
 		fmt.Fprintln(os.Stderr, "migrate: -create-schema cannot be combined with -verify")
 		return 2
 	}
+	if *budgetResolve != "" && (*actualUSD == "" || *resolveNote == "") {
+		fmt.Fprintln(os.Stderr, "migrate: -budget-resolve requires -actual-usd and -note")
+		return 2
+	}
 
 	opts := config.LoadOptions{Role: config.RoleMigrate, Path: *configPath}
 	if *provisionNATS {
@@ -137,6 +147,21 @@ func run(args []string) int {
 	if *printConfig {
 		if err := cfg.WriteEffective(os.Stdout); err != nil {
 			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+		return 0
+	}
+	if *aiCheckFlag || *budgetStatus || *budgetUnresolved || *budgetResolve != "" {
+		var err error
+		if *aiCheckFlag {
+			err = aiCheck(cfg, os.Stdout)
+		} else {
+			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+			defer stop()
+			err = budgetCommand(ctx, cfg, os.Stdout, *budgetUnresolved, *budgetResolve, *actualUSD, *resolveNote)
+		}
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "migrate:", err)
 			return 1
 		}
 		return 0
@@ -288,6 +313,10 @@ func migrate(ctx context.Context, cfg *config.Config, log *slog.Logger, verifyOn
 			return fmt.Errorf("seed vector space member: %w", err)
 		}
 		log.Info("vector space registered", "space_id", aiwire.VisualSpace().ID, "created", created, "member_created", mcreated)
+	}
+
+	if err := provisionAI(ctx, cfg, pool, log); err != nil {
+		return err
 	}
 
 	if len(fixtures) == 0 {

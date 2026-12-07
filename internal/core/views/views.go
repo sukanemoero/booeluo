@@ -375,3 +375,75 @@ type ProfileRef struct {
 	ID         string `json:"id"`
 	Capability string `json:"capability"`
 }
+
+// AIStatus is the non-secret AI status of the installation (GET
+// /v1/system/ai): whether AI is enabled, which capabilities are configured
+// and ready, the budget summary and which processing plans new uploads may
+// select. It never carries a credential, a key file path, an endpoint URL
+// or a header.
+type AIStatus struct {
+	Enabled      bool           `json:"enabled"`
+	GeneratedAt  time.Time      `json:"generated_at"`
+	Capabilities []AICapability `json:"capabilities"`
+	Plans        []AIPlan       `json:"plans"`
+	DefaultPlan  string         `json:"default_plan"`
+	Search       AISearch       `json:"search"`
+	Budget       []AIBudget     `json:"budget"`
+}
+
+// AI blocked codes.
+const (
+	AIBlockedDisabled          = "ai_disabled"
+	AIBlockedNotConfigured     = "not_configured"
+	AIBlockedProviderConfig    = "provider_config"
+	AIBlockedBudgetExhausted   = "budget_exhausted"
+	AIBlockedBudgetUnavailable = "budget_unavailable"
+	AIBlockedWorkerUnavailable = "worker_unavailable"
+)
+
+// AICapabilityNames are the capabilities reported, in order.
+var AICapabilityNames = []string{"vision", "embedding", "rerank", "regions", "compare"}
+
+// AICapability is one capability's assignment and readiness.
+type AICapability struct {
+	Capability    string `json:"capability"`
+	Configured    bool   `json:"configured"`
+	Ready         bool   `json:"ready"`
+	ProfileID     string `json:"profile_id"`
+	Model         string `json:"model"`
+	Connection    string `json:"connection"`
+	BlockedReason string `json:"blocked_reason"`
+	BlockedCode   string `json:"blocked_code"`
+}
+
+// AIPlan is one upload plan and whether new jobs may select it.
+type AIPlan struct {
+	Version   string `json:"version"`
+	AI        bool   `json:"ai"`
+	Available bool   `json:"available"`
+	Reason    string `json:"reason"`
+}
+
+// AISearch names what a search client needs for text queries.
+type AISearch struct {
+	TextQuery       bool   `json:"text_query"`
+	SpaceID         string `json:"space_id"`
+	QueryProfileID  string `json:"query_profile_id"`
+	RerankProfileID string `json:"rerank_profile_id"`
+}
+
+// AIBudget summarizes one budget account.
+type AIBudget struct {
+	Account             string `json:"account"`
+	Available           bool   `json:"available"`
+	CapUSD              string `json:"cap_usd"`
+	SettledUSD          string `json:"settled_usd"`
+	ReservedUSD         string `json:"reserved_usd"`
+	UnresolvedUSD       string `json:"unresolved_usd"`
+	RemainingUSD        string `json:"remaining_usd"`
+	Attempts            int    `json:"attempts"`
+	MaxAttempts         int    `json:"max_attempts"`
+	OpenReservations    int    `json:"open_reservations"`
+	UnknownReservations int    `json:"unknown_reservations"`
+	BlockedReason       string `json:"blocked_reason"`
+}

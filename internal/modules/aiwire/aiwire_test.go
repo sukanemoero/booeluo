@@ -20,20 +20,51 @@ import (
 	"github.com/sukanemoero/booeluo/internal/modules/rerank"
 )
 
-func ledgerDir(t *testing.T) string {
+// standInLedger is a minimal stand-in for the legacy campaign ledger CLI
+// (reserve, settle, status with the same JSON envelope), used when the real
+// script is not installed on this machine so the legacy wiring is still
+// exercised. It keeps counters in the ledger directory and has no policy.
+const standInLedger = `import json, os, sys
+a = sys.argv[1:]
+d = a[a.index("--ledger-dir") + 1]
+p = os.path.join(d, "state.json")
+s = json.load(open(p)) if os.path.exists(p) else {"attempts": 0, "settled": 0}
+def opt(n):
+    return a[a.index(n) + 1]
+if "reserve" in a:
+    s["attempts"] += 1
+    out = {"ok": True, "reservation_id": "res-%016x" % s["attempts"], "attempt": s["attempts"], "reserved_usd": opt("--est-usd")}
+elif "settle" in a:
+    s["settled"] += 1
+    out = {"ok": True}
+else:
+    out = {"ok": True, "test_ledger": True, "attempts": s["attempts"], "max_attempts": 100, "remaining_attempts": 100 - s["attempts"]}
+json.dump(s, open(p, "w"))
+print(json.dumps(out))
+`
+
+// legacyLedger returns the legacy ledger configuration of a test: the real
+// campaign ledger script with a private test directory when it is
+// installed, else the stand-in.
+func legacyLedger(t *testing.T) config.LedgerConfig {
 	t.Helper()
 	if _, err := exec.LookPath("python3"); err != nil {
 		t.Skip("python3 not available")
 	}
-	pol, err := os.ReadFile(filepath.Join(filepath.Dir(budget.DefaultLedgerScript), "policy.json"))
-	if err != nil {
-		t.Skip("campaign ledger not available")
-	}
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "policy.json"), pol, 0o600); err != nil {
+	lc := config.LedgerConfig{Script: budget.DefaultLedgerScript, Dir: dir, Python: "python3", Phase: "smoke", Timeout: 30 * time.Second}
+	pol, err := os.ReadFile(filepath.Join(filepath.Dir(budget.DefaultLedgerScript), "policy.json"))
+	if err == nil {
+		if err := os.WriteFile(filepath.Join(dir, "policy.json"), pol, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return lc
+	}
+	lc.Script = filepath.Join(t.TempDir(), "ledger.py")
+	if err := os.WriteFile(lc.Script, []byte(standInLedger), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	return dir
+	return lc
 }
 
 func providerFile(t *testing.T, baseURL, keyFile string) string {
@@ -84,38 +115,52 @@ compare:
 }
 
 func TestOpenQueryEmbedderAndTextReranker(t *testing.T) {
-	dir := ledgerDir(t)
+	ledger := legacyLedger(t)
 	key := filepath.Join(t.TempDir(), "key")
-	if err := os.WriteFile(key, []byte("mock-key\n"), 0o600); err != nil {
+	if err := os.WriteFile(key, []byte(testKey+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	m := &providermock.Server{Key: "mock-key"}
+	m := &providermock.Server{Key: testKey}
 	srv := httptest.NewServer(m)
 	defer srv.Close()
 	pc := config.ProvidersConfig{ConfigFile: providerFile(t, srv.URL+"/api/v1", key),
-		Ledger: config.LedgerConfig{Script: budget.DefaultLedgerScript, Dir: dir, Python: "python3", Phase: "smoke", Timeout: 30 * time.Second}}
+		Ledger: ledger}
 	ctx := context.Background()
-	p, err := Open(ctx, pc, nil, nil)
+	// A legacy file needs no native ledger wiring: the gate is the legacy
+	// campaign ledger CLI.
+	p, err := Open(ctx, pc, Deps{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !p.Loopback {
+	if !p.Legacy() || p.Phase != budget.PhaseSmoke {
+		t.Fatalf("legacy %v phase %q", p.Legacy(), p.Phase)
+	}
+	if p.Vision == nil || p.Embedding == nil || p.Rerank == nil || p.Regions == nil || p.Compare == nil {
+		t.Fatalf("legacy file must bind every capability: %+v", p.Bindings())
+	}
+	if !p.Embedding.Conn.Loopback {
 		t.Fatal("loopback not detected")
 	}
 	// Pinned profiles equal the profiles derived from this config (only
-	// endpoint and key differ, which are not part of the identity).
+	// endpoint and key differ, which are not part of the identity), both
+	// through the bindings and through the legacy helpers.
 	pinned, err := PinnedProfiles()
 	if err != nil || len(pinned) != 6 {
 		t.Fatalf("%v", err)
 	}
-	ep, _ := EmbeddingProfile(p.Config, p.Adapters)
-	vp, _ := VisionProfile(p.Config, p.Adapters)
-	rp, _ := RerankProfile(p.Config, p.Adapters)
-	dp, err := DetectionProfile(p.Config, p.Adapters)
+	cfg := p.Registry.LegacyConfig()
+	ad, err := providers.BuildPlanOnly(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
-	cp, err := ComparisonProfile(p.Config, p.Adapters)
+	ep, _ := EmbeddingProfile(cfg, ad)
+	vp, _ := VisionProfile(cfg, ad)
+	rp, _ := RerankProfile(cfg, ad)
+	dp, err := DetectionProfile(cfg, ad)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cp, err := ComparisonProfile(cfg, ad)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -123,12 +168,19 @@ func TestOpenQueryEmbedderAndTextReranker(t *testing.T) {
 		cp.ID != jobs.P2CompareProfileID || cp.Capability != jobs.CapabilityComparison {
 		t.Fatalf("s4 profiles %+v %+v", dp, cp)
 	}
+	bound := []jobs.Profile{p.Vision.Profile, p.Embedding.Profile, p.Rerank.Profile, p.Regions.Profile, p.Compare.Profile}
 	for i, want := range []jobs.Profile{vp, ep, rp, dp, cp} {
-		if pinned[i].Fingerprint() != want.Fingerprint() {
+		if pinned[i].Fingerprint() != want.Fingerprint() || bound[i].Fingerprint() != want.Fingerprint() || bound[i].ID != want.ID {
 			t.Fatalf("profile %s differs from the pinned definition", want.ID)
 		}
+		if err := CheckPinned(bound[i]); err != nil {
+			t.Fatal(err)
+		}
 	}
-	q := &QueryEmbedder{P: p, Profile: ep}
+	if p.Bindings() != jobs.DefaultSemanticBindings() {
+		t.Fatalf("legacy bindings %+v", p.Bindings())
+	}
+	q := &QueryEmbedder{B: p.Embedding}
 	vec, err := q.EmbedQuery(ctx, ep.ID, "red square")
 	if err != nil || len(vec) != 1536 {
 		t.Fatalf("embed query: %d %v", len(vec), err)
@@ -136,7 +188,7 @@ func TestOpenQueryEmbedderAndTextReranker(t *testing.T) {
 	if _, err := q.EmbedQuery(ctx, "other", "x"); !errors.Is(err, jobs.ErrInvalidArgument) {
 		t.Fatalf("other profile: %v", err)
 	}
-	rr := &TextReranker{P: p, Profile: rp}
+	rr := &TextReranker{B: p.Rerank}
 	caps, err := rr.Capabilities(ctx, rp.ID)
 	if err != nil || !caps.TextToText || caps.TextToImage || caps.TextToMixed || caps.ImageToImage {
 		t.Fatalf("caps %+v %v", caps, err)
@@ -156,7 +208,11 @@ func TestOpenQueryEmbedderAndTextReranker(t *testing.T) {
 	if c.Embeddings != 1 || c.Rerank != 1 || c.RerankImageParts != 0 || c.Rejected != 0 {
 		t.Fatalf("mock counts %+v", c)
 	}
-	st, err := p.Ledger.Status(ctx)
+	// One connection, one gate: every binding shares the legacy ledger.
+	if len(p.Accounts()) != 1 || p.Embedding.Conn.Gate != p.Rerank.Conn.Gate || p.Vision.Conn.Gate != p.Rerank.Conn.Gate {
+		t.Fatalf("legacy gates %v", p.Accounts())
+	}
+	st, err := p.Embedding.Conn.Gate.Ledger().Status(ctx)
 	if err != nil || st.Attempts != 2 || !st.TestLedger {
 		t.Fatalf("ledger %+v %v", st, err)
 	}
@@ -164,12 +220,12 @@ func TestOpenQueryEmbedderAndTextReranker(t *testing.T) {
 
 func TestOpenRefusesTestLedgerForRemoteEndpoint(t *testing.T) {
 	key := filepath.Join(t.TempDir(), "key")
-	if err := os.WriteFile(key, []byte("k\n"), 0o600); err != nil {
+	if err := os.WriteFile(key, []byte(testKey+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	pc := config.ProvidersConfig{ConfigFile: providerFile(t, "https://openrouter.ai/api/v1", key),
 		Ledger: config.LedgerConfig{Script: budget.DefaultLedgerScript, Dir: t.TempDir(), Python: "python3", Phase: "smoke", Timeout: time.Second}}
-	if _, err := Open(context.Background(), pc, nil, nil); err == nil || !strings.Contains(err.Error(), "loopback") {
+	if _, err := Open(context.Background(), pc, Deps{}); err == nil || !strings.Contains(err.Error(), "loopback") {
 		t.Fatalf("remote endpoint with test ledger: %v", err)
 	}
 }

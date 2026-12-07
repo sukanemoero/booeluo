@@ -96,8 +96,13 @@ const (
 	P2VisualSpaceID = "p2-visual-gemini2-1536-v1"
 )
 
-// P2SemanticV2Plan returns p2-semantic-v2.
-func P2SemanticV2Plan() Plan {
+// P2SemanticV2Plan returns p2-semantic-v2 with the pinned profiles
+// (DefaultSemanticBindings); PlanWithBindings binds configured ones.
+func P2SemanticV2Plan() Plan { return p2SemanticV2(DefaultSemanticBindings()) }
+
+// p2SemanticV2 builds p2-semantic-v2 with the vision and embedding
+// profiles of b (not validated here: see PlanWithBindings).
+func p2SemanticV2(b SemanticBindings) Plan {
 	return Plan{
 		Version: P2SemanticV2PlanVersion,
 		Steps: []StepSpec{
@@ -105,9 +110,9 @@ func P2SemanticV2Plan() Plan {
 			{Name: P1MetadataStep, DependsOn: []string{P1IngestionStep}, MaxAttempts: P1MetadataMaxAttempts, Optional: true},
 			{Name: P2VerifyStoredStep, DependsOn: []string{P1IngestionStep}, MaxAttempts: P2VerifyStoredMaxAttempts},
 			{Name: P2AttributesStep, DependsOn: []string{P2VerifyStoredStep}, MaxAttempts: P2AttributesMaxAttempts},
-			{Name: P2VisionStep, DependsOn: []string{P2AttributesStep}, ProfileID: P2VisionProfileID,
+			{Name: P2VisionStep, DependsOn: []string{P2AttributesStep}, ProfileID: b.Vision,
 				MaxAttempts: P2VisionMaxAttempts, Optional: true},
-			{Name: P2EmbedImageStep, DependsOn: []string{P2AttributesStep}, ProfileID: P2EmbeddingProfileID,
+			{Name: P2EmbedImageStep, DependsOn: []string{P2AttributesStep}, ProfileID: b.Embedding,
 				MaxAttempts: P2EmbedImageMaxAttempts, Optional: true},
 			{Name: P2IndexStep, DependsOn: []string{P2EmbedImageStep}, MaxAttempts: P2IndexMaxAttempts, Optional: true},
 			{Name: P2SnapshotStep, DependsOn: []string{P2AttributesStep},

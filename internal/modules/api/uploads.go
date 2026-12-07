@@ -164,6 +164,41 @@ var (
 	errPlanUnavailable = badRequest("plan_unavailable", "this plan is not enabled on this server")
 )
 
+// planUnavailable is errPlanUnavailable with the reason appended to the
+// message (same status and code).
+func planUnavailable(reason string) *apiError {
+	if reason == "" {
+		return errPlanUnavailable
+	}
+	return badRequest(errPlanUnavailable.code, errPlanUnavailable.message+": "+reason)
+}
+
+// admissionPlan returns the plan a NEW job of the given known version is
+// admitted under: the plan bound to the configured provider profiles
+// (Options.SemanticBindings). It refuses with plan_unavailable a plan that
+// Options.PlanAvailable reports unavailable, and one that binds a
+// capability no profile is configured for. Replays never use it: a job is
+// compared with its own persisted plan (jobs.BoundPlan).
+func (s *Server) admissionPlan(version string) (jobs.Plan, *apiError) {
+	if available := s.opts.PlanAvailable; available != nil {
+		if ok, reason := available(version); !ok {
+			return jobs.Plan{}, planUnavailable(reason)
+		}
+	}
+	b := s.opts.SemanticBindings.OrDefault()
+	plan, err := jobs.PlanWithBindings(version, b)
+	switch {
+	case errors.Is(err, jobs.ErrNotFound):
+		return jobs.Plan{}, errUnknownPlan
+	case err != nil:
+		if missing := b.Missing(version); len(missing) > 0 {
+			return jobs.Plan{}, planUnavailable("no provider profile is configured for " + strings.Join(missing, ", "))
+		}
+		return jobs.Plan{}, planUnavailable("its provider profiles are not configured correctly")
+	}
+	return plan, nil
+}
+
 // selectPlan resolves the ?plan= parameter (upload plans only:
 // jobs.IsUploadPlan; the metadata refresh plan is created only by the
 // refresh endpoint and is an unknown_plan here) or the default plan.
@@ -175,9 +210,9 @@ func (s *Server) selectPlan(q map[string][]string) (uploadPlan, *apiError) {
 	if !jobs.IsUploadPlan(v) {
 		return uploadPlan{}, errUnknownPlan
 	}
-	plan, err := jobs.PlanByVersion(v)
-	if err != nil {
-		return uploadPlan{}, errUnknownPlan
+	plan, e := s.admissionPlan(v)
+	if e != nil {
+		return uploadPlan{}, e
 	}
 	up := uploadPlan{plan: plan, formats: s.opts.Uploads.planFormats(plan.Version),
 		source: jobs.SourceStagedMock, storage: "mock_staging"}
@@ -194,6 +229,25 @@ func (s *Server) selectPlan(q map[string][]string) (uploadPlan, *apiError) {
 		return uploadPlan{}, errPlanUnavailable
 	}
 	return up, nil
+}
+
+// sameUpload reports whether an upload of content (digest, size, format)
+// selecting plan version planVersion repeats the upload that created job.
+// The request identity is the content plus the plan version and the
+// profile bindings the job was accepted with (its persisted plan document,
+// jobs.BoundPlan) — never the currently configured bindings, which only
+// apply to new jobs. Another plan version, or other content, is a
+// different request.
+func sameUpload(job jobs.Job, planVersion string, sum [32]byte, size int64, format string) bool {
+	if job.PlanVersion != planVersion {
+		return false
+	}
+	own, err := jobs.BoundPlan(job)
+	if err != nil {
+		return false
+	}
+	h, err := own.UploadHash(sum, size, format)
+	return err == nil && h == job.RequestHash
 }
 
 // --- representations -----------------------------------------------------
@@ -443,7 +497,9 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request, p *principal) {
 	h.Sum(sum[:0])
 	// The plan version (and its profile bindings) is part of the request
 	// hash: the same key with the same bytes under another plan is a
-	// conflict, never a replay.
+	// conflict, never a replay. An existing job is compared under its own
+	// persisted plan (sameUpload), so a replay stays a replay after the
+	// configured profile bindings changed.
 	plan := sel.plan
 	reqHash, err := plan.UploadHash(sum, size, string(info.Format))
 	if err != nil {
@@ -453,7 +509,7 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request, p *principal) {
 	in := uploadInput{SourceType: string(sel.source), SHA256: hex.EncodeToString(sum[:]), SizeBytes: size,
 		Format: string(info.Format), Width: info.Width, Height: info.Height, Storage: sel.storage, Permanent: false}
 	if found {
-		if existing.RequestHash != reqHash {
+		if !sameUpload(existing, plan.Version, sum, size, string(info.Format)) {
 			s.metrics.uploadRejected("idempotency_conflict")
 			s.conflict(w, r)
 			return
@@ -475,6 +531,17 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request, p *principal) {
 		nj.UploadBatch = batch
 		return nj, err
 	})
+	if errors.Is(err, jobs.ErrConflict) {
+		// The store compares the stored hash with the hash under the
+		// currently configured bindings. A same-key job that committed
+		// while this request streamed may have been admitted under other
+		// bindings (configuration change, or another API instance): it is
+		// a replay when it is the same upload under its own plan.
+		if j, ferr := s.st.Jobs.FindByKey(r.Context(), p.name, ScopeUpload, key); ferr == nil &&
+			sameUpload(j, plan.Version, sum, size, string(info.Format)) {
+			job, created, err = j, false, nil
+		}
+	}
 	switch {
 	case errors.Is(err, jobs.ErrConflict):
 		// A concurrent request with the same key and different content

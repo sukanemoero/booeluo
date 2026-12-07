@@ -39,7 +39,7 @@ func TestIntegrationAnalysisRefresh(t *testing.T) {
 		t.Fatalf("create v3 upload: %v %v %+v", created, err, up)
 	}
 	// Not stored yet: refused before any job is created.
-	if _, _, err := f.jobs.CreateAnalysisRefresh(ctx, "client", false, up.AssetID, "r0", ""); !errors.Is(err, metadata.ErrNotStored) {
+	if _, _, err := f.jobs.CreateAnalysisRefresh(ctx, "client", false, up.AssetID, "r0", "", jobs.SemanticBindings{}); !errors.Is(err, metadata.ErrNotStored) {
 		t.Fatalf("refresh before storage: %v", err)
 	}
 	r := &branchRun{fixture: f.fixture, sched: NewSchedulerStore(f.pool), job: up}
@@ -60,18 +60,28 @@ func TestIntegrationAnalysisRefresh(t *testing.T) {
 	}
 
 	// Another owner cannot see the asset; the owner and an admin can.
-	if _, _, err := f.jobs.CreateAnalysisRefresh(ctx, "client2", false, up.AssetID, "x", ""); !errors.Is(err, jobs.ErrNotFound) {
+	if _, _, err := f.jobs.CreateAnalysisRefresh(ctx, "client2", false, up.AssetID, "x", "", jobs.SemanticBindings{}); !errors.Is(err, jobs.ErrNotFound) {
 		t.Fatalf("other owner: %v", err)
 	}
-	ref, created, err := f.jobs.CreateAnalysisRefresh(ctx, "client", false, up.AssetID, "r1", "0b9e3d2a-4f1c-4a8e-9d7b-2c6f1e5a3b90")
+	ref, created, err := f.jobs.CreateAnalysisRefresh(ctx, "client", false, up.AssetID, "r1", "0b9e3d2a-4f1c-4a8e-9d7b-2c6f1e5a3b90", jobs.SemanticBindings{})
 	if err != nil || !created || ref.PlanVersion != jobs.P2SemanticV3RefreshPlanVersion || ref.AssetRevision != 1 {
 		t.Fatalf("refresh: %v %v %+v", created, err, ref)
 	}
-	again, created, err := f.jobs.CreateAnalysisRefresh(ctx, "client", false, up.AssetID, "r1", "")
+	again, created, err := f.jobs.CreateAnalysisRefresh(ctx, "client", false, up.AssetID, "r1", "", jobs.SemanticBindings{})
 	if err != nil || created || again.ID != ref.ID {
 		t.Fatalf("replay: %v %v %s", created, err, again.ID)
 	}
-	other, created, err := f.jobs.CreateAnalysisRefresh(ctx, "client", false, up.AssetID, "r2", "")
+	// The replay is compared under the job's own plan: other configured
+	// bindings do not turn it into a conflict, nor rebind the job.
+	rebound := jobs.SemanticBindings{Detect: "other-detect-v1", Compare: "other-compare-v1"}
+	again, created, err = f.jobs.CreateAnalysisRefresh(ctx, "client", false, up.AssetID, "r1", "", rebound)
+	if err != nil || created || again.ID != ref.ID || string(again.Plan) != string(ref.Plan) {
+		t.Fatalf("replay under other bindings: %v %v %s", created, err, again.ID)
+	}
+	if _, _, err := f.jobs.CreateAnalysisRefresh(ctx, "client", false, up.AssetID, "r1", "", jobs.SemanticBindings{Detect: "other-detect-v1"}); !errors.Is(err, jobs.ErrInvalidArgument) {
+		t.Fatalf("unbound comparison: %v", err)
+	}
+	other, created, err := f.jobs.CreateAnalysisRefresh(ctx, "client", false, up.AssetID, "r2", "", jobs.SemanticBindings{})
 	if err != nil || created || other.ID != ref.ID {
 		t.Fatalf("second refresh while one is running: %v %v %s", created, err, other.ID)
 	}
@@ -96,7 +106,7 @@ func TestIntegrationAnalysisRefresh(t *testing.T) {
 		VALUES ($1, 1, $2, 91, 'changed', true)`, up.AssetID, string(testInstance)); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := f.jobs.CreateAnalysisRefresh(ctx, "admin", true, up.AssetID, "r3", ""); !errors.Is(err, jobs.ErrQuarantined) {
+	if _, _, err := f.jobs.CreateAnalysisRefresh(ctx, "admin", true, up.AssetID, "r3", "", jobs.SemanticBindings{}); !errors.Is(err, jobs.ErrQuarantined) {
 		t.Fatalf("quarantined: %v", err)
 	}
 }

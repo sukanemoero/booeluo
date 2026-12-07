@@ -241,6 +241,7 @@ func (s *Server) systemEvents(w http.ResponseWriter, r *http.Request, _ *princip
 }
 
 var systemRouteTable = []routeSpec{
+	{http.MethodGet, "/v1/system/ai", authClient, false, (*Server).systemAI},
 	{http.MethodGet, "/v1/system/providers", authAdmin, false, (*Server).systemProviders},
 	{http.MethodGet, "/v1/system/messaging", authAdmin, false, (*Server).systemMessaging},
 	{http.MethodGet, "/v1/system/storage", authAdmin, false, (*Server).systemStorage},

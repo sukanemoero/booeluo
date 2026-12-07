@@ -263,9 +263,11 @@ func serve(ctx context.Context, cfg *config.Config, log *slog.Logger) (err error
 		if err != nil {
 			return err
 		}
-		defer p2.close()
-		tasks = append(tasks, lifecycle.Task{Name: "embed-image-runtime", Run: p2.embed.Run},
-			lifecycle.Task{Name: "index-runtime", Run: p2.index.Run})
+		if p2 != nil {
+			defer p2.close()
+			tasks = append(tasks, lifecycle.Task{Name: "embed-image-runtime", Run: p2.embed.Run},
+				lifecycle.Task{Name: "index-runtime", Run: p2.index.Run})
+		}
 	}
 	// Health: live while every slot loop starts fetch cycles within
 	// workerLiveness; ready when also PostgreSQL answers with a verified

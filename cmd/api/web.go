@@ -12,10 +12,12 @@ import (
 
 	"github.com/sukanemoero/booeluo/internal/core/booru"
 	"github.com/sukanemoero/booeluo/internal/core/config"
+	"github.com/sukanemoero/booeluo/internal/core/jobs"
 	"github.com/sukanemoero/booeluo/internal/infrastructure/artifactfs"
 	"github.com/sukanemoero/booeluo/internal/infrastructure/moebooru"
 	"github.com/sukanemoero/booeluo/internal/infrastructure/natsmon"
 	"github.com/sukanemoero/booeluo/internal/infrastructure/postgres"
+	"github.com/sukanemoero/booeluo/internal/modules/aiwire"
 	"github.com/sukanemoero/booeluo/internal/modules/api"
 )
 
@@ -44,7 +46,8 @@ func webWiring(cfg *config.Config, pool *pgxpool.Pool, bc *moebooru.Client, st *
 	a := cfg.API
 	vs := postgres.NewViewStore(pool)
 	st.AssetDetails, st.Receipts, st.System, st.Media, st.Catalog = vs, vs, vs, vs, vs
-	opts.ProvidersEnabled = cfg.Providers.ConfigFile != ""
+	opts.ProvidersEnabled = cfg.ProvidersEnabled()
+	aiOptions(cfg, pool, opts, log)
 	if a.Booru.Enabled {
 		if bc == nil {
 			return done, fmt.Errorf("api.booru.enabled requires the booru section")
@@ -90,4 +93,29 @@ func webWiring(cfg *config.Config, pool *pgxpool.Pool, bc *moebooru.Client, st *
 		log.Info("serving static UI", "index", "index.html")
 	}
 	return done, nil
+}
+
+// aiOptions wires the AI status, the profile bindings of newly admitted
+// jobs and the plan availability from the provider file. A provider file
+// that cannot be used does not stop the API (storage and browsing do not
+// need AI): every AI plan is reported unavailable with the reason.
+func aiOptions(cfg *config.Config, pool *pgxpool.Pool, opts *api.Options, log *slog.Logger) {
+	if !cfg.ProvidersEnabled() {
+		opts.PlanAvailable = aiwire.PlanAvailability(cfg.Providers, nil, "")
+		return
+	}
+	var cat *aiwire.Runtime
+	problem := ""
+	reg, err := aiwire.LoadRegistry(cfg.Providers)
+	if err == nil {
+		cat, err = aiwire.Catalog(reg)
+	}
+	if err != nil {
+		problem = jobs.SafeMessage(err.Error())
+		log.Error("AI provider configuration is invalid; AI plans are unavailable", "error", err)
+	} else {
+		opts.SemanticBindings = cat.Bindings()
+	}
+	opts.PlanAvailable = aiwire.PlanAvailability(cfg.Providers, cat, problem)
+	opts.AI = &aiwire.Status{Catalog: cat, Pool: pool, Problem: problem}
 }

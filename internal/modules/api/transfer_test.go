@@ -42,14 +42,16 @@ func (f *fakeTransfers) Revoke(_ context.Context, v knowledge.Viewer, id string)
 }
 
 type fakeAnalysis struct {
-	calls int
-	err   error
-	admin bool
+	calls    int
+	err      error
+	admin    bool
+	bindings jobs.SemanticBindings
 }
 
-func (f *fakeAnalysis) CreateAnalysisRefresh(_ context.Context, principal string, admin bool, id, key, _ string) (jobs.Job, bool, error) {
+func (f *fakeAnalysis) CreateAnalysisRefresh(_ context.Context, principal string, admin bool, id, key, _ string, b jobs.SemanticBindings) (jobs.Job, bool, error) {
 	f.calls++
 	f.admin = admin
+	f.bindings = b
 	if f.err != nil {
 		return jobs.Job{}, false, f.err
 	}

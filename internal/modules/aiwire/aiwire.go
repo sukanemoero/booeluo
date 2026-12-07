@@ -1,21 +1,24 @@
-// Package aiwire composes the provider adapters, the campaign budget gate
-// and the pinned p2 profiles for the roles that call providers
-// (worker-vision, worker-embedding embed_image, api search ports), so
-// every role binds the same identities and every live call goes through
-// the ledger.
+// Package aiwire composes the provider registry, the provider adapters,
+// the budget gates and the profile identities for the roles that call
+// providers (worker-vision, worker-embedding embed_image, api search ports)
+// and for provisioning (migrate), so every role binds the same identities
+// and every live call goes through the budget ledger.
 //
 // Rules enforced here:
-//   - providers.config_file is loaded and validated by the providers
-//     package (key file required for non-loopback endpoints).
-//   - The ledger is mandatory: Open fails when its status cannot be read.
-//     A test ledger directory (ledger.dir) is accepted only for loopback
-//     endpoints, so a real provider is only ever reached through the
-//     campaign ledger.
-//   - Global paid concurrency 1: the ledger refuses a second open paid
-//     reservation across processes; the gate serializes within one.
-//   - Profiles are pinned: PinnedProfiles derives them from the reviewed
-//     OpenRouter defaults (registered by migrate -seed-profiles); a role
-//     whose configuration yields a different fingerprint refuses to serve.
+//   - The provider file is loaded and validated by the providers package
+//     (version-2 registry, or the legacy single-connection file).
+//   - The budget authority is mandatory and unambiguous: a version-2 file
+//     uses the native PostgreSQL ledger (one gate per budget account,
+//     shared by the connections of that account); a legacy file uses the
+//     legacy campaign ledger CLI. Mixing the two is refused. Open fails
+//     when the ledger status cannot be read or the account is not
+//     provisioned with the configured limits.
+//   - A role opens only the connections of the capabilities it serves, so
+//     it reads only those keys.
+//   - Profiles are immutable identities derived from the configuration
+//     (runtime.go). The reviewed ids keep their reviewed definitions
+//     (PinnedProfiles); a role whose configuration yields another
+//     fingerprint than the registered profile refuses to serve.
 package aiwire
 
 import (
@@ -25,12 +28,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 	"net"
 	"net/url"
 	"strings"
 
-	"github.com/sukanemoero/booeluo/internal/core/config"
 	"github.com/sukanemoero/booeluo/internal/core/jobs"
 	"github.com/sukanemoero/booeluo/internal/core/provider"
 	"github.com/sukanemoero/booeluo/internal/core/vectors"
@@ -42,17 +43,6 @@ import (
 
 // RerankProfileID is the pinned text reranker profile.
 const RerankProfileID = "or-nemotron-rerank-text-v1"
-
-// Provider is an opened provider configuration with its budget gate.
-type Provider struct {
-	Config   providers.Config
-	Adapters providers.Adapters
-	Gate     *budget.Gate
-	Recorder budget.Recorder
-	Ledger   *budget.CLI
-	Phase    budget.Phase
-	Loopback bool
-}
 
 // IsLoopbackURL reports whether raw is an http(s) URL on a loopback host.
 func IsLoopbackURL(raw string) bool {
@@ -66,42 +56,6 @@ func IsLoopbackURL(raw string) bool {
 	}
 	ip := net.ParseIP(h)
 	return ip != nil && ip.IsLoopback()
-}
-
-// Open loads providers.config_file, builds the adapters (reading the key
-// file), and checks the ledger.
-func Open(ctx context.Context, pc config.ProvidersConfig, rec budget.Recorder, log *slog.Logger) (*Provider, error) {
-	if pc.ConfigFile == "" {
-		return nil, errors.New("aiwire: providers.config_file is not set")
-	}
-	cfg, err := providers.LoadConfig(pc.ConfigFile)
-	if err != nil {
-		return nil, err
-	}
-	loop := IsLoopbackURL(cfg.Connection.BaseURL)
-	if pc.Ledger.Dir != "" && !loop {
-		return nil, errors.New("aiwire: providers.ledger.dir (test ledger) is only allowed for a loopback provider endpoint")
-	}
-	ad, err := providers.Build(cfg)
-	if err != nil {
-		return nil, err
-	}
-	led := &budget.CLI{Python: pc.Ledger.Python, Script: pc.Ledger.Script, Dir: pc.Ledger.Dir, Timeout: pc.Ledger.Timeout}
-	if _, err := led.Status(ctx); err != nil {
-		return nil, fmt.Errorf("aiwire: campaign ledger unavailable: %w", err)
-	}
-	phase := budget.Phase(pc.Ledger.Phase)
-	gate, err := budget.NewGate(led, phase, log)
-	if err != nil {
-		return nil, err
-	}
-	return &Provider{Config: cfg, Adapters: ad, Gate: gate, Recorder: rec, Ledger: led, Phase: phase, Loopback: loop}, nil
-}
-
-// Guard returns the step guard of p.
-func (p *Provider) Guard() providerstep.Guard {
-	return providerstep.Guard{Gate: p.Gate, Recorder: p.Recorder, Connection: p.Config.Connection.Name,
-		Dialect: string(p.Config.Connection.Dialect)}
 }
 
 // VisionProfile is the profile p's vision adapter serves.
@@ -272,16 +226,16 @@ func queryLogicalID(kind string) (string, error) {
 	return kind + "-q-" + hex.EncodeToString(b[:]), nil
 }
 
-// QueryEmbedder embeds search text with the pinned embedding profile
+// QueryEmbedder embeds search text with the bound embedding profile
 // through the budget gate (retrieval.QueryEmbedder).
 type QueryEmbedder struct {
-	P       *Provider
-	Profile jobs.Profile
+	B *EmbeddingBinding
 }
 
 // EmbedQuery implements retrieval.QueryEmbedder.
 func (q *QueryEmbedder) EmbedQuery(ctx context.Context, profileID, text string) ([]float32, error) {
-	if profileID != q.Profile.ID || q.P.Adapters.Embedding == nil {
+	b := q.B
+	if b == nil || b.Conn == nil || b.Conn.Gate == nil || profileID != b.Profile.ID {
 		return nil, fmt.Errorf("%w: profile %q is not served here", jobs.ErrInvalidArgument, profileID)
 	}
 	lid, err := queryLogicalID("embedding")
@@ -289,16 +243,17 @@ func (q *QueryEmbedder) EmbedQuery(ctx context.Context, profileID, text string) 
 		return nil, err
 	}
 	items := []provider.EmbedItem{{Text: text}}
-	e := q.P.Adapters.Embedding
+	e := b.Adapter
 	var vec []float32
-	routing, _ := json.Marshal(q.P.Config.Embedding.Routing)
+	routing, _ := json.Marshal(b.Config.Routing)
 	summary, _ := json.Marshal(map[string]any{"texts": 1, "chars": len(text)})
-	_, err = q.P.Gate.Execute(ctx, q.P.Recorder, budget.Spec{Record: budget.RequestRecord{
-		Capability: jobs.CapabilityEmbedding, RequestClass: "embedding.text_query", Connection: q.P.Config.Connection.Name,
-		Dialect: string(q.P.Config.Connection.Dialect), ProfileID: q.Profile.ID, Model: q.Profile.Model, Routing: routing,
+	g := b.Conn.Guard()
+	_, err = g.Gate.Execute(ctx, g.Recorder, budget.Spec{Record: budget.RequestRecord{
+		Capability: jobs.CapabilityEmbedding, RequestClass: "embedding.text_query", Connection: g.Connection,
+		Dialect: g.Dialect, ProfileID: b.Profile.ID, Model: b.Profile.Model, Routing: routing,
 		LogicalID: lid, EstimatedUSD: e.Estimate(items), InputDigest: providerstep.InputDigest("text_query", lid),
-		InputSummary: summary}, Upstream: q.P.Config.Embedding.Routing.Upstream(), Purpose: "search text query",
-		PriceSnapshot: q.P.Config.Embedding.Prices.Snapshot}, func(ctx context.Context) (provider.CallInfo, json.RawMessage, error) {
+		InputSummary: summary}, Upstream: b.Config.Routing.Upstream(), Purpose: "search text query",
+		PriceSnapshot: b.Config.Prices.Snapshot, Billing: g.Billing}, func(ctx context.Context) (provider.CallInfo, json.RawMessage, error) {
 		r, err := e.Embed(ctx, provider.EmbedRequest{Items: items})
 		if err != nil {
 			return provider.CallInfo{}, nil, err
@@ -319,19 +274,22 @@ func (q *QueryEmbedder) EmbedQuery(ctx context.Context, profileID, text string) 
 }
 
 // TextReranker is the text-only reranker port (rerank.Reranker). Owner
-// decision 2026-12-07: the upstream is not ZDR, so documents and queries
-// are TEXT ONLY (captions and tags); an image reference is never resolved
-// or sent, and only text->text is declared.
+// decision 2026-12-07: documents and queries are TEXT ONLY (captions and
+// tags); an image reference is never resolved or sent, and only
+// text->text is declared.
 type TextReranker struct {
-	P       *Provider
-	Profile jobs.Profile
+	B *RerankBinding
 	// MaxDocuments bounds one request (default 20).
 	MaxDocuments int
 }
 
+func (r *TextReranker) serves(profileID string) bool {
+	return r.B != nil && r.B.Conn != nil && r.B.Conn.Gate != nil && profileID == r.B.Profile.ID
+}
+
 // Capabilities implements rerank.Reranker.
 func (r *TextReranker) Capabilities(_ context.Context, profileID string) (rerank.Capabilities, error) {
-	if profileID != r.Profile.ID || r.P.Adapters.Rerank == nil {
+	if !r.serves(profileID) {
 		return rerank.Capabilities{}, &rerank.Error{Code: "profile_unsupported", Class: jobs.ClassBlockedAuthPaymentConfig}
 	}
 	n := r.MaxDocuments
@@ -343,9 +301,10 @@ func (r *TextReranker) Capabilities(_ context.Context, profileID string) (rerank
 
 // Rerank implements rerank.Reranker.
 func (r *TextReranker) Rerank(ctx context.Context, req rerank.Request) (rerank.Response, error) {
-	if req.ProfileID != r.Profile.ID || r.P.Adapters.Rerank == nil {
+	if !r.serves(req.ProfileID) {
 		return rerank.Response{}, &rerank.Error{Code: "profile_unsupported", Class: jobs.ClassBlockedAuthPaymentConfig}
 	}
+	b := r.B
 	cands := make([]provider.RerankCandidate, len(req.Documents))
 	for i, d := range req.Documents {
 		if d.Image != nil || d.ArtifactID != "" {
@@ -374,15 +333,17 @@ func (r *TextReranker) Rerank(ctx context.Context, req rerank.Request) (rerank.R
 	// module's run, not sent upstream).
 	preq := provider.RerankRequest{Query: provider.RerankQuery{Text: req.Query, Origin: provider.QueryText}, Candidates: cands, TopN: topN}
 	var out rerank.Response
-	routing, _ := json.Marshal(r.P.Config.Rerank.Routing)
+	routing, _ := json.Marshal(b.Config.Routing)
 	summary, _ := json.Marshal(map[string]any{"documents": len(cands), "top_n": topN})
-	_, err = r.P.Gate.Execute(ctx, r.P.Recorder, budget.Spec{Record: budget.RequestRecord{
-		Capability: jobs.CapabilityRerank, RequestClass: "rerank.text", Connection: r.P.Config.Connection.Name,
-		Dialect: string(r.P.Config.Connection.Dialect), ProfileID: r.Profile.ID, Model: r.Profile.Model, Routing: routing,
-		LogicalID: lid, EstimatedUSD: r.P.Adapters.Rerank.Estimate(preq), InputDigest: providerstep.InputDigest("rerank_text", lid), InputSummary: summary},
-		Upstream: r.P.Config.Rerank.Routing.Upstream(), Purpose: "search rerank (text only)", PriceSnapshot: r.P.Config.Rerank.Prices.Snapshot},
+	g := b.Conn.Guard()
+	_, err = g.Gate.Execute(ctx, g.Recorder, budget.Spec{Record: budget.RequestRecord{
+		Capability: jobs.CapabilityRerank, RequestClass: "rerank.text", Connection: g.Connection,
+		Dialect: g.Dialect, ProfileID: b.Profile.ID, Model: b.Profile.Model, Routing: routing,
+		LogicalID: lid, EstimatedUSD: b.Adapter.Estimate(preq), InputDigest: providerstep.InputDigest("rerank_text", lid), InputSummary: summary},
+		Upstream: b.Config.Routing.Upstream(), Purpose: "search rerank (text only)", PriceSnapshot: b.Config.Prices.Snapshot,
+		Billing: g.Billing},
 		func(ctx context.Context) (provider.CallInfo, json.RawMessage, error) {
-			res, err := r.P.Adapters.Rerank.Rerank(ctx, preq)
+			res, err := b.Adapter.Rerank(ctx, preq)
 			if err != nil {
 				return provider.CallInfo{}, nil, err
 			}

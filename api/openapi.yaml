@@ -251,7 +251,13 @@ paths:
           invalid_parameter`, `400 invalid_query` for a malformed query
           string); a known plan (`400 unknown_plan`) enabled on this server
           and accepting at least one of `api.uploads.allowed_formats` (`400
-          plan_unavailable`).
+          plan_unavailable`). A plan that cannot run on this server right
+          now - for example an AI plan (`p2-semantic-*`) while AI is
+          disabled, a capability it binds is not configured, or its budget
+          account is exhausted - is refused with `400 plan_unavailable`;
+          the error `message` carries the reason. `GET /v1/system/ai`
+          reports the same availability and reason per plan beforehand
+          (`plans`), together with the plan to select by default.
         * `Content-Type` must be an image type allowed for the plan (`415
           unsupported_media_type`; `p1-storage-v1` and `p1-storage-v2`
           accept `image/png` and `image/jpeg` only).
@@ -374,11 +380,16 @@ paths:
             application/json:
               schema: {$ref: '#/components/schemas/UploadResponse'}
         '400':
-          description: Missing or invalid `Idempotency-Key` (`idempotency_key_required`, `invalid_idempotency_key`), query parameters (`unknown_parameter`, `invalid_parameter`, `invalid_query`), unknown plan (`unknown_plan`), plan not enabled on this server (`plan_unavailable`), empty body (`empty_body`), body shorter than Content-Length (`body_incomplete`), unreadable body (`body_read_failed`) or an invalid request (`invalid_argument`).
+          description: Missing or invalid `Idempotency-Key` (`idempotency_key_required`, `invalid_idempotency_key`), query parameters (`unknown_parameter`, `invalid_parameter`, `invalid_query`), unknown plan (`unknown_plan`), plan not enabled or not able to run on this server (`plan_unavailable`; the `message` is the reason, as listed by `GET /v1/system/ai`), empty body (`empty_body`), body shorter than Content-Length (`body_incomplete`), unreadable body (`body_read_failed`) or an invalid request (`invalid_argument`).
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Error'}
-              example: {error: {code: empty_body, message: the upload body is empty, request_id: 6e0c8a56-2b8b-4f35-9a63-1d2b0c7f9e10}}
+              examples:
+                emptyBody:
+                  value: {error: {code: empty_body, message: the upload body is empty, request_id: 6e0c8a56-2b8b-4f35-9a63-1d2b0c7f9e10}}
+                planUnavailable:
+                  summary: An AI plan on a server where AI is disabled
+                  value: {error: {code: plan_unavailable, message: AI is disabled on this server, request_id: 6e0c8a56-2b8b-4f35-9a63-1d2b0c7f9e10}}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '404':
           description: Uploads are disabled on this server (`uploads_disabled`).
@@ -2627,6 +2638,48 @@ paths:
         '400': {$ref: '#/components/responses/BadRequest'}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
+  /v1/system/ai:
+    get:
+      tags: [operations]
+      operationId: getSystemAI
+      summary: AI capability status - which capabilities and plans can run, and why not
+      description: |
+        Readable by any authenticated principal (client or admin). Reports
+        whether AI is enabled on this server, the state of every provider
+        capability (`vision`, `embedding`, `rerank`, `regions`, `compare`),
+        which upload plans can run right now, the plan a client should
+        select by default, the text-search bindings and the budget accounts.
+
+        * `enabled: false` is a normal state, not an error: every capability
+          is `ready: false` with `blocked_code: ai_disabled`, AI plans are
+          `available: false` and `budget` is `[]`.
+        * A capability is `configured` when the provider file binds a
+          profile to it and `ready` when a request for it could be sent now.
+          When it is not ready, `blocked_code` says why (`not_configured`,
+          `provider_config`, `budget_exhausted`, `budget_unavailable`,
+          `worker_unavailable`) and `blocked_reason` is a safe sentence.
+        * `plans` lists the plans of `POST /v1/uploads` with `available`
+          and, when unavailable, the same `reason` the upload endpoint
+          returns with `400 plan_unavailable`. `default_plan` is the plan to
+          preselect: an available plan whenever one exists (a storage plan
+          when AI cannot run). Clients should still check it against
+          `plans` and fall back to an available storage plan.
+        * `search` fields are `false` / empty strings when not configured.
+        * Amounts are decimal strings in US dollars.
+
+        No secret, key file path, base URL or header is ever returned.
+      responses:
+        '200':
+          description: AI status.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AIStatus'}
+              examples:
+                enabled: {$ref: '#/components/examples/AIStatusEnabled'}
+                disabled: {$ref: '#/components/examples/AIStatusDisabled'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '500': {$ref: '#/components/responses/Internal'}
+        '503': {$ref: '#/components/responses/Unavailable'}
   /v1/system/messaging:
     get:
       tags: [operations]
@@ -4223,6 +4276,80 @@ components:
               usage: {$ref: '#/components/schemas/UsageTotals'}
         unprofiled_usage: {$ref: '#/components/schemas/UsageTotals'}
         totals: {$ref: '#/components/schemas/UsageTotals'}
+    AIStatus:
+      type: object
+      description: AI capability status of this server (`GET /v1/system/ai`). Carries no secret, key file path, base URL or header.
+      required: [enabled, generated_at, capabilities, plans, default_plan, search, budget]
+      properties:
+        enabled: {type: boolean, description: Whether AI providers are enabled on this server. `false` is a normal state.}
+        generated_at: {$ref: '#/components/schemas/Timestamp'}
+        capabilities:
+          type: array
+          items: {$ref: '#/components/schemas/AICapability'}
+        plans:
+          type: array
+          description: The plans selectable on `POST /v1/uploads` and whether each can run now.
+          items: {$ref: '#/components/schemas/AIPlan'}
+        default_plan: {type: string, description: The plan a client should select by default (a storage plan when AI cannot run); check it against `plans`.}
+        search: {$ref: '#/components/schemas/AISearch'}
+        budget:
+          type: array
+          description: Budget accounts; `[]` when AI is disabled.
+          items: {$ref: '#/components/schemas/AIBudgetAccount'}
+    AICapability:
+      type: object
+      required: [capability, configured, ready, profile_id, model, connection, blocked_reason, blocked_code]
+      properties:
+        capability: {type: string, enum: [vision, embedding, rerank, regions, compare]}
+        configured: {type: boolean, description: The provider file binds a profile to this capability.}
+        ready: {type: boolean, description: A request for this capability could be sent now.}
+        profile_id: {type: string, description: Immutable provider profile ID; empty when not configured.}
+        model: {type: string, description: Model name; empty when not configured.}
+        connection: {type: string, description: Connection name from the provider file (a name only; never an endpoint); empty when not configured.}
+        blocked_reason: {type: string, description: Safe sentence explaining why the capability is not ready; empty when ready.}
+        blocked_code:
+          type: string
+          description: |
+            Stable reason code; empty when ready. `ai_disabled`: AI is
+            switched off (not an error). `not_configured`: no profile is
+            bound. `provider_config`: the provider configuration is invalid
+            or incomplete. `budget_exhausted`: the budget account's cap or
+            attempt limit is reached. `budget_unavailable`: the budget
+            ledger cannot be used (for example unresolved reservations).
+            `worker_unavailable`: no ready worker serves the capability.
+          enum: ['', ai_disabled, not_configured, provider_config, budget_exhausted, budget_unavailable, worker_unavailable]
+    AIPlan:
+      type: object
+      required: [version, ai, available, reason]
+      properties:
+        version: {type: string, description: Plan version as accepted by the `plan` parameter of `POST /v1/uploads`.}
+        ai: {type: boolean, description: The plan has provider (AI) steps.}
+        available: {type: boolean}
+        reason: {type: string, description: Why the plan is unavailable (the message of `400 plan_unavailable`); empty when available.}
+    AISearch:
+      type: object
+      required: [text_query, space_id, query_profile_id, rerank_profile_id]
+      properties:
+        text_query: {type: boolean, description: Text queries can be embedded and searched.}
+        space_id: {type: string, description: Vector space searched by default; empty when not configured.}
+        query_profile_id: {type: string, description: Embedding profile used for queries; empty when not configured.}
+        rerank_profile_id: {type: string, description: Rerank profile; empty when not configured.}
+    AIBudgetAccount:
+      type: object
+      required: [account, available, cap_usd, settled_usd, reserved_usd, unresolved_usd, remaining_usd, attempts, max_attempts, open_reservations, unknown_reservations, blocked_reason]
+      properties:
+        account: {type: string, description: Budget account ID from the provider file.}
+        available: {type: boolean, description: New paid requests can be reserved against this account.}
+        cap_usd: {type: string, description: Decimal string; spending cap.}
+        settled_usd: {type: string, description: Decimal string; settled (known) spending.}
+        reserved_usd: {type: string, description: Decimal string; held by open reservations.}
+        unresolved_usd: {type: string, description: Decimal string; held by reservations whose outcome is unknown until an operator resolves them.}
+        remaining_usd: {type: string, description: 'Decimal string; cap minus settled, reserved and unresolved.'}
+        attempts: {type: integer, description: Paid attempts counted so far.}
+        max_attempts: {type: integer}
+        open_reservations: {type: integer}
+        unknown_reservations: {type: integer, description: Reservations with an unknown outcome (not free; they keep their amount held).}
+        blocked_reason: {type: string, description: Safe sentence explaining why the account is not available; empty when available.}
     SystemMessaging:
       type: object
       required: [generated_at, backends]
@@ -4397,3 +4524,32 @@ components:
           available: true
           embeddings:
             - {step: embedding, id: 0c1d2e3f-4a5b-4c6d-8e7f-9a0b1c2d3e4f, profile_id: mock-embedding-v1, dimension: 8, created_at: '2026-12-06T10:00:03.5Z', produced_by_this_job: true}
+    AIStatusEnabled:
+      summary: AI enabled and ready
+      value:
+        enabled: true
+        generated_at: '2026-12-08T10:00:00Z'
+        capabilities:
+          - {capability: vision, configured: true, ready: true, profile_id: or-qwen4-vision-v1, model: qwen/qwen4-35b-a3b, connection: openrouter, blocked_reason: '', blocked_code: ''}
+          - {capability: embedding, configured: true, ready: true, profile_id: or-gemini-embed2-1536-v1, model: google/gemini-embedding-2, connection: openrouter, blocked_reason: '', blocked_code: ''}
+          - {capability: rerank, configured: false, ready: false, profile_id: '', model: '', connection: '', blocked_reason: no rerank profile is configured, blocked_code: not_configured}
+        plans:
+          - {version: p1-storage-v2, ai: false, available: true, reason: ''}
+          - {version: p2-semantic-v3, ai: true, available: true, reason: ''}
+        default_plan: p2-semantic-v3
+        search: {text_query: true, space_id: p2-visual-gemini2-1536-v1, query_profile_id: or-gemini-embed2-1536-v1, rerank_profile_id: ''}
+        budget:
+          - {account: default, available: true, cap_usd: '5.000000000', settled_usd: '0.120000000', reserved_usd: '0.000000000', unresolved_usd: '0.000000000', remaining_usd: '4.880000000', attempts: 12, max_attempts: 5000, open_reservations: 0, unknown_reservations: 0, blocked_reason: ''}
+    AIStatusDisabled:
+      summary: AI disabled (a normal state)
+      value:
+        enabled: false
+        generated_at: '2026-12-08T10:00:00Z'
+        capabilities:
+          - {capability: vision, configured: false, ready: false, profile_id: '', model: '', connection: '', blocked_reason: AI is disabled on this server, blocked_code: ai_disabled}
+        plans:
+          - {version: p1-storage-v2, ai: false, available: true, reason: ''}
+          - {version: p2-semantic-v3, ai: true, available: false, reason: AI is disabled on this server}
+        default_plan: p1-storage-v2
+        search: {text_query: false, space_id: '', query_profile_id: '', rerank_profile_id: ''}
+        budget: []

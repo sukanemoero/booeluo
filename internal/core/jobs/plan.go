@@ -125,27 +125,11 @@ func IsUploadPlan(v string) bool {
 
 // PlanByVersion returns the known plan with the given version (every plan
 // a job may be bound to; see IsUploadPlan for the ones a client may select
-// on upload). It returns ErrNotFound for any other version.
+// on upload) with the default provider profile bindings
+// (PlanWithBindings with DefaultSemanticBindings). It returns ErrNotFound
+// for any other version.
 func PlanByVersion(v string) (Plan, error) {
-	switch v {
-	case P0PlanVersion:
-		return P0EmbeddingPlan(), nil
-	case P1StoragePlanVersion:
-		return P1StoragePlan(), nil
-	case P1StorageMetadataPlanVersion:
-		return P1StorageMetadataPlan(), nil
-	case P1MetadataRefreshPlanVersion:
-		return P1MetadataRefreshPlan(), nil
-	case P2SemanticPlanVersion:
-		return P2SemanticPlan(), nil
-	case P2SemanticV2PlanVersion:
-		return P2SemanticV2Plan(), nil
-	case P2SemanticV3PlanVersion:
-		return P2SemanticV3Plan(), nil
-	case P2SemanticV3RefreshPlanVersion:
-		return P2SemanticV3RefreshPlan(), nil
-	}
-	return Plan{}, fmt.Errorf("%w: unknown plan %q", ErrNotFound, v)
+	return PlanWithBindings(v, DefaultSemanticBindings())
 }
 
 // Plan is a versioned execution plan: an ordered list of steps whose

@@ -130,47 +130,42 @@ func run(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-// tooling implements -print-plan and -check.
+// tooling implements -print-plan and -check. -print-plan never reads a
+// key. -check validates the provider file and reads the key of the vision
+// connection, sending nothing; the budget ledger is checked by the serving
+// role at startup (it lives in PostgreSQL) and reported by GET
+// /v1/system/ai and `migrate -budget-status`.
 func tooling(path string, printPlan bool, cfg *config.Config, stdout, stderr io.Writer) int {
-	pcfg, err := providers.LoadConfig(path)
+	pc := config.ProvidersConfig{ConfigFile: path}
+	if cfg != nil {
+		pc.SecretsDir = cfg.Providers.SecretsDir
+	}
+	reg, err := providers.LoadRegistry(path, providers.RegistryOptions{SecretsDir: pc.SecretsDir})
 	if err != nil {
 		fmt.Fprintln(stderr, "worker-vision:", err)
 		return 1
 	}
-	if printPlan {
-		ad, err := providers.BuildPlanOnly(pcfg)
-		if err != nil || ad.Vision == nil {
-			fmt.Fprintln(stderr, "worker-vision: invalid vision configuration:", err)
-			return 1
-		}
-		_ = json.NewEncoder(stdout).Encode(ad.Vision.Plan(1536, 1536))
-		return 0
-	}
-	ad, err := providers.Build(pcfg)
-	if err != nil || ad.Vision == nil {
+	cat, err := aiwire.Catalog(reg)
+	if err != nil {
 		fmt.Fprintln(stderr, "worker-vision: invalid vision configuration:", err)
 		return 1
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-	defer cancel()
-	led := budget.NewCLI()
-	if cfg != nil {
-		l := cfg.Providers.Ledger
-		led = &budget.CLI{Python: l.Python, Script: l.Script, Dir: l.Dir, Timeout: l.Timeout}
-	}
-	st, err := led.Status(ctx)
-	if err != nil {
-		fmt.Fprintln(stderr, "worker-vision: campaign ledger unavailable:", err)
+	if cat.Vision == nil {
+		fmt.Fprintln(stderr, "worker-vision: the provider file configures no vision profile (profiles.vision)")
 		return 1
 	}
-	prof, err := aiwire.VisionProfile(pcfg, ad)
-	if err != nil {
+	if printPlan {
+		_ = json.NewEncoder(stdout).Encode(cat.Vision.Adapter.Plan(1536, 1536))
+		return 0
+	}
+	if _, err := reg.NewClient(cat.Vision.Profile.Connection); err != nil {
 		fmt.Fprintln(stderr, "worker-vision:", err)
 		return 1
 	}
-	_ = json.NewEncoder(stdout).Encode(map[string]any{"ok": true, "connection": pcfg.Connection.Name,
-		"model": pcfg.Vision.Model, "routing": pcfg.Vision.Routing, "profile_id": prof.ID,
-		"profile_fingerprint": fmt.Sprintf("%x", prof.Fingerprint()), "ledger": st})
+	prof := cat.Vision.Profile
+	_ = json.NewEncoder(stdout).Encode(map[string]any{"ok": true, "connection": prof.Connection,
+		"model": prof.Model, "routing": cat.Vision.Config.Routing, "profile_id": prof.ID,
+		"profile_fingerprint": fmt.Sprintf("%x", prof.Fingerprint())})
 	return 0
 }
 
@@ -234,17 +229,16 @@ func serve(ctx context.Context, cfg *config.Config, log *slog.Logger) (err error
 	if err := m.Verify(startCtx); err != nil {
 		return fmt.Errorf("database schema not ready (run migrate): %w", err)
 	}
-	prov, err := aiwire.Open(startCtx, cfg.Providers, postgres.NewProviderRequestStore(pool), log)
+	prov, err := aiwire.Open(startCtx, cfg.Providers, aiwire.PostgresDeps(pool, log),
+		providers.ProfileVision, providers.ProfileRegions, providers.ProfileCompare)
 	if err != nil {
 		return err
 	}
-	if prov.Adapters.Vision == nil {
-		return errors.New("providers.config_file configures no vision model")
+	if prov.Vision == nil {
+		return errors.New("the provider file configures no vision profile (profiles.vision)")
 	}
-	profile, err := aiwire.VisionProfile(prov.Config, prov.Adapters)
-	if err != nil {
-		return err
-	}
+	vis := prov.Vision
+	profile := vis.Profile
 	profiles := postgres.NewProfileStore(pool)
 	if err := verifyProfile(startCtx, profiles, profile); err != nil {
 		return err
@@ -256,7 +250,8 @@ func serve(ctx context.Context, cfg *config.Config, log *slog.Logger) (err error
 	defer arts.Close()
 	attrs := postgres.NewAttributesStore(pool)
 	log.Info("worker-vision starting", "worker_owner", owner, "profile_id", profile.ID, "model", profile.Model,
-		"connection", prov.Config.Connection.Name, "loopback_endpoint", prov.Loopback, "ledger_phase", prov.Phase)
+		"connection", profile.Connection, "loopback_endpoint", vis.Conn.Loopback, "budget_account", vis.Conn.Spec.BudgetAccount,
+		"legacy_ledger", prov.Legacy())
 
 	plan, err := cfg.RoutePlan()
 	if err != nil {
@@ -277,15 +272,15 @@ func serve(ctx context.Context, cfg *config.Config, log *slog.Logger) (err error
 	if err != nil {
 		return err
 	}
-	vc := prov.Config.Vision
+	vc := vis.Config
 	derivs := &derivatives.Source{Artifacts: attrs, Files: arts}
 	h, err := vision.New(vision.Options{
 		Profile: profile, Revisions: attrs, Profiles: profiles,
 		Derivatives: derivs,
-		Recognizer:  prov.Adapters.Vision, Commit: visionCommitter{postgres.NewSemanticStore(pool)},
+		Recognizer:  vis.Adapter, Commit: visionCommitter{postgres.NewSemanticStore(pool)},
 		Transfer: postgres.NewTransferStore(pool),
 		Routing:  vc.Routing, Upstream: vc.Routing.Upstream(), Price: vc.Prices.Snapshot,
-		Bounds: budget.FormatBounds("max_tokens", vc.MaxTokens), Guard: prov.Guard(), Log: log,
+		Bounds: budget.FormatBounds("max_tokens", vc.MaxTokens), Guard: vis.Conn.Guard(), Log: log,
 	})
 	if err != nil {
 		return err
@@ -350,13 +345,13 @@ type profileGetter interface {
 func verifyProfile(ctx context.Context, profiles profileGetter, want jobs.Profile) error {
 	got, err := profiles.Get(ctx, want.ID)
 	if errors.Is(err, jobs.ErrNotFound) {
-		return fmt.Errorf("provider profile %q is not registered (run migrate -seed-profiles): %w", want.ID, err)
+		return fmt.Errorf("provider profile %q is not registered (run migrate; with a legacy provider file: migrate -seed-profiles): %w", want.ID, err)
 	}
 	if err != nil {
 		return fmt.Errorf("load provider profile %q: %w", want.ID, err)
 	}
 	if got.Fingerprint() != want.Fingerprint() {
-		return fmt.Errorf("%w: registered provider profile %q differs from this worker's configuration", jobs.ErrConflict, want.ID)
+		return fmt.Errorf("%w: registered provider profile %q differs from this worker's configuration (profiles are immutable: use a new profile id in the provider file)", jobs.ErrConflict, want.ID)
 	}
 	return nil
 }

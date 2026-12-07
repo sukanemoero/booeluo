@@ -341,22 +341,38 @@ func (s *Server) sameRequest(r *http.Request, job jobs.Job, req createJobRequest
 		}
 		assetID, revision = job.AssetID, job.AssetRevision
 	}
-	h, err := requestHash(job.PlanVersion, assetID, revision)
+	h, err := jobRequestHash(job, assetID, revision)
 	if err != nil {
 		return false, nil
 	}
 	return h == job.RequestHash, nil
 }
 
-// requestHash is the idempotency hash of a job for an asset revision under
-// the job's own bound plan (a replay is compared with the plan the job was
-// accepted under, never with whatever plan is current). An unknown plan
-// version yields an error, which the caller treats as a different request.
+// jobRequestHash is the idempotency hash of job for an asset revision
+// under the job's own bound plan: its persisted plan document with the
+// profile bindings it was accepted with (jobs.BoundPlan). A replay is
+// compared with the plan the job was accepted under, never with whatever
+// plan or profile configuration is current. An unknown plan version
+// yields an error, which the caller treats as a different request.
+func jobRequestHash(job jobs.Job, assetID string, revision int) ([32]byte, error) {
+	plan, err := jobs.BoundPlan(job)
+	if err != nil {
+		return [32]byte{}, err
+	}
+	return planRequestHash(plan, assetID, revision)
+}
+
+// requestHash is the idempotency hash of an asset revision under the plan
+// of the given version with the default profile bindings.
 func requestHash(planVersion, assetID string, revision int) ([32]byte, error) {
 	plan, err := jobs.PlanByVersion(planVersion)
 	if err != nil {
 		return [32]byte{}, err
 	}
+	return planRequestHash(plan, assetID, revision)
+}
+
+func planRequestHash(plan jobs.Plan, assetID string, revision int) ([32]byte, error) {
 	return jobs.JobRequest{AssetID: assetID, AssetRevision: revision, PlanVersion: plan.Version,
 		ProfileBindings: jobs.ProfileBindings(plan.Steps)}.Hash()
 }

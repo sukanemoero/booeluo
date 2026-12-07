@@ -54,7 +54,7 @@ var s4Hosted = []struct {
 type s4Deps struct {
 	pool        *pgxpool.Pool
 	conn        *natsjs.Conn
-	prov        *aiwire.Provider
+	prov        *aiwire.Runtime
 	profiles    *postgres.ProfileStore
 	derivatives providerstep.DerivativeSource
 	opts        worker.Options
@@ -66,23 +66,17 @@ type s4Deps struct {
 // sections serves none of them (logged): v3 jobs then keep those optional
 // steps pending until they are retried or canceled, while v2 is unaffected.
 func startS4(ctx context.Context, vc config.VisionConfig, d s4Deps) ([]s4Runtime, error) {
-	ad := d.prov.Adapters
-	if ad.Detector == nil || ad.Compare == nil {
-		d.log.Warn("p2-semantic-v3 region/comparison steps are not served: providers config has no regions or compare model")
+	det, cmp := d.prov.Regions, d.prov.Compare
+	emb := d.prov.Registry.Profiles.Embedding
+	if det == nil || cmp == nil || emb == nil {
+		d.log.Warn("p2-semantic-v3 region/comparison steps are not served: the provider file needs the regions, compare and embedding profiles")
 		return nil, nil
 	}
 	mode := coreregions.SelectionMode(vc.RegionMode)
 	if !mode.Valid() {
 		return nil, fmt.Errorf("vision.region_mode %q is unknown", vc.RegionMode)
 	}
-	dp, err := aiwire.DetectionProfile(d.prov.Config, ad)
-	if err != nil {
-		return nil, err
-	}
-	cp, err := aiwire.ComparisonProfile(d.prov.Config, ad)
-	if err != nil {
-		return nil, err
-	}
+	dp, cp := det.Profile, cmp.Profile
 	for _, p := range []jobs.Profile{dp, cp} {
 		if err := verifyProfile(ctx, d.profiles, p); err != nil {
 			return nil, err
@@ -92,13 +86,13 @@ func startS4(ctx context.Context, vc config.VisionConfig, d s4Deps) ([]s4Runtime
 	rs := postgres.NewRegionStore(d.pool)
 	cs := postgres.NewComparisonStore(d.pool)
 	ts := postgres.NewTransferStore(d.pool)
-	rc, cc := d.prov.Config.Regions, d.prov.Config.Compare
+	rc, cc := det.Config, cmp.Config
 
 	policy := coreregions.DefaultPolicy()
 	policy.MaxRegions = min(policy.MaxRegions, jobs.P2V3MaxRegions)
-	dh, err := regions.NewDetectHandler(regions.DetectOptions{Mode: mode, Policy: policy, Detector: ad.Detector, Profile: &dp,
+	dh, err := regions.NewDetectHandler(regions.DetectOptions{Mode: mode, Policy: policy, Detector: det.Adapter, Profile: &dp,
 		Profiles: d.profiles, Revisions: revs, Derivatives: d.derivatives, Classifications: rs, Transfer: ts,
-		Guard: d.prov.Guard(), Commit: rs, Routing: rc.Routing, Upstream: rc.Routing.Upstream(), Price: rc.Prices.Snapshot,
+		Guard: det.Conn.Guard(), Commit: rs, Routing: rc.Routing, Upstream: rc.Routing.Upstream(), Price: rc.Prices.Snapshot,
 		Bounds: budget.FormatBounds("max_regions", rc.MaxRegions), Log: d.log})
 	if err != nil {
 		return nil, err
@@ -110,13 +104,13 @@ func startS4(ctx context.Context, vc config.VisionConfig, d s4Deps) ([]s4Runtime
 		return nil, err
 	}
 	sh, err := comparison.NewSelectHandler(comparison.SelectOptions{Mode: mode, MaxPairs: jobs.P2V3MaxComparePairs, Revisions: revs,
-		Candidates:      comparison.SearchSource{Search: search, SpaceID: jobs.P2VisualSpaceID, TopK: vc.CompareCandidates},
+		Candidates:      comparison.SearchSource{Search: search, SpaceID: emb.Space, TopK: vc.CompareCandidates},
 		Classifications: rs, Store: cs, Log: d.log})
 	if err != nil {
 		return nil, err
 	}
 	ph, err := comparison.NewPairHandler(comparison.PairOptions{Profile: cp, Profiles: d.profiles, Revisions: revs,
-		Derivatives: d.derivatives, Transfer: ts, Comparer: ad.Compare, Guard: d.prov.Guard(), Store: cs,
+		Derivatives: d.derivatives, Transfer: ts, Comparer: cmp.Adapter, Guard: cmp.Conn.Guard(), Store: cs,
 		Routing: cc.Routing, Upstream: cc.Routing.Upstream(), Price: cc.Prices.Snapshot,
 		Bounds: budget.FormatBounds("max_tokens", cc.MaxTokens), Log: d.log})
 	if err != nil {

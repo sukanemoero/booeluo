@@ -29,7 +29,7 @@ type TransferService interface {
 
 // AnalysisService creates p2-semantic-v3-refresh jobs (postgres.JobStore).
 type AnalysisService interface {
-	CreateAnalysisRefresh(ctx context.Context, principal string, admin bool, assetID, key, traceID string) (jobs.Job, bool, error)
+	CreateAnalysisRefresh(ctx context.Context, principal string, admin bool, assetID, key, traceID string, b jobs.SemanticBindings) (jobs.Job, bool, error)
 }
 
 // MaxApprovalBatch bounds the admin bulk approval.
@@ -206,8 +206,15 @@ func (s *Server) refreshAnalysis(w http.ResponseWriter, r *http.Request, p *prin
 	if !ok {
 		return
 	}
+	// New refresh jobs bind the configured profiles; a replay of an
+	// accepted one is recognized by the store under the job's own plan.
+	plan, e := s.admissionPlan(jobs.P2SemanticV3RefreshPlanVersion)
+	if e != nil {
+		s.writeError(w, r, e)
+		return
+	}
 	traceID := requestID(r.Context())
-	job, created, err := s.st.Analysis.CreateAnalysisRefresh(r.Context(), p.name, p.admin, id, key, traceID)
+	job, created, err := s.st.Analysis.CreateAnalysisRefresh(r.Context(), p.name, p.admin, id, key, traceID, jobs.BindingsOf(plan))
 	switch {
 	case errors.Is(err, jobs.ErrQuarantined):
 		s.writeError(w, r, errQuarantined)

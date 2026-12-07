@@ -28,15 +28,27 @@ const EventAnalysisRefresh = "analysis.refresh_requested"
 // one non-terminal refresh job exists per revision: while one exists it is
 // returned with created=false.
 //
-// Errors: jobs.ErrNotFound (unknown or invisible asset), jobs.ErrConflict
+// The job's provider steps are bound to the profile ids of b (the zero
+// value means jobs.DefaultSemanticBindings). The bindings only apply to a
+// newly created job: a replay under the same key is compared with the
+// existing job's own persisted plan document (jobs.BoundPlan), so it is
+// still the same request after the configured bindings changed, and the
+// existing job is returned with the bindings it was accepted with.
+//
+// Errors: jobs.ErrInvalidArgument (b leaves region or comparison unbound),
+// jobs.ErrNotFound (unknown or invisible asset), jobs.ErrConflict
 // (key reused), jobs.ErrInvalidArgument with jobs.ErrPlanSourceMismatch
 // (not a staged_upload asset), jobs.ErrInputInvalidated (inactive),
 // jobs.ErrInvalidTransition with metadata.ErrNotStored (not stored),
 // jobs.ErrQuarantined.
-func (s *JobStore) CreateAnalysisRefresh(ctx context.Context, principal string, admin bool, assetID, key, traceID string) (jobs.Job, bool, error) {
+func (s *JobStore) CreateAnalysisRefresh(ctx context.Context, principal string, admin bool, assetID, key, traceID string, b jobs.SemanticBindings) (jobs.Job, bool, error) {
 	var job jobs.Job
 	var created bool
-	err := WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+	plan, err := jobs.PlanWithBindings(jobs.P2SemanticV3RefreshPlanVersion, b.OrDefault())
+	if err != nil {
+		return jobs.Job{}, false, err
+	}
+	err = WithTx(ctx, s.pool, func(tx pgx.Tx) error {
 		var gen int64
 		var revision int
 		var assetLC, revLC string
@@ -51,13 +63,14 @@ func (s *JobStore) CreateAnalysisRefresh(ctx context.Context, principal string, 
 		if err != nil {
 			return mapErr(wrapNotFound(err, "asset"))
 		}
-		nj, err := jobs.P2SemanticV3RefreshPlan().NewJob(jobs.Submission{Principal: principal, Scope: AnalysisRefreshScope,
-			IdempotencyKey: key, AssetID: assetID, AssetRevision: revision, TraceID: traceID})
+		sub := jobs.Submission{Principal: principal, Scope: AnalysisRefreshScope,
+			IdempotencyKey: key, AssetID: assetID, AssetRevision: revision, TraceID: traceID}
+		nj, err := plan.NewJob(sub)
 		if err != nil {
 			return err
 		}
 		nj.AnyStagedOwner = admin
-		existing, found, err := findJobByKey(ctx, tx, nj)
+		existing, found, err := findRefreshByKey(ctx, tx, sub)
 		if err != nil || found {
 			job = existing
 			return err
@@ -108,4 +121,31 @@ func (s *JobStore) CreateAnalysisRefresh(ctx context.Context, principal string, 
 		return jobs.Job{}, false, mapErr(err)
 	}
 	return job, created, nil
+}
+
+// findRefreshByKey returns the job created under the submission's
+// (principal, scope, idempotency key), like findJobByKey, but compares the
+// request under the existing job's OWN plan (its persisted document and
+// profile bindings, jobs.BoundPlan) instead of the currently configured
+// one: the same key for the same asset revision is a replay whatever
+// bindings are configured now; anything else is jobs.ErrConflict.
+func findRefreshByKey(ctx context.Context, tx pgx.Tx, sub jobs.Submission) (jobs.Job, bool, error) {
+	j, err := scanJob(tx.QueryRow(ctx, jobSelect+" WHERE principal = $1 AND scope = $2 AND idempotency_key = $3",
+		sub.Principal, sub.Scope, sub.IdempotencyKey))
+	if errors.Is(err, jobs.ErrNotFound) {
+		return jobs.Job{}, false, nil
+	}
+	if err != nil {
+		return jobs.Job{}, false, err
+	}
+	conflict := fmt.Errorf("%w: idempotency key was used for a different request", jobs.ErrConflict)
+	own, err := jobs.BoundPlan(j)
+	if err != nil {
+		return jobs.Job{}, true, conflict
+	}
+	same, err := own.NewJob(sub)
+	if err != nil || same.RequestHash != j.RequestHash {
+		return jobs.Job{}, true, conflict
+	}
+	return j, true, nil
 }

@@ -227,6 +227,22 @@ type Options struct {
 	MediaMaxBytes int64
 	// ProvidersEnabled is reported by GET /v1/system/providers.
 	ProvidersEnabled bool
+	// SemanticBindings are the provider profile ids bound to the provider
+	// steps of NEWLY admitted p2 jobs (uploads under p2-semantic-v2/v3 and
+	// analysis refreshes). The zero value means the pinned defaults
+	// (jobs.DefaultSemanticBindings); partly set bindings leave the other
+	// capabilities unbound, and a plan that needs one of them is refused
+	// with plan_unavailable. Jobs already accepted keep the bindings of
+	// their persisted plan document.
+	SemanticBindings jobs.SemanticBindings
+	// PlanAvailable reports whether new jobs of a plan version may be
+	// admitted now, with an operator-facing reason when not (for example
+	// "AI is disabled on this server"). The reason is returned to the
+	// client: it must not contain secrets. nil: every plan is available.
+	PlanAvailable func(version string) (ok bool, reason string)
+	// AI reports the AI capabilities and budget for GET /v1/system/ai
+	// (nil: AI is disabled).
+	AI AIStatusSource
 	// BrokerMonitors read JetStream streams/consumers per messaging
 	// backend for GET /v1/system/messaging (optional).
 	BrokerMonitors map[string]BrokerMonitor
@@ -243,6 +259,11 @@ func (o Options) Validate() error {
 	add := func(format string, args ...any) { errs = append(errs, fmt.Errorf(format, args...)) }
 	if len(o.Principals) == 0 {
 		add("api: at least one principal is required")
+	}
+	for _, id := range []string{o.SemanticBindings.Vision, o.SemanticBindings.Embedding, o.SemanticBindings.Detect, o.SemanticBindings.Compare} {
+		if id != "" && !jobs.ValidProfileID(id) {
+			add("api: semantic bindings: invalid profile id %q", id)
+		}
 	}
 	names := map[string]bool{}
 	for _, p := range o.Principals {

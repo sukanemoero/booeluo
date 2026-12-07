@@ -66,15 +66,16 @@ const (
 // compare_select (after compareAfter); vision is the optional dependency
 // ("" for none). The region children carry no profile: region embedding
 // is not enabled in v3 (crops and region observations only, nothing sent).
-func p2V3BranchSteps(detectAfter, compareAfter, vision string) []StepSpec {
-	det := StepSpec{Name: P2RegionDetectStep, DependsOn: []string{detectAfter}, ProfileID: P2DetectProfileID,
+// region_detect binds b.Detect and the compare_pair children b.Compare.
+func p2V3BranchSteps(detectAfter, compareAfter, vision string, b SemanticBindings) []StepSpec {
+	det := StepSpec{Name: P2RegionDetectStep, DependsOn: []string{detectAfter}, ProfileID: b.Detect,
 		MaxAttempts: P2RegionDetectMaxAttempts, Optional: true,
 		FanOut: &FanOutSpec{Kind: BranchRegion, MaxChildren: P2V3MaxRegions, ChildrenOptional: true,
 			Child: ChildTemplate{Name: P2RegionAnalyzeStep, MaxAttempts: P2RegionAnalyzeMaxAttempts}}}
 	cmp := StepSpec{Name: P2CompareSelectStep, DependsOn: []string{compareAfter}, MaxAttempts: P2CompareSelectMaxAttempts,
 		Optional: true,
 		FanOut: &FanOutSpec{Kind: BranchComparison, MaxChildren: P2V3MaxComparePairs, ChildrenOptional: true,
-			Child: ChildTemplate{Name: P2ComparePairStep, ProfileID: P2CompareProfileID, MaxAttempts: P2ComparePairMaxAttempts}}}
+			Child: ChildTemplate{Name: P2ComparePairStep, ProfileID: b.Compare, MaxAttempts: P2ComparePairMaxAttempts}}}
 	if vision != "" {
 		det.OptionalDependsOn = []string{vision}
 		cmp.OptionalDependsOn = []string{vision}
@@ -83,18 +84,24 @@ func p2V3BranchSteps(detectAfter, compareAfter, vision string) []StepSpec {
 }
 
 // P2SemanticV3Plan returns p2-semantic-v3: the p2-semantic-v2 steps
-// unchanged, followed by the region and comparison branches.
-func P2SemanticV3Plan() Plan {
-	steps := P2SemanticV2Plan().Steps
-	steps = append(steps, p2V3BranchSteps(P2AttributesStep, P2IndexStep, P2VisionStep)...)
+// unchanged, followed by the region and comparison branches, with the
+// pinned profiles (DefaultSemanticBindings).
+func P2SemanticV3Plan() Plan { return p2SemanticV3(DefaultSemanticBindings()) }
+
+func p2SemanticV3(b SemanticBindings) Plan {
+	steps := p2SemanticV2(b).Steps
+	steps = append(steps, p2V3BranchSteps(P2AttributesStep, P2IndexStep, P2VisionStep, b)...)
 	return Plan{Version: P2SemanticV3PlanVersion, Steps: steps}
 }
 
 // P2SemanticV3RefreshPlan returns p2-semantic-v3-refresh: verify_stored,
-// then the region and comparison branches of an analysed revision.
-func P2SemanticV3RefreshPlan() Plan {
+// then the region and comparison branches of an analysed revision, with
+// the pinned profiles (DefaultSemanticBindings).
+func P2SemanticV3RefreshPlan() Plan { return p2SemanticV3Refresh(DefaultSemanticBindings()) }
+
+func p2SemanticV3Refresh(b SemanticBindings) Plan {
 	steps := []StepSpec{{Name: P2VerifyStoredStep, MaxAttempts: P2VerifyStoredMaxAttempts}}
-	steps = append(steps, p2V3BranchSteps(P2VerifyStoredStep, P2VerifyStoredStep, "")...)
+	steps = append(steps, p2V3BranchSteps(P2VerifyStoredStep, P2VerifyStoredStep, "", b)...)
 	return Plan{Version: P2SemanticV3RefreshPlanVersion, Steps: steps}
 }
 
