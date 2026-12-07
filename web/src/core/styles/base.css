@@ -429,3 +429,11 @@ textarea.input { padding: var(--s2) var(--s3); min-height: 88px; resize: vertica
   .tl-lanes { grid-template-columns: minmax(0, 1fr); }
   .drawer { width: 100vw; }
 }
+.asset-img { display: block; max-width: 100%; max-height: 70vh; width: auto; height: auto; }
+.pairs-list { list-style: none; margin: 0; padding: 0; }
+.event-log { max-height: 420px; overflow: auto; list-style: none; padding: 0; margin: 0; }
+.origin-picker { border: 0; padding: 0; margin: 0; }
+fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
+.contents { display: contents; }
+.edge-table td li, .edge-table td:first-child, .edge-table td:nth-child(3) { white-space: nowrap; }
+.drawer .edge-table td li { white-space: normal; }

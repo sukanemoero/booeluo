@@ -130,7 +130,8 @@ export function EdgeTable({ edges, nodes }: { edges: GraphEdge[]; nodes: GraphNo
     return n ? nodeLabel(n) : (id ?? '—').slice(0, 8)
   }
   return (
-    <table className="table compact">
+    <div className="table-wrap">
+    <table className="table compact edge-table">
       <caption className="sr-only">Edges with evidence</caption>
       <thead>
         <tr>
@@ -177,5 +178,6 @@ export function EdgeTable({ edges, nodes }: { edges: GraphEdge[]; nodes: GraphNo
         ))}
       </tbody>
     </table>
+    </div>
   )
 }
