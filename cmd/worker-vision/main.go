@@ -304,7 +304,7 @@ func serve(ctx context.Context, cfg *config.Config, log *slog.Logger) (err error
 	}
 	for _, r := range s4 {
 		tasks = append(tasks, lifecycle.Task{Name: r.name, Run: r.rt.Run})
-		progress = append(progress, corehealth.Progress(r.name, r.rt.OldestSlotProgress,
+		progress = append(progress, corehealth.Progress(r.health, r.rt.OldestSlotProgress,
 			w.FetchMaxWait+w.HandlerTimeout+4*w.StoreTimeout+90*time.Second, nil))
 	}
 	schema, err := postgres.NewSchemaCheck(pool, cfg.Postgres.Schema)

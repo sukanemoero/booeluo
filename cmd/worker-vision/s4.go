@@ -34,8 +34,20 @@ import (
 
 // s4Runtime is one hosted step runtime.
 type s4Runtime struct {
-	name string
-	rt   *worker.Runtime
+	name   string // lifecycle task name
+	health string // health check name (^[a-z][a-z0-9_]{0,63}$)
+	rt     *worker.Runtime
+}
+
+// s4Hosted names the hosted runtimes: lifecycle task name, health check
+// name (corehealth: ^[a-z][a-z0-9_]{0,63}$) and durable consumer.
+var s4Hosted = []struct {
+	name, health, durable string
+	h                     worker.Handler
+}{
+	{name: "region-detect-runtime", health: "region_detect_slots", durable: natsjs.RegionDetectConsumer},
+	{name: "compare-select-runtime", health: "compare_select_slots", durable: natsjs.CompareSelectConsumer},
+	{name: "compare-pair-runtime", health: "compare_pair_slots", durable: natsjs.ComparePairConsumer},
 }
 
 // s4Deps are the shared ports of the S4 steps.
@@ -110,15 +122,10 @@ func startS4(ctx context.Context, vc config.VisionConfig, d s4Deps) ([]s4Runtime
 	if err != nil {
 		return nil, err
 	}
+	handlers := map[string]worker.Handler{natsjs.RegionDetectConsumer: dh, natsjs.CompareSelectConsumer: sh, natsjs.ComparePairConsumer: ph}
 	var out []s4Runtime
-	for _, x := range []struct {
-		name, durable string
-		h             worker.Handler
-	}{
-		{"region-detect-runtime", natsjs.RegionDetectConsumer, dh},
-		{"compare-select-runtime", natsjs.CompareSelectConsumer, sh},
-		{"compare-pair-runtime", natsjs.ComparePairConsumer, ph},
-	} {
+	for _, x := range s4Hosted {
+		x.h = handlers[x.durable]
 		src, err := natsjs.NewPullConsumer(ctx, d.conn.JetStream(), natsjs.JobsStream, x.durable)
 		if err != nil {
 			return nil, err
@@ -127,7 +134,7 @@ func startS4(ctx context.Context, vc config.VisionConfig, d s4Deps) ([]s4Runtime
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, s4Runtime{name: x.name, rt: rt})
+		out = append(out, s4Runtime{name: x.name, health: x.health, rt: rt})
 	}
 	if len(out) != 3 {
 		return nil, errors.New("worker-vision: s4 runtimes incomplete")
