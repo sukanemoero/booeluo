@@ -30,6 +30,7 @@ import (
 	"github.com/sukanemoero/booeluo/internal/core/evidence"
 	"github.com/sukanemoero/booeluo/internal/core/jobs"
 	"github.com/sukanemoero/booeluo/internal/core/provider"
+	"github.com/sukanemoero/booeluo/internal/core/transfer"
 	"github.com/sukanemoero/booeluo/internal/modules/providerstep"
 	"github.com/sukanemoero/booeluo/internal/runtime/worker"
 )
@@ -72,6 +73,11 @@ type Options struct {
 	Recognizer  Recognizer
 	Guard       providerstep.Guard
 	Commit      Committer
+	// Transfer gates sending the derivative: the asset must carry an
+	// active external transfer approval (S4). Required; a refusal fails
+	// the step with transfer_not_approved before anything is reserved or
+	// sent.
+	Transfer transfer.Checker
 	// Routing is recorded with each request (safe).
 	Routing  any
 	Upstream string
@@ -91,8 +97,8 @@ func New(o Options) (*Handler, error) {
 	if o.Profile.Capability != jobs.CapabilityVision {
 		return nil, errors.New("vision: profile capability must be vision")
 	}
-	if o.Revisions == nil || o.Derivatives == nil || o.Profiles == nil || o.Recognizer == nil || o.Commit == nil {
-		return nil, errors.New("vision: revisions, derivatives, profiles, recognizer and committer are required")
+	if o.Revisions == nil || o.Derivatives == nil || o.Profiles == nil || o.Recognizer == nil || o.Commit == nil || o.Transfer == nil {
+		return nil, errors.New("vision: revisions, derivatives, profiles, recognizer, committer and transfer checker are required")
 	}
 	if err := o.Guard.Validate(); err != nil {
 		return nil, err
@@ -122,6 +128,11 @@ func (h *Handler) Handle(ctx context.Context, t worker.Task) (worker.Commit, err
 	}
 	if ref.Generation != t.Job.AssetGeneration {
 		return nil, fmt.Errorf("%w: asset generation %d, job bound to %d", jobs.ErrInputInvalidated, ref.Generation, t.Job.AssetGeneration)
+	}
+	// The owner's approval is checked before the derivative is read and
+	// before any reservation: without it nothing leaves the host.
+	if err := providerstep.RequireTransfer(ctx, h.o.Transfer, ref.AssetID); err != nil {
+		return nil, err
 	}
 	d, err := h.o.Derivatives.WholeImage(ctx, ref)
 	if err != nil {

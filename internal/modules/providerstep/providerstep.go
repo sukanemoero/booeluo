@@ -15,6 +15,7 @@ import (
 	"github.com/sukanemoero/booeluo/internal/core/content"
 	"github.com/sukanemoero/booeluo/internal/core/jobs"
 	"github.com/sukanemoero/booeluo/internal/core/provider"
+	"github.com/sukanemoero/booeluo/internal/core/transfer"
 	"github.com/sukanemoero/booeluo/internal/infrastructure/budget"
 	"github.com/sukanemoero/booeluo/internal/runtime/worker"
 )
@@ -166,4 +167,27 @@ func VerifyProfile(ctx context.Context, get func(context.Context, string) (jobs.
 // InputDigest hashes identities (never content).
 func InputDigest(parts ...string) [32]byte {
 	return jobs.RequestHash(append([]string{"provider_input.v1"}, parts...)...)
+}
+
+// CodeTransferNotApproved is the failure code of a step refused because
+// an asset it would send has no external transfer approval.
+const CodeTransferNotApproved = "transfer_not_approved"
+
+// RequireTransfer checks, before any reservation or send, that every asset
+// carries an active external transfer approval (transfer.Require). A
+// refusal is a typed, non-retryable failure (blocked_auth_payment_config,
+// code transfer_not_approved: owner action needed) and nothing is sent;
+// a checker error is transient. A nil checker refuses.
+func RequireTransfer(ctx context.Context, c transfer.Checker, assetIDs ...string) error {
+	err := transfer.Require(ctx, c, assetIDs...)
+	switch {
+	case err == nil:
+		return nil
+	case ctx.Err() != nil:
+		return ctx.Err()
+	case errors.Is(err, transfer.ErrNotApproved):
+		return classified(jobs.ClassBlockedAuthPaymentConfig, CodeTransferNotApproved,
+			"the asset is not approved for external transfer; nothing was sent", err)
+	}
+	return worker.Transient("store_unavailable", "transfer approval check failed", err)
 }

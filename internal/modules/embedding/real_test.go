@@ -11,6 +11,7 @@ import (
 	"github.com/sukanemoero/booeluo/internal/core/content"
 	"github.com/sukanemoero/booeluo/internal/core/jobs"
 	"github.com/sukanemoero/booeluo/internal/core/provider"
+	"github.com/sukanemoero/booeluo/internal/core/transfer"
 	"github.com/sukanemoero/booeluo/internal/core/vectors"
 	"github.com/sukanemoero/booeluo/internal/infrastructure/budget"
 	"github.com/sukanemoero/booeluo/internal/modules/providerstep"
@@ -87,6 +88,11 @@ func (c *rCommit) CompleteVector(_ context.Context, _ jobs.Lease, e vectors.Embe
 
 func realSetup(t *testing.T, dim int) (*VectorHandler, *rEmbedder, *rCommit, *rLedger) {
 	t.Helper()
+	return realSetupWith(t, dim, transfer.Static{rAsset: true})
+}
+
+func realSetupWith(t *testing.T, dim int, tc transfer.Checker) (*VectorHandler, *rEmbedder, *rCommit, *rLedger) {
+	t.Helper()
 	p := jobs.Profile{ID: "or-gemini-embed2-1536", Capability: jobs.CapabilityEmbedding, Provider: "openrouter",
 		Model: "google/gemini-embedding-2", ModelRevision: "unpinned", Dimension: 1536, PreprocessingFingerprint: "remote-whole-1536",
 		Connection: "openrouter", ContractVersion: "embeddings-v1", Params: `{"dimensions":1536}`}
@@ -97,7 +103,7 @@ func realSetup(t *testing.T, dim int) (*VectorHandler, *rEmbedder, *rCommit, *rL
 	h, err := NewVectorHandler(VectorOptions{Profile: p,
 		Space:     vectors.Space{ID: "gemini-embed2-1536-cos", Dimension: 1536, Metric: vectors.Cosine, Normalization: vectors.NormNone},
 		Revisions: rRevisions{}, Derivatives: rDerivatives{}, Profiles: rProfiles{p}, Embedder: emb,
-		Guard: providerstep.Guard{Gate: g, Connection: "openrouter", Dialect: "openrouter"}, Commit: cm})
+		Guard: providerstep.Guard{Gate: g, Connection: "openrouter", Dialect: "openrouter"}, Commit: cm, Transfer: tc})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -147,5 +153,20 @@ func TestVectorHandlerConfig(t *testing.T) {
 		ModelRevision: "r", PreprocessingFingerprint: "f"}})
 	if err == nil {
 		t.Fatal("vision profile accepted for embedding")
+	}
+}
+
+// TestVectorHandlerWithoutTransferApprovalSendsNothing: no approval, no
+// reservation and no embedding call; the failure is typed and permanent.
+func TestVectorHandlerWithoutTransferApprovalSendsNothing(t *testing.T) {
+	h, emb, cm, l := realSetupWith(t, 1536, transfer.Static{})
+	_, err := h.Handle(context.Background(), realTask())
+	var f *worker.Failure
+	if !errors.As(err, &f) || f.Code != providerstep.CodeTransferNotApproved || f.Class != jobs.ClassBlockedAuthPaymentConfig ||
+		f.Category == jobs.CategoryTransient {
+		t.Fatalf("err %v", err)
+	}
+	if emb.items != nil || l.n != 0 || len(cm.got.Vector) != 0 {
+		t.Fatal("something was reserved or sent without approval")
 	}
 }

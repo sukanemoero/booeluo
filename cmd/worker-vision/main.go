@@ -282,7 +282,8 @@ func serve(ctx context.Context, cfg *config.Config, log *slog.Logger) (err error
 		Profile: profile, Revisions: attrs, Profiles: profiles,
 		Derivatives: &derivatives.Source{Artifacts: attrs, Files: arts},
 		Recognizer:  prov.Adapters.Vision, Commit: visionCommitter{postgres.NewSemanticStore(pool)},
-		Routing: vc.Routing, Upstream: vc.Routing.Upstream(), Price: vc.Prices.Snapshot,
+		Transfer: postgres.NewTransferStore(pool),
+		Routing:  vc.Routing, Upstream: vc.Routing.Upstream(), Price: vc.Prices.Snapshot,
 		Bounds: budget.FormatBounds("max_tokens", vc.MaxTokens), Guard: prov.Guard(), Log: log,
 	})
 	if err != nil {

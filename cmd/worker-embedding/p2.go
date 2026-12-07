@@ -94,7 +94,7 @@ func startP2(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool, conn *
 	eh, err := embedding.NewVectorHandler(embedding.VectorOptions{
 		StepName: jobs.P2EmbedImageStep, Profile: profile, Space: sp, Revisions: attrs,
 		Derivatives: &derivatives.Source{Artifacts: attrs, Files: arts}, Profiles: profiles,
-		Embedder: prov.Adapters.Embedding, Guard: prov.Guard(), Commit: vs,
+		Embedder: prov.Adapters.Embedding, Guard: prov.Guard(), Commit: vs, Transfer: postgres.NewTransferStore(pool),
 		Routing: ec.Routing, Upstream: ec.Routing.Upstream(), Price: ec.Prices.Snapshot,
 		Bounds: budget.FormatBounds("dimensions", ec.Dimensions), Log: log,
 	})

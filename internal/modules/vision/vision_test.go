@@ -15,6 +15,7 @@ import (
 	"github.com/sukanemoero/booeluo/internal/core/jobs"
 	"github.com/sukanemoero/booeluo/internal/core/provider"
 	"github.com/sukanemoero/booeluo/internal/infrastructure/budget"
+	"github.com/sukanemoero/booeluo/internal/core/transfer"
 	"github.com/sukanemoero/booeluo/internal/modules/providerstep"
 	"github.com/sukanemoero/booeluo/internal/runtime/worker"
 )
@@ -129,6 +130,11 @@ type env struct {
 
 func setup(t *testing.T, d fakeDerivatives, gen int64) env {
 	t.Helper()
+	return setupWith(t, d, gen, transfer.Static{assetID: true})
+}
+
+func setupWith(t *testing.T, d fakeDerivatives, gen int64, tc transfer.Checker) env {
+	t.Helper()
 	l := &memLedger{}
 	g, err := budget.NewGate(l, budget.PhaseSmoke, nil)
 	if err != nil {
@@ -142,7 +148,7 @@ func setup(t *testing.T, d fakeDerivatives, gen int64) env {
 	cm := &fakeCommit{}
 	h, err := New(Options{Profile: profile(), Revisions: fakeRevisions{gen: gen}, Derivatives: d, Profiles: fakeProfiles{profile()},
 		Recognizer: rec, Guard: providerstep.Guard{Gate: g, Connection: "openrouter", Dialect: "openrouter"}, Commit: cm,
-		Routing: map[string]any{"only": []string{"featherless"}}, Upstream: "featherless"})
+		Transfer: tc, Routing: map[string]any{"only": []string{"featherless"}}, Upstream: "featherless"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -316,5 +322,34 @@ func TestObservationsRecordNormalization(t *testing.T) {
 	obs, _ = Observations(ref, artifactID, "p1", "req-1", provider.VisionResult{Classification: cls, Caption: "x"})
 	if strings.Contains(string(obs[0].Observation.Value), "normalization") {
 		t.Fatal("unexpected normalization block")
+	}
+}
+
+// TestVisionWithoutTransferApprovalSendsNothing: an asset without an
+// external transfer approval fails with a typed, non-retryable failure;
+// nothing is reserved, read for sending or sent.
+func TestVisionWithoutTransferApprovalSendsNothing(t *testing.T) {
+	for name, tc := range map[string]transfer.Checker{"unapproved": transfer.Static{}, "no checker": nil} {
+		t.Run(name, func(t *testing.T) {
+			var e env
+			if tc == nil {
+				if _, err := New(Options{Profile: profile(), Revisions: fakeRevisions{gen: 1}, Derivatives: fakeDerivatives{},
+					Profiles: fakeProfiles{profile()}, Recognizer: &fakeRecognizer{}, Commit: &fakeCommit{},
+					Guard: providerstep.Guard{Gate: &budget.Gate{}, Connection: "c", Dialect: "d"}}); err == nil {
+					t.Fatal("handler without a transfer checker accepted")
+				}
+				return
+			}
+			e = setupWith(t, fakeDerivatives{}, 1, tc)
+			_, err := e.h.Handle(context.Background(), task())
+			var f *worker.Failure
+			if !errors.As(err, &f) || f.Code != providerstep.CodeTransferNotApproved || f.Class != jobs.ClassBlockedAuthPaymentConfig ||
+				f.Category == jobs.CategoryTransient {
+				t.Fatalf("err %v", err)
+			}
+			if e.rec.img.Data != nil || len(e.ledger.reserved) != 0 || e.ledger.n != 0 {
+				t.Fatal("something was reserved or sent without approval")
+			}
+		})
 	}
 }

@@ -17,6 +17,7 @@ import (
 	"github.com/sukanemoero/booeluo/internal/core/content"
 	"github.com/sukanemoero/booeluo/internal/core/jobs"
 	"github.com/sukanemoero/booeluo/internal/core/provider"
+	"github.com/sukanemoero/booeluo/internal/core/transfer"
 	"github.com/sukanemoero/booeluo/internal/core/vectors"
 	"github.com/sukanemoero/booeluo/internal/modules/providerstep"
 	"github.com/sukanemoero/booeluo/internal/runtime/worker"
@@ -52,11 +53,15 @@ type VectorOptions struct {
 	Embedder    RemoteEmbedder
 	Guard       providerstep.Guard
 	Commit      VectorCommitter
-	Routing     any
-	Upstream    string
-	Price       string
-	Bounds      string
-	Log         *slog.Logger
+	// Transfer gates sending the image: the asset must carry an active
+	// external transfer approval (S4). Required; a refusal fails the step
+	// with transfer_not_approved before anything is reserved or sent.
+	Transfer transfer.Checker
+	Routing  any
+	Upstream string
+	Price    string
+	Bounds   string
+	Log      *slog.Logger
 }
 
 // VectorHandler embeds the whole-image derivative of a verified stored
@@ -80,8 +85,8 @@ func NewVectorHandler(o VectorOptions) (*VectorHandler, error) {
 	if o.Space.Dimension != o.Profile.Dimension {
 		return nil, fmt.Errorf("embedding: profile dimension %d differs from space dimension %d", o.Profile.Dimension, o.Space.Dimension)
 	}
-	if o.Revisions == nil || o.Derivatives == nil || o.Profiles == nil || o.Embedder == nil || o.Commit == nil {
-		return nil, errors.New("embedding: revisions, derivatives, profiles, embedder and committer are required")
+	if o.Revisions == nil || o.Derivatives == nil || o.Profiles == nil || o.Embedder == nil || o.Commit == nil || o.Transfer == nil {
+		return nil, errors.New("embedding: revisions, derivatives, profiles, embedder, committer and transfer checker are required")
 	}
 	if err := o.Guard.Validate(); err != nil {
 		return nil, err
@@ -111,6 +116,9 @@ func (h *VectorHandler) Handle(ctx context.Context, t worker.Task) (worker.Commi
 	}
 	if ref.Generation != t.Job.AssetGeneration {
 		return nil, fmt.Errorf("%w: asset generation %d, job bound to %d", jobs.ErrInputInvalidated, ref.Generation, t.Job.AssetGeneration)
+	}
+	if err := providerstep.RequireTransfer(ctx, h.o.Transfer, ref.AssetID); err != nil {
+		return nil, err
 	}
 	d, err := h.o.Derivatives.WholeImage(ctx, ref)
 	if err != nil {
