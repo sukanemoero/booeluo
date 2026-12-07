@@ -47,8 +47,9 @@ const (
 	// P2DetectProfileID is the pinned VLM region detector profile
 	// (OpenRouter Qwen, structured output, reasoning off).
 	P2DetectProfileID = "or-qwen4-detect-v1"
-	// P2CompareProfileID is the pinned ACG comparison profile.
-	P2CompareProfileID = "or-qwen4-compare-v1"
+	// P2CompareProfileID is the pinned ACG comparison profile (v2: max_tokens
+	// 1536; v1 truncated live at 640 and stays in the registry unchanged).
+	P2CompareProfileID = "or-qwen4-compare-v2"
 
 	// P2V3MaxRegions bounds the region fan-out.
 	P2V3MaxRegions = 8

@@ -305,7 +305,7 @@ var (
 	detectP = jobs.Profile{ID: "or-qwen4-detect-v1", Capability: jobs.CapabilityDetection, Provider: "openrouter", Model: "qwen/qwen4-35b-a3b",
 		ModelRevision: "unpinned", PreprocessingFingerprint: imaging.ProfileWholeJPEG1536, Connection: "openrouter",
 		ContractVersion: providers.RegionDetectPromptID, Params: `{"max_regions":4}`}
-	compareP = jobs.Profile{ID: "or-qwen4-compare-v1", Capability: jobs.CapabilityComparison, Provider: "openrouter", Model: "qwen/qwen4-35b-a3b",
+	compareP = jobs.Profile{ID: "or-qwen4-compare-v2", Capability: jobs.CapabilityComparison, Provider: "openrouter", Model: "qwen/qwen4-35b-a3b",
 		ModelRevision: "unpinned", PreprocessingFingerprint: imaging.ProfileWholeJPEG1536, Connection: "openrouter",
 		ContractVersion: providers.ComparePromptID, Params: `{"max_tokens":640}`}
 	embedP = jobs.Profile{ID: "emb-region", Capability: jobs.CapabilityEmbedding, Provider: "mock", Model: "m", ModelRevision: "1",
