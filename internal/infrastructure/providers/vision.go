@@ -57,6 +57,12 @@ type VisionConfig struct {
 // MaxVisionTokens is the campaign's generative completion bound.
 const MaxVisionTokens = 768
 
+// MaxCompareTokens bounds the two-image comparison completion. Its schema
+// carries two independent judgments with evidence; the live S4 run was
+// truncated at 640 tokens. The budget reservation scales with max_tokens
+// (see ChatJSONConfig.estimate), so the higher bound is reserved per call.
+const MaxCompareTokens = 1536
+
 func (c VisionConfig) withDefaults() VisionConfig {
 	if c.MaxTokens == 0 {
 		c.MaxTokens = MaxVisionTokens

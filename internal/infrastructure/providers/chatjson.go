@@ -20,7 +20,8 @@ import (
 type ChatJSONConfig struct {
 	Model   string  `yaml:"model"`
 	Routing Routing `yaml:"routing"`
-	// MaxTokens bounds the completion (16..MaxVisionTokens).
+	// MaxTokens bounds the completion (16..MaxVisionTokens; comparison
+	// 16..MaxCompareTokens).
 	MaxTokens   int     `yaml:"max_tokens"`
 	Temperature float64 `yaml:"temperature"`
 	// ReasoningEffort is sent by the openrouter dialect (default "none").
@@ -53,8 +54,12 @@ func (c ChatJSONConfig) validate(cl *Client, what string) error {
 	if !safeIDRe.MatchString(c.Model) {
 		return fmt.Errorf("%s: model is required", what)
 	}
-	if c.MaxTokens < 16 || c.MaxTokens > MaxVisionTokens {
-		return fmt.Errorf("%s: max_tokens must be 16..%d", what, MaxVisionTokens)
+	limit := MaxVisionTokens
+	if what == "compare" {
+		limit = MaxCompareTokens
+	}
+	if c.MaxTokens < 16 || c.MaxTokens > limit {
+		return fmt.Errorf("%s: max_tokens must be 16..%d", what, limit)
 	}
 	if c.Temperature < 0 || c.Temperature > 1 {
 		return fmt.Errorf("%s: temperature must be 0..1", what)
