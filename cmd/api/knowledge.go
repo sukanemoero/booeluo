@@ -42,6 +42,9 @@ func knowledgeService(ctx context.Context, cfg *config.Config, pool *pgxpool.Poo
 			if err != nil {
 				return nil, err
 			}
+			if err := aiwire.CheckPinned(p); err != nil {
+				return nil, err
+			}
 			ports.Reranker = &aiwire.TextReranker{P: prov, Profile: p}
 		}
 		log.Info("knowledge provider ports enabled", "query_embedder", ports.QueryEmbedder != nil,

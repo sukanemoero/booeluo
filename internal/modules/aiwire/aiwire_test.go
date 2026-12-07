@@ -15,6 +15,7 @@ import (
 	"github.com/sukanemoero/booeluo/internal/core/content"
 	"github.com/sukanemoero/booeluo/internal/core/jobs"
 	"github.com/sukanemoero/booeluo/internal/infrastructure/budget"
+	"github.com/sukanemoero/booeluo/internal/infrastructure/providers"
 	"github.com/sukanemoero/booeluo/internal/infrastructure/providers/providermock"
 	"github.com/sukanemoero/booeluo/internal/modules/rerank"
 )
@@ -104,7 +105,7 @@ func TestOpenQueryEmbedderAndTextReranker(t *testing.T) {
 	// Pinned profiles equal the profiles derived from this config (only
 	// endpoint and key differ, which are not part of the identity).
 	pinned, err := PinnedProfiles()
-	if err != nil || len(pinned) != 5 {
+	if err != nil || len(pinned) != 6 {
 		t.Fatalf("%v", err)
 	}
 	ep, _ := EmbeddingProfile(p.Config, p.Adapters)
@@ -170,5 +171,47 @@ func TestOpenRefusesTestLedgerForRemoteEndpoint(t *testing.T) {
 		Ledger: config.LedgerConfig{Script: budget.DefaultLedgerScript, Dir: t.TempDir(), Python: "python3", Phase: "smoke", Timeout: time.Second}}
 	if _, err := Open(context.Background(), pc, nil, nil); err == nil || !strings.Contains(err.Error(), "loopback") {
 		t.Fatalf("remote endpoint with test ledger: %v", err)
+	}
+}
+
+func TestRerankProfileIDFollowsConfig(t *testing.T) {
+	cfg := providers.OpenRouterDefaults("")
+	ad, err := providers.BuildPlanOnly(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p, err := RerankProfile(cfg, ad); err != nil || p.ID != RerankProfileID {
+		t.Fatalf("default %+v %v", p.ID, err)
+	}
+	cfg.Rerank = providers.QwenZDRRerank()
+	ad, err = providers.BuildPlanOnly(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := RerankProfile(cfg, ad)
+	if err != nil || p.ID != providers.QwenZDRRerankID || p.Model != "qwen/qwen3-reranker-8b" {
+		t.Fatalf("qwen %+v %v", p, err)
+	}
+}
+
+func TestCheckPinnedRefusesChangedRerankUnderSameID(t *testing.T) {
+	cfg := providers.OpenRouterDefaults("")
+	cfg.Rerank = providers.QwenZDRRerank()
+	ad, _ := providers.BuildPlanOnly(cfg)
+	p, _ := RerankProfile(cfg, ad)
+	if err := CheckPinned(p); err != nil {
+		t.Fatal(err)
+	}
+	cfg.Rerank.Routing.ZDR = nil // same id, weaker data policy
+	ad, _ = providers.BuildPlanOnly(cfg)
+	p, _ = RerankProfile(cfg, ad)
+	if err := CheckPinned(p); err == nil {
+		t.Fatal("changed definition under the reviewed id accepted")
+	}
+	cfg.Rerank.ID = "or-unreviewed-rerank-v1"
+	ad, _ = providers.BuildPlanOnly(cfg)
+	p, _ = RerankProfile(cfg, ad)
+	if err := CheckPinned(p); err == nil {
+		t.Fatal("unreviewed profile accepted")
 	}
 }

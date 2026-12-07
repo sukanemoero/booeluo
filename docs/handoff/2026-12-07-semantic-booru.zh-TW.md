@@ -4,10 +4,12 @@
 
 所有工作都在 sandbox clone（`/tmp/claude/booeluo-runs/r1/repo`）的 `feat/semantic-booru` 分支上完成，從 dev `374a733` 開始共 71 個 commit。
 
+> **後續：** 第二輪 live 後端驗收（Qwen3 ZDR reranker、多圖比較 policy v2、逾時路徑的端到端驗證）見 [`2026-12-07-live-acceptance-round2.zh-TW.md`](2026-12-07-live-acceptance-round2.zh-TW.md)。
+
 ## 1. 結論
 
 - **S1–S7 都已實作。** 後端、AI、檢索、區域偵測、多圖比較、回寫、生命週期和完整 UI 都有。
-- **用真實圖片跑過 live 驗證。** 透過 OpenRouter 跑了上傳 → 安全檢查 → 儲存 → 屬性 → vision → embedding → 索引 → 搜尋 / rerank，以及區域偵測和多圖比較。最終版本（`d4ed740` 之後）也重跑過一次並通過。
+- **用真實圖片跑過 live 驗證。** 透過 OpenRouter 跑了上傳 → 安全檢查 → 儲存 → 屬性 → vision → embedding → 索引 → 搜尋 / rerank，以及區域偵測和多圖比較。第一輪最後一次 live 搜尋用的是 `d4ed740` 建的 binary，不含後來的 `0c8a615`（見第 3.1 節）。含所有修正的版本在第二輪才跑過 live，結果見第二輪報告。
 - **預算：**
 
   | 項目 | 數值 |
@@ -46,7 +48,7 @@
 | S4：fx4、fx5 區域偵測 | 各偵測到 2 個角色區域 |
 | S4：fx5 ↔ fx4 比較 | 角色：很可能相同（0.95，未校準）。作品：模型說相同，但缺乏作品層面的證據，判為 inconclusive |
 | S4：fx2（沒有核准外傳） | 拒絕，0 次送出 |
-| 最終版本：fx3 完整流程 | 通過（job 8742b799）。搜尋時這張圖排第 1，rerank 逾時後退回原本的檢索排序 |
+| 最終輪：fx3 完整流程 | 處理流程通過（job 8742b799）。第一次文字搜尋 503（request ebef9e32，舊 binary）；換上 `d4ed740` 的 binary 後重查（沒有重新上傳）通過：這張圖排第 1，rerank 被限時後退回檢索排序。當時紀錄的錯誤碼是 `canceled`，不是 `timeout`，因為那個 binary 不含 `0c8a615` |
 
 **live 期間發現並修好的 bug：**
 - vision 的 enum 不受上游約束：改成容錯正規化，並記錄來源。
@@ -55,6 +57,29 @@
 - 慢速 rerank 把整個搜尋拖成 503：rerank 改用獨立時限，失敗時退回原本的檢索排序。
 
 **費用明細：** `/tmp/claude/booeluo-budget/ledger.jsonl`。這個帳本是 append-only，每次呼叫都有預留和結算紀錄。
+
+### 3.1 文字搜尋逾時的根因分析（request ebef9e32）
+
+| 時間（+08） | 事件 |
+|---|---|
+| 13:00:43.052 | 查詢 embedding 成功，631 ms |
+| 13:00:43.730 | pgvector 檢索完成，candidate set `d0fad9b3` 已寫入（4 筆） |
+| 13:00:43.770 | 開始呼叫免費 reranker |
+| 13:01:03.055 | 到 API 的 20 秒時限，reranker 還沒回應；帳本記為 unknown（另開 context，寫入成功） |
+| 13:01:03.057 | `SaveRerankRun` 用的是已過期的請求 context，寫入失敗，回 503。`d0fad9b3` 沒有 rerank_runs 紀錄 |
+
+- **根因：** 選用的 rerank 呼叫用的是整個請求的 context，沒有另外的時限。reranker 不回應時會用光 20 秒，之後連退回排序的紀錄都寫不進去。text embedding、pgvector、candidate set 寫入和帳本結算都沒問題。
+- **修正：** `d4ed740` 讓 rerank 最多只能用到請求時限前 4 秒。`0c8a615` 把呼叫端時限用完歸類為 `timeout`。
+- **重查（13:02:15–13:02:30）：** binary 在 13:02:12 建置，包含 `d4ed740`，不含 `0c8a615`。rerank 在 15.1 秒被截斷，退回排序的紀錄有寫入，API 在 16.0 秒回 200。紀錄的錯誤碼是 `canceled`。
+- **之後發現的問題：** 沒拿到回應就失敗的 provider 請求，`duration_ms` 會記成 0，兩筆 rerank 都是這樣。已在 client 和 budget gate 修正。
+- **regression test：** 都用 mock，沒有呼叫外部服務。
+  - `TestSearchSurvivesHungOptionalReranker`：在 `ea4eab2` 上會重現 `context deadline exceeded`。
+  - `TestCallerDeadlineIsTimeoutWithDuration`：在 `d4ed740` 上會重現 `canceled`。
+  - `TestDecideKeepsDurationOfFailedCall`：在 `d4ed740` 上會重現 duration 0。
+- **剩餘風險（未修）：**
+  - 如果 embedding 加檢索就超過約 15 秒，rerank 只剩 1 秒的下限，還是可能逾時。
+  - provider 的 `request_timeout`（60 秒）比 API 的 20 秒長。
+  - 每次 live 文字搜尋加 rerank 會用掉 2 次嘗試額度。
 
 ## 4. 測試矩陣（最終版本）
 

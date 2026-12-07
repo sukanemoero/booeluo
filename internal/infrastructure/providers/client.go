@@ -113,7 +113,11 @@ func (c *Client) postJSON(ctx context.Context, rel string, body any) (response, 
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return response{}, c.transportError(ctx, err, wrote.Load())
+		// Keep the elapsed time for failures without a response too
+		// (timeouts), so provider_requests.duration_ms is not 0.
+		e := c.transportError(ctx, err, wrote.Load())
+		e.Info.Duration = c.now().Sub(start)
+		return response{}, e
 	}
 	defer resp.Body.Close()
 	data, readErr := io.ReadAll(io.LimitReader(resp.Body, c.conn.MaxResponseBytes+1))

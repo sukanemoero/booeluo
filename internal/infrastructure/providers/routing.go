@@ -76,12 +76,14 @@ type Prices struct {
 	PromptPerM     string `yaml:"prompt_per_m" json:"prompt_per_m,omitempty"`
 	CompletionPerM string `yaml:"completion_per_m" json:"completion_per_m,omitempty"`
 	ImagePerM      string `yaml:"image_per_m" json:"image_per_m,omitempty"`
+	// RequestUSD is a flat price per request (not per million).
+	RequestUSD string `yaml:"request_usd" json:"request_usd,omitempty"`
 	// Snapshot names when/where the prices were fetched.
 	Snapshot string `yaml:"snapshot" json:"snapshot,omitempty"`
 }
 
 func (p Prices) validate() error {
-	for _, v := range []string{p.PromptPerM, p.CompletionPerM, p.ImagePerM} {
+	for _, v := range []string{p.PromptPerM, p.CompletionPerM, p.ImagePerM, p.RequestUSD} {
 		if v == "" {
 			continue
 		}

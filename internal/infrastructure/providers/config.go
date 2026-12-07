@@ -53,6 +53,20 @@ const PriceSnapshot = "openrouter-2026-12-07"
 // reasoning off, 768 output tokens, 1536 requested dimensions. The rerank
 // upstream (NVIDIA free) is not on the ZDR list, so only `only` and
 // `allow_fallbacks=false` are sent; its documents are text only.
+// QwenZDRRerankID is the reviewed alternative text reranker profile:
+// qwen/qwen3-reranker-8b on zero-data-retention endpoints only (paid,
+// prompt-priced). Selected by setting rerank: to QwenZDRRerank() values.
+const QwenZDRRerankID = "or-qwen3-rerank-8b-zdr-v1"
+
+// QwenZDRRerank is the reviewed configuration of QwenZDRRerankID
+// (OpenRouter /rerank/models and /endpoints/zdr, 2026-12-07).
+func QwenZDRRerank() RerankConfig {
+	zdr := true
+	return RerankConfig{ID: QwenZDRRerankID, Model: "qwen/qwen3-reranker-8b",
+		Routing: Routing{Only: []string{"fireworks", "primeintellect"}, DataCollection: "deny", ZDR: &zdr},
+		Prices:  Prices{PromptPerM: "0.20", Snapshot: PriceSnapshot}}
+}
+
 func OpenRouterDefaults(apiKeyFile string) Config {
 	return Config{
 		Connection: Connection{
