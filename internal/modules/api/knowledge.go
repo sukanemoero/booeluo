@@ -71,9 +71,10 @@ var knowledgeRouteTable = []routeSpec{
 	{http.MethodPost, "/v1/review/entities/{id}/split", authAdmin, false, (*Server).splitEntity},
 }
 
-// allRoutes is the core route table followed by the knowledge routes.
+// allRoutes is the core route table followed by the knowledge routes and
+// the region/comparison routes (regions.go).
 func allRoutes() []routeSpec {
-	return append(append([]routeSpec(nil), routeTable...), knowledgeRouteTable...)
+	return append(append(append([]routeSpec(nil), routeTable...), knowledgeRouteTable...), regionRouteTable...)
 }
 
 var (

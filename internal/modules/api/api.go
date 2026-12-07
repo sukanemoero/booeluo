@@ -126,6 +126,9 @@ type Stores struct {
 	// review routes (knowledge.go). Optional; without it those routes
 	// answer 503 not_enabled.
 	Knowledge KnowledgeService
+	// Regions serves the region and comparison read routes (regions.go,
+	// S4). Optional; without it those routes answer 503 not_enabled.
+	Regions RegionService
 }
 
 // PrincipalConfig declares one API caller.

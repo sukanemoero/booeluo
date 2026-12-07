@@ -1514,6 +1514,133 @@ paths:
         '409': {$ref: '#/components/responses/KnowledgeConflict'}
         '503': {$ref: '#/components/responses/Unavailable'}
   # ---- end of the retrieval + semantic block
+  # ---- Regions and ACG comparison (S4 regions team; additive block, read
+  # only). Served only when the region service is configured; otherwise
+  # every route answers 503 `not_enabled`. Non-admin callers only see assets
+  # they own; a comparison pair is visible only when both images are.
+  /v1/assets/{id}/regions:
+    get:
+      tags: [knowledge]
+      operationId: listRegionSets
+      summary: Region detection sets of an asset (newest first) with regions and outputs
+      description: |
+        Boxes are in oriented source pixels (EXIF orientation applied) and
+        were mapped back from the detector input through its recorded
+        transform. A box is a proposal, never verified detection quality;
+        `score_kind` keeps the raw score's kind. A set with `synthetic: true`
+        holds fixed rectangles that exercise transport and is never a
+        detection (`detected` is false). `outcome` is the fan-out decision
+        (`not_selected`, `empty`, `expanded`); `output` is null until the
+        region's child step committed its crop/observation/embedding.
+      parameters:
+        - {$ref: '#/components/parameters/ResourceId'}
+        - {name: revision, in: query, required: false, schema: {type: integer, minimum: 1}}
+        - {name: limit, in: query, required: false, schema: {type: integer, minimum: 1, maximum: 20}}
+      responses:
+        '200':
+          description: Region sets.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [region_sets]
+                properties:
+                  region_sets: {type: array, items: {$ref: '#/components/schemas/RegionSet'}}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /v1/regions/{id}:
+    get:
+      tags: [knowledge]
+      operationId: getRegion
+      summary: One region with its detection set
+      parameters:
+        - {$ref: '#/components/parameters/ResourceId'}
+      responses:
+        '200':
+          description: Region.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [region, region_set]
+                properties:
+                  region: {$ref: '#/components/schemas/Region'}
+                  region_set: {$ref: '#/components/schemas/RegionSet'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /v1/assets/{id}/comparisons:
+    get:
+      tags: [knowledge]
+      operationId: listComparisons
+      summary: ACG comparison runs of an origin asset with pairs, judgments and evidence
+      description: |
+        Pairs were planned from a bounded retrieval candidate set (origin
+        against at most `max_pairs` candidates, never all pairs). Character
+        and work are separate judgments (`likely_same`, `likely_different`,
+        `inconclusive`); `model_verdict` keeps the model's verdict when the
+        versioned policy changed it (`adjustment`). Confidence is the model's
+        uncalibrated self-report, never a probability. Evidence notes are
+        untrusted model text. `real_person_excluded` pairs carry no identity
+        judgment. Nothing is merged from these judgments.
+      parameters:
+        - {$ref: '#/components/parameters/ResourceId'}
+        - {name: limit, in: query, required: false, schema: {type: integer, minimum: 1, maximum: 20}}
+      responses:
+        '200':
+          description: Comparison runs.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [comparison_runs, hidden_pairs]
+                properties:
+                  comparison_runs: {type: array, items: {$ref: '#/components/schemas/ComparisonRun'}}
+                  hidden_pairs: {type: integer, minimum: 0, description: Pairs left out because the other image is not visible to the caller.}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /v1/comparisons/pairs/{id}:
+    get:
+      tags: [knowledge]
+      operationId: getComparisonPair
+      summary: One comparison pair (both images must be visible)
+      parameters:
+        - {$ref: '#/components/parameters/ResourceId'}
+      responses:
+        '200':
+          description: Pair.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ComparisonPair'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /v1/assets/{id}/transfer-approval:
+    get:
+      tags: [knowledge]
+      operationId: getTransferApproval
+      summary: Newest external transfer approval of an asset
+      description: |
+        Image bytes of an asset (whole-image derivatives, region crops) are
+        sent to an external model provider only while the asset has an
+        active approval of scope `external_model`. 404 when there was never
+        one (then nothing is sent).
+      parameters:
+        - {$ref: '#/components/parameters/ResourceId'}
+      responses:
+        '200':
+          description: Approval.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/TransferApproval'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  # ---- end of the regions + comparison block
 components:
   securitySchemes:
     bearerAuth:
@@ -2451,6 +2578,133 @@ components:
       properties:
         note: {type: string, maxLength: 512}
     # ---- end of the retrieval + semantic components
+    # ---- Regions + comparison components (S4; additive block)
+    Box:
+      type: object
+      required: [x, y, w, h]
+      properties:
+        x: {type: integer, minimum: 0}
+        y: {type: integer, minimum: 0}
+        w: {type: integer, minimum: 1}
+        h: {type: integer, minimum: 1}
+    Region:
+      type: object
+      required: [id, set_id, key, label, box, score_kind, raw_score, synthetic, output]
+      properties:
+        id: {type: string, format: uuid}
+        set_id: {type: string, format: uuid}
+        key: {type: string, pattern: '^r[0-9]{2}$'}
+        label: {type: string, enum: [face, person, character, animal, object, text, other]}
+        box: {$ref: '#/components/schemas/Box'}
+        score_kind: {type: string, enum: [none, model_confidence_uncalibrated, tagger_probability_uncalibrated, rank]}
+        raw_score: {type: number, nullable: true}
+        synthetic: {type: boolean}
+        output:
+          type: object
+          nullable: true
+          required: [artifact_id, observation_id, embedding_status, created_at]
+          properties:
+            artifact_id: {type: string, format: uuid}
+            observation_id: {type: string, format: uuid}
+            vector_id: {type: string, format: uuid}
+            embedding_status: {type: string, enum: [stored, disabled, skipped_transfer_not_approved, not_applicable]}
+            created_at: {type: string, format: date-time}
+    RegionSet:
+      type: object
+      required: [id, asset_id, revision, contract_version, detector_id, detector_kind, detector_version, detector_remote,
+        outcome, reason, synthetic, detected, max_regions, rejected, filtered, truncated, job_id, created_at]
+      properties:
+        id: {type: string, format: uuid}
+        asset_id: {type: string, format: uuid}
+        revision: {type: integer}
+        contract_version: {type: string, example: region-detect.v1}
+        detector_id: {type: string}
+        detector_kind: {type: string, enum: [synthetic, vlm, local]}
+        detector_version: {type: string}
+        detector_remote: {type: boolean}
+        input_artifact_id: {type: string, format: uuid}
+        source_width: {type: integer}
+        source_height: {type: integer}
+        outcome: {type: string, enum: [not_selected, empty, expanded]}
+        reason: {type: string}
+        synthetic: {type: boolean}
+        detected: {type: boolean}
+        max_regions: {type: integer}
+        rejected: {type: integer}
+        filtered: {type: integer}
+        truncated: {type: integer}
+        job_id: {type: string, format: uuid}
+        created_at: {type: string, format: date-time}
+        regions: {type: array, items: {$ref: '#/components/schemas/Region'}}
+    ComparisonImageRef:
+      type: object
+      required: [asset_id, revision]
+      properties:
+        asset_id: {type: string, format: uuid}
+        revision: {type: integer}
+        region_id: {type: string, format: uuid}
+    ComparisonPair:
+      type: object
+      required: [id, run_id, key, a, b, state, real_person_excluded, judgments, evidence, untrusted_notes]
+      properties:
+        id: {type: string, format: uuid}
+        run_id: {type: string, format: uuid}
+        key: {type: string, pattern: '^p[0-9]{2}$'}
+        a: {$ref: '#/components/schemas/ComparisonImageRef'}
+        b: {$ref: '#/components/schemas/ComparisonImageRef'}
+        candidate_id: {type: string, format: uuid}
+        state: {type: string, enum: [pending, judged]}
+        profile_id: {type: string}
+        policy_version: {type: string}
+        real_person_excluded: {type: boolean}
+        judgments:
+          type: array
+          items:
+            type: object
+            required: [dimension, verdict, model_verdict, score_kind, confidence]
+            properties:
+              dimension: {type: string, enum: [character, work]}
+              verdict: {type: string, enum: [likely_same, likely_different, inconclusive]}
+              model_verdict: {type: string, enum: [likely_same, likely_different, inconclusive]}
+              adjustment: {type: string}
+              score_kind: {type: string, enum: [model_confidence_uncalibrated]}
+              confidence: {type: number, nullable: true, minimum: 0, maximum: 1}
+        evidence:
+          type: array
+          items:
+            type: object
+            required: [dimension, relation, cue, image, note]
+            properties:
+              dimension: {type: string, enum: [character, work]}
+              relation: {type: string, enum: [supporting, conflicting, unobservable]}
+              cue: {type: string}
+              image: {type: string, enum: [a, b, both]}
+              note: {type: string, maxLength: 200}
+        untrusted_notes: {type: boolean}
+    ComparisonRun:
+      type: object
+      required: [id, origin, contract_version, max_pairs, skipped_candidates, outcome, pairs]
+      properties:
+        id: {type: string, format: uuid}
+        origin: {$ref: '#/components/schemas/ComparisonImageRef'}
+        candidate_set_id: {type: string, format: uuid}
+        contract_version: {type: string, example: acg-compare.v1}
+        max_pairs: {type: integer, minimum: 1, maximum: 16}
+        skipped_candidates: {type: integer}
+        outcome: {type: string, enum: [not_selected, empty, expanded]}
+        pairs: {type: array, items: {$ref: '#/components/schemas/ComparisonPair'}}
+    TransferApproval:
+      type: object
+      required: [asset_id, scope, active, approved_by, approved_at, note, revoked_at]
+      properties:
+        asset_id: {type: string, format: uuid}
+        scope: {type: string, enum: [external_model]}
+        active: {type: boolean}
+        approved_by: {type: string}
+        approved_at: {type: string, format: date-time}
+        note: {type: string}
+        revoked_at: {type: string, format: date-time, nullable: true}
+    # ---- end of the regions + comparison components
   examples:
     JobSummaryPending:
       value:
