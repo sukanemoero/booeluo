@@ -182,4 +182,8 @@ var (
 	ErrUnsupported = errors.New("booru: unsupported")
 	// ErrTooLarge: a request or response exceeded a configured limit.
 	ErrTooLarge = errors.New("booru: too large")
+	// ErrPreconditionFailed: the writeback guard refused a conditional
+	// update because the post's tags differed from the expected set
+	// (nothing applied).
+	ErrPreconditionFailed = errors.New("booru: precondition failed")
 )

@@ -28,7 +28,6 @@ package moebooru
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -41,7 +40,7 @@ import (
 
 // ErrPreconditionFailed reports that the writeback guard refused an update
 // because the post's tags differed from the expected set (nothing applied).
-var ErrPreconditionFailed = errors.New("precondition failed")
+var ErrPreconditionFailed = booru.ErrPreconditionFailed
 
 // guardParam is the writeback guard's precondition parameter.
 const guardParam = "booeluo_expected_tags"
