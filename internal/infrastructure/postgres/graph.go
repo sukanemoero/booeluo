@@ -45,6 +45,7 @@ func (g *GraphStore) SpaceVectors(ctx context.Context, spaceID string, scopes []
 		WHERE ev.space_id = $1 AND ev.lifecycle = 'active' AND ev.input_scope = ANY ($2::text[])
 		  AND m.role IN ('document', 'both') AND a.lifecycle = 'active' AND a.current_revision = ev.asset_revision
 		  AND r.lifecycle = 'active' AND st.state = 'stored' AND st.stored_sha256 = ev.source_sha256
+		  AND NOT EXISTS (SELECT 1 FROM asset_integrity qi WHERE qi.asset_id = a.id AND qi.quarantined)
 		ORDER BY ev.id LIMIT $3`, spaceID, sc, limit+1)
 	if err != nil {
 		return nil, err
@@ -134,7 +135,8 @@ const nodeVisibleSQL = `(n.node_type <> 'image' OR EXISTS (
 	SELECT 1 FROM assets a
 	JOIN asset_storage st ON st.asset_id = a.id AND st.asset_revision = a.current_revision AND st.state = 'stored'
 	JOIN asset_revisions r ON r.asset_id = a.id AND r.revision = a.current_revision AND r.lifecycle = 'active'
-	WHERE a.id = n.asset_id AND a.lifecycle = 'active' AND ($1::text IS NULL OR a.owner_principal = $1::text)))`
+	WHERE a.id = n.asset_id AND a.lifecycle = 'active' AND ($1::text IS NULL OR a.owner_principal = $1::text)
+	  AND NOT EXISTS (SELECT 1 FROM asset_integrity qi WHERE qi.asset_id = a.id AND qi.quarantined)))`
 
 // Nodes returns the visible nodes among ids.
 func (g *GraphStore) Nodes(ctx context.Context, v knowledge.Viewer, ids []string) ([]knowledge.Node, error) {
@@ -265,6 +267,7 @@ func (g *GraphStore) Projection(ctx context.Context, v knowledge.Viewer, id stri
 		SELECT pt.embedding_id::text, pt.asset_id::text, pt.asset_revision, pt.x, pt.y,
 		       ev.lifecycle = 'active' AND a.lifecycle = 'active' AND a.current_revision = pt.asset_revision
 		       AND r.lifecycle = 'active' AND st.state = 'stored'
+		       AND NOT EXISTS (SELECT 1 FROM asset_integrity qi WHERE qi.asset_id = a.id AND qi.quarantined)
 		       AND ($2::text IS NULL OR a.owner_principal = $2::text) AS visible
 		FROM atlas_points pt
 		JOIN embedding_vectors ev ON ev.id = pt.embedding_id

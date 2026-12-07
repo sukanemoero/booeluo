@@ -154,7 +154,8 @@ func (s *RetrievalStore) CandidateSet(ctx context.Context, v knowledge.Viewer, i
 		       c.fusion_score,
 		       a.lifecycle = 'active' AND a.current_revision = c.asset_revision AND r.lifecycle = 'active'
 		       AND st.state = 'stored' AND ($2::text IS NULL OR a.owner_principal = $2::text)
-		       AND (c.artifact_id IS NULL OR ar.lifecycle = 'active') AS visible
+		       AND (c.artifact_id IS NULL OR ar.lifecycle = 'active')
+		       AND NOT EXISTS (SELECT 1 FROM asset_integrity qi WHERE qi.asset_id = a.id AND qi.quarantined) AS visible
 		FROM retrieval_candidates c
 		JOIN assets a ON a.id = c.asset_id
 		JOIN asset_revisions r ON r.asset_id = c.asset_id AND r.revision = c.asset_revision
@@ -296,6 +297,7 @@ func (s *RetrievalStore) RerankMaterial(ctx context.Context, v knowledge.Viewer,
 		WHERE c.set_id = $1 AND a.lifecycle = 'active' AND a.current_revision = c.asset_revision AND r.lifecycle = 'active'
 		  AND st.state = 'stored' AND (c.artifact_id IS NULL OR ar.lifecycle = 'active')
 		  AND ($2::text IS NULL OR a.owner_principal = $2::text)
+		  AND NOT EXISTS (SELECT 1 FROM asset_integrity qi WHERE qi.asset_id = a.id AND qi.quarantined)
 		ORDER BY c.ordinal`, setID, owner)
 	if err != nil {
 		return nil, err
@@ -321,7 +323,7 @@ func (s *RetrievalStore) AdoptedCaption(ctx context.Context, v knowledge.Viewer,
 	err = s.pool.QueryRow(ctx, `
 		SELECT ss.id::text, ss.content #>> '{caption,text}', ss.content #>> '{caption,observation_id}'
 		FROM semantic_snapshots ss JOIN assets a ON a.id = ss.asset_id
-		WHERE ss.asset_id = $1 AND ss.asset_revision = $2 AND a.lifecycle = 'active'
+		WHERE ss.asset_id = $1 AND ss.asset_revision = $2 AND a.lifecycle = 'active' AND NOT EXISTS (SELECT 1 FROM asset_integrity qi WHERE qi.asset_id = a.id AND qi.quarantined)
 		  AND ($3::text IS NULL OR a.owner_principal = $3::text)
 		ORDER BY ss.snapshot_version DESC LIMIT 1`, assetID, revision, owner).Scan(&snapshotID, &t, &o)
 	if err != nil {
@@ -348,7 +350,7 @@ func (s *RetrievalStore) VisibleRevision(ctx context.Context, v knowledge.Viewer
 	}
 	var rev int
 	err := s.pool.QueryRow(ctx, `SELECT current_revision FROM assets WHERE id = $1 AND lifecycle = 'active'
-		AND ($2::text IS NULL OR owner_principal = $2::text)`, assetID, owner).Scan(&rev)
+		AND ($2::text IS NULL OR owner_principal = $2::text) AND NOT EXISTS (SELECT 1 FROM asset_integrity qi WHERE qi.asset_id = assets.id AND qi.quarantined)`, assetID, owner).Scan(&rev)
 	return rev, wrapNotFound(err, "asset")
 }
 

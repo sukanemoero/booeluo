@@ -44,7 +44,7 @@ func visibleAsset(ctx context.Context, q queryRower, v knowledge.Viewer, assetID
 	}
 	var ok bool
 	if err := q.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM assets WHERE id = $1 AND lifecycle = 'active'
-		AND ($2::text IS NULL OR owner_principal = $2::text))`, assetID, ownerArg(v)).Scan(&ok); err != nil {
+		AND ($2::text IS NULL OR owner_principal = $2::text) AND NOT EXISTS (SELECT 1 FROM asset_integrity qi WHERE qi.asset_id = assets.id AND qi.quarantined))`, assetID, ownerArg(v)).Scan(&ok); err != nil {
 		return mapErr(err)
 	}
 	if !ok {
@@ -127,7 +127,8 @@ func (s *TransferStore) ExternalTransferApproved(ctx context.Context, assetID st
 	}
 	var ok bool
 	err := s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM asset_transfer_approvals t JOIN assets a ON a.id = t.asset_id
-		WHERE t.asset_id = $1 AND t.scope = $2 AND t.revoked_at IS NULL AND a.lifecycle = 'active')`,
+		WHERE t.asset_id = $1 AND t.scope = $2 AND t.revoked_at IS NULL AND a.lifecycle = 'active'
+		  AND NOT EXISTS (SELECT 1 FROM asset_integrity qi WHERE qi.asset_id = a.id AND qi.quarantined))`,
 		assetID, transfer.ScopeExternalModel).Scan(&ok)
 	return ok, mapErr(err)
 }
@@ -285,8 +286,10 @@ func (s *ComparisonStore) Pair(ctx context.Context, id string) (comparison.PairV
 	return p, nil
 }
 
-// visiblePairFilter: both sides active and owned by the viewer.
-const visiblePairFilter = `($2::text IS NULL OR (
+// visiblePairFilter: neither side quarantined (any viewer), and for a
+// non-administrator both sides active and owned by the viewer.
+const visiblePairFilter = `NOT EXISTS (SELECT 1 FROM asset_integrity qi WHERE qi.asset_id IN (p.a_asset_id, p.b_asset_id) AND qi.quarantined)
+	AND ($2::text IS NULL OR (
 	EXISTS (SELECT 1 FROM assets x WHERE x.id = p.a_asset_id AND x.lifecycle = 'active' AND x.owner_principal = $2::text) AND
 	EXISTS (SELECT 1 FROM assets x WHERE x.id = p.b_asset_id AND x.lifecycle = 'active' AND x.owner_principal = $2::text)))`
 

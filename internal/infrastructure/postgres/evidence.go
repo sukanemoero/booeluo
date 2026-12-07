@@ -84,7 +84,8 @@ func (s *SemanticStore) StoredRevision(ctx context.Context, v knowledge.Viewer, 
 		    AND st.asset_revision = CASE WHEN $2 = 0 THEN a.current_revision ELSE $2 END
 		JOIN asset_revisions r ON r.asset_id = st.asset_id AND r.revision = st.asset_revision
 		WHERE a.id = $1 AND a.lifecycle = 'active' AND r.lifecycle = 'active' AND st.state = 'stored'
-		  AND ($3::text IS NULL OR a.owner_principal = $3::text)`, assetID, revision, ownerArg(v)).
+		  AND ($3::text IS NULL OR a.owner_principal = $3::text)
+		  AND NOT EXISTS (SELECT 1 FROM asset_integrity qi WHERE qi.asset_id = a.id AND qi.quarantined)`, assetID, revision, ownerArg(v)).
 		Scan(&ref.Revision, &ref.Generation, &sum)
 	if err != nil {
 		return corecontent.RevisionRef{}, wrapNotFound(err, "stored asset revision")

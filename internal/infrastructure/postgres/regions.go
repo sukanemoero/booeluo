@@ -178,7 +178,8 @@ func (s *RegionStore) Region(ctx context.Context, id string) (regions.Set, error
 func (s *RegionStore) regionVisible(ctx context.Context, v knowledge.Viewer, id string) (regions.Set, error) {
 	set, err := scanRegionSet(s.pool.QueryRow(ctx, `SELECT `+regionSetColumns+`
 		FROM regions rg JOIN region_sets s ON s.id = rg.set_id JOIN assets a ON a.id = s.asset_id
-		WHERE rg.id = $1 AND ($2::text IS NULL OR (a.owner_principal = $2::text AND a.lifecycle = 'active'))`, id, ownerArg(v)))
+		WHERE rg.id = $1 AND ($2::text IS NULL OR (a.owner_principal = $2::text AND a.lifecycle = 'active'
+		  AND NOT EXISTS (SELECT 1 FROM asset_integrity qi WHERE qi.asset_id = a.id AND qi.quarantined)))`, id, ownerArg(v)))
 	if err != nil {
 		return regions.Set{}, mapErr(wrapNotFound(err, "region"))
 	}
@@ -213,7 +214,7 @@ func (s *RegionStore) RegionSets(ctx context.Context, v knowledge.Viewer, assetI
 	}
 	var visible bool
 	if err := s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM assets WHERE id = $1 AND lifecycle = 'active'
-		AND ($2::text IS NULL OR owner_principal = $2::text))`, assetID, ownerArg(v)).Scan(&visible); err != nil {
+		AND ($2::text IS NULL OR owner_principal = $2::text) AND NOT EXISTS (SELECT 1 FROM asset_integrity qi WHERE qi.asset_id = assets.id AND qi.quarantined))`, assetID, ownerArg(v)).Scan(&visible); err != nil {
 		return nil, mapErr(err)
 	}
 	if !visible {

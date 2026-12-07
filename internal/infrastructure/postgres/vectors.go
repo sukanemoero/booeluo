@@ -335,6 +335,7 @@ const nearestSQL = `
 	  AND ev.input_scope = ANY ($3::text[])
 	  AND a.lifecycle = 'active' AND a.current_revision = ev.asset_revision
 	  AND r.lifecycle = 'active'
+	  AND NOT EXISTS (SELECT 1 FROM asset_integrity qi WHERE qi.asset_id = a.id AND qi.quarantined)
 	  AND st.state = 'stored' AND st.stored_sha256 = ev.source_sha256
 	  AND (ev.artifact_id IS NULL OR ar.lifecycle = 'active')
 	  AND (ev.semantic_snapshot_id IS NULL OR ev.semantic_snapshot_id = (
@@ -364,6 +365,7 @@ func (s *VectorStore) OriginVector(ctx context.Context, v knowledge.Viewer, spac
 		WHERE ev.space_id = $1 AND ev.asset_id = $2 AND ev.input_scope = $3 AND ev.lifecycle = 'active'
 		  AND ev.asset_revision = CASE WHEN $4 = 0 THEN a.current_revision ELSE $4 END
 		  AND a.lifecycle = 'active' AND st.state = 'stored' AND st.stored_sha256 = ev.source_sha256
+		  AND NOT EXISTS (SELECT 1 FROM asset_integrity qi WHERE qi.asset_id = a.id AND qi.quarantined)
 		  AND ($5::text IS NULL OR a.owner_principal = $5::text)
 		ORDER BY ev.created_at, ev.id LIMIT 1`, spaceID, assetID, scope, revision, owner).Scan(&text, &profileID, &rev)
 	if err != nil {
