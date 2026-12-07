@@ -1,89 +1,64 @@
 # booeluo
 
-A self-hosted personal illustration library and event-driven image processing system.
+A self-hosted image library with automated processing and AI-assisted discovery.
 
-booeluo uses [Moebooru](https://github.com/moebooru/moebooru) as the authority for original images and native Booru metadata. Go services handle validated uploads, durable background jobs, provider-backed analysis, search and derived data. A React/TypeScript Web UI talks to the Go API. Processing never writes directly to Moebooru's database or image directory.
+Keep your illustrations in a private collection, organize them with tags, and explore relationships between images. booeluo combines the familiar image-board experience of [Moebooru](https://github.com/moebooru/moebooru) with a Go processing backend and a React web interface.
 
-## Start here
+## Features
 
-**First installation:** follow [docs/installation.md](docs/installation.md) from top to bottom. It explains prerequisites, commands, expected results, the first stored image and safe troubleshooting. No external AI account or API key is required to get the basic stack and private image library running.
+- **Your own image library.** Store original images in a self-hosted Moebooru instance, with upload validation, duplicate detection and storage verification.
+- **Background processing.** Upload images and follow the progress of processing jobs, without keeping the browser open.
+- **Image analysis.** Extract image attributes, generate descriptions and embeddings, and identify regions using configured AI providers.
+- **Explore your collection.** Search by image or text, compare related illustrations, and explore semantic relationships.
+- **Private by design.** Keep the library on your own server. External image analysis requires explicit transfer approval.
+- **Browser interface.** Browse the library, manage uploads, explore analysis results and monitor processing.
 
-| I want to... | Read |
-|---|---|
-| Install from an empty Linux machine | [Installation guide](docs/installation.md) |
-| Open the modern browser UI | [Local Web UI step by step](docs/ui-development.md#local-web-ui-step-by-step) |
-| Install and operate the native image library | [Booru deployment](docs/booru.md) |
-| Change ports, database hosts or other settings | [Configuration](docs/configuration.md) |
-| Restart, troubleshoot, back up or upgrade | [Operations](docs/operations.md) |
-| Understand the security boundaries | [Security](docs/security.md) |
+booeluo is under active development. Permanent storage and the basic processing pipeline can run without an AI subscription. The web interface and real AI providers require additional setup; automatic tag writeback is currently disabled.
 
-The Makefile defaults to Podman; Docker is supported through `CONTAINER_ENGINE=docker` with a compatible Docker Compose v2 provider. The beginner guide uses one host, one bundled PostgreSQL server and one bundled NATS server. Moebooru stores its own data in a separate database. All default host ports are loopback-only.
+## Getting started
 
-## Current status
+The recommended setup is a single Linux computer with Podman or Docker, a compatible Docker Compose v2 provider, Git, Make, Bash, curl and jq. PostgreSQL and NATS are included in the local container stack.
 
-- The durable processing pipeline, storage ingestion, upload security gate and native metadata are implemented.
-- Semantic analysis, real provider adapters, retrieval/reranking, regions, comparison, graph, Atlas, lifecycle tracking, and the Web UI are implemented with partial live acceptance. Default Compose is not yet a complete real-provider or browser-UI installer.
-- The existing writeback ledger is off by default; production sends are refused. The automatic OR writeback change has not been integrated on the current baseline.
-- Root config v2 is a read-only CLI preview. Migration 0025 introduces the native budget schema, not a new provider execution path.
-- Human-account integration, RBAC and personal favorites management remain future work.
+**New to self-hosting?** Start with the [step-by-step installation guide](docs/installation.md). It explains prerequisites, setup, your first upload and how to recover from common errors.
 
-See [historical acceptance evidence](docs/acceptance.md) and the [latest semantic/live handoffs](docs/acceptance.md#semantic-booru-acceptance) for verified scope and remaining gaps. A feature being implemented is not proof that all deployment paths pass. Expect breaking changes in `dev`.
-
-## How it fits together
-
-```mermaid
-flowchart LR
-  UI[Web UI / API client] --> API[Go API]
-  API --> PG[(Processing PostgreSQL + pgvector)]
-  API --> Stage[Staging / upload receipts]
-  PG --> Coord[Coordinator]
-  Coord --> PG
-  PG --> Outbox
-  Outbox --> NATS[(NATS JetStream)]
-  NATS --> Ingest[Ingestion + security gate]
-  NATS --> Metadata[Metadata worker]
-  NATS --> AI[Embedding / attributes / vision]
-  Stage --> Ingest
-  Ingest -->|HTTP upload and verify| Booru[Moebooru]
-  Metadata -->|HTTP read| Booru
-  Booru --> Native[(Originals + native database)]
-  Ingest --> PG
-  Metadata --> PG
-  AI --> PG
-```
-
-PostgreSQL is the durable source of Processing job state. JetStream carries work notifications; leases and idempotent fenced commits protect against duplicate or stale execution. Storage is verified before staged originals are released. See [Architecture](docs/architecture.md).
-
-## Development and documentation
-
-| Reference | Contents |
-|---|---|
-| [Architecture](docs/architecture.md) | Components, plans, job lifecycle and recovery |
-| [Configuration](docs/configuration.md) | YAML, environment variables, secrets and Compose settings |
-| [Operations](docs/operations.md) | Bootstrap, health, recovery, backup and upgrade |
-| [Booru](docs/booru.md) | Pinned native image board, storage and metadata |
-| [UI development](docs/ui-development.md) | Web build, sessions, media and local development |
-| [Testing](docs/testing.md) | Unit, integration, E2E and isolated acceptance tests |
-| [Acceptance](docs/acceptance.md) | Historical results and outstanding verification |
-| [Security](docs/security.md) | Threat model, limitations and reporting |
-| [OpenAPI](api/openapi.yaml) | HTTP API contract |
-| [Backup reference](deploy/backup/README.md) | Backup and restore format, guards and drill |
-
-Developers use the Go version specified in `go.mod`. To check code without starting the production stack:
+For a fresh local installation, the basic backend starts with:
 
 ```bash
-make fmt-check vet test build
-make test-race
-make compose-config
-# With Node.js and pnpm installed:
-make web-install
-make web-test web-build
+git clone --branch dev https://github.com/sukanemoero/booeluo.git
+cd booeluo
+make secrets-init
+make bootstrap-plan
 ```
 
-Follow [testing.md](docs/testing.md) before any integration or live tests. Never test against a database, broker or image collection containing real user data.
+If the plan reports no refusals, continue:
 
-`main` is the stable branch; work is integrated on `dev` first. **All repository Markdown documentation must be written in English**, including README, guides, ADRs, handoffs and agent instructions. Keep operational guides beginner-friendly, preserve historical test evidence, and distinguish implemented code from verified deployment behavior.
+```bash
+make bootstrap
+make compose-up
+curl -fsS http://127.0.0.1:8080/health/ready
+```
 
-## Security
+Docker users should first set `CONTAINER_ENGINE=docker` in their terminal. The commands above start the backend, not the complete image library or browser UI.
 
-Keep the default loopback exposure, credentials and backups private. Moebooru's original-file URLs are not fully access-controlled. Do not expose the native service publicly or disable upload verification, external-transfer approval, or guarded-writeback requirements to make an installation succeed. For reporting, see [docs/security.md](docs/security.md#reporting-issues).
+Continue with the [permanent storage setup](docs/installation.md#11-enable-permanent-storage-in-moebooru-optional) to save images, then the [Web UI setup](docs/ui-development.md#local-web-ui-step-by-step) if you prefer to use the React interface.
+
+## Documentation
+
+| Guide | What you will find |
+|---|---|
+| [Installation](docs/installation.md) | Install booeluo from scratch and upload your first image |
+| [Web UI](docs/ui-development.md#local-web-ui-step-by-step) | Set up the browser interface and sign in |
+| [Configuration](docs/configuration.md) | Customize settings, connections, ports and credentials |
+| [Moebooru](docs/booru.md) | Set up and manage permanent image storage |
+| [Operations](docs/operations.md) | Start, stop, maintain, back up and restore your collection |
+| [Security](docs/security.md) | Understand exposure, credentials and image privacy |
+| [Architecture](docs/architecture.md) | Learn how the system works |
+| [API reference](api/openapi.yaml) | Integrate with booeluo using its HTTP API |
+
+## Technology
+
+booeluo uses Go for its processing services, PostgreSQL with pgvector for application data and vector search, NATS JetStream for background work, and React with TypeScript for its web interface. Moebooru stores the original images and native metadata separately.
+
+## Contributing
+
+See [Contributing](CONTRIBUTING.md) for development setup and [Testing](docs/testing.md) for the test suites. Known deployment limitations and verification results are documented in [Acceptance](docs/acceptance.md).

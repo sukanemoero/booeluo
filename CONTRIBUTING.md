@@ -1,0 +1,29 @@
+# Contributing to booeluo
+
+## Development setup
+
+Use the Go version specified in [go.mod](go.mod). For frontend development, use Node.js and pnpm as described in [docs/ui-development.md](docs/ui-development.md).
+
+```bash
+make fmt-check vet test build
+make test-race
+make compose-config
+make web-install
+make web-test web-build
+```
+
+Integration and acceptance tests require disposable infrastructure. Follow [docs/testing.md](docs/testing.md); never run tests against a real image collection, database or message broker.
+
+## Branches
+
+Development changes are integrated into `dev`; `main` is the stable branch.
+
+## Documentation
+
+All repository Markdown files are written in English, including README files, user guides, architecture decisions, handoffs and agent instructions. Keep the project README welcoming and focused on users. Put complete installation procedures and operational details in the relevant files under `docs/`.
+
+Use clear steps, explicit prerequisites, copyable commands and expected results in user guides. Preserve historical test evidence and clearly identify deployment limitations that have not been verified.
+
+## Security
+
+Do not commit credentials or personal images. Report security issues as described in [docs/security.md](docs/security.md#reporting-issues).
