@@ -46,7 +46,7 @@ func (h *VerifyStored) Step() string { return jobs.P2VerifyStoredStep }
 // fenced commit that records it. A revision that is not stored after a
 // succeeded ingestion step is a data-integrity failure (permanent, review).
 func (h *VerifyStored) Handle(ctx context.Context, t worker.Task) (worker.Commit, error) {
-	if !jobs.StoresPermanently(t.Job.PlanVersion) || t.Step.Name != jobs.P2VerifyStoredStep {
+	if !jobs.VerifiesStored(t.Job.PlanVersion) || t.Step.Name != jobs.P2VerifyStoredStep {
 		return nil, worker.Classified(jobs.ClassInvalidInput, CodeWrongPlan,
 			"verify_stored runs only in plans that store their input", nil)
 	}

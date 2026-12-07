@@ -47,7 +47,8 @@ const (
 // plan (p0-embedding-v1) only to fixture and staged_mock inputs.
 func PlanAcceptsSource(planVersion string, t SourceType) bool {
 	switch planVersion {
-	case P1StoragePlanVersion, P1StorageMetadataPlanVersion, P1MetadataRefreshPlanVersion, P2SemanticPlanVersion, P2SemanticV2PlanVersion:
+	case P1StoragePlanVersion, P1StorageMetadataPlanVersion, P1MetadataRefreshPlanVersion, P2SemanticPlanVersion, P2SemanticV2PlanVersion,
+		P2SemanticV3PlanVersion, P2SemanticV3RefreshPlanVersion:
 		return t == SourceStagedUpload
 	}
 	return t == SourceFixture || t == SourceStagedMock
@@ -115,7 +116,8 @@ func AcquiresMetadata(v string) bool {
 // /v1/uploads (the refresh plan is created only by the refresh endpoint).
 func IsUploadPlan(v string) bool {
 	switch v {
-	case P0PlanVersion, P1StoragePlanVersion, P1StorageMetadataPlanVersion, P2SemanticPlanVersion, P2SemanticV2PlanVersion:
+	case P0PlanVersion, P1StoragePlanVersion, P1StorageMetadataPlanVersion, P2SemanticPlanVersion, P2SemanticV2PlanVersion,
+		P2SemanticV3PlanVersion:
 		return true
 	}
 	return false
@@ -138,6 +140,10 @@ func PlanByVersion(v string) (Plan, error) {
 		return P2SemanticPlan(), nil
 	case P2SemanticV2PlanVersion:
 		return P2SemanticV2Plan(), nil
+	case P2SemanticV3PlanVersion:
+		return P2SemanticV3Plan(), nil
+	case P2SemanticV3RefreshPlanVersion:
+		return P2SemanticV3RefreshPlan(), nil
 	}
 	return Plan{}, fmt.Errorf("%w: unknown plan %q", ErrNotFound, v)
 }

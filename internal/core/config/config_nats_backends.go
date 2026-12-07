@@ -70,13 +70,18 @@ var natsAccountRe = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 // roleSteps lists the step subjects each worker role consumes; it decides
 // the role's backend. worker-ingestion also hosts verify_stored.
 // worker-attributes also hosts snapshot; worker-embedding also hosts
-// embed_image and index (integration C1).
+// embed_image and index (integration C1). p2-semantic-v3 (S4):
+// worker-vision also hosts the provider-backed region_detect and
+// compare_pair steps and compare_select (image-origin retrieval over the
+// stored vectors, no provider call); worker-attributes also hosts the
+// local region_analyze crops (it already reads stored originals in the
+// isolated decoder).
 var roleSteps = map[Role][]string{
 	RoleWorkerEmbedding:  {jobs.P0EmbeddingStep, jobs.P2EmbedImageStep, jobs.P2IndexStep},
 	RoleWorkerIngestion:  {jobs.P1IngestionStep, jobs.P2VerifyStoredStep},
 	RoleWorkerMetadata:   {jobs.P1MetadataStep},
-	RoleWorkerAttributes: {jobs.P2AttributesStep, jobs.P2SnapshotStep},
-	RoleWorkerVision:     {jobs.P2VisionStep},
+	RoleWorkerAttributes: {jobs.P2AttributesStep, jobs.P2SnapshotStep, jobs.P2RegionAnalyzeStep},
+	RoleWorkerVision:     {jobs.P2VisionStep, jobs.P2RegionDetectStep, jobs.P2CompareSelectStep, jobs.P2ComparePairStep},
 }
 
 // RoleSteps returns the step subjects role consumes (nil for non-workers).

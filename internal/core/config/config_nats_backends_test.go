@@ -174,10 +174,11 @@ func TestNATSBackendsEmbeddingRoleStepsTogether(t *testing.T) {
 	if _, err := loadBackends(t, RoleWorkerEmbedding, split, nil); err == nil || !strings.Contains(err.Error(), "two backends") {
 		t.Fatalf("split worker-embedding = %v", err)
 	}
-	if got := RoleSteps(RoleWorkerAttributes); len(got) != 2 || got[1] != "snapshot" {
+	if got := RoleSteps(RoleWorkerAttributes); len(got) != 3 || got[1] != "snapshot" || got[2] != "region_analyze" {
 		t.Fatalf("worker-attributes steps %v", got)
 	}
-	if got := RoleSteps(RoleWorkerVision); len(got) != 1 || got[0] != "vision" {
+	if got := RoleSteps(RoleWorkerVision); len(got) != 4 || got[0] != "vision" || got[1] != "region_detect" ||
+		got[2] != "compare_select" || got[3] != "compare_pair" {
 		t.Fatalf("worker-vision steps %v", got)
 	}
 }

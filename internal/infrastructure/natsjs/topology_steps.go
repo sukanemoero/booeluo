@@ -18,6 +18,12 @@ const (
 	EmbedImageConsumer   = "worker-embed-image"
 	IndexConsumer        = "worker-index"
 	SnapshotConsumer     = "worker-snapshot"
+	// p2-semantic-v3 region and comparison steps (S4); the children
+	// (region_analyze, compare_pair) are dispatched on their own subjects.
+	RegionDetectConsumer  = "worker-region-detect"
+	RegionAnalyzeConsumer = "worker-region-analyze"
+	CompareSelectConsumer = "worker-compare-select"
+	ComparePairConsumer   = "worker-compare-pair"
 )
 
 // p2StepConsumers lists the p2 role subjects in a stable order.
@@ -28,6 +34,10 @@ var p2StepConsumers = []struct{ step, durable, description string }{
 	{jobs.P2EmbedImageStep, EmbedImageConsumer, "embed_image step dispatches"},
 	{jobs.P2IndexStep, IndexConsumer, "index step dispatches"},
 	{jobs.P2SnapshotStep, SnapshotConsumer, "snapshot step dispatches"},
+	{jobs.P2RegionDetectStep, RegionDetectConsumer, "region_detect step dispatches"},
+	{jobs.P2RegionAnalyzeStep, RegionAnalyzeConsumer, "region_analyze child step dispatches"},
+	{jobs.P2CompareSelectStep, CompareSelectConsumer, "compare_select step dispatches"},
+	{jobs.P2ComparePairStep, ComparePairConsumer, "compare_pair child step dispatches"},
 }
 
 // StepConsumerConfig returns the durable consumer of a step's dispatch
