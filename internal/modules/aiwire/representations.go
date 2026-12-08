@@ -29,7 +29,20 @@ func bindRepresentation(b providers.RepresentationProfile, c *Conn) (Representat
 	}
 	params := ad.Params()
 	params["representation"] = version
-	params["modality"] = "text"
+	modality := "text"
+	scopes := []vectors.InputScope{vectors.ScopeText}
+	switch b.Name {
+	case "region":
+		modality = "image"
+		scopes = append(scopes, vectors.ScopeRegion)
+	case "enriched":
+		modality = "mixed"
+		scopes = append(scopes, vectors.ScopeEnriched)
+	}
+	params["modality"] = modality
+	if modality != "text" {
+		params["max_image_bytes"] = ad.Config().MaxImageBytes
+	}
 	// Full routing policy is identity for new profiles; never change the
 	// reviewed existing adapter's parameters/fingerprint.
 	routing, err := representationRoutingParams(b.Config.Routing)
@@ -49,8 +62,8 @@ func bindRepresentation(b providers.RepresentationProfile, c *Conn) (Representat
 	if err := pr.Validate(); err != nil {
 		return RepresentationBinding{}, err
 	}
-	sp := vectors.Space{ID: id, Dimension: pr.Dimension, Metric: vectors.Cosine, Normalization: vectors.NormNone, Description: fmt.Sprintf("%s text documents and text queries (%s)", b.Name, version)}
-	m := vectors.Member{SpaceID: id, ProfileID: pr.ID, Role: vectors.RoleBoth, Scopes: []vectors.InputScope{vectors.ScopeText}}
+	sp := vectors.Space{ID: id, Dimension: pr.Dimension, Metric: vectors.Cosine, Normalization: vectors.NormNone, Description: fmt.Sprintf("%s %s documents and text queries (%s)", b.Name, modality, version)}
+	m := vectors.Member{SpaceID: id, ProfileID: pr.ID, Role: vectors.RoleBoth, Scopes: scopes}
 	if err := sp.Validate(); err != nil {
 		return RepresentationBinding{}, err
 	}

@@ -229,6 +229,8 @@ type componentView struct {
 	Distance    float64 `json:"distance"`
 	ScoreKind   string  `json:"score_kind"`
 	Metric      string  `json:"metric"`
+	SubjectRef string `json:"subject_ref,omitempty"`
+	SnapshotID string `json:"snapshot_id,omitempty"`
 }
 
 type candidateView struct {
@@ -323,7 +325,7 @@ func viewSet(set knowledge.CandidateSet, hidden int) candidateSetView {
 		}
 		for _, k := range c.Components {
 			cv.Components = append(cv.Components, componentView{Origin: k.Origin, SpaceID: k.SpaceID, EmbeddingID: k.EmbeddingID,
-				InputScope: string(k.Scope), Rank: k.Rank, Distance: k.Distance, ScoreKind: "distance", Metric: string(k.Metric)})
+				InputScope: string(k.Scope), Rank: k.Rank, Distance: k.Distance, ScoreKind: "distance", Metric: string(k.Metric), SubjectRef:k.SubjectRef, SnapshotID:k.SnapshotID})
 		}
 		v.Candidates = append(v.Candidates, cv)
 		v.Ranking = append(v.Ranking, c.ID)

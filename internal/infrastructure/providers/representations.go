@@ -49,7 +49,9 @@ type RepresentationProfile struct {
 }
 
 // RepresentationNames is the bounded registry of implemented builders.
-func RepresentationNames() []string { return []string{"semantic", "affective"} }
+func RepresentationNames() []string {
+	return []string{"semantic", "affective", "subject", "region", "enriched"}
+}
 
 func applyProviderDefaults(p *Profiles, d ProviderDefaults) {
 	fill := func(dst *string, value string) {
@@ -85,7 +87,7 @@ func applyProviderDefaults(p *Profiles, d ProviderDefaults) {
 func resolveRepresentations(p Profiles, opts map[string]RepresentationOptions) ([]RepresentationProfile, error) {
 	for name := range opts {
 		if !slices.Contains(RepresentationNames(), name) {
-			return nil, errors.New("representations: unknown builder (supported: semantic, affective)")
+			return nil, errors.New("representations: unknown builder (supported: semantic, affective, subject, region, enriched)")
 		}
 	}
 	var out []RepresentationProfile
@@ -145,6 +147,14 @@ func (r *Registry) representationProblems(connOK map[string]bool) []error {
 		}
 		if !c.Supports(CapEmbeddingText) {
 			errs = append(errs, fmt.Errorf("representations.%s: connection must declare embedding.text", b.Name))
+			continue
+		}
+		if b.Name == "region" && !c.Supports(CapEmbeddingImage) || b.Name == "enriched" && !c.Supports(CapEmbeddingMixed) {
+			errs = append(errs, fmt.Errorf("representations.%s: connection lacks the required image or mixed capability", b.Name))
+			continue
+		}
+		if c.Billing != BillingFree && (b.Name == "region" || b.Name == "enriched") && b.Config.Prices.ImagePerM == "" {
+			errs = append(errs, fmt.Errorf("representations.%s: paid image input requires prices.image_per_m", b.Name))
 			continue
 		}
 		if _, err := NewEmbeddings(validationClient(c.Connection), b.Config); err != nil {

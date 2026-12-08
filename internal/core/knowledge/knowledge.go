@@ -189,6 +189,8 @@ type Component struct {
 	Rank        int
 	Distance    float64
 	Metric      vectors.Metric
+	SubjectRef string
+	SnapshotID string
 }
 
 // Candidate is one stable entry of a candidate set.

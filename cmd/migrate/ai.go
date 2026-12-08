@@ -157,7 +157,7 @@ func aiCheck(cfg *config.Config, out io.Writer) error {
 			MaxLogicalAttempts: a.MaxLogicalAttempts, MaxConcurrentPaid: a.MaxConcurrentPaid})
 	}
 	avail := aiwire.PlanAvailability(cfg.Providers, cat, "")
-	for _, v := range []string{"p2-semantic-v2", "p2-semantic-v3", "p2-semantic-v3-refresh", "p2-semantic-v4", "p2-semantic-v4-refresh"} {
+	for _, v := range []string{"p2-semantic-v2", "p2-semantic-v3", "p2-semantic-v3-refresh", "p2-semantic-v4", "p2-semantic-v4-refresh", "p2-semantic-v5", "p2-semantic-v5-refresh"} {
 		ok, reason := avail(v)
 		s.Plans[v] = aiPlans{Available: ok, Reason: reason}
 	}

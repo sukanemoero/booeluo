@@ -300,7 +300,7 @@ type Dispatch struct {
 // (ValidateSteps) and the dispatch envelope (messaging.Dispatch.Validate),
 // so an accepted plan can always be dispatched.
 func StepRequiresProfile(name string) bool {
-	return name == P0EmbeddingStep || name == P2EmbedSemanticStep || name == P2EmbedAffectiveStep
+	return name == P0EmbeddingStep || name == P2EmbedSemanticStep || name == P2EmbedAffectiveStep || name == P2EmbedSubjectStep || name == P2EmbedRegionStep || name == P2EmbedEnrichedStep
 }
 
 // ValidStepName reports whether s is a valid step name.

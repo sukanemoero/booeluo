@@ -18,6 +18,9 @@ const (
 	EmbedImageConsumer   = "worker-embed-image"
 	EmbedSemanticConsumer = "worker-embed-semantic"
 	EmbedAffectiveConsumer = "worker-embed-affective"
+	EmbedSubjectConsumer = "worker-embed-subject"
+	EmbedRegionConsumer = "worker-embed-region"
+	EmbedEnrichedConsumer = "worker-embed-enriched"
 	IndexConsumer        = "worker-index"
 	SnapshotConsumer     = "worker-snapshot"
 	// p2-semantic-v3 region and comparison steps (S4); the children
@@ -36,6 +39,9 @@ var p2StepConsumers = []struct{ step, durable, description string }{
 	{jobs.P2EmbedImageStep, EmbedImageConsumer, "embed_image step dispatches"},
 	{jobs.P2EmbedSemanticStep, EmbedSemanticConsumer, "embed_semantic step dispatches"},
 	{jobs.P2EmbedAffectiveStep, EmbedAffectiveConsumer, "embed_affective step dispatches"},
+	{jobs.P2EmbedSubjectStep, EmbedSubjectConsumer, "embed_subject step dispatches"},
+	{jobs.P2EmbedRegionStep, EmbedRegionConsumer, "embed_region step dispatches"},
+	{jobs.P2EmbedEnrichedStep, EmbedEnrichedConsumer, "embed_enriched step dispatches"},
 	{jobs.P2IndexStep, IndexConsumer, "index step dispatches"},
 	{jobs.P2SnapshotStep, SnapshotConsumer, "snapshot step dispatches"},
 	{jobs.P2RegionDetectStep, RegionDetectConsumer, "region_detect step dispatches"},

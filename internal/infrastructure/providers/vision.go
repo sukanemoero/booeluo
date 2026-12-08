@@ -67,6 +67,7 @@ const MaxVisionTokens = 768
 const MaxCompareTokens = 1536
 
 func (c VisionConfig) tokenLimit() int {
+	if c.AnalysisVersion == VisionAnalysisV3 { return MaxVisionV3Tokens }
 	if c.AnalysisVersion == VisionAnalysisV2 {
 		return MaxVisionV2Tokens
 	}
@@ -99,9 +100,9 @@ type Vision struct {
 func NewVision(c *Client, cfg VisionConfig) (*Vision, error) {
 	cfg = cfg.withDefaults()
 	switch cfg.AnalysisVersion {
-	case "", "v1", VisionAnalysisV2:
+	case "", "v1", VisionAnalysisV2, VisionAnalysisV3:
 	default:
-		return nil, errors.New("vision: analysis_version must be v1 or v2")
+		return nil, errors.New("vision: analysis_version must be v1, v2 or v3")
 	}
 	if !c.conn.Supports(CapVision) {
 		return nil, fmt.Errorf("provider connection %q does not declare capability %s", c.conn.Name, CapVision)
@@ -151,8 +152,11 @@ const visionPromptOverheadTokens = 900
 func (v *Vision) Estimate(w, h int) string {
 	img := int64((w+31)/32) * int64((h+31)/32)
 	overhead := int64(visionPromptOverheadTokens)
-	if v.cfg.AnalysisVersion == VisionAnalysisV2 {
+	switch v.cfg.AnalysisVersion {
+	case VisionAnalysisV2:
 		overhead = visionV2PromptOverheadTokens
+	case VisionAnalysisV3:
+		overhead = visionV3PromptOverheadTokens
 	}
 	in := cost(img+overhead, v.cfg.Prices.PromptPerM)
 	out := cost(int64(v.cfg.MaxTokens), v.cfg.Prices.CompletionPerM)
@@ -220,6 +224,7 @@ type visionOutput struct {
 	Caption       *string         `json:"caption"`
 	Tags          *[]string       `json:"tags"`
 	Understanding json.RawMessage `json:"understanding"`
+	SubjectAnalysis json.RawMessage `json:"subject_analysis"`
 }
 
 // Recognize implements provider.Recognizer.
@@ -279,7 +284,7 @@ func (v *Vision) validate(cr chatResponse, info provider.CallInfo) (provider.Vis
 	// is checked separately; missing data is never treated as absence.
 	cls, norm := provider.NormalizeClassification(provider.Classification{Domain: *out.Domain, Medium: *out.Medium,
 		Subjects: *out.Subjects, Composition: *out.Composition})
-	if v.cfg.AnalysisVersion == VisionAnalysisV2 {
+	if v.cfg.AnalysisVersion == VisionAnalysisV2 || v.cfg.AnalysisVersion == VisionAnalysisV3 {
 		u, err := decodeUnderstanding(out.Understanding)
 		if err != nil {
 			return provider.VisionResult{}, invalidOutput("output_schema_invalid", "model image understanding is invalid", info, err)
@@ -287,6 +292,13 @@ func (v *Vision) validate(cr chatResponse, info provider.CallInfo) (provider.Vis
 		cls.Understanding = u
 	} else if len(out.Understanding) != 0 {
 		return provider.VisionResult{}, invalidOutput("output_schema_invalid", "v2 understanding is not allowed by v1", info, nil)
+	}
+	if v.cfg.AnalysisVersion == VisionAnalysisV3 {
+		a, err := decodeSubjectAnalysis(out.SubjectAnalysis)
+		if err != nil { return provider.VisionResult{}, invalidOutput("output_schema_invalid", "model subject analysis is invalid", info, err) }
+		cls.SubjectAnalysis = a
+	} else if len(out.SubjectAnalysis) != 0 {
+		return provider.VisionResult{}, invalidOutput("output_schema_invalid", "subject analysis requires v3", info, nil)
 	}
 	if err := provider.ValidateClassification(cls); err != nil {
 		// Unreachable by construction; the error names the field only.

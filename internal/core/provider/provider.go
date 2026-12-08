@@ -216,6 +216,7 @@ type Classification struct {
 	Subjects      []string            `json:"subjects"`
 	Composition   string              `json:"composition"`
 	Understanding *ImageUnderstanding `json:"understanding,omitempty"`
+	SubjectAnalysis *SubjectAnalysis `json:"subject_analysis,omitempty"`
 }
 
 // VisionResult is a validated recognition result.
@@ -260,6 +261,10 @@ func ValidateClassification(c Classification) error {
 		if _, err := NormalizeUnderstanding(*c.Understanding); err != nil {
 			return err
 		}
+	}
+	if c.SubjectAnalysis != nil {
+		if c.Understanding == nil { return badSubject("requires image understanding") }
+		if _, err := NormalizeSubjectAnalysis(*c.SubjectAnalysis); err != nil { return err }
 	}
 	return nil
 }

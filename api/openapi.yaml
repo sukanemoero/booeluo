@@ -325,8 +325,8 @@ paths:
         - name: plan
           in: query
           required: false
-          description: Execution plan of the job (default `api.uploads.default_plan`). Version 4 additionally embeds semantic and affective snapshot documents when configured.
-          schema: {type: string, enum: [p0-embedding-v1, p1-storage-v1, p1-storage-v2, p2-semantic-v1, p2-semantic-v2, p2-semantic-v3, p2-semantic-v4]}
+          description: Execution plan of the job (default `api.uploads.default_plan`). Version 4 additionally embeds semantic and affective snapshot documents when configured. Version 5 adds subject, region and enriched representations with vision v3.
+          schema: {type: string, enum: [p0-embedding-v1, p1-storage-v1, p1-storage-v2, p2-semantic-v1, p2-semantic-v2, p2-semantic-v3, p2-semantic-v4, p2-semantic-v5]}
         - name: batch
           in: query
           required: false
@@ -1877,6 +1877,9 @@ paths:
         With `plan=p2-semantic-v4-refresh`, verifies storage and embeds the
         current semantic snapshot as separate semantic and affective text
         documents instead, without resending the image or rerunning vision.
+        With `plan=p2-semantic-v5-refresh`, also embeds the existing subject
+        documents, detects and embeds genuine region crops, and embeds the
+        whole derivative with semantic text. Does not rerun vision.
         No snapshot or no applicable evidence is reported as an optional step failure.
         Takes no body; `Idempotency-Key` is required. At most one refresh
         per revision and refresh plan is in progress (returned with `200`).
@@ -1885,7 +1888,7 @@ paths:
         - $ref: '#/components/parameters/IdempotencyKey'
         - name: plan
           in: query
-          schema: {type: string, enum: [p2-semantic-v3-refresh, p2-semantic-v4-refresh], default: p2-semantic-v3-refresh}
+          schema: {type: string, enum: [p2-semantic-v3-refresh, p2-semantic-v4-refresh, p2-semantic-v5-refresh], default: p2-semantic-v3-refresh}
       responses:
         '202':
           description: Refresh job accepted.
@@ -3656,6 +3659,8 @@ components:
                     distance: {type: number, description: Raw metric value (smaller is closer); not a probability}
                     score_kind: {type: string, enum: [distance]}
                     metric: {type: string}
+                    subject_ref: {type: string, description: Observation UUID/local subject key; not an entity identity}
+                    snapshot_id: {type: string, format: uuid, description: Immutable source snapshot when applicable}
         hidden_candidates: {type: integer}
         reranks: {type: array, items: {$ref: '#/components/schemas/RerankRun'}}
         ranking: {type: array, items: {type: string, format: uuid}}
@@ -3885,6 +3890,18 @@ components:
         job_id: {type: string, format: uuid}
         created_at: {type: string, format: date-time}
         regions: {type: array, items: {$ref: '#/components/schemas/Region'}}
+        subject_bindings:
+          type: array
+          description: Proposed mutual-best same-derivative associations; IoU is geometric overlap, not identity confidence.
+          items:
+            type: object
+            required: [subject_ref, region_id, snapshot_id, iou, method]
+            properties:
+              subject_ref: {type: string}
+              region_id: {type: string, format: uuid}
+              snapshot_id: {type: string, format: uuid}
+              iou: {type: number, minimum: 0, maximum: 1}
+              method: {type: string, enum: [subject-region-iou.v1]}
     ComparisonImageRef:
       type: object
       required: [asset_id, revision]

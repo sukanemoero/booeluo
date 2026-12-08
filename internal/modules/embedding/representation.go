@@ -32,6 +32,12 @@ func RepresentationVersion(name string) (string, error) {
 		return "semantic-document.v1", nil
 	case "affective":
 		return "affective-document.v1", nil
+	case "subject":
+		return "subject-document.v1", nil
+	case "region":
+		return "region-image-1024.v1", nil
+	case "enriched":
+		return "enriched-whole-1536.v1", nil
 	default:
 		return "", fmt.Errorf("%w: unknown representation", jobs.ErrInvalidArgument)
 	}
@@ -100,8 +106,8 @@ func (b SnapshotBuilder) Build(ctx context.Context, ref content.RevisionRef) (Bu
 // fused tags are indexed. Facets and impressions cannot reintroduce a
 // human-rejected tag or turn a subjective interpretation into a fact.
 func RepresentationText(name string, raw []byte) (string, error) {
-	if _, err := RepresentationVersion(name); err != nil {
-		return "", err
+	if name != "semantic" && name != "affective" {
+		return "", fmt.Errorf("%w: not a snapshot text representation", jobs.ErrInvalidArgument)
 	}
 	if len(raw) == 0 || len(raw) > evidence.MaxSnapshotBytes {
 		return "", fmt.Errorf("%w: snapshot content bound", jobs.ErrInvalidArgument)

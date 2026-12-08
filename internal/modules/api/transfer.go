@@ -36,6 +36,10 @@ type RepresentationRefreshService interface {
 	CreateRepresentationRefresh(ctx context.Context, principal string, admin bool, assetID, key, traceID string, b jobs.SemanticBindings) (jobs.Job, bool, error)
 }
 
+type FineGrainedRefreshService interface {
+	CreateFineGrainedRefresh(ctx context.Context,principal string,admin bool,assetID,key,traceID string,b jobs.SemanticBindings)(jobs.Job,bool,error)
+}
+
 // MaxApprovalBatch bounds the admin bulk approval.
 const MaxApprovalBatch = 50
 
@@ -216,7 +220,7 @@ func (s *Server) refreshAnalysis(w http.ResponseWriter, r *http.Request, p *prin
 	q := r.URL.Query()
 	if r.URL.RawQuery != "" {
 		values := q["plan"]
-		if len(q) != 1 || len(values) != 1 || (values[0] != jobs.P2SemanticV3RefreshPlanVersion && values[0] != jobs.P2RepresentationRefreshPlanVersion) {
+		if len(q) != 1 || len(values) != 1 || (values[0] != jobs.P2SemanticV3RefreshPlanVersion && values[0] != jobs.P2RepresentationRefreshPlanVersion && values[0] != jobs.P2FineGrainedRefreshPlanVersion) {
 			s.writeError(w, r, newError(http.StatusBadRequest, "invalid_refresh_plan", "plan must select a supported refresh version"))
 			return
 		}
@@ -231,7 +235,11 @@ func (s *Server) refreshAnalysis(w http.ResponseWriter, r *http.Request, p *prin
 	var job jobs.Job
 	var created bool
 	var err error
-	if version == jobs.P2RepresentationRefreshPlanVersion {
+	if version==jobs.P2FineGrainedRefreshPlanVersion {
+		reps,ok:=s.st.Analysis.(FineGrainedRefreshService)
+		if !ok {s.writeError(w,r,errAnalysisNotEnabled);return}
+		job,created,err=reps.CreateFineGrainedRefresh(r.Context(),p.name,p.admin,id,key,traceID,jobs.BindingsOf(plan))
+	} else if version == jobs.P2RepresentationRefreshPlanVersion {
 		reps, ok := s.st.Analysis.(RepresentationRefreshService)
 		if !ok { s.writeError(w, r, errAnalysisNotEnabled); return }
 		job, created, err = reps.CreateRepresentationRefresh(r.Context(), p.name, p.admin, id, key, traceID, jobs.BindingsOf(plan))

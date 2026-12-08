@@ -134,6 +134,9 @@ func (r *Runtime) Bindings() jobs.SemanticBindings {
 		switch rep.Name {
 		case "semantic": b.Semantic = rep.Profile.ID
 		case "affective": b.Affective = rep.Profile.ID
+		case "subject": b.Subject=rep.Profile.ID
+		case "region": b.RegionEmbedding=rep.Profile.ID
+		case "enriched": b.Enriched=rep.Profile.ID
 		}
 	}
 	return b

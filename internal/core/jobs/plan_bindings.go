@@ -12,6 +12,9 @@ const (
 	BindingCompare   = "compare"
 	BindingSemantic  = "semantic"
 	BindingAffective = "affective"
+	BindingSubject = "subject"
+	BindingRegionEmbedding = "region_embedding"
+	BindingEnriched = "enriched"
 )
 
 // SemanticBindings are the provider profile ids bound to the provider
@@ -23,7 +26,7 @@ const (
 // the plan document and of the request hash, and an accepted job keeps the
 // document persisted with it (BindingsOf, BoundPlan), whatever is
 // configured later.
-type SemanticBindings struct{ Vision, Embedding, Detect, Compare, Semantic, Affective string }
+type SemanticBindings struct{ Vision, Embedding, Detect, Compare, Semantic, Affective, Subject, RegionEmbedding, Enriched string }
 
 // DefaultSemanticBindings returns the pinned profile ids. Plans built with
 // them have the documents and request hashes the fixed plans always had.
@@ -60,6 +63,10 @@ func (SemanticBindings) Requires(version string) []string {
 		return []string{BindingVision, BindingEmbedding, BindingRegions, BindingCompare, BindingSemantic, BindingAffective}
 	case P2RepresentationRefreshPlanVersion:
 		return []string{BindingSemantic, BindingAffective}
+	case P2FineGrainedPlanVersion:
+		return []string{BindingVision, BindingEmbedding, BindingRegions, BindingCompare, BindingSemantic, BindingAffective, BindingSubject, BindingRegionEmbedding, BindingEnriched}
+	case P2FineGrainedRefreshPlanVersion:
+		return []string{BindingRegions, BindingSemantic, BindingAffective, BindingSubject, BindingRegionEmbedding, BindingEnriched}
 	case P2SemanticV3RefreshPlanVersion:
 		return []string{BindingRegions, BindingCompare}
 	}
@@ -81,6 +88,12 @@ func (b SemanticBindings) get(capability string) string {
 		return b.Semantic
 	case BindingAffective:
 		return b.Affective
+	case BindingSubject:
+		return b.Subject
+	case BindingRegionEmbedding:
+		return b.RegionEmbedding
+	case BindingEnriched:
+		return b.Enriched
 	}
 	return ""
 }
@@ -138,6 +151,15 @@ func PlanWithBindings(version string, b SemanticBindings) (Plan, error) {
 	case P2RepresentationRefreshPlanVersion:
 		if b.Semantic == b.Affective { return Plan{}, fmt.Errorf("%w: representation profiles must be distinct", ErrInvalidArgument) }
 		return p2RepresentationRefresh(b), nil
+	case P2FineGrainedPlanVersion, P2FineGrainedRefreshPlanVersion:
+		seen := map[string]bool{}
+		for _, id := range []string{b.Semantic,b.Affective,b.Subject,b.RegionEmbedding,b.Enriched,b.Embedding} {
+			if id == "" {continue}
+			if seen[id] {return Plan{},fmt.Errorf("%w: representation profiles must be distinct",ErrInvalidArgument)}
+			seen[id]=true
+		}
+		if version==P2FineGrainedPlanVersion {return p2FineGrainedPlan(b),nil}
+		return p2FineGrainedRefresh(b),nil
 	case P2SemanticV3RefreshPlanVersion:
 		return p2SemanticV3Refresh(b), nil
 	}
@@ -160,6 +182,12 @@ func BindingsOf(p Plan) SemanticBindings {
 			b.Semantic = s.ProfileID
 		case P2EmbedAffectiveStep:
 			b.Affective = s.ProfileID
+		case P2EmbedSubjectStep:
+			b.Subject=s.ProfileID
+		case P2EmbedRegionStep:
+			b.RegionEmbedding=s.ProfileID
+		case P2EmbedEnrichedStep:
+			b.Enriched=s.ProfileID
 		case P2RegionDetectStep:
 			b.Detect = s.ProfileID
 		case P2CompareSelectStep:

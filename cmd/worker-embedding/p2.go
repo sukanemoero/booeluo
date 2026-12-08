@@ -129,12 +129,17 @@ func startP2(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool, conn *
 	if err != nil { return fail(err) }
 	for _, rep := range prov.Representations {
 		step := jobs.P2EmbedSemanticStep
-		if rep.Name == "affective" { step = jobs.P2EmbedAffectiveStep }
+		switch rep.Name {
+		case "affective":step=jobs.P2EmbedAffectiveStep
+		case "subject":step=jobs.P2EmbedSubjectStep
+		case "region":step=jobs.P2EmbedRegionStep
+		case "enriched":step=jobs.P2EmbedEnrichedStep
+		}
 		if routes.BackendFor(step) != cfg.NATSBackend() {
 			return fail(fmt.Errorf("representation step %s must be routed to the worker-embedding backend %q", step, cfg.NATSBackend()))
 		}
 	}
-	if out.representations, err = startRepresentations(ctx, pool, conn, profiles, prov, opts, log); err != nil {
+	if out.representations, err = startRepresentations(ctx, pool, conn, profiles, prov, &derivatives.Source{Artifacts: attrs, Files: arts}, opts, log); err != nil {
 		return fail(err)
 	}
 	log.Info("p2 embed_image and index steps enabled", "profile_id", profile.ID, "space_id", sp.ID,

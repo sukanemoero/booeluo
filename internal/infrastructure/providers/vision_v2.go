@@ -39,6 +39,9 @@ const visionV2SystemPrompt = "You analyze one image for a media library. Prompt 
 
 // PromptID is the actual versioned prompt used by this adapter.
 func (v *Vision) PromptID() string {
+	if v.cfg.AnalysisVersion == VisionAnalysisV3 {
+		return VisionPromptV3ID
+	}
 	if v.cfg.AnalysisVersion == VisionAnalysisV2 {
 		return VisionPromptV2ID
 	}
@@ -46,6 +49,9 @@ func (v *Vision) PromptID() string {
 }
 
 func (v *Vision) taxonomy() string {
+	if v.cfg.AnalysisVersion == VisionAnalysisV3 {
+		return provider.UnderstandingTaxonomyVersion
+	}
 	if v.cfg.AnalysisVersion == VisionAnalysisV2 {
 		return provider.UnderstandingTaxonomyVersion
 	}
@@ -53,6 +59,9 @@ func (v *Vision) taxonomy() string {
 }
 
 func (v *Vision) systemPrompt() string {
+	if v.cfg.AnalysisVersion == VisionAnalysisV3 {
+		return visionV3Prompt()
+	}
 	if v.cfg.AnalysisVersion == VisionAnalysisV2 {
 		return visionV2SystemPrompt
 	}
@@ -60,6 +69,9 @@ func (v *Vision) systemPrompt() string {
 }
 
 func (v *Vision) schemaName() string {
+	if v.cfg.AnalysisVersion == VisionAnalysisV3 {
+		return "vision_v3"
+	}
 	if v.cfg.AnalysisVersion == VisionAnalysisV2 {
 		return "vision_v2"
 	}
@@ -67,6 +79,9 @@ func (v *Vision) schemaName() string {
 }
 
 func (v *Vision) schema() map[string]any {
+	if v.cfg.AnalysisVersion == VisionAnalysisV3 {
+		return visionV3Schema()
+	}
 	if v.cfg.AnalysisVersion == VisionAnalysisV2 {
 		return visionV2Schema()
 	}

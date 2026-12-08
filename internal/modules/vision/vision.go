@@ -228,6 +228,15 @@ func Observations(ref content.RevisionRef, artifactID, profileID, requestRef str
 		cv["understanding"] = u
 		cv["understanding_untrusted_text"] = true
 	}
+	if c.SubjectAnalysis != nil {
+		if c.Understanding == nil || !content.ValidUUID(artifactID) { return nil, fmt.Errorf("%w: subject analysis requires a verified input artifact", jobs.ErrInvalidArgument) }
+		a, err := provider.NormalizeSubjectAnalysis(*c.SubjectAnalysis)
+		if err != nil { return nil, err }
+		cv["subject_taxonomy"] = provider.SubjectTaxonomyVersion
+		cv["subject_analysis"] = a
+		cv["subject_input_artifact_id"] = artifactID
+		cv["subject_analysis_untrusted_text"] = true
+	}
 	if n := r.Normalization; n != nil && n.Changed() {
 		// Provenance of the tolerant normalization: which fields were
 		// mapped and the sanitized, bounded raw model values (untrusted

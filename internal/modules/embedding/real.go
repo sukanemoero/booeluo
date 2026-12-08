@@ -51,6 +51,8 @@ type VectorOptions struct {
 	Derivatives providerstep.DerivativeSource
 	// InputBuilder overrides the whole-image derivative source (snapshot text).
 	InputBuilder VectorInputBuilder
+	BatchBuilder BatchInputBuilder
+	BatchCommit BatchVectorCommitter
 	Reuse interface { FindReusableVector(context.Context, string, string, vectors.Input) ([]float32, bool, error) }
 	Profiles    ProfileReader
 	Embedder    RemoteEmbedder
@@ -88,7 +90,10 @@ func NewVectorHandler(o VectorOptions) (*VectorHandler, error) {
 	if o.Space.Dimension != o.Profile.Dimension {
 		return nil, fmt.Errorf("embedding: profile dimension %d differs from space dimension %d", o.Profile.Dimension, o.Space.Dimension)
 	}
-	if o.Revisions == nil || (o.Derivatives == nil && o.InputBuilder == nil) || o.Profiles == nil || o.Embedder == nil || o.Commit == nil || o.Transfer == nil {
+	if o.BatchBuilder != nil && (o.BatchCommit == nil || o.InputBuilder != nil) {
+		return nil, errors.New("embedding: batch builder needs an exclusive batch committer")
+	}
+	if o.Revisions == nil || (o.Derivatives == nil && o.InputBuilder == nil && o.BatchBuilder == nil) || o.Profiles == nil || o.Embedder == nil || o.Commit == nil || o.Transfer == nil {
 		return nil, errors.New("embedding: revisions, input builder or derivatives, profiles, embedder, committer and transfer checker are required")
 	}
 	if err := o.Guard.Validate(); err != nil {
@@ -123,6 +128,7 @@ func (h *VectorHandler) Handle(ctx context.Context, t worker.Task) (worker.Commi
 	if err := providerstep.RequireTransfer(ctx, h.o.Transfer, ref.AssetID); err != nil {
 		return nil, err
 	}
+	if h.o.BatchBuilder != nil { return h.handleBatch(ctx,t,ref) }
 	var built BuiltInput
 	if h.o.InputBuilder != nil {
 		built, err = h.o.InputBuilder.Build(ctx, ref)

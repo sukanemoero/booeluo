@@ -892,6 +892,25 @@ Requirements of the services in the Compose deployment: with AI enabled, `worker
 
 **One vector space for images and text.** The visual embedding profile serves both the stored images and the text of a search query: a text query is embedded with the same model into the same vector space, and compared with the image vectors there. Vectors of different models are not comparable, so a separate text-only embedding provider cannot query image vectors. The visual model must accept images and text, and its connection must declare `embedding.image` and `embedding.text`. The optional semantic and affective text representations have their own compatible text-only spaces.
 
+#### Experimental fine-grained representations (v5)
+
+The v3 vision analysis contract adds bounded observation-local subjects and relations to the v2 image-level understanding. Set a **new** `profiles.vision.id`, `analysis_version: v3`, and `max_tokens: 8192` (the v3 default). Never repurpose a v1/v2 profile ID. Boxes are unverified proposals in normalized whole-derivative coordinates, not detector results. The existing snapshot API carries `subject_analysis`, `subject_taxonomy`, and the input artifact identity. No subject tag is automatically promoted to a Booru tag.
+
+Enable the following opt-in representations alongside the existing semantic/affective settings (each inherits the effective embedding profile and accepts the existing explicit overrides):
+
+```yaml
+representations:
+  semantic: {enabled: true}
+  affective: {enabled: true}
+  subject: {enabled: true}
+  region: {enabled: true}
+  enriched: {enabled: true}
+```
+
+`subject` produces one bounded text document per visible subject, preserving the observation UUID/local ID in storage. An ambiguous source on refresh fails rather than merges subjects across analyses. `region` waits for the same job's region fan-out and embeds only genuine committed non-synthetic crops. `enriched` embeds the verified whole-image derivative together with the semantic document in one mixed input. Region requires `embedding.image` and `embedding.text`; enriched requires `embedding.mixed` and `embedding.text`. Image prices are explicit for paid connections. Declared capabilities are not proof that an upstream model supports mixed batches; verify approved fixtures first.
+
+Provision migration 0029, profiles/spaces and the three new consumers before admitting `p2-semantic-v5`. It requires the v3 vision contract and all five representation bindings, and extends v4 with three optional steps. `p2-semantic-v5-refresh` (existing analysis refresh API, empty body and idempotency key) uses the existing snapshot and whole derivative, reruns region detection/crops but does not rerun vision; a v2-only snapshot cannot produce subject documents. Missing evidence is an explicit optional failure, not a zero vector. No existing job plan is rewritten. Each enabled representation uses a separate immutable space; per-asset transfer approval and provider budgets still apply to text and images. Batch size is at most eight, with a combined sent image payload bound of 8 MiB before encoding. Region crop status remains the original crop-step status; the independent embedding job result records vector IDs. The snapshot/subject and exact derivative source are retained in vector records. Search `subject` with scope `text`, `region` with scope `region`, and `enriched` with scope `enriched` via single-space text search. Candidate components include subject and snapshot references when present. Region reads may include geometric `subject_bindings` only for the same input artifact, compatible labels, and mutually best IoU at least 0.5 with margin 0.1; these are not entity links. Subject-level hard constraints, region-level multi-space fusion, and calibrated scoring remain subsequent work.
+
 #### Multi-space text retrieval
 
 The API may search 2..4 distinct registered spaces with the same text in `POST /v1/search/text`: supply `targets` with each `space_id`, `query_profile_id`, and explicit `scopes` (`full`, `text` or `enriched`), instead of the single-space fields. Obtain IDs from `GET /v1/search/spaces` and the effective `migrate -ai-check` catalog. A registered historical profile that is not served by the current API configuration is rejected before provider calls. This is opt-in per request; existing single-space requests and `/v1/search/hybrid` keep their meanings.

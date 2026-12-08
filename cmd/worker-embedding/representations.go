@@ -4,6 +4,9 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"slices"
+
+	"github.com/sukanemoero/booeluo/internal/infrastructure/derivatives"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/sukanemoero/booeluo/internal/core/jobs"
@@ -22,7 +25,7 @@ type representationRuntime struct {
 }
 
 func startRepresentations(ctx context.Context, pool *pgxpool.Pool, conn *natsjs.Conn, profiles *postgres.ProfileStore,
-	prov *aiwire.Runtime, opts worker.Options, log *slog.Logger) ([]representationRuntime, error) {
+	prov *aiwire.Runtime, source *derivatives.Source, opts worker.Options, log *slog.Logger) ([]representationRuntime, error) {
 	var out []representationRuntime
 	vs := postgres.NewVectorStore(pool)
 	for _, rep := range prov.Representations {
@@ -32,6 +35,12 @@ func startRepresentations(ctx context.Context, pool *pgxpool.Pool, conn *natsjs.
 			step, consumer = jobs.P2EmbedSemanticStep, natsjs.EmbedSemanticConsumer
 		case "affective":
 			step, consumer = jobs.P2EmbedAffectiveStep, natsjs.EmbedAffectiveConsumer
+		case "subject":
+			step, consumer = jobs.P2EmbedSubjectStep, natsjs.EmbedSubjectConsumer
+		case "region":
+			step, consumer = jobs.P2EmbedRegionStep, natsjs.EmbedRegionConsumer
+		case "enriched":
+			step, consumer = jobs.P2EmbedEnrichedStep, natsjs.EmbedEnrichedConsumer
 		default:
 			return nil, fmt.Errorf("unknown representation binding")
 		}
@@ -49,14 +58,33 @@ func startRepresentations(ctx context.Context, pool *pgxpool.Pool, conn *natsjs.
 		if err != nil {
 			return nil, err
 		}
-		if m.Role != rep.Member.Role || len(m.Scopes) != 1 || m.Scopes[0] != rep.Member.Scopes[0] {
+		scopes := slices.Clone(m.Scopes)
+		want := slices.Clone(rep.Member.Scopes)
+		slices.Sort(scopes)
+		slices.Sort(want)
+		if m.Role != rep.Member.Role || !slices.Equal(scopes, want) {
 			return nil, fmt.Errorf("%w: representation space member mismatch", jobs.ErrConflict)
 		}
 		ec := rep.Config
-		handler, err := embedding.NewVectorHandler(embedding.VectorOptions{StepName: step, Profile: rep.Profile, Space: sp,
+		o := embedding.VectorOptions{StepName: step, Profile: rep.Profile, Space: sp,
 			Revisions: postgres.NewAttributesStore(pool), Profiles: profiles, Embedder: rep.Adapter, Guard: rep.Conn.Guard(), Commit: vs,
-			Transfer: postgres.NewTransferStore(pool), Reuse: vs, InputBuilder: embedding.SnapshotBuilder{Name: rep.Name, Snapshots: postgres.NewSemanticStore(pool).Evidence()},
-			Routing: ec.Routing, Upstream: ec.Routing.Upstream(), Price: ec.Prices.Snapshot, Bounds: budget.FormatBounds("dimensions", ec.Dimensions), Log: log})
+			Transfer: postgres.NewTransferStore(pool), Reuse: vs,
+			Routing: ec.Routing, Upstream: ec.Routing.Upstream(), Price: ec.Prices.Snapshot, Bounds: budget.FormatBounds("dimensions", ec.Dimensions), Log: log}
+		sn := postgres.NewSemanticStore(pool).Evidence()
+		switch rep.Name {
+		case "semantic", "affective":
+			o.InputBuilder = embedding.SnapshotBuilder{Name: rep.Name, Snapshots: sn}
+		case "subject":
+			o.BatchBuilder = embedding.SubjectBuilder{Snapshots: sn}
+			o.BatchCommit = vs
+		case "region":
+			o.BatchBuilder = embedding.RegionBuilder{Regions: postgres.NewRegionStore(pool), Derivatives: source}
+			o.BatchCommit = vs
+		case "enriched":
+			o.BatchBuilder = embedding.EnrichedBuilder{Snapshots: sn, Derivatives: source}
+			o.BatchCommit = vs
+		}
+		handler, err := embedding.NewVectorHandler(o)
 		if err != nil {
 			return nil, err
 		}

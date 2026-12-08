@@ -402,6 +402,7 @@ type Set struct {
 	StepID     string
 	CreatedAt  time.Time
 	Regions    []Region
+	SubjectBindings []SubjectRegionBinding
 }
 
 // Region is one persisted region.
