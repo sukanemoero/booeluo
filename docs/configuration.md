@@ -557,7 +557,7 @@ When AI is enabled, a provider file that cannot be used stops `migrate`, and the
 
 | Key | Default | Allowed |
 |---|---|---|
-| `region_mode` | `characters` | when the region detection and comparison steps of `p2-semantic-v3` run: `always`, `characters` (only when the vision result reports an anime/comics/games or mixed domain, or a character subject) or `never` |
+| `region_mode` | `characters` | when region detection and comparison run: `always`, `characters`, or `never`. Legacy vision v1 keeps its ACG/mixed/character rule; vision v2 uses visible subject counts, and automatic comparison has a separate fictional-character origin gate even in `always` mode. |
 | `compare_candidates` | `8` | 1 .. 8 retrieval candidates that comparison pairs are planned from |
 | `worker.*` | `concurrency` 1, `lease_duration` 60s, `renew_interval` 20s, `handler_timeout` 4m, `retry_backoff_base` 30s, `retry_backoff_max` 10m, `max_input_bytes` 4 MiB; otherwise as [`worker`](#worker-worker-embedding-role-only) | the keys and bounds of `worker`, reported as `vision.worker.*`; `fixture_root` and `staging_root` are unused. `shutdown.timeout` must exceed `vision.worker.drain_deadline` + 2 x `vision.worker.store_timeout`. |
 
@@ -787,7 +787,8 @@ Keys of individual blocks:
 
 | Block | Key | Default | Allowed |
 |---|---|---|---|
-| `vision` | `max_tokens` | `768` | 16 .. 768 |
+| `vision` | `analysis_version` | `v1` (also when omitted) | `v1` or opt-in `v2`; v2 requires a new profile id and a version-2 provider file |
+| `vision` | `max_tokens` | `768` (v1), `4096` (v2) | 16 .. 768 (v1), 16 .. 4096 (v2) |
 | `vision`, `regions`, `compare` | `temperature` | `0` | 0 .. 1 |
 | `vision`, `regions`, `compare` | `reasoning_effort` | `none` | `none` or `low` (sent by the `openrouter` dialect) |
 | `vision`, `embedding`, `regions`, `compare` | `max_long_side` | `1536` | 64 .. 1536 pixels of the image sent |
@@ -800,6 +801,27 @@ Keys of individual blocks:
 | `compare` | `max_tokens` | `1536` | 16 .. 1536 |
 
 `rerank` has only the common keys. `embedding` uses `prices.prompt_per_m` for text tokens and `prices.image_per_m` for image tokens.
+
+#### Experimental multi-dimensional vision (v2)
+
+The v1 profile remains the default. To test v2, copy your existing version-2 provider file and change only the following entries in `profiles.vision`; retain its connection, model, routing, prices and privacy restrictions. Do not overwrite a reviewed profile definition.
+
+```yaml
+profiles:
+  vision:
+    id: or-qwen4-understanding-v2
+    analysis_version: v2
+    max_tokens: 4096
+    # Keep the existing connection, model, routing and price settings.
+```
+
+Register the new profile using the existing migration/provisioning procedure and restart the affected services with the same file. Drain or finish jobs bound to the previous vision profile before switching; an accepted job retains its profile binding. No SQL migration or re-upload is required for the new contract. Existing v1 observations and vectors stay valid. A larger completion bound and prompt allowance can increase budget reservations and actual cost; verify model limits and budget against authorized, non-private fixtures before use.
+
+The `booeluo-vision-v2` contract extends the classification observation with an `understanding` object: content kind, separate estimated photographic-person and fictional-character count bands (`none`, `one`, `few`, `many`, `unknown`), thirteen image-level facets, and optional subjective impressions. `present`, `absent`, `unknown` and `not_applicable` are distinct; missing or malformed required fields reject the optional vision output. Impressions are tentative descriptions supported by references to visible feature tags, not probabilities or facts about a person. All text is untrusted model output. Up to 48 distinct objective candidates (including the original flat tags) enter the existing unscored model-tag flow, with the full bounded facets retained in the classification. Impressions are not projected to Booru tags or automatically adopted as facts.
+
+For v2, `region_mode: characters` selects region detection only when a visible photographic person or fictional character is reported; unknown is not counted as absence. The automatic ACG comparison **origin** must have a positive fictional-character count, ACG/mixed domain and no reported photographic people (unknown does not pass). `always` can override region selection, not the v2 comparison origin gate. Existing v1 routing, bounded region fan-out, candidate-side comparison safeguards and external-transfer approval remain unchanged.
+
+The current snapshot exposes the extension through its classification observations; this is not a new endpoint. This patch does not add per-subject attribute binding, OCR, semantic/affective vector indexes, automatic re-analysis of existing images or new search modes. The existing reranker can consume projected unscored factual tags under the existing policy; it does not yet search subjective impressions. Mock results are fixed fixtures, not relevance or quality tests. Validate model coverage, subjective consistency and hard-negative retrieval on approved fixtures before treating v2 as production-ready.
 
 ### Authentication and secret references
 

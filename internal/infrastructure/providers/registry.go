@@ -468,9 +468,12 @@ func (r *Registry) resolveKey(name string, spec ConnectionSpec) (secrets.Secret,
 
 // Validate checks the registry and reports every problem, each prefixed
 // with its YAML path. It reads no key and no TLS file. A legacy registry
-// is checked exactly like BuildPlanOnly checks its Config.
+// only binds the original pinned vision profile.
 func (r *Registry) Validate() error {
 	if r.Legacy() {
+		if r.legacy.Vision.AnalysisVersion == VisionAnalysisV2 {
+			return errors.New("vision: v2 requires a versioned provider file and a new profile id")
+		}
 		_, err := BuildPlanOnly(r.legacy)
 		return err
 	}

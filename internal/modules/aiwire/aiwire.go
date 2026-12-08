@@ -58,10 +58,14 @@ func IsLoopbackURL(raw string) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
-// VisionProfile is the profile p's vision adapter serves.
+// VisionProfile is the legacy pinned v1 profile the vision adapter serves.
+// A v2 adapter must instead bind a new ID through the versioned registry.
 func VisionProfile(cfg providers.Config, ad providers.Adapters) (jobs.Profile, error) {
 	if ad.Vision == nil {
 		return jobs.Profile{}, errors.New("aiwire: no vision model configured")
+	}
+	if ad.Vision.PromptID() != providers.VisionPromptID {
+		return jobs.Profile{}, errors.New("aiwire: vision v2 requires the versioned provider registry and a new id")
 	}
 	params, err := jobs.CanonicalParams(ad.Vision.Params())
 	if err != nil {

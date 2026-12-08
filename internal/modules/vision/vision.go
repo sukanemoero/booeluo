@@ -217,6 +217,17 @@ func Observations(ref content.RevisionRef, artifactID, profileID, requestRef str
 	c := r.Classification
 	cv := map[string]any{"taxonomy": provider.TaxonomyVersion, "domain": c.Domain,
 		"medium": c.Medium, "subjects": c.Subjects, "composition": c.Composition}
+	if c.Understanding != nil {
+		u, err := provider.NormalizeUnderstanding(*c.Understanding)
+		if err != nil {
+			return nil, err
+		}
+		// Classification observations already flow through the snapshot and
+		// API with source provenance. Do not promote interpretations to tags.
+		cv["taxonomy"] = provider.UnderstandingTaxonomyVersion
+		cv["understanding"] = u
+		cv["understanding_untrusted_text"] = true
+	}
 	if n := r.Normalization; n != nil && n.Changed() {
 		// Provenance of the tolerant normalization: which fields were
 		// mapped and the sanitized, bounded raw model values (untrusted

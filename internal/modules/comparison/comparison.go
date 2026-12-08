@@ -119,7 +119,7 @@ func (h *SelectHandler) Handle(ctx context.Context, t worker.Task) (worker.Commi
 			return nil, worker.Transient(CodeStoreUnavailable, "read classification failed", err)
 		}
 	}
-	if ok, reason := regions.Selected(h.o.Mode, cls); !ok {
+	if ok, reason := regions.SelectedComparison(h.o.Mode, cls); !ok {
 		plan.Outcome, plan.Reason = jobs.BranchNotSelected, reason
 		return h.commit(t, plan), nil
 	}

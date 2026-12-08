@@ -337,11 +337,14 @@ func bind(reg *providers.Registry, caps []string, open func(name string) (*Conn,
 		if err != nil {
 			return nil, err
 		}
-		pr, err := newProfile(b.ID, jobs.CapabilityVision, c.Spec, b.Model, 0, "remote-whole-1536", providers.VisionPromptID, ad.Params())
+		if ad.PromptID() != providers.VisionPromptID && b.ID == jobs.P2VisionProfileID {
+			return nil, errors.New("aiwire: vision v2 requires a new profile id")
+		}
+		pr, err := newProfile(b.ID, jobs.CapabilityVision, c.Spec, b.Model, 0, "remote-whole-1536", ad.PromptID(), ad.Params())
 		if err != nil {
 			return nil, err
 		}
-		rt.Vision = &VisionBinding{Binding{pr, c}, ad, b.VisionConfig}
+		rt.Vision = &VisionBinding{Binding{pr, c}, ad, ad.Config()}
 	}
 	if b := p.Embedding; b != nil && wants(caps, providers.ProfileEmbedding) {
 		c, err := conn(b.Connection)
