@@ -149,12 +149,12 @@ type TextTarget struct {
 // rankings are fused. Space and Scopes are then unused. Nil Targets
 // preserves the original single-space request; an empty list is invalid.
 type TextSearch struct {
-	Space   SpaceRef
-	Text    string
-	TopK    int
-	Scopes  []vectors.InputScope
-	Rerank  *RerankOptions
-	Targets []TextTarget
+	Space    SpaceRef
+	Text     string
+	TopK     int
+	Scopes   []vectors.InputScope
+	Rerank   *RerankOptions
+	Targets  []TextTarget
 	Adaptive *AdaptiveOptions
 }
 
@@ -190,8 +190,8 @@ type Component struct {
 	Rank        int
 	Distance    float64
 	Metric      vectors.Metric
-	SubjectRef string
-	SnapshotID string
+	SubjectRef  string
+	SnapshotID  string
 }
 
 // Candidate is one stable entry of a candidate set.
@@ -204,7 +204,7 @@ type Candidate struct {
 	Components []Component
 	// FusionScore is the legacy RRF score or the adaptive lower bound.
 	FusionScore *float64
-	Assessment *CandidateAssessment
+	Assessment  *CandidateAssessment
 }
 
 // RerankScore is a reranker relevance mapped onto a candidate.

@@ -257,7 +257,7 @@ func group(r ranking) (keys []candKey, comps map[candKey][]knowledge.Component) 
 			keys = append(keys, k)
 		}
 		comps[k] = append(comps[k], knowledge.Component{Origin: r.use.Origin, SpaceID: r.use.SpaceID, EmbeddingID: h.EmbeddingID,
-			Scope: h.Scope, Distance: h.Distance, Metric: r.use.Metric, SubjectRef:h.SubjectRef, SnapshotID:h.SnapshotID})
+			Scope: h.Scope, Distance: h.Distance, Metric: r.use.Metric, SubjectRef: h.SubjectRef, SnapshotID: h.SnapshotID})
 	}
 	for i, k := range keys {
 		for j := range comps[k] {

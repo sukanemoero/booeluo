@@ -44,8 +44,8 @@ var visionSchema = map[string]any{
 type VisionConfig struct {
 	// AnalysisVersion is empty/v1 for the existing contract, or v2 for
 	// multi-dimensional understanding. v2 requires a fresh profile ID.
-	AnalysisVersion string `yaml:"analysis_version"`
-	Model           string `yaml:"model"`
+	AnalysisVersion string  `yaml:"analysis_version"`
+	Model           string  `yaml:"model"`
 	Routing         Routing `yaml:"routing"`
 	// MaxTokens bounds the completion (v1: 768; v2: 4096 by default).
 	MaxTokens   int     `yaml:"max_tokens"`
@@ -67,7 +67,9 @@ const MaxVisionTokens = 768
 const MaxCompareTokens = 1536
 
 func (c VisionConfig) tokenLimit() int {
-	if c.AnalysisVersion == VisionAnalysisV3 { return MaxVisionV3Tokens }
+	if c.AnalysisVersion == VisionAnalysisV3 {
+		return MaxVisionV3Tokens
+	}
 	if c.AnalysisVersion == VisionAnalysisV2 {
 		return MaxVisionV2Tokens
 	}
@@ -217,13 +219,13 @@ type chatResponse struct {
 // visionOutput is the strict model output. The raw extension is decoded
 // separately so v1 cannot silently accept a v2 field (including null).
 type visionOutput struct {
-	Domain        *string         `json:"domain"`
-	Medium        *string         `json:"medium"`
-	Subjects      *[]string       `json:"subjects"`
-	Composition   *string         `json:"composition"`
-	Caption       *string         `json:"caption"`
-	Tags          *[]string       `json:"tags"`
-	Understanding json.RawMessage `json:"understanding"`
+	Domain          *string         `json:"domain"`
+	Medium          *string         `json:"medium"`
+	Subjects        *[]string       `json:"subjects"`
+	Composition     *string         `json:"composition"`
+	Caption         *string         `json:"caption"`
+	Tags            *[]string       `json:"tags"`
+	Understanding   json.RawMessage `json:"understanding"`
 	SubjectAnalysis json.RawMessage `json:"subject_analysis"`
 }
 
@@ -295,7 +297,9 @@ func (v *Vision) validate(cr chatResponse, info provider.CallInfo) (provider.Vis
 	}
 	if v.cfg.AnalysisVersion == VisionAnalysisV3 {
 		a, err := decodeSubjectAnalysis(out.SubjectAnalysis)
-		if err != nil { return provider.VisionResult{}, invalidOutput("output_schema_invalid", "model subject analysis is invalid", info, err) }
+		if err != nil {
+			return provider.VisionResult{}, invalidOutput("output_schema_invalid", "model subject analysis is invalid", info, err)
+		}
 		cls.SubjectAnalysis = a
 	} else if len(out.SubjectAnalysis) != 0 {
 		return provider.VisionResult{}, invalidOutput("output_schema_invalid", "subject analysis requires v3", info, nil)

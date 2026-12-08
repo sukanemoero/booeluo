@@ -160,28 +160,62 @@ func TestOverlayIsOptIn(t *testing.T) {
 	svc(t, render(t, "bundled,booru-provision", nil, booruOverlay), "moebooru-provision")
 }
 
-// No Booru secret, configuration file or BOOELUO_BOORU_* variable reaches a
-// Processing role, even when every Booru variable is set in the invoking
-// shell.
-func TestProcessingRolesGetNoBooruSecretsOrEnv(t *testing.T) {
+// The API BFF receives only the explicitly allowed Booru HTTP client
+// settings and service key. Other base Processing roles receive none of
+// them. No base Processing role receives native database credentials,
+// direct API keys, Moebooru admin settings, mounts or service dependencies.
+func TestProcessingRolesBooruCredentialIsolation(t *testing.T) {
 	extra := map[string]string{
 		"BOOELUO_BOORU_POSTGRES_HOST":                    "postgres-booru",
 		"BOOELUO_BOORU_POSTGRES_PASSWORD_FILE":           "/run/secrets/moebooru_app_password",
+		"BOOELUO_BOORU_POSTGRES_PASSWORD":                "test-native-password",
 		"BOOELUO_BOORU_MIGRATION_POSTGRES_USER":          "moebooru_owner",
 		"BOOELUO_BOORU_MIGRATION_POSTGRES_PASSWORD_FILE": "/run/secrets/moebooru_owner_password",
 		"BOOELUO_BOORU_DB_ADMIN_USER":                    "booru_admin",
 		"BOOELUO_MOEBOORU_ADMIN_NAME":                    "someone",
 		"BOOELUO_MOEBOORU_HOST_PORT":                     "57190",
+		"BOOELUO_BOORU_AUTH_API_KEY":                     "test-direct-key",
+		"BOOELUO_BOORU_TLS_CA":                           "test-direct-ca",
+	}
+	clientEnv := map[string]string{}
+	for _, field := range []string{
+		"ENABLED", "ADAPTER", "INSTANCE_ID", "ENDPOINT", "PUBLIC_URL",
+		"AUTH_USERNAME", "AUTH_API_KEY_FILE", "HTTP_CONNECT_TIMEOUT",
+		"HTTP_REQUEST_TIMEOUT", "HTTP_UPLOAD_TIMEOUT", "HTTP_MAX_UPLOAD_BYTES",
+		"HTTP_MAX_ORIGINAL_BYTES", "HTTP_MAX_RESPONSE_BYTES", "TLS_CA_FILE", "TLS_SERVER_NAME",
+	} {
+		k := "BOOELUO_BOORU_" + field
+		clientEnv[k] = "test-" + field
+		extra[k] = clientEnv[k]
 	}
 	doc := render(t, "bundled,bundled-postgres-booru,booru,booru-provision", extra, booruOverlay, publishOverlay)
 	for _, role := range processingRoles {
 		s := svc(t, doc, role)
+		var serviceKey bool
 		for _, sec := range secretNames(s) {
+			if role == "api" && sec == "moebooru_service_api_key" {
+				serviceKey = true
+				continue
+			}
 			if strings.HasPrefix(sec, "moebooru_") || strings.HasPrefix(sec, "booru_") {
 				t.Errorf("%s gets Booru secret %s", role, sec)
 			}
 		}
-		for k := range envOf(s) {
+		env := envOf(s)
+		if role == "api" {
+			if !serviceKey {
+				t.Error("api lacks the Booru service key")
+			}
+			for k, want := range clientEnv {
+				if env[k] != want {
+					t.Errorf("api lacks pass-through for %s", k)
+				}
+			}
+		}
+		for k := range env {
+			if _, allowed := clientEnv[k]; role == "api" && allowed {
+				continue
+			}
 			if strings.HasPrefix(k, "BOOELUO_BOORU_") || strings.HasPrefix(k, "MB_") || strings.HasPrefix(k, "BOOELUO_MOEBOORU_") {
 				t.Errorf("%s gets Booru variable %s", role, k)
 			}

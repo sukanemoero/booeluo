@@ -628,6 +628,7 @@ func (r *Runtime) runAttempt(ctx context.Context, d messaging.Delivery, t Task) 
 	}
 
 	var hf *Failure
+	var capacity *jobs.CapacityWait
 	switch {
 	case errors.Is(cause, errCancelRequested):
 		log.Info("attempt stopped: job cancellation requested")
@@ -643,6 +644,8 @@ func (r *Runtime) runAttempt(ctx context.Context, d messaging.Delivery, t Task) 
 			Message: "handler exceeded its time limit"}, log)
 	case errors.Is(herr, jobs.ErrInputInvalidated):
 		return r.supersede(cctx, lease, log)
+	case errors.As(herr, &capacity):
+		return r.deferCapacity(cctx, lease, capacity, log)
 	case errors.As(herr, &hf):
 		log.Warn("handler failed", "error_code", hf.Code, "error_category", hf.Category, "error", herr)
 		return r.recordFailureAfter(cctx, lease, hf.Failure, hf.RetryAfter, log)
@@ -765,7 +768,11 @@ func (r *Runtime) recordFailure(ctx context.Context, lease jobs.Lease, f jobs.Fa
 func (r *Runtime) recordFailureAfter(ctx context.Context, lease jobs.Lease, f jobs.Failure, after time.Duration, log *slog.Logger) Outcome {
 	var delay time.Duration
 	if f.Category == jobs.CategoryTransient {
-		delay = retryDelay(r.opts.Retry.Delay(lease.Attempt, r.opts.Rand), after)
+		used := lease.RetryUsed
+		if used == 0 { // compatibility with non-native/mock StepStore implementations
+			used = lease.Attempt
+		}
+		delay = retryDelay(r.opts.Retry.Delay(used, r.opts.Rand), after)
 	}
 	state, err := r.steps.Fail(ctx, lease, f, delay)
 	if err != nil {

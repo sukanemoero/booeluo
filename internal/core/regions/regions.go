@@ -397,11 +397,11 @@ type Set struct {
 	// Counts of Select.
 	Rejected, Filtered, Truncated int
 	// RequestRef is the provider request record (remote detectors).
-	RequestRef string
-	JobID      string
-	StepID     string
-	CreatedAt  time.Time
-	Regions    []Region
+	RequestRef      string
+	JobID           string
+	StepID          string
+	CreatedAt       time.Time
+	Regions         []Region
 	SubjectBindings []SubjectRegionBinding
 }
 

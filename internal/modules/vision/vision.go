@@ -231,9 +231,13 @@ func Observations(ref content.RevisionRef, artifactID, profileID, requestRef str
 		cv["understanding_untrusted_text"] = true
 	}
 	if c.SubjectAnalysis != nil {
-		if c.Understanding == nil || !content.ValidUUID(artifactID) { return nil, fmt.Errorf("%w: subject analysis requires a verified input artifact", jobs.ErrInvalidArgument) }
+		if c.Understanding == nil || !content.ValidUUID(artifactID) {
+			return nil, fmt.Errorf("%w: subject analysis requires a verified input artifact", jobs.ErrInvalidArgument)
+		}
 		a, err := provider.NormalizeSubjectAnalysis(*c.SubjectAnalysis)
-		if err != nil { return nil, err }
+		if err != nil {
+			return nil, err
+		}
 		cv["subject_taxonomy"] = provider.SubjectTaxonomyVersion
 		cv["subject_analysis"] = a
 		cv["subject_input_artifact_id"] = artifactID

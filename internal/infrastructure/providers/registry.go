@@ -136,10 +136,10 @@ type Profiles struct {
 // Registry is a loaded provider file of either format.
 type Registry struct {
 	// Version is RegistryVersion, or 0 for a legacy file.
-	Version     int
-	Budget      struct{ Accounts map[string]budget.AccountSpec }
-	Connections map[string]ConnectionSpec
-	Profiles    Profiles
+	Version         int
+	Budget          struct{ Accounts map[string]budget.AccountSpec }
+	Connections     map[string]ConnectionSpec
+	Profiles        Profiles
 	Representations []RepresentationProfile
 
 	legacy    Config
@@ -162,9 +162,9 @@ type registryFile struct {
 	Budget  struct {
 		Accounts map[string]budget.AccountSpec `yaml:"accounts"`
 	} `yaml:"budget"`
-	Connections map[string]ConnectionSpec `yaml:"connections"`
-	Profiles    Profiles                  `yaml:"profiles"`
-	Defaults    ProviderDefaults          `yaml:"defaults"`
+	Connections     map[string]ConnectionSpec        `yaml:"connections"`
+	Profiles        Profiles                         `yaml:"profiles"`
+	Defaults        ProviderDefaults                 `yaml:"defaults"`
 	Representations map[string]RepresentationOptions `yaml:"representations"`
 }
 
@@ -392,7 +392,9 @@ func (r *Registry) UsedConnections(caps ...string) []string {
 			seen[conn] = true
 		}
 		if cp == ProfileEmbedding {
-			for _, rep := range r.Representations { seen[rep.Connection] = true }
+			for _, rep := range r.Representations {
+				seen[rep.Connection] = true
+			}
 		}
 	}
 	return sortedKeys(seen)

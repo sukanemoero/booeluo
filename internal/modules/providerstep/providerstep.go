@@ -110,6 +110,10 @@ func Failure(ctx context.Context, err error) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
+	var wait *jobs.CapacityWait
+	if errors.As(err, &wait) {
+		return wait
+	}
 	pe, ok := provider.AsError(err)
 	if !ok {
 		return worker.Transient("provider_error", "provider call failed", err)

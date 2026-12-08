@@ -537,6 +537,9 @@ paths:
         `step.phase_changed` is a best-effort, lease-fenced checkpoint with
         step_id, step, attempt, dispatch_generation, phase, optional worker_role and local
         measured item counts. It is not a result commit or model percentage.
+        `step.capacity_deferred` is a durable, fenced wait event (not a failure),
+        with step_id, step, attempt, dispatch_generation, retry_budget_used,
+        capacity_deferrals and reason. Capacity waits retain state `retry_wait`.
 
         Storage jobs (`p1-storage-v1`, `p1-storage-v2`) additionally carry
         `storage.uploading`, `storage.uncertain`, `storage.stored`,
@@ -3091,8 +3094,8 @@ components:
         state: {$ref: '#/components/schemas/State'}
         depends_on: {type: array, items: {type: string}}
         profile_id: {type: [string, 'null']}
-        attempt: {type: integer}
-        max_attempts: {type: integer}
+        attempt: {type: integer, description: Physical claims in this retry epoch; may exceed max_attempts after capacity deferrals.}
+        max_attempts: {type: integer, description: Maximum charged execution claims (retry_budget_used).}
         created_at: {$ref: '#/components/schemas/Timestamp'}
         updated_at: {$ref: '#/components/schemas/Timestamp'}
         started_at: {oneOf: [{$ref: '#/components/schemas/Timestamp'}, {type: 'null'}]}
@@ -3525,6 +3528,8 @@ components:
         branch_key: {type: [string, 'null'], description: Key of a fan-out child within its manifest.}
         dispatch_generation: {type: integer}
         redispatch_count: {type: integer}
+        capacity_deferrals: {type: integer, minimum: 0, description: Pre-reservation claims deferred without charging retry budget.}
+        retry_budget_used: {type: integer, minimum: 0, description: Attempt minus capacity deferrals in the current retry epoch.}
         blocked:
           oneOf:
             - type: 'null'
@@ -3534,8 +3539,9 @@ components:
                 reason:
                   type: string
                   enum: [waiting_for_dependency, waiting_for_optional_dependency, waiting_for_manifest,
-                         waiting_for_children, ready_to_queue, retry_scheduled, waiting_for_worker, cancel_requested]
+                         waiting_for_children, ready_to_queue, retry_scheduled, waiting_for_provider_capacity, waiting_for_worker, cancel_requested]
                 steps: {type: array, items: {type: string}}
+                since: {$ref: '#/components/schemas/Timestamp'}
     JobRuntime:
       description: Runtime fields of a job snapshot (partial results, progress, fan-out manifests).
       type: object

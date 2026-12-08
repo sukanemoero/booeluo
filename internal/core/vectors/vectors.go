@@ -244,7 +244,9 @@ func (in Input) Key() [32]byte {
 	}
 	key := jobs.RequestHash("embedding_input.v1", string(in.Scope), asset, rev, sum, in.ArtifactID,
 		in.SnapshotID, string(in.TextDigest[:]), string(in.TextKind))
-	if in.SubjectRef != "" { return jobs.RequestHash("embedding_subject_input.v1", string(key[:]), in.SubjectRef) }
+	if in.SubjectRef != "" {
+		return jobs.RequestHash("embedding_subject_input.v1", string(key[:]), in.SubjectRef)
+	}
 	return key
 }
 
@@ -316,8 +318,8 @@ type Hit struct {
 	Revision    int
 	ArtifactID  string
 	Distance    float64
-	SubjectRef string
-	SnapshotID string
+	SubjectRef  string
+	SnapshotID  string
 }
 
 // Writer commits embeddings, fenced by the producing attempt, idempotent

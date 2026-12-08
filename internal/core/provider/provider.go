@@ -211,12 +211,12 @@ type VisionRequest struct {
 
 // Classification is the routing classification of an image.
 type Classification struct {
-	Domain        string              `json:"domain"`
-	Medium        string              `json:"medium"`
-	Subjects      []string            `json:"subjects"`
-	Composition   string              `json:"composition"`
-	Understanding *ImageUnderstanding `json:"understanding,omitempty"`
-	SubjectAnalysis *SubjectAnalysis `json:"subject_analysis,omitempty"`
+	Domain          string              `json:"domain"`
+	Medium          string              `json:"medium"`
+	Subjects        []string            `json:"subjects"`
+	Composition     string              `json:"composition"`
+	Understanding   *ImageUnderstanding `json:"understanding,omitempty"`
+	SubjectAnalysis *SubjectAnalysis    `json:"subject_analysis,omitempty"`
 }
 
 // VisionResult is a validated recognition result.
@@ -263,8 +263,12 @@ func ValidateClassification(c Classification) error {
 		}
 	}
 	if c.SubjectAnalysis != nil {
-		if c.Understanding == nil { return badSubject("requires image understanding") }
-		if _, err := NormalizeSubjectAnalysis(*c.SubjectAnalysis); err != nil { return err }
+		if c.Understanding == nil {
+			return badSubject("requires image understanding")
+		}
+		if _, err := NormalizeSubjectAnalysis(*c.SubjectAnalysis); err != nil {
+			return err
+		}
 	}
 	return nil
 }

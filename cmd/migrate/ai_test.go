@@ -73,7 +73,7 @@ func TestAICheckTemplates(t *testing.T) {
 		forbidden   []string
 	}{
 		"providers.legacy.example.yaml": {1, 5, "p2-visual-gemini2-1536-v1", "default", "5.00",
-			map[string]bool{"p2-semantic-v2": true, "p2-semantic-v3": true, "p2-semantic-v3-refresh": true, "p2-semantic-v4": false, "p2-semantic-v4-refresh": false, "p2-semantic-v5":false, "p2-semantic-v5-refresh":false}, 5,
+			map[string]bool{"p2-semantic-v2": true, "p2-semantic-v3": true, "p2-semantic-v3-refresh": true, "p2-semantic-v4": false, "p2-semantic-v4-refresh": false, "p2-semantic-v5": false, "p2-semantic-v5-refresh": false}, 5,
 			[]string{"openrouter.ai", "openrouter_api_key"}},
 		"providers.example.yaml": {1, 10, "p2-visual-gemini2-1536-v1", "default", "5.00",
 			map[string]bool{"p2-semantic-v2": true, "p2-semantic-v3": true, "p2-semantic-v3-refresh": true, "p2-semantic-v4": true, "p2-semantic-v4-refresh": true, "p2-semantic-v5": true, "p2-semantic-v5-refresh": true}, 4,
@@ -82,7 +82,7 @@ func TestAICheckTemplates(t *testing.T) {
 			map[string]bool{"p2-semantic-v2": true, "p2-semantic-v3": true, "p2-semantic-v3-refresh": true, "p2-semantic-v4": true, "p2-semantic-v4-refresh": true, "p2-semantic-v5": true, "p2-semantic-v5-refresh": true}, 3,
 			[]string{"openrouter.ai", "openrouter_api_key", "reranker_api_key", "rerank.example.internal"}},
 		"providers.selfhosted.example.yaml": {1, 3, "", "local", "1.00",
-			map[string]bool{"p2-semantic-v2": false, "p2-semantic-v3": false, "p2-semantic-v3-refresh": true, "p2-semantic-v4": false, "p2-semantic-v4-refresh": false, "p2-semantic-v5":false, "p2-semantic-v5-refresh":false}, 0,
+			map[string]bool{"p2-semantic-v2": false, "p2-semantic-v3": false, "p2-semantic-v3-refresh": true, "p2-semantic-v4": false, "p2-semantic-v4-refresh": false, "p2-semantic-v5": false, "p2-semantic-v5-refresh": false}, 0,
 			[]string{"127.0.0.1", "11434"}},
 	} {
 		t.Run(name, func(t *testing.T) {

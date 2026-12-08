@@ -436,7 +436,7 @@ func TestMakeAITargets(t *testing.T) {
 	if err := os.Mkdir(secrets, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	for _, f := range []string{"postgres_password", "postgres_migrator_password", "postgres_app_password", "nats_password", "api_admin_token", "api_client_token"} {
+	for _, f := range []string{"postgres_password", "postgres_migrator_password", "postgres_app_password", "nats_password", "api_admin_token", "api_client_token", "moebooru_service_api_key"} {
 		if err := os.WriteFile(filepath.Join(secrets, f), []byte("test-only\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
@@ -492,17 +492,16 @@ func TestAIPreflight(t *testing.T) {
 	if exists(missingDir) {
 		t.Fatal("an explicitly selected key directory was created")
 	}
-	// The default directory was created by secrets-init; the Booru service
-	// key that worker-attributes mounts is still missing.
-	out, code = e.aiMake("", base, "compose-up")
-	if code == 0 || !strings.Contains(out, "moebooru_service_api_key is missing") || !strings.Contains(out, "make booru-secrets-init") {
-		t.Fatalf("missing Booru service key: exit %d\n%s", code, out)
+	// The base API now mounts a read-only Booru service key. secrets-init
+	// must create it add-only even when the other preflight checks fail.
+	serviceKey := filepath.Join(e.secrets, "moebooru_service_api_key")
+	if st, err := os.Stat(serviceKey); err != nil || st.Size() == 0 {
+		t.Fatalf("service key was not initialized: %v", err)
 	}
+	before := readFile(t, serviceKey)
 	if len(e.upCalls()) != 0 {
 		t.Fatalf("a refused compose-up reached the engine:\n%s", e.engineLog())
 	}
-
-	writeSecrets(t, e.secrets, "moebooru_service_api_key")
 	key := filepath.Join(e.secrets, "ai", "openrouter_api_key")
 	if err := os.WriteFile(key, []byte("not-a-real-key\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -510,6 +509,9 @@ func TestAIPreflight(t *testing.T) {
 	out, code = e.aiMake("", base, "compose-up")
 	if code != 0 {
 		t.Fatalf("compose-up: exit %d\n%s", code, out)
+	}
+	if readFile(t, serviceKey) != before {
+		t.Fatal("compose-up changed the existing service key")
 	}
 	// A key the container user cannot read is reported by name, never by value.
 	if !strings.Contains(out, "warning: "+key+" is not readable by the container user") || strings.Contains(out, "not-a-real-key") {

@@ -110,28 +110,28 @@ type regionView struct {
 }
 
 type regionSetView struct {
-	ID              string       `json:"id"`
-	AssetID         string       `json:"asset_id"`
-	Revision        int          `json:"revision"`
-	ContractVersion string       `json:"contract_version"`
-	DetectorID      string       `json:"detector_id"`
-	DetectorKind    string       `json:"detector_kind"`
-	DetectorVersion string       `json:"detector_version"`
-	DetectorRemote  bool         `json:"detector_remote"`
-	InputArtifactID string       `json:"input_artifact_id,omitempty"`
-	SourceWidth     int          `json:"source_width,omitempty"`
-	SourceHeight    int          `json:"source_height,omitempty"`
-	Outcome         string       `json:"outcome"`
-	Reason          string       `json:"reason"`
-	Synthetic       bool         `json:"synthetic"`
-	Detected        bool         `json:"detected"`
-	MaxRegions      int          `json:"max_regions"`
-	Rejected        int          `json:"rejected"`
-	Filtered        int          `json:"filtered"`
-	Truncated       int          `json:"truncated"`
-	JobID           string       `json:"job_id"`
-	CreatedAt       string       `json:"created_at"`
-	Regions         []regionView `json:"regions"`
+	ID              string                         `json:"id"`
+	AssetID         string                         `json:"asset_id"`
+	Revision        int                            `json:"revision"`
+	ContractVersion string                         `json:"contract_version"`
+	DetectorID      string                         `json:"detector_id"`
+	DetectorKind    string                         `json:"detector_kind"`
+	DetectorVersion string                         `json:"detector_version"`
+	DetectorRemote  bool                           `json:"detector_remote"`
+	InputArtifactID string                         `json:"input_artifact_id,omitempty"`
+	SourceWidth     int                            `json:"source_width,omitempty"`
+	SourceHeight    int                            `json:"source_height,omitempty"`
+	Outcome         string                         `json:"outcome"`
+	Reason          string                         `json:"reason"`
+	Synthetic       bool                           `json:"synthetic"`
+	Detected        bool                           `json:"detected"`
+	MaxRegions      int                            `json:"max_regions"`
+	Rejected        int                            `json:"rejected"`
+	Filtered        int                            `json:"filtered"`
+	Truncated       int                            `json:"truncated"`
+	JobID           string                         `json:"job_id"`
+	CreatedAt       string                         `json:"created_at"`
+	Regions         []regionView                   `json:"regions"`
 	SubjectBindings []regions.SubjectRegionBinding `json:"subject_bindings,omitempty"`
 }
 

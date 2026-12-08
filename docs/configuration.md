@@ -489,7 +489,7 @@ Browser login and UI hosting (S7a). Everything is off by default. The details ar
 
 | Key | Default | Allowed |
 |---|---|---|
-| `booru.enabled` | `false` | serves `/v1/booru/*` through the Moebooru adapter. The `booru` section becomes required for the api role |
+| `booru.enabled` | `false` in bare configuration; `true` in shipped Compose YAMLs | serves `/v1/booru/*` through the Moebooru adapter. The `booru` section becomes required for the api role |
 | `booru.edits` | `off` | `off`, `guarded` (needs the writeback guard patch on the Booru; edits send the `booeluo_expected_tags` precondition) or `unguarded` (best-effort `change` check; refused while `writeback.production` is true, so disposable Booru only). Deleting is administrator only, a soft delete, and refused for a post bound to an active asset without an open deletion intent |
 | `media.artifact_root` | empty | absolute directory of derivatives (the same as `attributes.artifact_root`); enables `media/sample` and region crops |
 | `media.max_bytes` | `67108864` | 1 MiB .. 1 GiB per artifact body |

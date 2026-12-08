@@ -42,8 +42,8 @@ SECRETS_DIR := $(BOOELUO_SECRETS_DIR)
 ifeq ($(filter /%,$(SECRETS_DIR)),)
 $(error BOOELUO_SECRETS_DIR must be an absolute dedicated directory)
 endif
-DEPLOY_BASE_SECRETS := postgres_password postgres_migrator_password postgres_app_password nats_password api_admin_token api_client_token
-DEPLOY_EXTRA_SECRETS := booru_postgres_password moebooru_secret_key_base moebooru_password_salt moebooru_owner_password moebooru_app_password moebooru_admin_password moebooru_service_api_key
+DEPLOY_BASE_SECRETS := postgres_password postgres_migrator_password postgres_app_password nats_password api_admin_token api_client_token moebooru_service_api_key
+DEPLOY_EXTRA_SECRETS := booru_postgres_password moebooru_secret_key_base moebooru_password_salt moebooru_owner_password moebooru_app_password moebooru_admin_password
 SECRET_FILES = bash deploy/secret-files.sh
 PREPARE_SERVICE_KEY = $(SECRET_FILES) prepare '$(SECRETS_DIR)' moebooru_service_api_key
 PREPARE_OPTIONAL_SECRETS = $(SECRET_FILES) prepare-existing '$(SECRETS_DIR)' booru_postgres_password moebooru_service_api_key
@@ -223,7 +223,8 @@ compose-config:
 	done; done
 
 # Creates local secret files (database and broker passwords, API bearer
-# tokens) with random values if they do not exist yet.
+# tokens and the Booru service key) with random values if absent. Restore the
+# original service key first for an existing Booru or external service.
 # Never overwrites existing secrets. The directory is private to the current
 # user; the files are world-readable so the container users (which differ from
 # the host user) can read the bind-mounted secrets. Values are alphanumeric
@@ -323,7 +324,7 @@ ai-require-file:
 # source would be created as an empty directory by some engines, so the
 # one-shot AI commands refuse to run before the secrets exist.
 ai-require-secrets:
-	@for f in postgres_password postgres_migrator_password postgres_app_password nats_password api_admin_token api_client_token; do \
+	@for f in postgres_password postgres_migrator_password postgres_app_password nats_password api_admin_token api_client_token moebooru_service_api_key; do \
 	  test -f '$(SECRETS_DIR)'/$$f || { echo "ai: $(SECRETS_DIR)/$$f is missing: run make secrets-init first (it keeps existing files)" >&2; exit 1; }; \
 	done
 	@$(SECRET_FILES) prepare '$(SECRETS_DIR)' $(DEPLOY_BASE_SECRETS)

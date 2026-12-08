@@ -34,9 +34,9 @@ type spaceJSON struct {
 }
 
 type paramsJSON struct {
-	TopK   int      `json:"top_k"`
-	Scopes []string `json:"scopes"`
-	Fusion string   `json:"fusion,omitempty"`
+	TopK     int                     `json:"top_k"`
+	Scopes   []string                `json:"scopes"`
+	Fusion   string                  `json:"fusion,omitempty"`
 	Adaptive *knowledge.AdaptivePlan `json:"adaptive,omitempty"`
 }
 
@@ -48,8 +48,8 @@ type componentJSON struct {
 	Rank        int     `json:"rank"`
 	Distance    float64 `json:"distance"`
 	Metric      string  `json:"metric"`
-	SubjectRef string `json:"subject_ref,omitempty"`
-	SnapshotID string `json:"snapshot_id,omitempty"`
+	SubjectRef  string  `json:"subject_ref,omitempty"`
+	SnapshotID  string  `json:"snapshot_id,omitempty"`
 }
 
 // SaveCandidateSet inserts the set and its candidates in one transaction
@@ -95,10 +95,12 @@ func (s *RetrievalStore) SaveCandidateSet(ctx context.Context, n knowledge.NewCa
 		for i, c := range n.Candidates {
 			comps := make([]componentJSON, len(c.Components))
 			for j, k := range c.Components {
-				comps[j] = componentJSON{Origin:k.Origin, SpaceID:k.SpaceID, EmbeddingID:k.EmbeddingID, Scope:string(k.Scope), Rank:k.Rank, Distance:k.Distance, Metric:string(k.Metric),SubjectRef:k.SubjectRef,SnapshotID:k.SnapshotID}
+				comps[j] = componentJSON{Origin: k.Origin, SpaceID: k.SpaceID, EmbeddingID: k.EmbeddingID, Scope: string(k.Scope), Rank: k.Rank, Distance: k.Distance, Metric: string(k.Metric), SubjectRef: k.SubjectRef, SnapshotID: k.SnapshotID}
 			}
 			cj, err := json.Marshal(comps)
-			if err != nil { return err }
+			if err != nil {
+				return err
+			}
 			var assessment []byte
 			var snapshot string
 			if (n.Adaptive == nil) != (c.Assessment == nil) {
@@ -106,7 +108,9 @@ func (s *RetrievalStore) SaveCandidateSet(ctx context.Context, n knowledge.NewCa
 			}
 			if c.Assessment != nil {
 				assessment, err = json.Marshal(c.Assessment)
-				if err != nil || len(assessment) > 8192 { return fmt.Errorf("%w: invalid candidate assessment", jobs.ErrInvalidArgument) }
+				if err != nil || len(assessment) > 8192 {
+					return fmt.Errorf("%w: invalid candidate assessment", jobs.ErrInvalidArgument)
+				}
 				snapshot = c.Assessment.SnapshotID
 			}
 			if err := tx.QueryRow(ctx, `
@@ -233,7 +237,9 @@ func (s *RetrievalStore) CandidateSet(ctx context.Context, v knowledge.Viewer, i
 		}
 		if len(assessment) > 0 {
 			var a knowledge.CandidateAssessment
-			if err := json.Unmarshal(assessment, &a); err != nil { return set, 0, err }
+			if err := json.Unmarshal(assessment, &a); err != nil {
+				return set, 0, err
+			}
 			c.Assessment = &a
 		}
 		var comps []componentJSON
@@ -242,7 +248,7 @@ func (s *RetrievalStore) CandidateSet(ctx context.Context, v knowledge.Viewer, i
 		}
 		for _, k := range comps {
 			c.Components = append(c.Components, knowledge.Component{Origin: k.Origin, SpaceID: k.SpaceID, EmbeddingID: k.EmbeddingID,
-				Scope: vectors.InputScope(k.Scope), Rank: k.Rank, Distance: k.Distance, Metric: vectors.Metric(k.Metric), SubjectRef:k.SubjectRef, SnapshotID:k.SnapshotID})
+				Scope: vectors.InputScope(k.Scope), Rank: k.Rank, Distance: k.Distance, Metric: vectors.Metric(k.Metric), SubjectRef: k.SubjectRef, SnapshotID: k.SnapshotID})
 		}
 		set.Candidates = append(set.Candidates, c)
 	}

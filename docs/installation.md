@@ -541,9 +541,9 @@ The first start downloads and builds images, applies database migrations, starts
 
 ### Standalone frontend (optional)
 
-For the separate `booeluo-frontend` repository, the API must also expose the
-Booru BFF. In the selected local backend YAML, merge (do not replace) these
-keys into the existing `api` section:
+The default Compose YAML and local example now enable the authenticated,
+read-only Booru BFF. For an existing custom backend YAML, merge (do not
+replace) these keys into the existing `api` section if needed:
 
 ```yaml
 api:
@@ -552,19 +552,13 @@ api:
     edits: "off"
 ```
 
-The AI overlay mounts `moebooru_service_api_key` automatically. With AI off,
-create the optional Compose override if it does not yet exist:
-
-```bash
-cp -n deploy/compose.frontend.example.yaml deploy/compose.override.yaml
-```
-
-If the override already exists, merge the API's `secrets` entry from the
-example; preserve every existing mount and environment setting. Do not copy
-placeholder paths from other override examples. The service key is created
-by `make booru-secrets-init`; neither a database password nor a Booru admin
-credential is needed. From the repository root, `make -n compose-up` must show
-the selected override when present. Run `make compose-up` to apply the change.
+The base Compose file mounts `moebooru_service_api_key` with or without AI.
+No frontend-specific override is required. `make secrets-init` creates the
+service key add-only; supply/restore the matching key first for an existing
+or external Booru. No Booru administrator or database secret is mounted.
+Moebooru itself remains opt-in; until it is reachable the BFF may return
+`booru_unavailable`. Set `api.booru.enabled: false` in a custom YAML if the
+BFF is not wanted. Run `make compose-up` to apply the change.
 The standalone frontend uses a loopback bearer gateway: it does not require
 mkcert, TLS mounts, browser sessions, or the backend's embedded `web/` build.
 Follow that frontend repository's Live Mode instructions with the actual API

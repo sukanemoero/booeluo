@@ -208,14 +208,21 @@ type Job struct {
 
 // Step is the durable state of one logical step.
 type Step struct {
-	ID                 string
-	JobID              string
-	Name               string
-	DependsOn          []string
-	ProfileID          string
-	State              State
-	Attempt            int
-	MaxAttempts        int
+	ID          string
+	JobID       string
+	Name        string
+	DependsOn   []string
+	ProfileID   string
+	State       State
+	Attempt     int
+	MaxAttempts int
+
+	// Capacity deferrals count claims that did not consume the execution
+	// retry budget. Attempt still identifies the physical claim.
+	CapacityDeferrals int
+	CapacityAccount   string
+	CapacityWaitSince *time.Time
+
 	LeaseOwner         string
 	LeaseExpiresAt     *time.Time
 	FencingToken       int64
@@ -268,6 +275,8 @@ type Lease struct {
 	FencingToken       int64
 	DispatchGeneration int64
 	ExpiresAt          time.Time
+	// RetryUsed is the charged claim count at the time of this lease.
+	RetryUsed int
 }
 
 // Event is a persisted job event. Seq is a per-job cursor assigned in commit

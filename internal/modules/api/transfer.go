@@ -37,7 +37,7 @@ type RepresentationRefreshService interface {
 }
 
 type FineGrainedRefreshService interface {
-	CreateFineGrainedRefresh(ctx context.Context,principal string,admin bool,assetID,key,traceID string,b jobs.SemanticBindings)(jobs.Job,bool,error)
+	CreateFineGrainedRefresh(ctx context.Context, principal string, admin bool, assetID, key, traceID string, b jobs.SemanticBindings) (jobs.Job, bool, error)
 }
 
 // MaxApprovalBatch bounds the admin bulk approval.
@@ -235,13 +235,19 @@ func (s *Server) refreshAnalysis(w http.ResponseWriter, r *http.Request, p *prin
 	var job jobs.Job
 	var created bool
 	var err error
-	if version==jobs.P2FineGrainedRefreshPlanVersion {
-		reps,ok:=s.st.Analysis.(FineGrainedRefreshService)
-		if !ok {s.writeError(w,r,errAnalysisNotEnabled);return}
-		job,created,err=reps.CreateFineGrainedRefresh(r.Context(),p.name,p.admin,id,key,traceID,jobs.BindingsOf(plan))
+	if version == jobs.P2FineGrainedRefreshPlanVersion {
+		reps, ok := s.st.Analysis.(FineGrainedRefreshService)
+		if !ok {
+			s.writeError(w, r, errAnalysisNotEnabled)
+			return
+		}
+		job, created, err = reps.CreateFineGrainedRefresh(r.Context(), p.name, p.admin, id, key, traceID, jobs.BindingsOf(plan))
 	} else if version == jobs.P2RepresentationRefreshPlanVersion {
 		reps, ok := s.st.Analysis.(RepresentationRefreshService)
-		if !ok { s.writeError(w, r, errAnalysisNotEnabled); return }
+		if !ok {
+			s.writeError(w, r, errAnalysisNotEnabled)
+			return
+		}
 		job, created, err = reps.CreateRepresentationRefresh(r.Context(), p.name, p.admin, id, key, traceID, jobs.BindingsOf(plan))
 	} else {
 		job, created, err = s.st.Analysis.CreateAnalysisRefresh(r.Context(), p.name, p.admin, id, key, traceID, jobs.BindingsOf(plan))

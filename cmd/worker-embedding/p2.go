@@ -33,9 +33,9 @@ import (
 )
 
 type p2Runtimes struct {
-	embed, index *worker.Runtime
-	profile      jobs.Profile
-	arts         *artifactfs.Store
+	embed, index    *worker.Runtime
+	profile         jobs.Profile
+	arts            *artifactfs.Store
 	representations []representationRuntime
 }
 

@@ -200,13 +200,15 @@ func (s *Server) chat(w http.ResponseWriter, body map[string]any) {
 		result["understanding"] = u
 	}
 	if name == "vision_v3" {
-		s := provider.LocalSubject{ID: "s1", Kind: "object", Box: []int{250,250,750,750}}
+		s := provider.LocalSubject{ID: "s1", Kind: "object", Box: []int{250, 250, 750, 750}}
 		for _, dim := range provider.SubjectDimensions {
-			f := provider.FeatureFacet{Dimension:dim, State:"not_applicable", Tags:[]string{}}
-			if dim == "appearance" { f.State, f.Tags = "present", []string{"red_square"} }
+			f := provider.FeatureFacet{Dimension: dim, State: "not_applicable", Tags: []string{}}
+			if dim == "appearance" {
+				f.State, f.Tags = "present", []string{"red_square"}
+			}
 			s.Facets = append(s.Facets, f)
 		}
-		result["subject_analysis"] = provider.SubjectAnalysis{Coverage:"visible", Subjects:[]provider.LocalSubject{s}, Relations:[]provider.SubjectRelation{}}
+		result["subject_analysis"] = provider.SubjectAnalysis{Coverage: "visible", Subjects: []provider.LocalSubject{s}, Relations: []provider.SubjectRelation{}}
 	}
 	out, _ := json.Marshal(result)
 	s.chatAnswer(w, body, "gen-mock-vision", string(out))

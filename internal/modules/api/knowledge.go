@@ -167,14 +167,14 @@ type textSearchTargetBody struct {
 }
 
 type textSearchBody struct {
-	SpaceID        string                 `json:"space_id"`
-	QueryProfileID string                 `json:"query_profile_id"`
-	Text           string                 `json:"text"`
-	TopK           int                    `json:"top_k,omitempty"`
-	Scopes         []string               `json:"scopes,omitempty"`
-	Rerank         *rerankBody            `json:"rerank,omitempty"`
-	Targets        []textSearchTargetBody `json:"targets,omitempty"`
-	Adaptive *knowledge.AdaptiveOptions `json:"adaptive,omitempty"`
+	SpaceID        string                     `json:"space_id"`
+	QueryProfileID string                     `json:"query_profile_id"`
+	Text           string                     `json:"text"`
+	TopK           int                        `json:"top_k,omitempty"`
+	Scopes         []string                   `json:"scopes,omitempty"`
+	Rerank         *rerankBody                `json:"rerank,omitempty"`
+	Targets        []textSearchTargetBody     `json:"targets,omitempty"`
+	Adaptive       *knowledge.AdaptiveOptions `json:"adaptive,omitempty"`
 }
 
 func (b textSearchBody) req() knowledge.TextSearch {
@@ -230,20 +230,20 @@ type componentView struct {
 	Distance    float64 `json:"distance"`
 	ScoreKind   string  `json:"score_kind"`
 	Metric      string  `json:"metric"`
-	SubjectRef string `json:"subject_ref,omitempty"`
-	SnapshotID string `json:"snapshot_id,omitempty"`
+	SubjectRef  string  `json:"subject_ref,omitempty"`
+	SnapshotID  string  `json:"snapshot_id,omitempty"`
 }
 
 type candidateView struct {
-	ID          string          `json:"candidate_id"`
-	Ordinal     int             `json:"ordinal"`
-	AssetID     string          `json:"asset_id"`
-	Revision    int             `json:"revision"`
-	ArtifactID  string          `json:"artifact_id,omitempty"`
-	Components  []componentView `json:"components"`
-	FusionScore *float64        `json:"fusion_score,omitempty"`
-	FusionKind  string          `json:"fusion_score_kind,omitempty"`
-	Assessment *knowledge.CandidateAssessment `json:"assessment,omitempty"`
+	ID          string                         `json:"candidate_id"`
+	Ordinal     int                            `json:"ordinal"`
+	AssetID     string                         `json:"asset_id"`
+	Revision    int                            `json:"revision"`
+	ArtifactID  string                         `json:"artifact_id,omitempty"`
+	Components  []componentView                `json:"components"`
+	FusionScore *float64                       `json:"fusion_score,omitempty"`
+	FusionKind  string                         `json:"fusion_score_kind,omitempty"`
+	Assessment  *knowledge.CandidateAssessment `json:"assessment,omitempty"`
 }
 
 type rerankScoreView struct {
@@ -293,17 +293,17 @@ type spaceUseView struct {
 }
 
 type candidateSetView struct {
-	ID               string          `json:"id"`
-	QueryKind        string          `json:"query_kind"`
-	OriginAssetID    string          `json:"origin_asset_id,omitempty"`
-	OriginRevision   int             `json:"origin_revision,omitempty"`
-	Spaces           []spaceUseView  `json:"spaces"`
-	TopK             int             `json:"top_k"`
-	Fusion           string          `json:"fusion,omitempty"`
+	ID               string                  `json:"id"`
+	QueryKind        string                  `json:"query_kind"`
+	OriginAssetID    string                  `json:"origin_asset_id,omitempty"`
+	OriginRevision   int                     `json:"origin_revision,omitempty"`
+	Spaces           []spaceUseView          `json:"spaces"`
+	TopK             int                     `json:"top_k"`
+	Fusion           string                  `json:"fusion,omitempty"`
 	Adaptive         *knowledge.AdaptivePlan `json:"adaptive,omitempty"`
-	Candidates       []candidateView `json:"candidates"`
-	HiddenCandidates int             `json:"hidden_candidates"`
-	Reranks          []rerankView    `json:"reranks"`
+	Candidates       []candidateView         `json:"candidates"`
+	HiddenCandidates int                     `json:"hidden_candidates"`
+	Reranks          []rerankView            `json:"reranks"`
 	// Ranking is the order to present: the latest successful rerank, or
 	// the original retrieval order (ranking_source says which).
 	Ranking       []string `json:"ranking"`
@@ -315,7 +315,9 @@ func viewSet(set knowledge.CandidateSet, hidden int) candidateSetView {
 	v := candidateSetView{ID: set.ID, QueryKind: set.QueryKind, OriginAssetID: set.OriginAssetID, OriginRevision: set.OriginRevision,
 		TopK: set.TopK, Fusion: set.Fusion, Adaptive: set.Adaptive, Candidates: []candidateView{}, HiddenCandidates: hidden, Reranks: []rerankView{},
 		Ranking: []string{}, RankingSource: "retrieval", CreatedAt: timestamp(set.CreatedAt)}
-	if set.Adaptive != nil { v.Spaces = []spaceUseView{} }
+	if set.Adaptive != nil {
+		v.Spaces = []spaceUseView{}
+	}
 	for _, u := range set.Spaces {
 		v.Spaces = append(v.Spaces, spaceUseView{Origin: u.Origin, SpaceID: u.SpaceID, Fingerprint: u.Fingerprint,
 			QueryProfileID: u.QueryProfileID, Metric: string(u.Metric), Scopes: u.Scopes})
@@ -326,11 +328,13 @@ func viewSet(set knowledge.CandidateSet, hidden int) candidateSetView {
 			Components: []componentView{}, FusionScore: c.FusionScore, Assessment: c.Assessment}
 		if c.FusionScore != nil {
 			cv.FusionKind = "rrf"
-			if set.Adaptive != nil { cv.FusionKind = set.Fusion }
+			if set.Adaptive != nil {
+				cv.FusionKind = set.Fusion
+			}
 		}
 		for _, k := range c.Components {
 			cv.Components = append(cv.Components, componentView{Origin: k.Origin, SpaceID: k.SpaceID, EmbeddingID: k.EmbeddingID,
-				InputScope: string(k.Scope), Rank: k.Rank, Distance: k.Distance, ScoreKind: "distance", Metric: string(k.Metric), SubjectRef:k.SubjectRef, SnapshotID:k.SnapshotID})
+				InputScope: string(k.Scope), Rank: k.Rank, Distance: k.Distance, ScoreKind: "distance", Metric: string(k.Metric), SubjectRef: k.SubjectRef, SnapshotID: k.SnapshotID})
 		}
 		v.Candidates = append(v.Candidates, cv)
 		v.Ranking = append(v.Ranking, c.ID)

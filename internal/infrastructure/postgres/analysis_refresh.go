@@ -52,8 +52,8 @@ func (s *JobStore) CreateRepresentationRefresh(ctx context.Context, principal st
 }
 
 // CreateFineGrainedRefresh keeps its own idempotency scope.
-func (s *JobStore) CreateFineGrainedRefresh(ctx context.Context,principal string,admin bool,assetID,key,traceID string,b jobs.SemanticBindings)(jobs.Job,bool,error){
-	return s.createAnalysisRefresh(ctx,principal,admin,assetID,key,traceID,b,jobs.P2FineGrainedRefreshPlanVersion,"POST/v1/assets/fine-grained/refresh")
+func (s *JobStore) CreateFineGrainedRefresh(ctx context.Context, principal string, admin bool, assetID, key, traceID string, b jobs.SemanticBindings) (jobs.Job, bool, error) {
+	return s.createAnalysisRefresh(ctx, principal, admin, assetID, key, traceID, b, jobs.P2FineGrainedRefreshPlanVersion, "POST/v1/assets/fine-grained/refresh")
 }
 
 func (s *JobStore) createAnalysisRefresh(ctx context.Context, principal string, admin bool, assetID, key, traceID string, b jobs.SemanticBindings, version, scope string) (jobs.Job, bool, error) {

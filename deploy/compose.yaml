@@ -173,8 +173,8 @@
 #   postgres_app_password       runtime role booeluo_app (DML only, no DDL, owns
 #                               nothing): api, coordinator, outbox, worker-embedding,
 #                               worker-ingestion, worker-metadata
-# Booru: only worker-ingestion and worker-metadata (read use) mount
-# moebooru_service_api_key (the Moebooru service account's API key); no
+# Booru: API (read-only BFF by default), ingestion and metadata, and the
+# optional semantic attributes worker mount the Moebooru service key; no
 # Processing role mounts a Booru database or
 # administrator secret or receives BOOELUO_BOORU_POSTGRES_*.
 # The roles are created by the explicit provisioning step (make bootstrap on a
@@ -703,8 +703,9 @@ services:
         target: postgres_password
       - api_admin_token
       - api_client_token
+      - moebooru_service_api_key
     environment:
-      <<: [*role-env, *api-postgres-env]
+      <<: [*role-env, *api-postgres-env, *booru-client-env]
       BOOELUO_POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
       BOOELUO_API_LISTEN_ADDRESS: 0.0.0.0:8080
       BOOELUO_API_TLS_CERT_FILE:
@@ -1220,8 +1221,8 @@ secrets:
   booru_postgres_password:
     file: ${BOOELUO_SECRETS_DIR:-./secrets}/booru_postgres_password
   # API key of the Moebooru service account (created add-only by
-  # `make booru-secrets-init`; the same definition as in
-  # deploy/compose.booru.yaml, which hands it to moebooru-setup). Mounted only
-  # into worker-ingestion and worker-metadata (read use).
+  # `make secrets-init` or `make booru-secrets-init`; the same definition as
+  # in deploy/compose.booru.yaml, which hands it to moebooru-setup). Only
+  # roles that use the Booru HTTP API mount this service credential.
   moebooru_service_api_key:
     file: ${BOOELUO_SECRETS_DIR:-./secrets}/moebooru_service_api_key

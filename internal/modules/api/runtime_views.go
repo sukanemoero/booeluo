@@ -41,9 +41,11 @@ type FailureReader interface {
 type blockedView struct {
 	// Reason: waiting_for_dependency, waiting_for_optional_dependency,
 	// waiting_for_manifest, waiting_for_children, ready_to_queue,
-	// retry_scheduled, waiting_for_worker, cancel_requested.
+	// retry_scheduled, waiting_for_provider_capacity, waiting_for_worker,
+	// cancel_requested.
 	Reason string   `json:"reason"`
 	Steps  []string `json:"steps,omitempty"`
+	Since  *string  `json:"since,omitempty"`
 }
 
 type stepRuntimeView struct {
@@ -55,6 +57,8 @@ type stepRuntimeView struct {
 	BranchKey          *string      `json:"branch_key"`
 	DispatchGeneration int64        `json:"dispatch_generation"`
 	RedispatchCount    int          `json:"redispatch_count"`
+	CapacityDeferrals  int          `json:"capacity_deferrals"`
+	RetryBudgetUsed    int          `json:"retry_budget_used"`
 	Blocked            *blockedView `json:"blocked"`
 }
 
@@ -100,7 +104,8 @@ type failuresLink struct {
 func runtimeStep(st jobs.Step) stepRuntimeView {
 	return stepRuntimeView{ID: st.ID, Optional: st.Optional, OptionalDependsOn: append([]string{}, st.OptionalDependsOn...),
 		FanInOf: optString(st.FanInOf), ParentStepID: optString(st.ParentStepID), BranchKey: optString(st.BranchKey),
-		DispatchGeneration: st.DispatchGeneration, RedispatchCount: st.RedispatchCount}
+		DispatchGeneration: st.DispatchGeneration, RedispatchCount: st.RedispatchCount,
+		CapacityDeferrals: st.CapacityDeferrals, RetryBudgetUsed: st.RetryUsed()}
 }
 
 // blockedReason explains why a non-terminal step does not run (nil for a
@@ -108,6 +113,9 @@ func runtimeStep(st jobs.Step) stepRuntimeView {
 func blockedReason(st jobs.Step, steps []jobs.Step, branches map[string]jobs.BranchState) *blockedView {
 	switch st.State {
 	case jobs.StateRetryWait:
+		if st.CapacityAccount != "" {
+			return &blockedView{Reason: "waiting_for_provider_capacity", Since: optTimestamp(st.CapacityWaitSince)}
+		}
 		return &blockedView{Reason: "retry_scheduled"}
 	case jobs.StateQueued:
 		return &blockedView{Reason: "waiting_for_worker"}

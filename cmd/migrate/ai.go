@@ -40,14 +40,14 @@ var errAIDisabled = errors.New("AI is disabled: set providers.enabled / provider
 // aiSummary is the non-secret description of the provider file printed by
 // -ai-check: no endpoint, key source, path or header.
 type aiSummary struct {
-	OK          bool               `json:"ok"`
-	Format      string             `json:"format"`
-	Connections []aiConnection     `json:"connections"`
-	Profiles    []aiProfile        `json:"profiles"`
-	VectorSpace *aiSpace           `json:"vector_space,omitempty"`
+	OK                   bool               `json:"ok"`
+	Format               string             `json:"format"`
+	Connections          []aiConnection     `json:"connections"`
+	Profiles             []aiProfile        `json:"profiles"`
+	VectorSpace          *aiSpace           `json:"vector_space,omitempty"`
 	RepresentationSpaces map[string]aiSpace `json:"representation_spaces,omitempty"`
-	Budget      []aiBudgetAccount  `json:"budget_accounts"`
-	Plans       map[string]aiPlans `json:"plans"`
+	Budget               []aiBudgetAccount  `json:"budget_accounts"`
+	Plans                map[string]aiPlans `json:"plans"`
 }
 
 type aiConnection struct {
@@ -157,7 +157,9 @@ func aiCheck(cfg *config.Config, out io.Writer) error {
 	}
 	if len(cat.Representations) > 0 {
 		s.RepresentationSpaces = make(map[string]aiSpace, len(cat.Representations))
-		for _, rep := range cat.Representations { s.RepresentationSpaces[rep.Name] = aiSpace{ID:rep.Space.ID,Dimension:rep.Space.Dimension,Metric:string(rep.Space.Metric)} }
+		for _, rep := range cat.Representations {
+			s.RepresentationSpaces[rep.Name] = aiSpace{ID: rep.Space.ID, Dimension: rep.Space.Dimension, Metric: string(rep.Space.Metric)}
+		}
 	}
 	ids := make([]string, 0, len(reg.Budget.Accounts))
 	for id := range reg.Budget.Accounts {

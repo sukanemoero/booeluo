@@ -174,7 +174,9 @@ func TestSystemAIDefaultPlan(t *testing.T) {
 	}
 	for _, p := range st.Plans {
 		if p.Version == jobs.P2RepresentationPlanVersion || p.Version == jobs.P2FineGrainedPlanVersion {
-			if p.Available || p.Reason == "" { t.Errorf("opt-in representation plan %+v", p) }
+			if p.Available || p.Reason == "" {
+				t.Errorf("opt-in representation plan %+v", p)
+			}
 			continue
 		}
 		if !p.Available || p.Reason != "" {

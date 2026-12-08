@@ -216,7 +216,9 @@ func insertEmbedding(ctx context.Context, tx pgx.Tx, l *jobs.Lease, sp vectors.S
 			if errors.Is(err, pgx.ErrNoRows) || err == nil && latest != e.Input.SnapshotID {
 				return "", false, fmt.Errorf("%w: semantic snapshot is no longer current", jobs.ErrInputInvalidated)
 			}
-			if err != nil { return "", false, mapErr(err) }
+			if err != nil {
+				return "", false, mapErr(err)
+			}
 			if e.Input.SubjectRef != "" {
 				var exists bool
 				err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM semantic_snapshots sn,
@@ -224,8 +226,12 @@ func insertEmbedding(ctx context.Context, tx pgx.Tx, l *jobs.Lease, sp vectors.S
 				    jsonb_array_elements(coalesce(c->'value'->'subject_analysis'->'subjects','[]'::jsonb)) sub
 				    WHERE sn.id=$1 AND c->>'source_kind'='model' AND c->'value'->>'subject_taxonomy'='subject-analysis.v1'
 				      AND (c->>'observation_id') || '/' || (sub->>'id') = $2)`, latest, e.Input.SubjectRef).Scan(&exists)
-				if err != nil { return "", false, mapErr(err) }
-				if !exists { return "", false, fmt.Errorf("%w: subject is not in the bound snapshot", jobs.ErrInputInvalidated) }
+				if err != nil {
+					return "", false, mapErr(err)
+				}
+				if !exists {
+					return "", false, fmt.Errorf("%w: subject is not in the bound snapshot", jobs.ErrInputInvalidated)
+				}
 			}
 		}
 	}
@@ -257,8 +263,12 @@ func insertEmbedding(ctx context.Context, tx pgx.Tx, l *jobs.Lease, sp vectors.S
 	}
 	if e.Input.TextKind == vectors.TextSnapshot && e.Input.SnapshotID != "" {
 		var active bool
-		if err := tx.QueryRow(ctx, `SELECT lifecycle = 'active' FROM embedding_vectors WHERE id=$1`, id).Scan(&active); err != nil { return "", false, mapErr(err) }
-		if !active { return "", false, fmt.Errorf("%w: representation vector is invalidated", jobs.ErrInputInvalidated) }
+		if err := tx.QueryRow(ctx, `SELECT lifecycle = 'active' FROM embedding_vectors WHERE id=$1`, id).Scan(&active); err != nil {
+			return "", false, mapErr(err)
+		}
+		if !active {
+			return "", false, fmt.Errorf("%w: representation vector is invalidated", jobs.ErrInputInvalidated)
+		}
 		return id, false, nil
 	}
 	if !same {
@@ -409,13 +419,21 @@ func (s *VectorStore) OriginVector(ctx context.Context, v knowledge.Viewer, spac
 // FindReusableVector reads an exact active snapshot document. The fenced
 // commit independently rechecks the current snapshot under its advisory lock.
 func (s *VectorStore) FindReusableVector(ctx context.Context, spaceID, profileID string, in vectors.Input) ([]float32, bool, error) {
-	if err := in.Validate(); err != nil { return nil, false, err }
-	if in.Scope != vectors.ScopeRegion && (in.TextKind != vectors.TextSnapshot || in.SnapshotID == "") { return nil, false, nil }
+	if err := in.Validate(); err != nil {
+		return nil, false, err
+	}
+	if in.Scope != vectors.ScopeRegion && (in.TextKind != vectors.TextSnapshot || in.SnapshotID == "") {
+		return nil, false, nil
+	}
 	key := in.Key()
 	var raw string
 	err := s.pool.QueryRow(ctx, `SELECT embedding::text FROM embedding_vectors WHERE space_id=$1 AND profile_id=$2 AND input_key=$3 AND lifecycle='active'`, spaceID, profileID, key[:]).Scan(&raw)
-	if errors.Is(err, pgx.ErrNoRows) { return nil, false, nil }
-	if err != nil { return nil, false, mapErr(err) }
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, mapErr(err)
+	}
 	v, err := ParseVector(raw)
 	return v, err == nil, err
 }

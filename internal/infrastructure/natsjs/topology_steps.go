@@ -12,17 +12,17 @@ import (
 // so independent workers (worker-attributes, worker-vision, the real
 // embedding worker, ...) plug in by fetching from their step's consumer.
 const (
-	VerifyStoredConsumer = "worker-verify-stored"
-	AttributesConsumer   = "worker-attributes"
-	VisionConsumer       = "worker-vision"
-	EmbedImageConsumer   = "worker-embed-image"
-	EmbedSemanticConsumer = "worker-embed-semantic"
+	VerifyStoredConsumer   = "worker-verify-stored"
+	AttributesConsumer     = "worker-attributes"
+	VisionConsumer         = "worker-vision"
+	EmbedImageConsumer     = "worker-embed-image"
+	EmbedSemanticConsumer  = "worker-embed-semantic"
 	EmbedAffectiveConsumer = "worker-embed-affective"
-	EmbedSubjectConsumer = "worker-embed-subject"
-	EmbedRegionConsumer = "worker-embed-region"
-	EmbedEnrichedConsumer = "worker-embed-enriched"
-	IndexConsumer        = "worker-index"
-	SnapshotConsumer     = "worker-snapshot"
+	EmbedSubjectConsumer   = "worker-embed-subject"
+	EmbedRegionConsumer    = "worker-embed-region"
+	EmbedEnrichedConsumer  = "worker-embed-enriched"
+	IndexConsumer          = "worker-index"
+	SnapshotConsumer       = "worker-snapshot"
 	// p2-semantic-v3 region and comparison steps (S4); the children
 	// (region_analyze, compare_pair) are dispatched on their own subjects.
 	RegionDetectConsumer  = "worker-region-detect"

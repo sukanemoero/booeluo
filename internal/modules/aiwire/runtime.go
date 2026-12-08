@@ -95,13 +95,13 @@ type CompareBinding struct {
 // the capabilities bound from it. A capability the provider file does not
 // configure is nil.
 type Runtime struct {
-	Registry  *providers.Registry
-	Vision    *VisionBinding
-	Embedding *EmbeddingBinding
+	Registry        *providers.Registry
+	Vision          *VisionBinding
+	Embedding       *EmbeddingBinding
 	Representations []RepresentationBinding
-	Rerank    *RerankBinding
-	Regions   *RegionsBinding
-	Compare   *CompareBinding
+	Rerank          *RerankBinding
+	Regions         *RegionsBinding
+	Compare         *CompareBinding
 	// Phase is the ledger phase of the gates (campaign for the native
 	// ledger).
 	Phase budget.Phase
@@ -132,11 +132,16 @@ func (r *Runtime) Bindings() jobs.SemanticBindings {
 	}
 	for _, rep := range r.Representations {
 		switch rep.Name {
-		case "semantic": b.Semantic = rep.Profile.ID
-		case "affective": b.Affective = rep.Profile.ID
-		case "subject": b.Subject=rep.Profile.ID
-		case "region": b.RegionEmbedding=rep.Profile.ID
-		case "enriched": b.Enriched=rep.Profile.ID
+		case "semantic":
+			b.Semantic = rep.Profile.ID
+		case "affective":
+			b.Affective = rep.Profile.ID
+		case "subject":
+			b.Subject = rep.Profile.ID
+		case "region":
+			b.RegionEmbedding = rep.Profile.ID
+		case "enriched":
+			b.Enriched = rep.Profile.ID
 		}
 	}
 	return b
@@ -161,7 +166,9 @@ func (r *Runtime) Profiles() []jobs.Profile {
 	if r.Compare != nil {
 		out = append(out, r.Compare.Profile)
 	}
-	for _, rep := range r.Representations { out = append(out, rep.Profile) }
+	for _, rep := range r.Representations {
+		out = append(out, rep.Profile)
+	}
 	return out
 }
 
@@ -380,9 +387,13 @@ func bind(reg *providers.Registry, caps []string, open func(name string) (*Conn,
 	if wants(caps, providers.ProfileEmbedding) {
 		for _, b := range reg.Representations {
 			c, err := conn(b.Connection)
-			if err != nil { return nil, err }
+			if err != nil {
+				return nil, err
+			}
 			rep, err := bindRepresentation(b, c)
-			if err != nil { return nil, err }
+			if err != nil {
+				return nil, err
+			}
 			rt.Representations = append(rt.Representations, rep)
 		}
 	}
