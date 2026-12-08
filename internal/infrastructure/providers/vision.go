@@ -42,12 +42,15 @@ var visionSchema = map[string]any{
 
 // VisionConfig configures the vision adapter.
 type VisionConfig struct {
-	// AnalysisVersion is empty/v1 for the existing contract, or v2 for
-	// multi-dimensional understanding. v2 requires a fresh profile ID.
+	// AnalysisVersion is empty/v1 for the existing contract, or v2/v3 for
+	// multi-dimensional understanding. v2/v3 require a fresh profile ID.
 	AnalysisVersion string  `yaml:"analysis_version"`
 	Model           string  `yaml:"model"`
 	Routing         Routing `yaml:"routing"`
-	// MaxTokens bounds the completion (v1: 768; v2: 4096 by default).
+	// ValidationPolicy is opt-in and result-affecting; the empty value
+	// preserves the strict contract and existing profile fingerprints.
+	ValidationPolicy string `yaml:"validation_policy,omitempty"`
+	// MaxTokens bounds the completion (v1: 768; v2: 4096; v3: 8192 by default).
 	MaxTokens   int     `yaml:"max_tokens"`
 	Temperature float64 `yaml:"temperature"`
 	// ReasoningEffort is sent by the openrouter dialect (default "none").
@@ -106,6 +109,15 @@ func NewVision(c *Client, cfg VisionConfig) (*Vision, error) {
 	default:
 		return nil, errors.New("vision: analysis_version must be v1, v2 or v3")
 	}
+	switch cfg.ValidationPolicy {
+	case "":
+	case provider.UnderstandingRepairV1:
+		if cfg.AnalysisVersion != VisionAnalysisV2 && cfg.AnalysisVersion != VisionAnalysisV3 {
+			return nil, errors.New("vision: validation_policy requires analysis_version v2 or v3 and a new profile id")
+		}
+	default:
+		return nil, errors.New("vision: validation_policy must be empty or repair-understanding-v1")
+	}
 	if !c.conn.Supports(CapVision) {
 		return nil, fmt.Errorf("provider connection %q does not declare capability %s", c.conn.Name, CapVision)
 	}
@@ -138,11 +150,15 @@ func NewVision(c *Client, cfg VisionConfig) (*Vision, error) {
 // Config returns the effective configuration.
 func (v *Vision) Config() VisionConfig { return v.cfg }
 
-// Params are the result-affecting request parameters (for the profile).
+// Params are the result-affecting request and validation parameters (for the profile).
 func (v *Vision) Params() map[string]any {
-	return map[string]any{"prompt_id": v.PromptID(), "max_tokens": v.cfg.MaxTokens, "temperature": v.cfg.Temperature,
+	p := map[string]any{"prompt_id": v.PromptID(), "max_tokens": v.cfg.MaxTokens, "temperature": v.cfg.Temperature,
 		"reasoning_effort": v.cfg.ReasoningEffort, "max_long_side": v.cfg.MaxLongSide, "taxonomy": v.taxonomy(),
 		"routing_only": v.cfg.Routing.Only}
+	if v.cfg.ValidationPolicy != "" {
+		p["validation_policy"] = v.cfg.ValidationPolicy
+	}
+	return p
 }
 
 // visionPromptOverheadTokens approximates system prompt + schema tokens.
@@ -287,11 +303,18 @@ func (v *Vision) validate(cr chatResponse, info provider.CallInfo) (provider.Vis
 	cls, norm := provider.NormalizeClassification(provider.Classification{Domain: *out.Domain, Medium: *out.Medium,
 		Subjects: *out.Subjects, Composition: *out.Composition})
 	if v.cfg.AnalysisVersion == VisionAnalysisV2 || v.cfg.AnalysisVersion == VisionAnalysisV3 {
-		u, err := decodeUnderstanding(out.Understanding)
+		u, repair, err := decodeUnderstandingWithPolicy(out.Understanding, v.cfg.ValidationPolicy)
 		if err != nil {
-			return provider.VisionResult{}, invalidOutput("output_schema_invalid", "model image understanding is invalid", info, err)
+			// The decoder and core validators return fixed messages without
+			// raw model text. Keep the stable failure code and surface the reason.
+			return provider.VisionResult{}, invalidOutput("output_schema_invalid", fmt.Sprintf("model image understanding is invalid: %v", err), info, err)
 		}
 		cls.Understanding = u
+		if repair.Changed() {
+			norm.Fields = append(norm.Fields, "understanding")
+			norm.Raw["understanding_repair"] = repair
+			slices.Sort(norm.Fields)
+		}
 	} else if len(out.Understanding) != 0 {
 		return provider.VisionResult{}, invalidOutput("output_schema_invalid", "v2 understanding is not allowed by v1", info, nil)
 	}
