@@ -230,16 +230,42 @@ func queryLogicalID(kind string) (string, error) {
 	return kind + "-q-" + hex.EncodeToString(b[:]), nil
 }
 
-// QueryEmbedder embeds search text with the bound embedding profile
+// QueryEmbedder embeds search text with the exact bound embedding profile
 // through the budget gate (retrieval.QueryEmbedder).
 type QueryEmbedder struct {
-	B *EmbeddingBinding
+	B               *EmbeddingBinding
+	Representations []RepresentationBinding
+}
+
+func (q *QueryEmbedder) queryBinding(profileID string) *EmbeddingBinding {
+	if q == nil {
+		return nil
+	}
+	b := q.B
+	if b == nil || b.Profile.ID != profileID {
+		for i := range q.Representations {
+			if q.Representations[i].Profile.ID == profileID {
+				b = &q.Representations[i].EmbeddingBinding
+				break
+			}
+		}
+	}
+	if b == nil || b.Conn == nil || b.Conn.Gate == nil || b.Adapter == nil || profileID != b.Profile.ID {
+		return nil
+	}
+	return b
+}
+
+// ServesQueryProfile checks local bindings without reserving budget or
+// contacting a provider. Multi-space retrieval preflights every target.
+func (q *QueryEmbedder) ServesQueryProfile(profileID string) bool {
+	return q.queryBinding(profileID) != nil
 }
 
 // EmbedQuery implements retrieval.QueryEmbedder.
 func (q *QueryEmbedder) EmbedQuery(ctx context.Context, profileID, text string) ([]float32, error) {
-	b := q.B
-	if b == nil || b.Conn == nil || b.Conn.Gate == nil || profileID != b.Profile.ID {
+	b := q.queryBinding(profileID)
+	if b == nil {
 		return nil, fmt.Errorf("%w: profile %q is not served here", jobs.ErrInvalidArgument, profileID)
 	}
 	lid, err := queryLogicalID("embedding")

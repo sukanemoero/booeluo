@@ -1,7 +1,7 @@
 // Package retrieval is the shared exact-search module: text-origin,
-// image-origin and hybrid queries over one verified compatible vector
-// space at a time, producing immutable bounded candidate sets, with an
-// optional rerank through the rerank module.
+// image-origin and hybrid queries. Each exact ranking searches one verified
+// compatible vector space; multi-space text queries fuse image-level ranks.
+// Results are immutable bounded candidate sets, with optional reranking.
 //
 // Compatibility is checked per space, not by equal model names or
 // dimensions: the space's stored fingerprint must verify; a text query's
@@ -113,48 +113,82 @@ type ranking struct {
 	hits []vectors.Hit
 }
 
-// textRanking embeds the query and searches its space.
-func (s *Service) textRanking(ctx context.Context, v knowledge.Viewer, req knowledge.TextSearch, k int) (ranking, error) {
+type textRankingPlan struct {
+	space  vectors.Space
+	use    knowledge.SpaceUse
+	scopes []vectors.InputScope
+}
+
+// prepareTextRanking performs only local validation and database reads.
+// Both single- and multi-space searches share the compatibility checks.
+func (s *Service) prepareTextRanking(ctx context.Context, req knowledge.TextSearch) (textRankingPlan, error) {
+	if req.Targets != nil {
+		return textRankingPlan{}, fmt.Errorf("%w: nested text targets are not supported", jobs.ErrInvalidArgument)
+	}
 	if err := knowledge.ValidateQueryText(req.Text); err != nil {
-		return ranking{}, err
+		return textRankingPlan{}, err
 	}
 	if err := checkScopes(req.Scopes); err != nil {
-		return ranking{}, err
+		return textRankingPlan{}, err
 	}
 	sp, fp, err := s.verifiedSpace(ctx, req.Space.SpaceID)
 	if err != nil {
-		return ranking{}, err
+		return textRankingPlan{}, err
 	}
 	if !jobs.ValidProfileID(req.Space.QueryProfileID) {
-		return ranking{}, fmt.Errorf("%w: query profile id is invalid", jobs.ErrInvalidArgument)
+		return textRankingPlan{}, fmt.Errorf("%w: query profile id is invalid", jobs.ErrInvalidArgument)
 	}
 	m, err := s.st.Member(ctx, sp.ID, req.Space.QueryProfileID)
 	if errors.Is(err, jobs.ErrNotFound) {
-		return ranking{}, fmt.Errorf("%w: profile %q is not a member of space %q", knowledge.ErrIncompatibleSpace, req.Space.QueryProfileID, sp.ID)
+		return textRankingPlan{}, fmt.Errorf("%w: profile %q is not a member of space %q", knowledge.ErrIncompatibleSpace, req.Space.QueryProfileID, sp.ID)
 	}
 	if err != nil {
-		return ranking{}, err
+		return textRankingPlan{}, err
 	}
 	if m.Role != vectors.RoleQuery && m.Role != vectors.RoleBoth || !slices.Contains(m.Scopes, vectors.ScopeText) {
-		return ranking{}, fmt.Errorf("%w: profile %q has no verified text query role in space %q", knowledge.ErrIncompatibleSpace, m.ProfileID, sp.ID)
+		return textRankingPlan{}, fmt.Errorf("%w: profile %q has no verified text query role in space %q", knowledge.ErrIncompatibleSpace, m.ProfileID, sp.ID)
 	}
 	if s.emb == nil {
-		return ranking{}, fmt.Errorf("%w: no query embedder is configured", knowledge.ErrCapabilityUnavailable)
+		return textRankingPlan{}, fmt.Errorf("%w: no query embedder is configured", knowledge.ErrCapabilityUnavailable)
 	}
-	vec, err := s.emb.EmbedQuery(ctx, m.ProfileID, req.Text)
+	if port, ok := s.emb.(QueryProfileAvailability); ok && !port.ServesQueryProfile(m.ProfileID) {
+		return textRankingPlan{}, fmt.Errorf("%w: query profile %q is not served", knowledge.ErrCapabilityUnavailable, m.ProfileID)
+	}
+	return textRankingPlan{space: sp, scopes: req.Scopes, use: knowledge.SpaceUse{Origin: "text", SpaceID: sp.ID,
+		Fingerprint: hex.EncodeToString(fp[:]), QueryProfileID: m.ProfileID, Metric: sp.Metric}}, nil
+}
+
+func (s *Service) embedTextQuery(ctx context.Context, profileID, text string) ([]float32, error) {
+	vec, err := s.emb.EmbedQuery(ctx, profileID, text)
 	if err != nil {
-		return ranking{}, fmt.Errorf("%w: query embedding: %v", knowledge.ErrCapabilityUnavailable, err)
+		return nil, fmt.Errorf("%w: query embedding: %v", knowledge.ErrCapabilityUnavailable, err)
 	}
-	q := vectors.Query{SpaceID: sp.ID, ProfileID: m.ProfileID, Vector: vec, TopK: k, Scopes: req.Scopes}
-	if err := q.Validate(sp); err != nil {
+	return vec, nil
+}
+
+func (s *Service) runTextRanking(ctx context.Context, v knowledge.Viewer, plan textRankingPlan, vec []float32, k int) (ranking, error) {
+	q := vectors.Query{SpaceID: plan.space.ID, ProfileID: plan.use.QueryProfileID, Vector: vec, TopK: k, Scopes: plan.scopes}
+	if err := q.Validate(plan.space); err != nil {
 		return ranking{}, fmt.Errorf("%w: query embedding does not fit the space: %v", knowledge.ErrIncompatibleSpace, err)
 	}
 	hits, err := s.st.NearestVisible(ctx, q, v, min(4*k, 4*vectors.MaxTopK))
 	if err != nil {
 		return ranking{}, err
 	}
-	return ranking{use: knowledge.SpaceUse{Origin: "text", SpaceID: sp.ID, Fingerprint: hex.EncodeToString(fp[:]),
-		QueryProfileID: m.ProfileID, Metric: sp.Metric}, hits: hits}, nil
+	return ranking{use: plan.use, hits: hits}, nil
+}
+
+// textRanking embeds the query and searches its space.
+func (s *Service) textRanking(ctx context.Context, v knowledge.Viewer, req knowledge.TextSearch, k int) (ranking, error) {
+	plan, err := s.prepareTextRanking(ctx, req)
+	if err != nil {
+		return ranking{}, err
+	}
+	vec, err := s.embedTextQuery(ctx, plan.use.QueryProfileID, req.Text)
+	if err != nil {
+		return ranking{}, err
+	}
+	return s.runTextRanking(ctx, v, plan, vec, k)
 }
 
 // imageRanking reuses the origin's stored vector as the query.
@@ -282,6 +316,9 @@ func fuse(rs []ranking, k int) []knowledge.Candidate {
 		if a.asset != b.asset {
 			return a.asset < b.asset
 		}
+		if a.revision != b.revision {
+			return a.revision < b.revision
+		}
 		return a.artifact < b.artifact
 	})
 	if len(order) > k {
@@ -322,6 +359,9 @@ func (s *Service) SearchText(ctx context.Context, v knowledge.Viewer, req knowle
 	k, err := topK(req.TopK)
 	if err != nil {
 		return knowledge.SearchResult{}, err
+	}
+	if req.Targets != nil {
+		return s.searchMultiText(ctx, v, req, k)
 	}
 	if err := s.precheck(ctx, req.Rerank, req.Text, false); err != nil {
 		return knowledge.SearchResult{}, err

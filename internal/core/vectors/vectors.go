@@ -168,7 +168,7 @@ type Input struct {
 	// ArtifactID is the derived input (required for region; optional for
 	// full when a whole-image preprocess artifact was embedded).
 	ArtifactID string
-	// SnapshotID is the semantic snapshot (enriched only).
+	// SnapshotID binds an enriched vector or a text snapshot document.
 	SnapshotID string
 	// TextDigest and TextKind identify text input (text; optional for
 	// enriched).
@@ -214,8 +214,11 @@ func (in Input) Validate() error {
 			return bad("needs a source revision and a region artifact")
 		}
 	case ScopeText:
-		if !hasText || in.ArtifactID != "" || in.SnapshotID != "" {
+		if !hasText || in.ArtifactID != "" {
 			return bad("needs a text digest and kind")
+		}
+		if in.SnapshotID != "" && (in.Source == nil || in.TextKind != TextSnapshot) {
+			return bad("snapshot text needs a source revision and snapshot text kind")
 		}
 	case ScopeEnriched:
 		if in.Source == nil || in.SnapshotID == "" || in.ArtifactID != "" {

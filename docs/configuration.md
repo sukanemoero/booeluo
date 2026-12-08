@@ -802,6 +802,33 @@ Keys of individual blocks:
 
 `rerank` has only the common keys. `embedding` uses `prices.prompt_per_m` for text tokens and `prices.image_per_m` for image tokens.
 
+#### Shared model defaults and snapshot representations (experimental)
+
+The version-2 provider file may add `defaults` and `representations`. Existing explicit profile fields take precedence. No capability is enabled merely by declaring a default. `defaults.connection` supplies a missing connection; `defaults.vision.model` also supplies missing region/compare models; `defaults.embedding.model`, `defaults.embedding.dimensions` and `defaults.rerank.model` supply missing selections. Keep explicit profile IDs, visual space, routing, budget and prices; changing a reviewed profile still requires a new ID.
+
+Merge these keys into the existing provider file (not a standalone file):
+
+```yaml
+defaults:
+  connection: openrouter
+  vision:
+    model: qwen/qwen4-35b-a3b
+  embedding:
+    model: google/gemini-embedding-2
+    dimensions: 1536
+representations:
+  semantic:
+    enabled: true
+  affective:
+    enabled: true
+```
+
+Both representations inherit the resolved `profiles.embedding` configuration. Optional `embedding` overrides accept `connection`, `model`, `dimensions`, `input_type`, `routing`, `prices`; a changed model or connection requires explicit routing and prices. A connection must declare `embedding.text`. The same-connection override cannot remove inherited `data_collection: deny` or `zdr: true`. Each derived builder has a deterministic versioned profile ID and separate cosine space, reported by `migrate -ai-check` (`representation_spaces`); changing the effective builder/model/role/routing creates new identities. They never mix with visual vectors. No changes to the old provider format or existing profile fingerprints are required when these keys are absent.
+
+`p2-semantic-v4` adds `embed_semantic` and `embed_affective` after the snapshot of the existing v3 upload DAG. Select it explicitly via `POST /v1/uploads?plan=p2-semantic-v4`; v4 requires both representation bindings and the v3 capabilities. Empty or inapplicable evidence does not send a provider request. The two steps are optional, so partial analysis remains visible. For existing snapshots use `POST /v1/assets/{id}/analysis/refresh?plan=p2-semantic-v4-refresh` (empty body, `Idempotency-Key`). No vision call or image resend occurs. Both text documents use the same external transfer approval and budget gate as other asset-derived data. Snapshot changes invalidate both spaces' old documents; refresh is explicit, not an automatic reindex service. Identical current documents reuse active vectors. Query a particular representation using `/v1/search/text` with its generated space and profile ID and the `text` scope. Multi-space fusion is not part of this change.
+
+Apply migration 0028 and provision the new NATS consumers before enabling v4. For a custom named NATS backend serving worker-embedding, explicitly add `embed_semantic` and `embed_affective` to the same backend and increment its immutable route revision. Old installations with representations disabled need no named-route change. Run `migrate -ai-check` and use only approved fixtures in an isolated test deployment before enabling provider sends.
+
 #### Experimental multi-dimensional vision (v2)
 
 The v1 profile remains the default. To test v2, copy your existing version-2 provider file and change only the following entries in `profiles.vision`; retain its connection, model, routing, prices and privacy restrictions. Do not overwrite a reviewed profile definition.
@@ -863,7 +890,15 @@ A plan whose profiles are not all configured is refused at upload with `400 plan
 
 Requirements of the services in the Compose deployment: with AI enabled, `worker-vision` refuses to start without `profiles.vision`. `worker-embedding` starts without `profiles.embedding`, logs `embed_image and index steps are not served: ...` and keeps serving only its built-in mock plan. `providers.selfhosted.example.yaml` binds neither an embedding nor a rerank profile, so with it alone both analysis upload plans and text search are unavailable until an embedding profile is added ([Self-hosted example](#self-hosted-example)).
 
-**One vector space for images and text.** The embedding profile serves both the stored images and the text of a search query: a text query is embedded with the same model into the same vector space, and compared with the image vectors there. Vectors of different models are not comparable, so a separate text-only embedding provider cannot query image vectors and is not a supported assignment. The embedding model must accept images and text, and its connection must declare `embedding.image` and `embedding.text`.
+**One vector space for images and text.** The visual embedding profile serves both the stored images and the text of a search query: a text query is embedded with the same model into the same vector space, and compared with the image vectors there. Vectors of different models are not comparable, so a separate text-only embedding provider cannot query image vectors. The visual model must accept images and text, and its connection must declare `embedding.image` and `embedding.text`. The optional semantic and affective text representations have their own compatible text-only spaces.
+
+#### Multi-space text retrieval
+
+The API may search 2..4 distinct registered spaces with the same text in `POST /v1/search/text`: supply `targets` with each `space_id`, `query_profile_id`, and explicit `scopes` (`full`, `text` or `enriched`), instead of the single-space fields. Obtain IDs from `GET /v1/search/spaces` and the effective `migrate -ai-check` catalog. A registered historical profile that is not served by the current API configuration is rejected before provider calls. This is opt-in per request; existing single-space requests and `/v1/search/hybrid` keep their meanings.
+
+Every target is validated before embedding. Each distinct query profile makes one bounded, budgeted request, sequentially (no cross-account fan-out); an empty ranking is valid, but a failed target is not dropped. The exact nearest-neighbour window remains at most four times `top_k` per space. RRF (`k=60`) fuses one nearest hit per asset revision per space; raw distances and metrics remain separate. The stored result keeps target scopes and immutable component embedding IDs. Obsolete component vectors hide the whole fused candidate on read; if one becomes obsolete during the search, the request reports `input_invalidated` rather than returning a silently changed score.
+
+Optional text-only reranking is a separate, explicit step; it may not improve subjective intent because its existing text document is caption/tag-based. Do not automatically send image bytes or assume that an RRF score is a confidence. Costs and latency increase with the number of distinct query profiles. This version does not auto-route a query, assign weights, fuse native Booru tags, or return region-level candidates. No new provider setting, vector space or schema migration is required for fusion itself.
 
 ### Profile identity and immutability
 

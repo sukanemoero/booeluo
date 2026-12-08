@@ -207,6 +207,17 @@ func insertEmbedding(ctx context.Context, tx pgx.Tx, l *jobs.Lease, sp vectors.S
 			return "", false, err
 		}
 		asset, rev, sum = &src.AssetID, &src.Revision, src.StoredSHA256[:]
+		if e.Input.Scope == vectors.ScopeText && e.Input.SnapshotID != "" {
+			if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('semantic_snapshot:' || $1::text || ':' || $2::int, 0))`, src.AssetID, src.Revision); err != nil {
+				return "", false, mapErr(err)
+			}
+			var latest string
+			err := tx.QueryRow(ctx, `SELECT id::text FROM semantic_snapshots WHERE asset_id = $1 AND asset_revision = $2 AND source_sha256 = $3 ORDER BY snapshot_version DESC LIMIT 1`, src.AssetID, src.Revision, src.StoredSHA256[:]).Scan(&latest)
+			if errors.Is(err, pgx.ErrNoRows) || err == nil && latest != e.Input.SnapshotID {
+				return "", false, fmt.Errorf("%w: semantic snapshot is no longer current", jobs.ErrInputInvalidated)
+			}
+			if err != nil { return "", false, mapErr(err) }
+		}
 	}
 	if e.Input.TextDigest != ([32]byte{}) {
 		text = e.Input.TextDigest[:]
@@ -233,6 +244,12 @@ func insertEmbedding(ctx context.Context, tx pgx.Tx, l *jobs.Lease, sp vectors.S
 		WHERE space_id = $1 AND profile_id = $2 AND input_key = $3`, e.SpaceID, e.ProfileID, key[:], vec).
 		Scan(&id, &same); err != nil {
 		return "", false, mapErr(err)
+	}
+	if e.Input.Scope == vectors.ScopeText && e.Input.SnapshotID != "" {
+		var active bool
+		if err := tx.QueryRow(ctx, `SELECT lifecycle = 'active' FROM embedding_vectors WHERE id=$1`, id).Scan(&active); err != nil { return "", false, mapErr(err) }
+		if !active { return "", false, fmt.Errorf("%w: representation vector is invalidated", jobs.ErrInputInvalidated) }
+		return id, false, nil
 	}
 	if !same {
 		return "", false, fmt.Errorf("%w: a different vector exists for this input", jobs.ErrConflict)
@@ -373,6 +390,20 @@ func (s *VectorStore) OriginVector(ctx context.Context, v knowledge.Viewer, spac
 	}
 	vec, err = ParseVector(text)
 	return vec, profileID, rev, err
+}
+
+// FindReusableVector reads an exact active snapshot document. The fenced
+// commit independently rechecks the current snapshot under its advisory lock.
+func (s *VectorStore) FindReusableVector(ctx context.Context, spaceID, profileID string, in vectors.Input) ([]float32, bool, error) {
+	if err := in.Validate(); err != nil { return nil, false, err }
+	if in.Scope != vectors.ScopeText || in.SnapshotID == "" { return nil, false, nil }
+	key := in.Key()
+	var raw string
+	err := s.pool.QueryRow(ctx, `SELECT embedding::text FROM embedding_vectors WHERE space_id=$1 AND profile_id=$2 AND input_key=$3 AND lifecycle='active'`, spaceID, profileID, key[:]).Scan(&raw)
+	if errors.Is(err, pgx.ErrNoRows) { return nil, false, nil }
+	if err != nil { return nil, false, mapErr(err) }
+	v, err := ParseVector(raw)
+	return v, err == nil, err
 }
 
 // ParseVector parses pgvector text output "[1,2,3]".

@@ -299,7 +299,9 @@ type Dispatch struct {
 // provider profile. It is the single rule shared by plan/step validation
 // (ValidateSteps) and the dispatch envelope (messaging.Dispatch.Validate),
 // so an accepted plan can always be dispatched.
-func StepRequiresProfile(name string) bool { return name == P0EmbeddingStep }
+func StepRequiresProfile(name string) bool {
+	return name == P0EmbeddingStep || name == P2EmbedSemanticStep || name == P2EmbedAffectiveStep
+}
 
 // ValidStepName reports whether s is a valid step name.
 func ValidStepName(s string) bool { return stepNameRe.MatchString(s) }

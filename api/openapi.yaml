@@ -325,8 +325,8 @@ paths:
         - name: plan
           in: query
           required: false
-          description: Execution plan of the job (default `api.uploads.default_plan`).
-          schema: {type: string, enum: [p0-embedding-v1, p1-storage-v1, p1-storage-v2, p2-semantic-v1, p2-semantic-v2, p2-semantic-v3]}
+          description: Execution plan of the job (default `api.uploads.default_plan`). Version 4 additionally embeds semantic and affective snapshot documents when configured.
+          schema: {type: string, enum: [p0-embedding-v1, p1-storage-v1, p1-storage-v2, p2-semantic-v1, p2-semantic-v2, p2-semantic-v3, p2-semantic-v4]}
         - name: batch
           in: query
           required: false
@@ -1123,26 +1123,43 @@ paths:
     post:
       tags: [knowledge]
       operationId: searchText
-      summary: Exact text-origin search in one verified vector space
+      summary: Exact text-origin search in one or multiple verified vector spaces
       description: |
         Embeds the text with `query_profile_id` (a member of `space_id` with
         role `query` or `both` and the `text` scope) and runs an exact
         pgvector search over active, stored, current-revision documents of
-        the same space. The result is an immutable candidate set; the query
-        text is never stored (digest only). An optional `rerank` with
-        strategy `text_query` is reported in `rerank`; when it is optional
-        and fails, `rerank.status` is `fallback`, `rerank.degraded` is true
-        and the candidate set keeps its retrieval order.
+        the same space. Alternatively, supply `targets`: 2..4 distinct
+        spaces, each with its query profile and explicit full/text/enriched
+        document scopes. Omit the single-space fields in this mode.
+        All targets are preflighted before any provider call. Each space
+        searches independently; calls are sequential and budgeted. A failed
+        target fails the request; an empty ranking is valid. At most
+        `4 * top_k` hits per target enter the fusion window. Per asset
+        revision, only the nearest hit in each space contributes an equal
+        RRF vote, 1/(60 + zero-based rank + 1). Raw distances stay per space.
+        The fused set has `query_kind: text`, `fusion: rrf`, image-level
+        candidates (no artifact_id) and per-space scopes. Historical sets
+        with obsolete component vectors hide those candidates on read;
+        a change during the search may return 409 instead of stale results.
+        The result is an immutable candidate set; the query text is never
+        stored (digest only). Optional `text_query` reranking uses the
+        existing text-only rerank port, not candidate images; it is not
+        automatically selected for affective queries. Optional failure
+        reports `fallback` and retains retrieval order.
       requestBody:
         required: true
         content:
           application/json:
-            schema: {$ref: '#/components/schemas/TextSearchRequest'}
+            schema:
+              oneOf:
+                - {$ref: '#/components/schemas/TextSearchRequest'}
+                - {$ref: '#/components/schemas/MultiTextSearchRequest'}
       responses:
         '200': {$ref: '#/components/responses/SearchResult'}
         '400': {$ref: '#/components/responses/BadRequest'}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/KnowledgeConflict'}
         '422': {$ref: '#/components/responses/KnowledgeUnprocessable'}
         '502': {$ref: '#/components/responses/RerankFailed'}
         '503': {$ref: '#/components/responses/Unavailable'}
@@ -1857,11 +1874,18 @@ paths:
         whole-image derivative and indexed vector from an earlier
         p2-semantic-v2/v3 job and repeats no vision or embedding call.
         Provider steps send only approved assets (a pair needs both).
+        With `plan=p2-semantic-v4-refresh`, verifies storage and embeds the
+        current semantic snapshot as separate semantic and affective text
+        documents instead, without resending the image or rerunning vision.
+        No snapshot or no applicable evidence is reported as an optional step failure.
         Takes no body; `Idempotency-Key` is required. At most one refresh
-        per revision is in progress (returned with `200`).
+        per revision and refresh plan is in progress (returned with `200`).
       parameters:
         - {$ref: '#/components/parameters/ResourceId'}
         - $ref: '#/components/parameters/IdempotencyKey'
+        - name: plan
+          in: query
+          schema: {type: string, enum: [p2-semantic-v3-refresh, p2-semantic-v4-refresh], default: p2-semantic-v3-refresh}
       responses:
         '202':
           description: Refresh job accepted.
@@ -3529,6 +3553,38 @@ components:
         top_k: {type: integer, minimum: 1, maximum: 100, default: 20}
         scopes: {type: array, items: {type: string, enum: [full, region, text, enriched]}}
         rerank: {$ref: '#/components/schemas/RerankRequest'}
+    MultiTextSearchRequest:
+      type: object
+      additionalProperties: false
+      required: [text, targets]
+      properties:
+        text: {type: string, minLength: 1, maxLength: 2048}
+        top_k: {type: integer, minimum: 1, maximum: 100, default: 20}
+        targets:
+          type: array
+          minItems: 2
+          maxItems: 4
+          description: Distinct verified space IDs; all selected spaces must succeed.
+          items:
+            type: object
+            additionalProperties: false
+            required: [space_id, query_profile_id, scopes]
+            properties:
+              space_id: {type: string}
+              query_profile_id: {type: string}
+              scopes:
+                type: array
+                minItems: 1
+                maxItems: 3
+                uniqueItems: true
+                items: {type: string, enum: [full, text, enriched]}
+        rerank:
+          allOf:
+            - {$ref: '#/components/schemas/RerankRequest'}
+            - type: object
+              properties:
+                strategy: {type: string, enum: [text_query]}
+                with_images: {type: boolean, enum: [false]}
     ImageSearchRequest:
       type: object
       additionalProperties: false
@@ -3569,6 +3625,10 @@ components:
               space_fingerprint: {type: string}
               query_profile_id: {type: string}
               metric: {type: string}
+              scopes:
+                type: array
+                description: Explicit document scopes of a multi-space text target; absent for legacy sets.
+                items: {type: string, enum: [full, text, enriched]}
         top_k: {type: integer}
         fusion: {type: string, enum: [rrf]}
         candidates:

@@ -267,6 +267,9 @@ func serve(ctx context.Context, cfg *config.Config, log *slog.Logger) (err error
 			defer p2.close()
 			tasks = append(tasks, lifecycle.Task{Name: "embed-image-runtime", Run: p2.embed.Run},
 				lifecycle.Task{Name: "index-runtime", Run: p2.index.Run})
+			for _, rep := range p2.representations {
+				tasks = append(tasks, lifecycle.Task{Name: "embed-"+rep.name+"-runtime", Run: rep.runtime.Run})
+			}
 		}
 	}
 	// Health: live while every slot loop starts fetch cycles within
@@ -297,6 +300,11 @@ func serve(ctx context.Context, cfg *config.Config, log *slog.Logger) (err error
 		ready = append(ready, corehealth.Registration{Checker: corehealth.CheckFunc("p2_embedding_profile", p2check.Check), Required: true})
 		live = append(live, corehealth.Progress("embed_image_slots", p2.embed.OldestSlotProgress, workerLiveness(cfg.Worker), nil),
 			corehealth.Progress("index_slots", p2.index.OldestSlotProgress, workerLiveness(cfg.Worker), nil))
+		for _, rep := range p2.representations {
+			check := postgres.NewProfileCheck(profiles, rep.profile)
+			ready = append(ready, corehealth.Registration{Checker:corehealth.CheckFunc("representation_"+rep.name+"_profile",check.Check), Required:true})
+			live = append(live, corehealth.Progress("embed_"+rep.name+"_slots",rep.runtime.OldestSlotProgress,workerLiveness(cfg.Worker),nil))
+		}
 	}
 	liveAgg, readyAgg, err := health.RoleAggregators(log, live, ready)
 	if err != nil {

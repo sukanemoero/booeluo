@@ -98,6 +98,7 @@ type Runtime struct {
 	Registry  *providers.Registry
 	Vision    *VisionBinding
 	Embedding *EmbeddingBinding
+	Representations []RepresentationBinding
 	Rerank    *RerankBinding
 	Regions   *RegionsBinding
 	Compare   *CompareBinding
@@ -129,6 +130,12 @@ func (r *Runtime) Bindings() jobs.SemanticBindings {
 	if r.Compare != nil {
 		b.Compare = r.Compare.Profile.ID
 	}
+	for _, rep := range r.Representations {
+		switch rep.Name {
+		case "semantic": b.Semantic = rep.Profile.ID
+		case "affective": b.Affective = rep.Profile.ID
+		}
+	}
 	return b
 }
 
@@ -151,6 +158,7 @@ func (r *Runtime) Profiles() []jobs.Profile {
 	if r.Compare != nil {
 		out = append(out, r.Compare.Profile)
 	}
+	for _, rep := range r.Representations { out = append(out, rep.Profile) }
 	return out
 }
 
@@ -365,6 +373,15 @@ func bind(reg *providers.Registry, caps []string, open func(name string) (*Conn,
 			return nil, err
 		}
 		rt.Embedding = &EmbeddingBinding{Binding{pr, c}, ad, b.EmbeddingConfig, sp, m}
+	}
+	if wants(caps, providers.ProfileEmbedding) {
+		for _, b := range reg.Representations {
+			c, err := conn(b.Connection)
+			if err != nil { return nil, err }
+			rep, err := bindRepresentation(b, c)
+			if err != nil { return nil, err }
+			rt.Representations = append(rt.Representations, rep)
+		}
 	}
 	if b := p.Rerank; b != nil && wants(caps, providers.ProfileRerank) {
 		c, err := conn(b.Connection)

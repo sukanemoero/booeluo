@@ -160,18 +160,32 @@ func (b *rerankBody) opts() *knowledge.RerankOptions {
 		TopN: b.TopN, Required: b.Required, WithImages: b.WithImages}
 }
 
+type textSearchTargetBody struct {
+	SpaceID        string   `json:"space_id"`
+	QueryProfileID string   `json:"query_profile_id"`
+	Scopes         []string `json:"scopes"`
+}
+
 type textSearchBody struct {
-	SpaceID        string      `json:"space_id"`
-	QueryProfileID string      `json:"query_profile_id"`
-	Text           string      `json:"text"`
-	TopK           int         `json:"top_k,omitempty"`
-	Scopes         []string    `json:"scopes,omitempty"`
-	Rerank         *rerankBody `json:"rerank,omitempty"`
+	SpaceID        string                 `json:"space_id"`
+	QueryProfileID string                 `json:"query_profile_id"`
+	Text           string                 `json:"text"`
+	TopK           int                    `json:"top_k,omitempty"`
+	Scopes         []string               `json:"scopes,omitempty"`
+	Rerank         *rerankBody            `json:"rerank,omitempty"`
+	Targets        []textSearchTargetBody `json:"targets,omitempty"`
 }
 
 func (b textSearchBody) req() knowledge.TextSearch {
-	return knowledge.TextSearch{Space: knowledge.SpaceRef{SpaceID: b.SpaceID, QueryProfileID: b.QueryProfileID}, Text: b.Text,
+	r := knowledge.TextSearch{Space: knowledge.SpaceRef{SpaceID: b.SpaceID, QueryProfileID: b.QueryProfileID}, Text: b.Text,
 		TopK: b.TopK, Scopes: scopes(b.Scopes), Rerank: b.Rerank.opts()}
+	if b.Targets != nil {
+		r.Targets = make([]knowledge.TextTarget, len(b.Targets))
+		for i, t := range b.Targets {
+			r.Targets[i] = knowledge.TextTarget{Space: knowledge.SpaceRef{SpaceID: t.SpaceID, QueryProfileID: t.QueryProfileID}, Scopes: scopes(t.Scopes)}
+		}
+	}
+	return r
 }
 
 type imageSearchBody struct {
@@ -266,11 +280,12 @@ func viewRerank(k knowledge.RerankRun) rerankView {
 }
 
 type spaceUseView struct {
-	Origin         string `json:"origin"`
-	SpaceID        string `json:"space_id"`
-	Fingerprint    string `json:"space_fingerprint"`
-	QueryProfileID string `json:"query_profile_id"`
-	Metric         string `json:"metric"`
+	Origin         string               `json:"origin"`
+	SpaceID        string               `json:"space_id"`
+	Fingerprint    string               `json:"space_fingerprint"`
+	QueryProfileID string               `json:"query_profile_id"`
+	Metric         string               `json:"metric"`
+	Scopes         []vectors.InputScope `json:"scopes,omitempty"`
 }
 
 type candidateSetView struct {
@@ -296,7 +311,8 @@ func viewSet(set knowledge.CandidateSet, hidden int) candidateSetView {
 		TopK: set.TopK, Fusion: set.Fusion, Candidates: []candidateView{}, HiddenCandidates: hidden, Reranks: []rerankView{},
 		Ranking: []string{}, RankingSource: "retrieval", CreatedAt: timestamp(set.CreatedAt)}
 	for _, u := range set.Spaces {
-		v.Spaces = append(v.Spaces, spaceUseView{u.Origin, u.SpaceID, u.Fingerprint, u.QueryProfileID, string(u.Metric)})
+		v.Spaces = append(v.Spaces, spaceUseView{Origin: u.Origin, SpaceID: u.SpaceID, Fingerprint: u.Fingerprint,
+			QueryProfileID: u.QueryProfileID, Metric: string(u.Metric), Scopes: u.Scopes})
 	}
 	present := map[string]bool{}
 	for _, c := range set.Candidates {
@@ -392,6 +408,10 @@ func (s *Server) searchHybrid(w http.ResponseWriter, r *http.Request, p *princip
 	var b hybridSearchBody
 	if e := s.decodeJSON(w, r, &b); e != nil {
 		s.writeError(w, r, e)
+		return
+	}
+	if b.Text.Targets != nil {
+		s.writeError(w, r, badRequest("invalid_argument", "targets are only supported by /v1/search/text"))
 		return
 	}
 	if b.Text.Rerank != nil || b.Image.Rerank != nil {

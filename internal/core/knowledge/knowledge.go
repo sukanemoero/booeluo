@@ -134,13 +134,27 @@ type SpaceRef struct {
 	QueryProfileID string
 }
 
-// TextSearch is a text-origin query.
-type TextSearch struct {
+// MaxTextTargets matches the persisted candidate set's space count bound.
+const MaxTextTargets = 4
+
+// TextTarget selects one verified query/profile pairing and explicit
+// document scopes for an image-level multi-space text query.
+type TextTarget struct {
 	Space  SpaceRef
-	Text   string
-	TopK   int
 	Scopes []vectors.InputScope
-	Rerank *RerankOptions
+}
+
+// TextSearch is a text-origin query. With Targets (2..4 distinct spaces)
+// the same text is searched separately in each space and the image-level
+// rankings are fused. Space and Scopes are then unused. Nil Targets
+// preserves the original single-space request; an empty list is invalid.
+type TextSearch struct {
+	Space   SpaceRef
+	Text    string
+	TopK    int
+	Scopes  []vectors.InputScope
+	Rerank  *RerankOptions
+	Targets []TextTarget
 }
 
 // ImageSearch is an image-origin query: the origin's stored vector in the
@@ -185,7 +199,7 @@ type Candidate struct {
 	Revision   int
 	ArtifactID string
 	Components []Component
-	// FusionScore is the RRF score (hybrid only; score kind rrf).
+	// FusionScore is the RRF score (fused rankings; score kind rrf).
 	FusionScore *float64
 }
 
@@ -229,6 +243,9 @@ type SpaceUse struct {
 	Fingerprint    string // hex
 	QueryProfileID string
 	Metric         vectors.Metric
+	// Scopes records the per-target document selection of a multi-space
+	// text query. Nil for older sets and single-space/hybrid searches.
+	Scopes []vectors.InputScope
 }
 
 // CandidateSet is an immutable bounded retrieval result.

@@ -36,6 +36,7 @@ type p2Runtimes struct {
 	embed, index *worker.Runtime
 	profile      jobs.Profile
 	arts         *artifactfs.Store
+	representations []representationRuntime
 }
 
 func (p *p2Runtimes) close() { _ = p.arts.Close() }
@@ -122,6 +123,18 @@ func startP2(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool, conn *
 		return fail(err)
 	}
 	if out.index, err = worker.New(isrc, steps, postgres.NewJobStore(pool), ih, opts); err != nil {
+		return fail(err)
+	}
+	routes, err := cfg.RoutePlan()
+	if err != nil { return fail(err) }
+	for _, rep := range prov.Representations {
+		step := jobs.P2EmbedSemanticStep
+		if rep.Name == "affective" { step = jobs.P2EmbedAffectiveStep }
+		if routes.BackendFor(step) != cfg.NATSBackend() {
+			return fail(fmt.Errorf("representation step %s must be routed to the worker-embedding backend %q", step, cfg.NATSBackend()))
+		}
+	}
+	if out.representations, err = startRepresentations(ctx, pool, conn, profiles, prov, opts, log); err != nil {
 		return fail(err)
 	}
 	log.Info("p2 embed_image and index steps enabled", "profile_id", profile.ID, "space_id", sp.ID,

@@ -173,6 +173,10 @@ func TestSystemAIDefaultPlan(t *testing.T) {
 		t.Errorf("everything available: %q", st.DefaultPlan)
 	}
 	for _, p := range st.Plans {
+		if p.Version == jobs.P2RepresentationPlanVersion {
+			if p.Available || p.Reason == "" { t.Errorf("opt-in representation plan %+v", p) }
+			continue
+		}
 		if !p.Available || p.Reason != "" {
 			t.Errorf("plan %+v", p)
 		}
