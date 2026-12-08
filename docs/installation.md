@@ -1,6 +1,6 @@
 # Installation
 
-Install and configure booeluo with Podman or Docker. This guide covers the API, permanent image storage and optional AI processing. For an existing installation, read [Upgrades and backups](#upgrades-and-backups) first.
+Install and configure booeluo with Docker or Podman. The current `main` baseline is an alpha preview (`v0.1.0-alpha.1`), not a production-stable release. This guide covers the API, permanent image storage and optional AI processing. For an existing installation, read [Upgrades and backups](#upgrades-and-backups) first.
 
 ## 1. Requirements
 
@@ -13,11 +13,11 @@ PostgreSQL, NATS JetStream and Moebooru are provided by the container stack. A s
 ## 2. Download
 
 ```bash
-git clone -b dev https://github.com/sukanemoero/booeluo.git
+git clone -b main https://github.com/sukanemoero/booeluo.git
 cd booeluo
 ```
 
-Choose one engine for this deployment. Podman remains the default. If using Docker, run the following in every new terminal before using Make:
+Choose one engine for this deployment. Docker is recommended for the alpha: the pre-merge live deployment check passed with Docker, while rootless Podman failed bootstrap rerun/container-identity assertions. The Makefile still defaults to Podman. To use Docker, run the following in every new terminal before using Make:
 
 ```bash
 export CONTAINER_ENGINE=docker

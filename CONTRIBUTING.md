@@ -16,7 +16,7 @@ Integration and acceptance tests require disposable infrastructure. Follow [docs
 
 ## Branches
 
-Development changes are integrated into `dev`; `main` is the stable branch.
+Development changes are integrated into `dev`; `main` contains reviewed release baselines (currently alpha, not a production-stable release). User-facing installation instructions target `main`.
 
 ## Documentation
 

@@ -4,6 +4,8 @@ A self-hosted image library with automated processing and AI-assisted discovery.
 
 Keep your illustrations in a private collection, organize them with tags, and explore relationships between images. booeluo combines the familiar image-board experience of [Moebooru](https://github.com/moebooru/moebooru) with a Go processing backend and a React web interface.
 
+> **Status: Alpha (`v0.1.0-alpha.1` release baseline).** Early development preview for evaluation on a private test installation; not a production-ready or fully accepted release. The standalone frontend is maintained in [booeluo-frontend](https://github.com/sukanemoero/booeluo-frontend/tree/main).
+
 ## Features
 
 - **Your own image library.** Store original images in a self-hosted Moebooru instance, with upload validation, duplicate detection and storage verification.
@@ -17,7 +19,7 @@ booeluo is under active development. Permanent storage and the basic processing 
 
 ## Getting started
 
-On a Linux computer with Podman or Docker, follow the [installation guide](docs/installation.md). It covers local settings, database and message services, AI providers, permanent storage and service verification. Then follow [Getting Started](docs/started.md) to upload your first image, monitor processing and search your collection. The browser interface can be added separately.
+On a Linux computer, follow the [installation guide](docs/installation.md) using the `main` branch. Docker is recommended for this alpha; Podman compatibility is still under verification. It covers local settings, database and message services, AI providers, permanent storage and service verification. Then follow [Getting Started](docs/started.md) to upload your first image, monitor processing and search your collection. The browser interface can be added separately.
 
 Already installed? See [daily operations](docs/operations.md#daily-operations-step-by-step) to start, stop or maintain your library. For custom ports and connections, see [configuration](docs/configuration.md#where-to-change-settings). To turn on AI, configure [AI providers](docs/installation.md#ai-providers) and follow [AI services](docs/operations.md#ai-services) for an existing library; every provider, model and budget setting is in the [AI reference](docs/configuration.md#ai-providers).
 
@@ -47,4 +49,9 @@ For the upgrade procedure and writeback controls, see [Automatic tag writeback](
 
 ## Deployment compatibility
 
-Use either Docker or rootless Podman with the same Makefile and Compose model. See [Installation](docs/installation.md) and [SELinux and recovery](docs/operations.md#selinux). The deployment compatibility candidate adds validation and recovery, not a claim of completed cross-engine acceptance.
+The Makefile and Compose model support Docker and rootless Podman as deployment targets. The pre-merge deployment compatibility check passed on Docker but failed the rootless Podman bootstrap rerun/container-identity assertions for both database layouts. Do not treat Podman compatibility as fully accepted. See [Installation](docs/installation.md), [SELinux and recovery](docs/operations.md#selinux), and [Acceptance](docs/acceptance.md).
+
+## Branches
+
+- `main`: Reviewed release baseline, currently alpha; use this branch for installation and evaluation.
+- `dev`: Active development and integration. Use it when contributing changes, not as the default installation branch.
