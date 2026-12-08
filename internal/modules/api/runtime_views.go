@@ -67,6 +67,9 @@ type progressView struct {
 	// ExpansionFinal is true once every fan-out step of the plan is
 	// terminal (no more children can appear).
 	ExpansionFinal bool `json:"expansion_final"`
+
+	StateCounts   map[string]int `json:"state_counts"`
+	ActiveStepIDs []string       `json:"active_step_ids"`
 }
 
 type branchView struct {
@@ -85,6 +88,9 @@ type jobRuntimeView struct {
 	Progress        progressView  `json:"progress"`
 	Branches        []branchView  `json:"branches"`
 	Failures        *failuresLink `json:"failures,omitempty"`
+
+	Outcome           string `json:"outcome"`
+	DiagnosticsStatus string `json:"diagnostics_status"`
 }
 
 type failuresLink struct {
@@ -180,6 +186,12 @@ func (s *Server) runtimeSnapshot(ctx context.Context, snap *jobSnapshot, j jobs.
 	}
 	v.Partial = len(v.MissingEvidence) > 0
 	v.Progress.Known = len(steps)
+	v.Outcome = processingOutcome(j, v.Partial)
+	v.Progress.StateCounts = map[string]int{}
+	v.Progress.ActiveStepIDs = []string{}
+	for _, state := range jobs.States {
+		v.Progress.StateCounts[string(state)] = 0
+	}
 	fanOuts := map[string]bool{}
 	if p, err := jobs.ParseDocument(j.Plan); err == nil {
 		for _, st := range p.Steps {
@@ -190,6 +202,10 @@ func (s *Server) runtimeSnapshot(ctx context.Context, snap *jobSnapshot, j jobs.
 	}
 	v.Progress.ExpansionFinal = true
 	for i, st := range steps {
+		v.Progress.StateCounts[string(st.State)]++
+		if st.State.Leased() {
+			v.Progress.ActiveStepIDs = append(v.Progress.ActiveStepIDs, st.ID)
+		}
 		if st.State.Terminal() {
 			v.Progress.Completed++
 		}

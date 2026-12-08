@@ -483,7 +483,8 @@ paths:
       summary: Job snapshot
       description: |
         Durable job state with every step (state, attempt, timestamps, safe
-        error category/code) and result availability. `result.available`
+        error category/code/message), outcome, observed execution phase and
+        safe provider-request metadata when recorded. `result.available`
         is true only when every result-producing step succeeded and its
         effective result is stored; job success and result availability are
         reported separately. A storage job (`p1-storage-v1`,
@@ -532,6 +533,10 @@ paths:
         `event: <type>` (e.g. `job.accepted`, `step.queued`,
         `step.running`, `step.succeeded`, `job.state_changed`); `data` is a
         JSON `JobEvent`.
+
+        `step.phase_changed` is a best-effort, lease-fenced checkpoint with
+        step_id, step, attempt, dispatch_generation, phase, optional worker_role and local
+        measured item counts. It is not a result commit or model percentage.
 
         Storage jobs (`p1-storage-v1`, `p1-storage-v2`) additionally carry
         `storage.uploading`, `storage.uncertain`, `storage.stored`,
@@ -3104,8 +3109,58 @@ components:
                 category: {type: string, enum: [transient, permanent]}
                 code: {type: string}
                 class: {type: string, description: Typed failure class (runtime S2), when recorded.}
+                message: {type: string, description: Filtered public error message; the stable code remains authoritative.}
+                retry_scheduled: {type: boolean, description: The step is currently waiting for a scheduled retry.}
+        execution: {$ref: '#/components/schemas/StepExecutionObservation'}
       allOf:
         - $ref: '#/components/schemas/StepRuntime'
+    StepExecutionObservation:
+      type: object
+      description: Last observed phase and latest recorded provider request of the exact current attempt. Absent for unobserved steps; an old job may have provider audit data but no phase. Neither the lease nor raw provider bodies are returned.
+      required: [attempt, phase, phase_observed_at, first_checkpoint_at, phase_event_seq, provider_request_count]
+      properties:
+        attempt: {type: integer, minimum: 1}
+        phase: {type: [string, 'null'], description: Last checkpoint actually reached; consult step.state for lifecycle.}
+        phase_observed_at: {oneOf: [{$ref: '#/components/schemas/Timestamp'}, {type: 'null'}]}
+        first_checkpoint_at: {oneOf: [{$ref: '#/components/schemas/Timestamp'}, {type: 'null'}]}
+        phase_event_seq: {type: [integer, 'null']}
+        worker_role: {type: string, description: Known role label when observed; no raw lease owner or instance identity.}
+        progress:
+          type: object
+          description: Measured units of the current local batch phase, never model inference percentage or committed result count.
+          required: [unit, completed, total]
+          properties:
+            unit: {type: string, enum: [items]}
+            completed: {type: integer, minimum: 0}
+            total: {type: integer, minimum: 1, maximum: 64}
+        provider_request_count: {type: integer, minimum: 0}
+        provider:
+          type: object
+          description: Latest recorded provider request of this attempt, not a proof of delivery or resolved upstream.
+          required: [id, capability, request_class, connection, model, requested_routing, state, http_status, duration_ms, created_at, finished_at]
+          properties:
+            id: {type: string, format: uuid, description: Internal provider audit record ID.}
+            capability: {type: string}
+            request_class: {type: string}
+            connection: {type: string}
+            model: {type: string}
+            requested_routing:
+              type: object
+              properties:
+                only: {type: array, maxItems: 4, items: {type: string}}
+                require_parameters: {type: boolean}
+                data_collection: {type: string, enum: [deny]}
+                zdr: {type: boolean}
+                allow_fallbacks: {type: boolean}
+            state: {type: string, enum: [dispatched, succeeded, failed, unknown, not_sent]}
+            http_status: {type: [integer, 'null'], minimum: 100, maximum: 599}
+            duration_ms: {type: [integer, 'null'], minimum: 0}
+            error_code: {type: string}
+            failure_class: {type: string}
+            cost_status: {type: string}
+            settlement: {type: string}
+            created_at: {oneOf: [{$ref: '#/components/schemas/Timestamp'}, {type: 'null'}]}
+            finished_at: {oneOf: [{$ref: '#/components/schemas/Timestamp'}, {type: 'null'}]}
     JobSnapshot:
       allOf:
         - $ref: '#/components/schemas/JobSummary'
@@ -3171,10 +3226,15 @@ components:
         ai_capabilities:
           type: object
           description: |
-            Semantic plans only: the state of each AI capability step.
-            `missing` means not in the plan, canceled, superseded, or never
-            finished in a terminal job.
+            Semantic plans only: state of the base steps and present extended
+            steps (region, comparison and representation branches). Repeated
+            children are pending while any is pending, failed if any failed
+            after completion, missing if any missing, otherwise succeeded.
+            `missing` means not in the base plan, canceled, superseded, or
+            never finished in a terminal job. Absent fan-out children are
+            not fabricated; branch manifests describe empty/not-selected work.
           required: [vision, embed_image, index, snapshot]
+          additionalProperties: {$ref: '#/components/schemas/AICapabilityState'}
           properties:
             vision: {$ref: '#/components/schemas/AICapabilityState'}
             embed_image: {$ref: '#/components/schemas/AICapabilityState'}
@@ -3481,6 +3541,8 @@ components:
       type: object
       properties:
         partial: {type: boolean}
+        outcome: {type: string, enum: [in_progress, succeeded, partial, failed, canceled, superseded], description: Presentation outcome; does not change the durable job state.}
+        diagnostics_status: {type: string, enum: [available, unavailable, not_supported], description: Whether execution observation could be read; available does not guarantee that each step reported a checkpoint.}
         missing_evidence: {type: array, items: {type: string}, description: Optional steps that ended without success.}
         progress:
           type: object
@@ -3489,6 +3551,8 @@ components:
             completed: {type: integer}
             known: {type: integer, description: Grows when a fan-out expands; no percentage is implied.}
             expansion_final: {type: boolean}
+            state_counts: {type: object, additionalProperties: {type: integer, minimum: 0}}
+            active_step_ids: {type: array, items: {type: string, format: uuid}, description: Running or cancel-requested steps; may contain multiple IDs.}
         branches:
           type: array
           items:

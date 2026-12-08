@@ -244,6 +244,7 @@ type Call func(ctx context.Context) (provider.CallInfo, json.RawMessage, error)
 //
 // It returns call's error (or a classified admission error).
 func (g *Gate) Execute(ctx context.Context, rec Recorder, spec Spec, call Call) (Settlement, error) {
+	jobs.ReportPhase(ctx, jobs.PhaseBudgetReservation)
 	r := spec.Record
 	t, err := g.Admit(ctx, ReserveRequest{Capability: string(r.Capability), Model: r.Model, LogicalID: r.LogicalID,
 		EstUSD: r.EstimatedUSD, Upstream: spec.Upstream, Purpose: spec.Purpose, FixtureRef: spec.FixtureRef,
@@ -254,6 +255,7 @@ func (g *Gate) Execute(ctx context.Context, rec Recorder, spec Spec, call Call) 
 	st := Settlement{ReservationID: t.Reservation.ID, Attempt: t.Reservation.Attempt, ReservedUSD: t.Reservation.ReservedUSD}
 	r.LedgerAttempt, r.ReservationRef, r.ReservedUSD, r.Free = t.Reservation.Attempt, t.Reservation.ID, t.Reservation.ReservedUSD, t.Free
 	if rec != nil {
+		jobs.ReportPhase(ctx, jobs.PhaseProviderRecord)
 		id, err := rec.Begin(ctx, r)
 		if err != nil {
 			st.Status, st.ActualUSD = SettleFailed, "0"
@@ -263,7 +265,11 @@ func (g *Gate) Execute(ctx context.Context, rec Recorder, spec Spec, call Call) 
 		st.RecordID = id
 	}
 
+	jobs.ReportPhase(ctx, jobs.PhaseProviderCall)
 	info, summary, callErr := call(ctx)
+	if callErr == nil {
+		jobs.ReportPhase(ctx, jobs.PhaseProviderSettlement)
+	}
 	res := decide(info, callErr, t.Free)
 	if spec.Billing == BillingEstimated && !t.Free && res.CostStatus == CostUnknown && res.Settlement == string(SettleUnknown) &&
 		res.State != StateUnknown {
@@ -289,6 +295,9 @@ func (g *Gate) Execute(ctx context.Context, rec Recorder, spec Spec, call Call) 
 			g.log.Error("provider request record could not be finished", "record_id", st.RecordID, "error", err)
 		}
 		cancel()
+	}
+	if callErr == nil && st.SettleErr == nil {
+		jobs.ReportPhase(ctx, jobs.PhaseHandlerFinalize)
 	}
 	return st, callErr
 }

@@ -122,6 +122,7 @@ func (h *Handler) Handle(ctx context.Context, t worker.Task) (worker.Commit, err
 	if err := providerstep.VerifyProfile(ctx, h.o.Profiles.Get, p); err != nil {
 		return nil, err
 	}
+	jobs.ReportPhase(ctx, jobs.PhaseInputPreparation)
 	ref, err := h.o.Revisions.StoredRevision(ctx, t.Job.AssetID, t.Job.AssetRevision)
 	if err != nil {
 		return nil, providerstep.DerivativeFailure(ctx, err)
@@ -134,6 +135,7 @@ func (h *Handler) Handle(ctx context.Context, t worker.Task) (worker.Commit, err
 	if err := providerstep.RequireTransfer(ctx, h.o.Transfer, ref.AssetID); err != nil {
 		return nil, err
 	}
+	jobs.ReportPhase(ctx, jobs.PhaseInputPreparation)
 	d, err := h.o.Derivatives.WholeImage(ctx, ref)
 	if err != nil {
 		return nil, providerstep.DerivativeFailure(ctx, err)

@@ -37,6 +37,7 @@ func (h *VectorHandler) handleBatch(ctx context.Context, t worker.Task, ref cont
 	imageBytes, textBytes, images := 0, 0, 0
 	p := h.o.Profile
 	for i, b := range built {
+		jobs.ReportBatchProgress(ctx, jobs.PhaseBatchPrepare, i, len(built))
 		in := b.Input
 		if in.Validate() != nil || in.Source == nil || *in.Source != ref || len(b.Items) != 1 || b.RequestClass != built[0].RequestClass || seen[in.Key()] {
 			return nil, representationFailure(fmt.Errorf("%w: invalid or duplicate batch input", jobs.ErrInvalidArgument))
@@ -69,6 +70,7 @@ func (h *VectorHandler) handleBatch(ctx context.Context, t worker.Task, ref cont
 		items = append(items, item)
 		indices = append(indices, i)
 	}
+	jobs.ReportBatchProgress(ctx, jobs.PhaseBatchPrepare, len(built), len(built))
 	if imageBytes > MaxRepresentationImageBytes {
 		return nil, representationFailure(fmt.Errorf("%w: batch image payload exceeds bound", jobs.ErrInvalidArgument))
 	}
@@ -89,15 +91,18 @@ func (h *VectorHandler) handleBatch(ctx context.Context, t worker.Task, ref cont
 		if err != nil {
 			return nil, providerstep.Failure(ctx, err)
 		}
+		jobs.ReportPhase(ctx, jobs.PhaseBatchValidate)
 		if len(got) != len(items) {
 			return nil, providerstep.Classified(jobs.ClassInvalidInput, CodeInvalidVector, "provider batch count mismatch", nil)
 		}
 		for i, index := range indices {
+			jobs.ReportBatchProgress(ctx, jobs.PhaseBatchValidate, i, len(indices))
 			es[index].Vector = got[i]
 			if err := es[index].Validate(h.o.Space); err != nil {
 				return nil, providerstep.Classified(jobs.ClassInvalidInput, CodeInvalidVector, "provider batch vector invalid", err)
 			}
 		}
+		jobs.ReportBatchProgress(ctx, jobs.PhaseBatchValidate, len(indices), len(indices))
 	}
 	return func(ctx context.Context, l jobs.Lease) error { return h.o.BatchCommit.CompleteVectors(ctx, l, es) }, nil
 }

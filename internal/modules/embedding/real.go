@@ -118,6 +118,7 @@ func (h *VectorHandler) Handle(ctx context.Context, t worker.Task) (worker.Commi
 	if err := providerstep.VerifyProfile(ctx, h.o.Profiles.Get, p); err != nil {
 		return nil, err
 	}
+	jobs.ReportPhase(ctx, jobs.PhaseInputPreparation)
 	ref, err := h.o.Revisions.StoredRevision(ctx, t.Job.AssetID, t.Job.AssetRevision)
 	if err != nil {
 		return nil, providerstep.DerivativeFailure(ctx, err)
@@ -128,6 +129,7 @@ func (h *VectorHandler) Handle(ctx context.Context, t worker.Task) (worker.Commi
 	if err := providerstep.RequireTransfer(ctx, h.o.Transfer, ref.AssetID); err != nil {
 		return nil, err
 	}
+	jobs.ReportPhase(ctx, jobs.PhaseInputPreparation)
 	if h.o.BatchBuilder != nil { return h.handleBatch(ctx,t,ref) }
 	var built BuiltInput
 	if h.o.InputBuilder != nil {

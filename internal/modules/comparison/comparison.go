@@ -280,6 +280,7 @@ func (h *PairHandler) Handle(ctx context.Context, t worker.Task) (worker.Commit,
 	if err := providerstep.VerifyProfile(ctx, h.o.Profiles.Get, p); err != nil {
 		return nil, err
 	}
+	jobs.ReportPhase(ctx, jobs.PhaseInputPreparation)
 	pair, err := h.o.Store.Pair(ctx, t.Step.BranchInputRef)
 	if err != nil {
 		if errors.Is(err, jobs.ErrNotFound) {
@@ -294,6 +295,7 @@ func (h *PairHandler) Handle(ctx context.Context, t worker.Task) (worker.Commit,
 		return nil, providerstep.Classified(jobs.ClassUnsupportedCapability, CodeRegionPairs, "region-level pairs are not supported by this worker", nil)
 	}
 	// Checked before anything is read or sent: both owners approved.
+	jobs.ReportPhase(ctx, jobs.PhaseTransferApproval)
 	if err := transfer.Require(ctx, h.o.Transfer, pair.A.AssetID, pair.B.AssetID); err != nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
@@ -304,6 +306,7 @@ func (h *PairHandler) Handle(ctx context.Context, t worker.Task) (worker.Commit,
 		}
 		return nil, worker.Transient(CodeStoreUnavailable, "transfer approval check failed", err)
 	}
+	jobs.ReportPhase(ctx, jobs.PhaseInputPreparation)
 	a, err := h.o.Revisions.StoredRevision(ctx, pair.A.AssetID, pair.A.Revision)
 	if err != nil {
 		return nil, providerstep.DerivativeFailure(ctx, err)

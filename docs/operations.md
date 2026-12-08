@@ -57,6 +57,8 @@ With AI enabled, `make compose-down` also stops `worker-attributes` and `worker-
 
 ### Apply a local setting change
 
+See [Processing execution observation](processing-observability.md) for per-attempt phases, provider HTTP diagnostics, failure history and partial outcomes.
+
 Back up local settings before editing them with `vi`. For changes to the provider file or a key, run `make ai-check` and then `make ai-up` ([AI services](#ai-services)). For published ports, run `make compose-up`. For settings read from mounted YAML or TLS files, recreate the affected roles; simply editing a file does not reload it.
 
 For an API-only change, use the same Compose overlays as the running stack:

@@ -155,6 +155,7 @@ func (h *DetectHandler) Handle(ctx context.Context, t worker.Task) (worker.Commi
 			return nil, err
 		}
 	}
+	jobs.ReportPhase(ctx, jobs.PhaseInputPreparation)
 	ref, err := h.o.Revisions.StoredRevision(ctx, t.Job.AssetID, t.Job.AssetRevision)
 	if err != nil {
 		return nil, providerstep.DerivativeFailure(ctx, err)
@@ -197,6 +198,7 @@ func (h *DetectHandler) Handle(ctx context.Context, t worker.Task) (worker.Commi
 	if info.Remote {
 		// Checked immediately before the send: nothing leaves the host
 		// without the owner's approval.
+		jobs.ReportPhase(ctx, jobs.PhaseTransferApproval)
 		if err := transfer.Require(ctx, h.o.Transfer, ref.AssetID); err != nil {
 			return nil, transferFailure(ctx, err)
 		}

@@ -597,6 +597,8 @@ func (r *Runtime) runAttempt(ctx context.Context, d messaging.Delivery, t Task) 
 	}()
 
 	hctx, cancelHandler := context.WithTimeout(attemptCtx, r.opts.HandlerTimeout)
+	hctx = r.phaseContext(hctx, t)
+	jobs.ReportPhase(hctx, jobs.PhaseHandlerRunning)
 	commit, herr := r.callHandler(hctx, t)
 	timedOut := errors.Is(hctx.Err(), context.DeadlineExceeded) && attemptCtx.Err() == nil
 	cancelHandler()
@@ -612,6 +614,9 @@ func (r *Runtime) runAttempt(ctx context.Context, d messaging.Delivery, t Task) 
 	}
 
 	// Commits run detached from shutdown, bounded by the store timeout.
+	if herr == nil && commit != nil {
+		jobs.ReportPhase(r.phaseContext(context.WithoutCancel(ctx), t), jobs.PhaseResultCommit)
+	}
 	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), r.opts.StoreTimeout)
 	defer cancel()
 	if herr == nil {
