@@ -396,3 +396,7 @@ An operator's Podman deployment exposed a stale migrate image (`flag provided bu
 ## Automatic writeback candidate (dev port)
 
 The earlier automatic-writeback candidate was ported onto dev, retaining the current provider bindings, AI status and budget migrations. Migration 0027, guard v2, settings/epoch admission, and the new deployment instructions require fresh verification. The delivery environment did not execute the Go 1.27.4 suite, PostgreSQL integration suite, real Moebooru concurrency tests, Compose or browser acceptance. No production-readiness claim is made.
+
+## Deployment compatibility candidate
+
+The prior Podman acceptance evidence is historical. This candidate adds local file-backed secret preparation, shared read-only bind labels, explicit interrupted-bootstrap recovery and dual-engine CI/test entry points. Locally executed shell tests use simulated SELinux and do not establish actual container access. Docker Engine, rootless Podman, real SELinux Enforcing, PostgreSQL role provisioning, full storage/AI/writeback and backup/restore acceptance of this revision remain pending until actual test results are recorded. No production-readiness claim is made.

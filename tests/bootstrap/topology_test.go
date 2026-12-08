@@ -65,6 +65,7 @@ compose)
           postgres-booru) echo "${FAKE_PROJECT}_postgres-booru-data" ;;
           nats) echo "${FAKE_PROJECT}_nats-data" ;;
         esac; done >>"$FAKE_VOLUMES"
+        if [ -n "$FAKE_UP_ERROR" ]; then echo "$FAKE_UP_ERROR" >&2; exit 1; fi
       fi
       exit 0 ;;
     esac

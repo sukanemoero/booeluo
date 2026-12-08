@@ -881,3 +881,94 @@ How to move a running P0 installation (the stack built from the P0 sources, imag
 ## Automatic writeback upgrade and recovery
 
 Follow [Automatic tag writeback](writeback.md) for a non-destructive upgrade. Do not reset volumes or bypass the guard to recover a blocked request. The global switch is durable and changing the settings revision invalidates older unsent work.
+
+## SELinux
+
+Docker and Podman use the same local Compose model. File-backed Compose
+secrets are individually mounted read-only. The Compose secret `mode`, `uid`
+and `gid` fields do not reliably change file-backed source permissions.
+`deploy/secret-files.sh` prepares managed local credentials: private parent
+0700, ordinary files normally 0644 (or 0444), no symlinks, no empty files, no
+secret values in output. Existing credentials are not overwritten or made
+more permissive. New files are published add-only. On Enforcing or Permissive
+SELinux hosts the individual files receive the shared `container_file_t:s0`
+label; no recursive relabel of the entire secrets directory is required.
+
+From the repository root (with the same engine and absolute custom secrets
+path as the installation):
+
+```bash
+# If the current user is permitted to set the file labels:
+make deployment-prepare
+# Explicit alternative when host SELinux policy requires sudo for chcon:
+BOOELUO_SELINUX_SUDO=1 make deployment-prepare
+```
+
+The opt-in elevates only the targeted `chcon` command, not Make, the engine,
+other shell commands or the entire repository. The secret directory must be
+private and dedicated to this project. A custom mount/secret source defined
+in an override is the operator's responsibility; do not relabel system
+paths, a home directory, or unrelated service credentials. On SELinux hosts
+copy non-dedicated TLS/config/credential material into a dedicated directory
+first. The managed ordinary host binds use `bind.selinux: z` and
+`create_host_path: false` (shared label, read-only, no silent directory
+creation); named volumes and per-role secret authorization are unchanged.
+Existing `compose.override.yaml` is never rewritten: merge `:ro,z` or the
+long-form `bind.selinux: z` into only dedicated bind entries if needed. Direct
+Compose invocations bypass the Makefile preparation; prepare files first.
+For acceptance scripts with separately generated credentials, see Testing.
+
+If a container says `Permission denied`, inspect the actual host mount path,
+file permissions and security context without printing a secret:
+
+```bash
+ENGINE=${CONTAINER_ENGINE:-podman}
+$ENGINE logs --tail 100 booeluo-postgres-1
+$ENGINE logs --tail 100 booeluo-nats-1
+$ENGINE inspect booeluo-postgres-1 --format '{{json .Mounts}}'
+stat -c '%a %U:%G %C %n' "${BOOELUO_SECRETS_DIR:-deploy/secrets}/postgres_password"
+getenforce
+sudo ausearch -m AVC,USER_AVC -ts recent
+```
+
+Do not disable SELinux, use privileged containers, add a blanket policy
+exception, or chmod a secrets directory to 777. Replaced files can acquire
+a new label; run preparation again. `chcon` is a local label change, not a
+persistent policy rule. A deployment administrator may set persistent file
+contexts for the dedicated mounts using `semanage fcontext`/`restorecon`
+under their distribution's policy. Remote daemons and non-local filesystems
+are not automatically relabeled by the local host helper.
+
+## Interrupted first bootstrap
+
+Use this only for a failed **initial** bootstrap, with no state file and no
+active application workload. The `bootstrap-plan` must match the intended
+engine, project, counts, credentials and volume topology. Fix the original
+failure first (e.g. the SELinux label), and keep the original credentials.
+If Docker was selected, continue with `export CONTAINER_ENGINE=docker`.
+
+```bash
+make bootstrap-plan POSTGRES_INSTANCES=1 NATS_INSTANCES=1
+# After reviewing the plan and quiescing this test/initial deployment:
+make bootstrap-recover POSTGRES_INSTANCES=1 NATS_INSTANCES=1
+```
+
+Use your actual counts, not necessarily 1/1. Recovery is explicit: it uses
+`up --force-recreate --no-deps --wait` only on selected local PostgreSQL/NATS
+services, keeps named volumes, and runs idempotent Processing role
+provisioning against the local PostgreSQL service if selected. It forces
+empty `PROVISION_ADOPT_OWNER`; it never adopts an old schema owner or
+provisions external PostgreSQL. It writes the topology state only after
+health and provisioning succeed. Normal bootstrap continues to refuse
+implicit provisioning of a pre-existing volume. If topology is inconsistent
+(e.g. a second database volume is missing), do not use the transition flag
+just to bypass recovery; review the topology/backup with the administrator.
+If state already exists, recovery refuses. Use the recorded topology and
+normal operational restart/provisioning procedures instead.
+
+After recovery, continue the regular installation; no `down -v`, volume
+removal, fresh password generation for existing servers or re-bootstrap of
+an established deployment is required. If health still fails, inspect logs
+rather than repeatedly restarting without fixing the cause.
+
+References: [Compose bind syntax](https://docs.docker.com/reference/compose-file/services/#volumes), [Compose secrets](https://docs.docker.com/compose/how-tos/use-secrets/), [Podman volume labels](https://docs.podman.io/en/latest/markdown/podman-run.1.html).

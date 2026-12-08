@@ -40,20 +40,17 @@ endif
 # private directory, world-readable files (container users differ from the
 # host user). An existing file is never changed.
 processing-db-secrets:
-	@mkdir -p '$(SECRETS_DIR)'; chmod 700 '$(SECRETS_DIR)'; for f in $(PROCESSING_DB_SECRETS); do \
-	  p="$(SECRETS_DIR)/$$f"; \
-	  if [ -e "$$p" ]; then echo "$$p exists, keeping it"; \
-	  else v="p$$(LC_ALL=C tr -dc 'A-Za-z0-9' < /dev/urandom | head -c 47)"; \
-	    (set -C; printf '%s\n' "$$v" > "$$p") && chmod 644 "$$p" && echo "created $$p"; fi; \
-	done
+	@$(SECRET_FILES) init '$(SECRETS_DIR)' $(PROCESSING_DB_SECRETS)
 
 # --no-deps: never starts (or creates) a database server; -T: no TTY.
 processing-db-provision: processing-db-secrets
+	@$(SECRET_FILES) prepare '$(SECRETS_DIR)' postgres_password $(PROCESSING_DB_SECRETS)
 	@test -e '$(SECRETS_DIR)/postgres_password' || { echo "$(SECRETS_DIR)/postgres_password (administrator) is missing"; exit 1; }
 	COMPOSE_PROFILES=$(COMPOSE_PROFILES) BOOELUO_PROVISION_ADOPT_OWNER='$(ADOPT_OWNER)' \
 	  $(COMPOSE) run --rm --no-deps -T db-provision apply
 
 processing-db-check:
+	@$(SECRET_FILES) prepare '$(SECRETS_DIR)' postgres_password $(PROCESSING_DB_SECRETS)
 	COMPOSE_PROFILES=$(COMPOSE_PROFILES) $(COMPOSE) run --rm --no-deps -T db-provision check
 
 # Added to `make compose-config`: renders the provisioning service and the
@@ -76,6 +73,7 @@ compose-up: processing-db-preflight
 processing-db-preflight: processing-db-secrets
 	@if [ '$(BOOELUO_LEGACY_SUPERUSER)' = 1 ] || [ '$(PROCESSING_DB_PREFLIGHT)' = 0 ]; then exit 0; fi; \
 	if [ -z "$$(COMPOSE_PROFILES=$(COMPOSE_PROFILES) $(COMPOSE) ps --status running -q postgres 2>/dev/null)" ]; then exit 0; fi; \
+	$(SECRET_FILES) prepare '$(SECRETS_DIR)' postgres_password $(PROCESSING_DB_SECRETS) || exit 1; \
 	echo "processing-db-preflight: postgres is running; checking the Processing database roles (read-only)"; \
 	out="$$(COMPOSE_PROFILES=$(COMPOSE_PROFILES) $(COMPOSE) run --rm --no-deps -T db-provision check 2>&1)" || { \
 	  printf '%s\n' "$$out" | grep -E 'FAILED|ERROR|HINT' | sed 's/^/  /'; \

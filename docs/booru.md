@@ -821,3 +821,7 @@ preserves the existing set. Unverified or stock upstream endpoints block
 automatic sending. See [Automatic tag writeback](writeback.md) for upgrade,
 settings and disposable concurrency acceptance. Manual BFF edits remain a
 separate capability.
+
+## Engine compatibility
+
+Use the same engine, Compose project and recorded topology for every Booru target. The managed credential generator/preflight prepares the individual files on SELinux hosts; ordinary Booru configuration binds use shared read-only labels. Recheck existing secrets after restoration. See [SELinux](operations.md#selinux); do not bypass the writeback guard or change database privileges to fix a host mount error.

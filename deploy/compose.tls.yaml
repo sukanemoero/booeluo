@@ -1,3 +1,6 @@
+# Host bind paths must be dedicated to this deployment. Shared SELinux
+# labels preserve multi-container access; never point these mounts at a
+# system directory or an entire home directory. See docs/operations.md#selinux.
 # Optional overlay: mounts a host directory with TLS files (CA bundles,
 # client certificates and keys) read-only at /run/tls in the role containers.
 #
@@ -17,22 +20,64 @@
 services:
   api:
     volumes:
-      - ${BOOELUO_TLS_DIR:?set BOOELUO_TLS_DIR to the host directory holding the TLS files}:/run/tls:ro
+      - type: bind
+        source: ${BOOELUO_TLS_DIR:?set BOOELUO_TLS_DIR to the host directory holding the TLS files}
+        target: /run/tls
+        read_only: true
+        bind:
+          create_host_path: false
+          selinux: z
   migrate:
     volumes:
-      - ${BOOELUO_TLS_DIR:?set BOOELUO_TLS_DIR to the host directory holding the TLS files}:/run/tls:ro
+      - type: bind
+        source: ${BOOELUO_TLS_DIR:?set BOOELUO_TLS_DIR to the host directory holding the TLS files}
+        target: /run/tls
+        read_only: true
+        bind:
+          create_host_path: false
+          selinux: z
   coordinator:
     volumes:
-      - ${BOOELUO_TLS_DIR:?set BOOELUO_TLS_DIR to the host directory holding the TLS files}:/run/tls:ro
+      - type: bind
+        source: ${BOOELUO_TLS_DIR:?set BOOELUO_TLS_DIR to the host directory holding the TLS files}
+        target: /run/tls
+        read_only: true
+        bind:
+          create_host_path: false
+          selinux: z
   outbox:
     volumes:
-      - ${BOOELUO_TLS_DIR:?set BOOELUO_TLS_DIR to the host directory holding the TLS files}:/run/tls:ro
+      - type: bind
+        source: ${BOOELUO_TLS_DIR:?set BOOELUO_TLS_DIR to the host directory holding the TLS files}
+        target: /run/tls
+        read_only: true
+        bind:
+          create_host_path: false
+          selinux: z
   worker-embedding:
     volumes:
-      - ${BOOELUO_TLS_DIR:?set BOOELUO_TLS_DIR to the host directory holding the TLS files}:/run/tls:ro
+      - type: bind
+        source: ${BOOELUO_TLS_DIR:?set BOOELUO_TLS_DIR to the host directory holding the TLS files}
+        target: /run/tls
+        read_only: true
+        bind:
+          create_host_path: false
+          selinux: z
   worker-ingestion:
     volumes:
-      - ${BOOELUO_TLS_DIR:?set BOOELUO_TLS_DIR to the host directory holding the TLS files}:/run/tls:ro
+      - type: bind
+        source: ${BOOELUO_TLS_DIR:?set BOOELUO_TLS_DIR to the host directory holding the TLS files}
+        target: /run/tls
+        read_only: true
+        bind:
+          create_host_path: false
+          selinux: z
   worker-metadata:
     volumes:
-      - ${BOOELUO_TLS_DIR:?set BOOELUO_TLS_DIR to the host directory holding the TLS files}:/run/tls:ro
+      - type: bind
+        source: ${BOOELUO_TLS_DIR:?set BOOELUO_TLS_DIR to the host directory holding the TLS files}
+        target: /run/tls
+        read_only: true
+        bind:
+          create_host_path: false
+          selinux: z

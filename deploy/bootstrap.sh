@@ -32,6 +32,8 @@
 #   COMPOSE_PROJECT_NAME        Compose project (default from compose.yaml: booeluo)
 #   BOOTSTRAP_TRANSITION=1      accept a count change against the recorded state or the
 #                               existing volumes (no data is migrated, moved or deleted)
+#   BOOTSTRAP_RECOVER=1         explicit interrupted-first-bootstrap recovery;
+#                               no recorded state, same topology, local servers only
 #   BOOTSTRAP_WAIT_TIMEOUT      seconds for `up --wait` (default 180)
 #   BOOELUO_POSTGRES_ADMIN_USER administrator of the Processing server (default
 #                               booeluo_processing); a role using it is reported as
@@ -358,6 +360,15 @@ for v in "$V_PG" "$V_BOORU" "$V_NATS"; do volume_exists "$v" && VOL[$v]=exists |
 
 TRANSITION="${BOOTSTRAP_TRANSITION:-0}"
 case "$TRANSITION" in 0 | 1) ;; *) usage_error "BOOTSTRAP_TRANSITION must be 0 or 1" ;; esac
+RECOVER="${BOOTSTRAP_RECOVER:-0}"
+case "$RECOVER" in 0 | 1) ;; *) usage_error "BOOTSTRAP_RECOVER must be 0 or 1" ;; esac
+if [ "$RECOVER" = 1 ]; then
+    [ "$ACTION" = apply ] || usage_error "recovery is an explicit apply operation"
+    [ "$HAVE_STATE" = 0 ] || refuse "bootstrap-recover is only for an interrupted first bootstrap; recorded topology already exists"
+    [ "$TRANSITION" = 0 ] || refuse "bootstrap-recover cannot be combined with BOOTSTRAP_TRANSITION"
+    [ "${#SERVICES[@]}" -gt 0 ] || refuse "bootstrap-recover requires local infrastructure"
+    warn "explicit recovery: selected local containers will be recreated; volumes and credentials are preserved; local Processing roles will be provisioned without ownership adoption"
+fi
 TRANSITIONS=()
 transition_or_refuse() { if [ "$TRANSITION" = 1 ]; then TRANSITIONS+=("$*"); else refuse "$* (set BOOTSTRAP_TRANSITION=1 only after a separate transition/backup plan; no data is ever migrated or deleted)"; fi; }
 
@@ -446,6 +457,8 @@ print_plan() {
 	for v in "${USER_LINES[@]}"; do echo "    $v"; done
 	if [ "$PG" -ge 1 ] && [ "${VOL[$V_PG]}" = absent ]; then
 		echo "    role provisioning: automatic after postgres is healthy (new volume $V_PG)"
+	elif [ "$PG" -ge 1 ] && [ "$RECOVER" = 1 ]; then
+		echo "    role provisioning: explicit recovery (no ownership adoption)"
 	elif [ "$PG" -ge 1 ]; then
 		echo "    role provisioning: NOT automatic (existing volume $V_PG): run make processing-db-provision explicitly"
 	else
@@ -490,20 +503,14 @@ if [ "${#REFUSALS[@]}" -gt 0 ]; then
 	exit 3
 fi
 
-# Secrets: add-only, same generator as `make secrets-init`.
-if [ ! -d "$SECRETS_DIR" ]; then (umask 077 && mkdir -p -- "$SECRETS_DIR") || die "cannot create $SECRETS_DIR"; fi
-chmod 700 "$SECRETS_DIR"
+# Secrets: shared add-only generator and SELinux/DAC preflight. Missing
+# external credentials remain explicit operator input, not random values.
+GENERATED=()
 for n in "${SECRET_NAMES[@]}"; do
-	p="$SECRETS_DIR/$n"
-	[ "${SECRET_MODE[$n]}" != external ] || continue
-	if [ -e "$p" ]; then echo "secret $p exists, keeping it"; continue; fi
-	v="p$(set +o pipefail; LC_ALL=C tr -dc 'A-Za-z0-9' </dev/urandom | head -c 47)"
-	if ! { (set -o noclobber; printf '%s\n' "$v" >"$p") && chmod 644 "$p"; }; then
-		rm -f -- "$p"
-		die "cannot write secret $p"
-	fi
-	echo "created $p"
+    [ "${SECRET_MODE[$n]}" = external ] || GENERATED+=("$n")
 done
+bash deploy/secret-files.sh init "$SECRETS_DIR" "${GENERATED[@]}" || die "secret preparation failed; state not recorded"
+bash deploy/secret-files.sh prepare-existing "$SECRETS_DIR" "${SECRET_NAMES[@]}" || die "secret preparation failed; state not recorded"
 
 # Moebooru database/role provisioning (a separate `moebooru` database owned
 # by moebooru_owner, runtime login moebooru_app, on postgres or
@@ -513,8 +520,10 @@ done
 
 if [ "${#SERVICES[@]}" -gt 0 ]; then
 	echo "starting ${SERVICES[*]} (profiles $PROFILES) and waiting until healthy"
-	COMPOSE_PROFILES="$PROFILES" "${COMPOSE_CMD[@]}" up -d --wait --wait-timeout "${BOOTSTRAP_WAIT_TIMEOUT:-180}" "${SERVICES[@]}" ||
-		die "starting ${SERVICES[*]} failed; state not recorded (rerun after fixing; existing volumes and secrets are kept)"
+    RECREATE=()
+    [ "$RECOVER" != 1 ] || RECREATE=(--force-recreate --no-deps)
+    COMPOSE_PROFILES="$PROFILES" "${COMPOSE_CMD[@]}" up -d --wait --wait-timeout "${BOOTSTRAP_WAIT_TIMEOUT:-180}" "${RECREATE[@]}" "${SERVICES[@]}" ||
+        die "starting ${SERVICES[*]} failed; state not recorded. Inspect the selected engine's service logs (and SELinux AVCs); after fixing, use make bootstrap-recover for interrupted first bootstrap. Existing volumes and secrets are kept. See docs/operations.md#interrupted-first-bootstrap"
 else
 	echo "no local servers selected; nothing to start (external PostgreSQL and NATS)"
 fi
@@ -525,7 +534,13 @@ fi
 # server (possibly a P0 installation owned by the superuser) is never changed
 # implicitly; the explicit step is printed instead.
 PROVISION_HINT=""
-if [ "$PG" -ge 1 ] && [ "${VOL[$V_PG]}" = absent ]; then
+if [ "$PG" -ge 1 ] && [ "$RECOVER" = 1 ]; then
+    echo "recovering local Processing database roles (db-provision, no ownership adoption)"
+    # Override only the selected local server and deny an inherited adoption
+    # request, including one in an override. Never provision an external DB.
+    COMPOSE_PROFILES="$PROFILES" "${COMPOSE_CMD[@]}" run --rm --no-deps -T -e PROVISION_HOST=postgres -e PROVISION_PORT=5432 -e PROVISION_ADOPT_OWNER= db-provision apply ||
+        die "recovery provisioning failed; state not recorded. Inspect the database error; keep existing secrets and volumes"
+elif [ "$PG" -ge 1 ] && [ "${VOL[$V_PG]}" = absent ]; then
 	echo "provisioning the Processing database roles on the new server (db-provision)"
 	COMPOSE_PROFILES="$PROFILES" "${COMPOSE_CMD[@]}" run --rm --no-deps -T db-provision apply ||
 		die "provisioning the Processing database roles failed; state not recorded. Fix the cause and run make processing-db-provision (idempotent), then make bootstrap again"

@@ -157,11 +157,14 @@ func TestAIOverlayWiring(t *testing.T) {
 		t.Errorf("artifacts mounted in %q", got)
 	}
 
-	// No Booru secret or Booru database variable in a role that holds
-	// provider material, and the secrets directory itself (which holds the
-	// Moebooru and database secrets) is never mounted as a directory.
+	// Only the API may hold the Booru HTTP service key for guarded
+	// writeback/BFF. No AI file role receives Booru DB/admin credentials.
+	// The whole secrets directory is never mounted.
 	for _, svc := range aiFileRoles {
 		for _, src := range secretSources(doc, svc) {
+			if svc == "api" && src == "moebooru_service_api_key" {
+				continue
+			}
 			if strings.Contains(src, "moebooru") || strings.Contains(src, "booru") {
 				t.Errorf("%s mounts the Booru secret %s", svc, src)
 			}

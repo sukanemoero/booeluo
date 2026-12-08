@@ -147,6 +147,19 @@ func TestBootstrapLive(t *testing.T) {
 			if err := os.MkdirAll(filepath.Dir(l.state), 0o700); err != nil {
 				t.Fatal(err)
 			}
+			// Never register destructive test cleanup against existing resources.
+			if exists(l.state) || exists(l.secrets) || exists(l.state+".recovery") {
+				t.Fatal("test state/secrets already exist; use a unique test directory")
+			}
+			for _, args := range [][]string{
+				{"ps", "-a", "--filter", "label=com.docker.compose.project=" + l.project, "-q"},
+				{"volume", "ls", "--filter", "label=com.docker.compose.project=" + l.project, "-q"},
+				{"network", "ls", "--filter", "label=com.docker.compose.project=" + l.project, "-q"},
+			} {
+				if out, err := l.run(l.engine, args); err != nil || strings.TrimSpace(out) != "" {
+					t.Fatalf("test project must be unused: %v\n%s", err, out)
+				}
+			}
 			t.Cleanup(func() {
 				out, err := l.run(l.engine, []string{"compose", "-f", "deploy/compose.yaml", "down", "-v"},
 					"COMPOSE_PROFILES=bundled-postgres,bundled-postgres-booru,bundled-nats")
@@ -218,6 +231,28 @@ func TestBootstrapLive(t *testing.T) {
 					t.Error("refused change created booru_postgres_password")
 				}
 			}
+
+			// Simulate an interrupted first bootstrap with a separate, absent
+			// state record for this disposable project. Recovery recreates only
+			// infrastructure containers and preserves volumes and credentials.
+			oldState := l.state
+			l.state = oldState + ".recovery"
+			out, err = l.make("bootstrap-recover", "POSTGRES_INSTANCES="+pg, "NATS_INSTANCES=1")
+			t.Logf("recovery:\n%s", out)
+			if err != nil || !strings.Contains(out, "recovering local Processing database roles") {
+				t.Fatalf("recovery: %v\n%s", err, out)
+			}
+			l.waitHealthy(containers)
+			recovered := l.snapshot(secrets, volumes, containers)
+			for k, v := range before {
+				if !strings.Contains(k, "container:") && recovered[k] != v {
+					t.Errorf("%s changed in recovery", k)
+				}
+			}
+			if !exists(l.state) {
+				t.Fatal("recovery did not record state")
+			}
+			l.state = oldState
 
 			// Separate servers: postgres-booru has only its own admin role
 			// and no Processing role; postgres has no Booru role. No

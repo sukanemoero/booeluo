@@ -287,3 +287,7 @@ Run the PostgreSQL-backed tests as well as the live guard v2 tests; fake
 Booru tests alone cannot establish safe concurrent native edits. Verify
 migration 0027 on a database already at 0026 and preserve old approvals,
 origins and suppressions as audit records, without activating old requests.
+
+## Docker / Podman deployment matrix
+
+Run `make test-deployment CONTAINER_ENGINE=docker` and `make test-deployment CONTAINER_ENGINE=podman`. These require the selected Compose provider; the host-only secret-file tests simulate SELinux and exercise add-only generation, permissions, labeling failure and concurrency. For each engine, in a disposable project and normal networking/healthcheck environment, run `BOOELUO_BOOTSTRAP_LIVE_PROJECT=booeluo-deploy-test-<unique> make test-deployment-live CONTAINER_ENGINE=<engine>`. The test uses real PostgreSQL/NATS, verifies ordinary reruns, count-change refusal and explicit recovery, and tears down only its test projects. On Enforcing SELinux hosts additionally verify direct runtime reads, the AI overlay, Booru setup, ingestion/metadata, and backup/restore; use dedicated test files, prepare generated file secrets, and never point fault tests at a live collection. The CI matrix exercises both engines; the hosted runner is not evidence of SELinux Enforcing acceptance. See [Operations](operations.md#selinux).

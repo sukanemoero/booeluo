@@ -209,3 +209,7 @@ checks are recorded in the delivery notes. Compilation with the pinned Go
 toolchain, full PostgreSQL migration and integration, real Booru guard
 concurrency, Compose and browser acceptance remain required. Do not interpret
 this document as successful execution of those tests.
+
+## Deployment compatibility
+
+The deployment compatibility patch does not change writeback policy, guard v2 or migrations. Use the same engine/project as the installation. On SELinux hosts prepare the managed file secrets as described in [Operations](operations.md#selinux). The ordinary Compose bind labels are shared and read-only; the existing local frontend override must still be retained. For interrupted initial provisioning only, see [Bootstrap recovery](operations.md#interrupted-first-bootstrap).

@@ -233,3 +233,7 @@ Found by the security review at the end of P0 and fixed with tests:
 ## Automatic writeback safety
 
 Automatic writes require the verified additive-only guard v2 regardless of the production flag. The service credential is scoped to the Booru HTTP API; no Booru database or administrator credential is added to Processing. Existing tags are preserved, known AI-origin removals are suppressed, and uncertain sends are reconciled before retry. See [Automatic tag writeback](writeback.md).
+
+## Local Compose mount labels
+
+The deployment retains SELinux confinement, read-only bind mounts, per-service credentials and private host directories. The shared label on mounted files is not an additional authorization mechanism: DAC, file selection and container mount isolation still apply. Never mount the entire credentials directory into a service or relabel an unrelated host path. The optional sudo switch is limited to chcon on named regular secret files. See [SELinux](operations.md#selinux).

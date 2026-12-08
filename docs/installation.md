@@ -17,7 +17,7 @@ git clone -b dev https://github.com/sukanemoero/booeluo.git
 cd booeluo
 ```
 
-Podman is the default. If using Docker, run the following in every new terminal before using Make:
+Choose one engine for this deployment. Podman remains the default. If using Docker, run the following in every new terminal before using Make:
 
 ```bash
 export CONTAINER_ENGINE=docker
@@ -33,7 +33,22 @@ cp -n deploy/.env.example deploy/.env
 cp -n deploy/config/booeluo.compose.yaml deploy/config/booeluo.local.yaml
 ```
 
-Run the remaining commands from the repository root. Preserve existing local configuration. With rootless Podman, use a normal logged-in systemd user session rather than mixing rootless and sudo commands.
+Run the remaining commands from the repository root. Preserve existing local configuration. With rootless Podman, use a normal logged-in systemd user session rather than mixing rootless and sudo commands. Verify the selected engine before creating data:
+
+```bash
+${CONTAINER_ENGINE:-podman} info >/dev/null
+${CONTAINER_ENGINE:-podman} compose version
+```
+
+Do not switch an existing deployment from one engine to the other merely by changing this variable: their volumes and containers are separate. Use a verified backup/restore into a new project if migrating engines.
+
+On SELinux hosts keep Enforcing enabled. The deployment commands prepare individual file-backed secrets and shared read-only bind labels. If the normal user cannot set the labels, explicitly allow only the labeling command to use sudo in your shell:
+
+```bash
+export BOOELUO_SELINUX_SUDO=1
+```
+
+Never run the entire Makefile under sudo. See [SELinux](operations.md#selinux) for custom mounts and existing credentials.
 
 ## 3. Configuration
 
@@ -84,7 +99,7 @@ make booru-secrets-init
 
 If you explicitly override `BOOELUO_AI_SECRETS_DIR`, create that directory with the required permissions and use its actual host path as `AI_SECRETS_DIR` in the examples below. Relative Compose paths are relative to `deploy/`.
 
-These commands create missing credentials in the selected secrets directory and preserve existing files. For external services, supply the actual credentials before initialization. Do not commit secrets or put their values in YAML or `.env`.
+These commands create missing credentials in the selected private secrets directory, preserve existing values, validate file permissions and prepare shared SELinux labels where active. After restoring or replacing a managed file, use `make deployment-prepare`. For external services, supply the actual credentials before initialization. Do not commit secrets or put their values in YAML or `.env`.
 
 ### PostgreSQL
 
@@ -441,7 +456,7 @@ Continue only when the plan matches your intended deployment and has no `REFUSED
 make bootstrap POSTGRES_INSTANCES=1 NATS_INSTANCES=1
 ```
 
-Use the same counts in both commands. The topology is recorded in `deploy/.bootstrap-state`. Do not delete it to change the server layout.
+Use the same counts in both commands. The topology is recorded in `deploy/.bootstrap-state`. Do not delete it to change the server layout. If the first bootstrap fails after creating volumes but before writing state, fix the reported cause and review the [interrupted first bootstrap recovery](operations.md#interrupted-first-bootstrap). The explicit `make bootstrap-recover` target restarts the selected local infrastructure and provisions missing Processing roles without resetting data or adopting a legacy owner.
 
 External PostgreSQL requires explicit [Processing database provisioning](operations.md#processing-database-roles) before `make compose-up`, and the corresponding [Moebooru database provisioning](booru.md#database-provisioning-and-privileges) before starting Moebooru.
 

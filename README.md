@@ -44,3 +44,7 @@ booeluo uses Go for its processing services, PostgreSQL with pgvector for applic
 See [Contributing](CONTRIBUTING.md) for development setup and [Testing](docs/testing.md) for the test suites. Known deployment limitations and verification results are documented in [Acceptance](docs/acceptance.md).
 
 For the upgrade procedure and writeback controls, see [Automatic tag writeback](docs/writeback.md).
+
+## Deployment compatibility
+
+Use either Docker or rootless Podman with the same Makefile and Compose model. See [Installation](docs/installation.md) and [SELinux and recovery](docs/operations.md#selinux). The deployment compatibility candidate adds validation and recovery, not a claim of completed cross-engine acceptance.

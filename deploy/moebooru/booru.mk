@@ -75,19 +75,7 @@ booru-plan:
 # invalidate every Moebooru password; the API key and DB passwords are also
 # stored in Moebooru/PostgreSQL and are never changed by these targets).
 booru-secrets-init:
-	@mkdir -p '$(SECRETS_DIR)'; chmod 700 '$(SECRETS_DIR)'; for f in $(BOORU_SECRETS); do \
-	  p='$(SECRETS_DIR)'/$$f; \
-	  if [ -e "$$p" ]; then echo "$$p exists, keeping it"; continue; fi; \
-	  case $$f in \
-	    moebooru_secret_key_base) v="$$(LC_ALL=C tr -dc 'a-f0-9' < /dev/urandom | head -c 128)" ;; \
-	    moebooru_service_api_key) v="$$(LC_ALL=C tr -dc 'A-Za-z0-9' < /dev/urandom | head -c 43)" ;; \
-	    *) v="p$$(LC_ALL=C tr -dc 'A-Za-z0-9' < /dev/urandom | head -c 47)" ;; \
-	  esac; \
-	  t="$$p.tmp.$$$$"; \
-	  if ! { (umask 077; printf '%s\n' "$$v" > "$$t") && chmod 644 "$$t"; }; then rm -f "$$t"; echo "cannot write $$t" >&2; exit 1; fi; \
-	  if ln "$$t" "$$p" 2>/dev/null; then rm -f "$$t"; echo "created $$p"; \
-	  else rm -f "$$t"; if [ -s "$$p" ]; then echo "$$p exists, keeping it"; else echo "cannot create $$p" >&2; exit 1; fi; fi; \
-	done
+	@$(SECRET_FILES) init '$(SECRETS_DIR)' $(BOORU_SECRETS)
 
 booru-image:
 	$(CONTAINER_ENGINE) build --platform linux/amd64 $(BOORU_BUILD_FLAGS) \
@@ -100,15 +88,21 @@ booru-require-admin:
 # Explicit, one-shot, with the server's administrative credential. Starts
 # the selected bundled server if needed (its profile must be active).
 booru-provision: booru-require-admin
+	@$(SECRET_FILES) prepare '$(SECRETS_DIR)' '$(BOORU_DB_ADMIN_SECRET)' moebooru_owner_password moebooru_app_password
+	@$(PREPARE_OPTIONAL_SECRETS)
 	COMPOSE_PROFILES='$(call BOORU_PROFILES,booru-provision)' $(BOORU_PROVISION_ENV) $(BOORU_COMPOSE) run --rm moebooru-provision
 
 booru-up:
+	@$(SECRET_FILES) prepare '$(SECRETS_DIR)' $(BOORU_SECRETS)
+	@$(PREPARE_OPTIONAL_SECRETS)
 	COMPOSE_PROFILES='$(call BOORU_PROFILES,booru)' $(BOORU_COMPOSE) up -d --wait moebooru
 
 booru-down:
 	COMPOSE_PROFILES='$(call BOORU_PROFILES,booru)' $(BOORU_COMPOSE) rm -s -f moebooru moebooru-setup
 
 booru-check:
+	@$(SECRET_FILES) prepare '$(SECRETS_DIR)' $(BOORU_SECRETS)
+	@$(PREPARE_OPTIONAL_SECRETS)
 	COMPOSE_PROFILES='$(call BOORU_PROFILES,booru)' $(BOORU_COMPOSE) run --rm --no-deps moebooru-setup check
 	COMPOSE_PROFILES='$(call BOORU_PROFILES,booru)' $(BOORU_COMPOSE) run --rm --no-deps moebooru-setup check -migration
 

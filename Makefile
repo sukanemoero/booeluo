@@ -35,7 +35,18 @@ COMPOSE          ?= $(CONTAINER_ENGINE) compose -f deploy/compose.yaml $(if $(AI
 # Secret files (git-ignored). BOOELUO_SECRETS_DIR (absolute) selects another
 # directory, e.g. for a disposable test project; Compose reads the same
 # variable (deploy/compose.yaml).
-SECRETS_DIR := $(or $(BOOELUO_SECRETS_DIR),deploy/secrets)
+# Export the same absolute path to every Compose invocation. Do not let
+# an unrelated dotenv value select different secrets than the Makefile.
+export BOOELUO_SECRETS_DIR ?= $(CURDIR)/deploy/secrets
+SECRETS_DIR := $(BOOELUO_SECRETS_DIR)
+ifeq ($(filter /%,$(SECRETS_DIR)),)
+$(error BOOELUO_SECRETS_DIR must be an absolute dedicated directory)
+endif
+DEPLOY_BASE_SECRETS := postgres_password postgres_migrator_password postgres_app_password nats_password api_admin_token api_client_token
+DEPLOY_EXTRA_SECRETS := booru_postgres_password moebooru_secret_key_base moebooru_password_salt moebooru_owner_password moebooru_app_password moebooru_admin_password moebooru_service_api_key
+SECRET_FILES = bash deploy/secret-files.sh
+PREPARE_SERVICE_KEY = $(SECRET_FILES) prepare '$(SECRETS_DIR)' moebooru_service_api_key
+PREPARE_OPTIONAL_SECRETS = $(SECRET_FILES) prepare-existing '$(SECRETS_DIR)' booru_postgres_password moebooru_service_api_key
 # Host paths of the provider file and the provider key directory, as seen
 # from the repository root (Compose resolves relative ones against deploy/).
 ai-host-path = $(if $(filter /%,$(1)),$(1),deploy/$(patsubst ./%,%,$(1)))
@@ -98,7 +109,23 @@ vet:
 	$(GO) vet ./...
 
 test:
-	$(GO) test ./...
+	BOOELUO_BOOTSTRAP_TEST_ENGINE=$${BOOELUO_BOOTSTRAP_TEST_ENGINE:-$(CONTAINER_ENGINE)} $(GO) test ./...
+
+# Both engines use the same deployment tests; an absent Compose provider is
+# a failure here rather than the optional skip used by the general Go suite.
+.PHONY: test-deployment test-deployment-live deployment-prepare bootstrap-recover
+test-deployment:
+	$(CONTAINER_ENGINE) compose version
+	bash tests/deployment/secret-files.sh
+	BOOELUO_BOOTSTRAP_TEST_ENGINE=$(CONTAINER_ENGINE) $(GO) test -count=1 ./tests/bootstrap/...
+	$(MAKE) compose-config
+
+# Live infrastructure test: unique disposable project, never the real stack.
+test-deployment-live:
+	$(CONTAINER_ENGINE) compose version
+	$(CONTAINER_ENGINE) info >/dev/null
+	@test -n "$${BOOELUO_BOOTSTRAP_LIVE_PROJECT}" || { echo "Set BOOELUO_BOOTSTRAP_LIVE_PROJECT=booeluo-<unique-test-name>" >&2; exit 1; }
+	BOOELUO_BOOTSTRAP_LIVE=1 BOOELUO_BOOTSTRAP_TEST_ENGINE=$(CONTAINER_ENGINE) $(GO) test -count=1 -v -run '^TestBootstrapLive$$' ./tests/bootstrap/
 
 test-race:
 	$(GO) test -race ./...
@@ -207,14 +234,15 @@ compose-config:
 # changes or reads a key file there, and never touches an existing directory
 # or a directory selected with BOOELUO_AI_SECRETS_DIR.
 secrets-init:
-	@mkdir -p '$(SECRETS_DIR)'; chmod 700 '$(SECRETS_DIR)'; for f in postgres_password postgres_migrator_password postgres_app_password nats_password api_admin_token api_client_token; do \
-	  p="$(SECRETS_DIR)/$$f"; \
-	  if [ -e "$$p" ]; then echo "$$p exists, keeping it"; \
-	  else v="p$$(LC_ALL=C tr -dc 'A-Za-z0-9' < /dev/urandom | head -c 47)"; \
-	    printf '%s\n' "$$v" > "$$p" && chmod 644 "$$p" && echo "created $$p"; fi; \
-	done
+	@$(SECRET_FILES) init '$(SECRETS_DIR)' $(DEPLOY_BASE_SECRETS)
 	@d='$(SECRETS_DIR)/ai'; if [ -d "$$d" ]; then echo "$$d exists, keeping it"; \
 	  else mkdir "$$d" && chmod 755 "$$d" && echo "created $$d (provider API key files go here; none is created)"; fi
+
+# Recheck managed individual file-backed secrets after rotation or restore.
+# Does not read their contents or create missing files. SELinux relabeling
+# is restricted to these files; user-defined external mounts stay explicit.
+deployment-prepare:
+	@$(SECRET_FILES) prepare-existing '$(SECRETS_DIR)' $(DEPLOY_BASE_SECRETS) $(DEPLOY_EXTRA_SECRETS)
 
 # Builds the role images (explicit tags, never latest) and starts the stack:
 # bundled PostgreSQL and NATS (COMPOSE_PROFILES, default "bundled"), the
@@ -238,6 +266,7 @@ secrets-init:
 # It does not start Moebooru, worker-ingestion or worker-metadata: the
 # semantic plans need them and they keep their own targets (see ai-up).
 compose-up: $(if $(BOOTSTRAP_RECORDED),bootstrap-check) secrets-init $(if $(AI_ON),ai-preflight)
+	@$(PREPARE_OPTIONAL_SECRETS)
 	COMPOSE_PROFILES=$(UP_PROFILES) $(COMPOSE) up -d --build --wait
 	$(if $(AI_ON),@$(AI_NOTE))
 
@@ -294,6 +323,7 @@ ai-require-secrets:
 	@for f in postgres_password postgres_migrator_password postgres_app_password nats_password api_admin_token api_client_token; do \
 	  test -f '$(SECRETS_DIR)'/$$f || { echo "ai: $(SECRETS_DIR)/$$f is missing: run make secrets-init first (it keeps existing files)" >&2; exit 1; }; \
 	done
+	@$(SECRET_FILES) prepare '$(SECRETS_DIR)' $(DEPLOY_BASE_SECRETS)
 
 # Everything the AI roles mount must exist before any container is created
 # (a missing bind source would otherwise be created as an empty directory by
@@ -302,6 +332,7 @@ ai-require-secrets:
 ai-preflight: secrets-init ai-require-file
 	@test -d '$(AI_SECRETS_HOST)' || { echo "ai: the provider key directory $(AI_SECRETS_HOST) does not exist: create it (mode 0755) and put the key files there, or unset BOOELUO_AI_SECRETS_DIR to use $(SECRETS_DIR)/ai (make secrets-init)" >&2; exit 1; }
 	@test -s '$(SECRETS_DIR)/moebooru_service_api_key' || { echo "ai: $(SECRETS_DIR)/moebooru_service_api_key is missing: worker-attributes (profile semantic) reads stored originals through Moebooru. Run make booru-secrets-init, then set up Moebooru (docs/booru.md)" >&2; exit 1; }
+	@$(PREPARE_SERVICE_KEY)
 	@for f in '$(AI_SECRETS_HOST)'/*; do \
 	  [ -f "$$f" ] || continue; case "$$f" in *.example) continue ;; esac; \
 	  [ -n "$$(find "$$f" -maxdepth 0 -perm -004)" ] || echo "ai: warning: $$f is not readable by the container user (UID 65532): chmod 644 '$$f'" >&2; \
@@ -341,6 +372,12 @@ bootstrap-plan:
 bootstrap:
 	@$(BOOTSTRAP) apply
 
+# Explicit recovery of a failed first bootstrap (no recorded state). The
+# operator authorizes recreation of the selected infrastructure containers
+# and idempotent local role provisioning, never volume removal or adoption.
+bootstrap-recover:
+	@BOOTSTRAP_RECOVER=1 $(BOOTSTRAP) apply
+
 bootstrap-check:
 	@$(BOOTSTRAP) check
 	@if [ '$(COMPOSE_PROFILES)' != '$(RECORDED_PROFILES)' ]; then echo "bootstrap: warning: explicit COMPOSE_PROFILES='$(COMPOSE_PROFILES)' differs from the recorded profiles '$(RECORDED_PROFILES)'"; fi
@@ -354,6 +391,8 @@ bootstrap-check:
 # booru,ingestion. ingestion-down stops and removes only worker-ingestion.
 ingestion-up:
 	@test -s '$(SECRETS_DIR)/moebooru_service_api_key' || { echo "ingestion: $(SECRETS_DIR)/moebooru_service_api_key is missing (make booru-secrets-init, docs/booru.md)"; exit 1; }
+	@$(PREPARE_SERVICE_KEY)
+	@$(PREPARE_OPTIONAL_SECRETS)
 	COMPOSE_PROFILES='$(call BOORU_PROFILES,booru$(comma)ingestion)' $(BOORU_COMPOSE) up -d --build --wait clamav worker-ingestion
 
 ingestion-down:
@@ -368,6 +407,8 @@ ingestion-down:
 # booru,metadata. metadata-down stops and removes only worker-metadata.
 metadata-up:
 	@test -s '$(SECRETS_DIR)/moebooru_service_api_key' || { echo "metadata: $(SECRETS_DIR)/moebooru_service_api_key is missing (make booru-secrets-init, docs/booru.md)"; exit 1; }
+	@$(PREPARE_SERVICE_KEY)
+	@$(PREPARE_OPTIONAL_SECRETS)
 	COMPOSE_PROFILES='$(call BOORU_PROFILES,booru$(comma)metadata)' $(BOORU_COMPOSE) up -d --build --wait worker-metadata
 
 metadata-down:
@@ -381,6 +422,8 @@ metadata-down:
 # the Booru overlay like ingestion-up (run `make booru-up` first).
 semantic-up:
 	@test -s '$(SECRETS_DIR)/moebooru_service_api_key' || { echo "semantic: $(SECRETS_DIR)/moebooru_service_api_key is missing (make booru-secrets-init, docs/booru.md)"; exit 1; }
+	@$(PREPARE_SERVICE_KEY)
+	@$(PREPARE_OPTIONAL_SECRETS)
 	COMPOSE_PROFILES='$(call BOORU_PROFILES,booru$(comma)semantic)' $(BOORU_COMPOSE) up -d --build --wait worker-attributes worker-vision
 
 semantic-down:

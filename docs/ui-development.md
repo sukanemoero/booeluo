@@ -210,3 +210,7 @@ React + TypeScript + Vite with pnpm; see `web/package.json`.
 ## Standalone frontend
 
 The separate `booeluo-frontend` repository uses its own loopback bearer gateway. See [Installation](installation.md#standalone-frontend-optional) for the API Booru BFF and secret mount. The embedded web UI and independent frontend are distinct. The backend switch and per-upload opt-out are authoritative; the standalone frontend needs a separate integration change before it can expose these controls.
+
+## SELinux for local UI mounts
+
+The library override example uses dedicated read-only host binds with shared SELinux labels. If an existing local override mounts `web/dist` or TLS files, merge the labeling settings from the example into only those dedicated paths; do not replace the override or relabel a home/system directory. The separate frontend bearer gateway still requires only its BFF setup and service credential.

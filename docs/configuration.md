@@ -1180,3 +1180,7 @@ The old `mode` field is only a compatibility seed. Do not set
 `allow_unguarded_reviewed_send: true`. `production` remains true by default;
 there is no unguarded automatic-send exception. The AI Compose overlay mounts
 the API's Booru service key. See [deployment and verification](writeback.md).
+
+## Local engine and mount compatibility
+
+`CONTAINER_ENGINE` selects `docker` or `podman` in the invoking shell. Make exports the same absolute `BOOELUO_SECRETS_DIR` to Compose that secret generation uses. Do not set this path only in `.env`. `BOOELUO_SELINUX_SUDO=1` explicitly permits sudo for individual managed-file relabeling only; default is 0. Bind paths must be dedicated to the installation; missing bind paths now fail rather than creating directories. Local override files remain the operator's responsibility. See [SELinux](operations.md#selinux).
