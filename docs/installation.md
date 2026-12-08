@@ -195,13 +195,36 @@ Processing and Moebooru use separate databases and roles, even on a shared Postg
 
 ### AI providers
 
-Skip this section unless you enabled AI in `deploy/.env`. An exported `BOOELUO_AI_ENABLED` takes precedence over that file.
+Skip this section unless you enabled AI in `deploy/.env`. An exported `BOOELUO_AI_ENABLED` takes precedence over that file. AI stays optional: storage and native Booru search do not require a model.
+
+#### OpenRouter (full development example)
+
+For a new isolated development library, use the complete shipped provider file:
 
 ```bash
+cp -n deploy/config/providers.example.yaml deploy/config/providers.yaml
 vi deploy/config/providers.yaml
+make secrets-init
+make booru-secrets-init
+AI_SECRETS_DIR="${BOOELUO_SECRETS_DIR:-deploy/secrets}/ai"
+# If BOOELUO_AI_SECRETS_DIR is overridden, use its actual host directory.
+# Create the key file only if it does not already exist; never overwrite a key.
+if [ ! -e "$AI_SECRETS_DIR/openrouter_api_key" ]; then
+  (umask 077; set -C; : > "$AI_SECRETS_DIR/openrouter_api_key")
+fi
+vi "$AI_SECRETS_DIR/openrouter_api_key"
+chmod 644 deploy/config/providers.yaml "$AI_SECRETS_DIR/openrouter_api_key"
 ```
 
-The following is one complete OpenAI-compatible provider configuration. Replace the example endpoint, model aliases, embedding dimensions and estimated prices with the values supported by your service. The example assumes the endpoint serves all five profiles; remove unsupported optional profiles and their unused capability declarations. Vision is required by the AI worker; image analysis also requires compatible image and text embeddings.
+Keep the parent secrets directory private. If the key file already exists, keep it and skip the creation command. No provider API key belongs in `.env` or in a tracked file. The default template uses a new v3 vision profile, the existing 1536-dimensional visual space, and all five derived representation bindings. This makes `p2-semantic-v5` eligible in the offline catalog; it is not a promise that every upstream call will succeed. Model prices are recorded estimates. Test the actual model/routing/structured output and each modality on approved non-private fixtures. The optional free reranker is not for private or confidential material; omit its profile or choose a verified suitable provider for those deployments.
+
+For an existing deployment, **merge** the settings after draining or otherwise safely settling jobs that still bind old profile IDs; do not overwrite `providers.yaml`. The [version-2 compatibility example](../deploy/config/providers.legacy.example.yaml) preserves the old reviewed definitions. Never repurpose a profile ID, discard old vectors or reset the budget ledger. A config rollback is not a schema downgrade. See [upgrades](#upgrades-and-backups).
+
+No Compose override is required for ordinary key-file authentication. With AI enabled the Makefile uses base Compose, the AI overlay, then a local override (if present). External PostgreSQL/TLS overrides are optional and must use separate runtime and migration credentials and cover every role; do not copy the placeholder override unchanged. See [provider examples](configuration.md#provider-examples) for mixed and partial self-hosted configurations.
+
+#### Alternative OpenAI-compatible endpoint
+
+The following is a complete full-v5 example for an endpoint that actually supports all declared capabilities, including image-plus-text and image batches. Replace the example endpoint, model aliases, embedding dimensions and estimated prices with your service's verified values. Remove unsupported optional profiles and disable dependent representations; `p2-semantic-v5` will then be unavailable rather than silently substituting another modality. Use one complete provider file, not both examples.
 
 ```yaml
 version: 2
@@ -235,13 +258,16 @@ connections:
       - vision
       - embedding.text
       - embedding.image
+      - embedding.mixed
       - rerank.text
 
 profiles:
   vision:
-    id: vision-v1
+    id: vision-understanding-v3
     connection: primary
     model: vision-model
+    analysis_version: v3
+    max_tokens: 8192
 
     # USD per million tokens; replace these example estimates.
     prices:
@@ -285,6 +311,13 @@ profiles:
       prompt_per_m: "1.00"
       completion_per_m: "3.00"
       snapshot: operator-estimate
+
+representations:
+  semantic: {enabled: true}
+  affective: {enabled: true}
+  subject: {enabled: true}
+  region: {enabled: true}
+  enriched: {enabled: true}
 ```
 
 #### Authentication
@@ -468,7 +501,22 @@ If AI is enabled:
 make ai-check
 ```
 
-The target builds the current migrate image before checking the provider file, including on a fresh installation or after an update. Continue when the result includes `"ok": true`. This is an offline configuration check, not endpoint connectivity or a credential test, and does not send a provider request.
+The target builds the current migrate image before checking the provider file, including on a fresh installation or after an update. `"ok": true` means the file can be loaded; for the full example also require `plans["p2-semantic-v5"].available == true`, `plans["p2-semantic-v5-refresh"].available == true` and five distinct `representation_spaces` (`semantic`, `affective`, `subject`, `region`, `enriched`) in addition to the visual space. The check validates enabled representation routes with the base embedding worker's routes; on a named backend, move the enabled steps together and increase the route revision when changing its meaning. This is an offline configuration check, not endpoint connectivity or a credential test, and sends no provider request.
+
+For isolated adaptive-search acceptance, merge the following settings into your existing local application YAML (do not duplicate its sections):
+
+```yaml
+api:
+  request_timeout: 120s
+  write_timeout: 150s
+worker:
+  handler_timeout: 3m
+vision:
+  worker:
+    handler_timeout: 3m
+```
+
+The base API deadline is only 10s; up to six sequential query embeddings, exact distance completion and optional rerank share it. 120s is the current API request-timeout maximum and may still be insufficient for a slow provider. Measure latency; reduce roles/window or adjust verified provider timeouts before retrying. The ordinary defaults and resource limits are intentionally unchanged. Keep the paid-call budget and per-asset approval checks. For isolated uploads choose `?plan=p2-semantic-v5&external_transfer=approve&writeback=false` explicitly on an authorized fixture (see [Getting Started](started.md)). No AI default or transfer approval is implied by installing the file.
 
 ### Start services
 
@@ -592,6 +640,8 @@ To enable AI on an existing installation or disable it cleanly, see [AI services
 ### Upgrades and backups
 
 Before upgrading, back up the databases, original images, local configuration and secrets. Provider configuration and provider key files need a separate protected backup. See [Backup and restore](operations.md#backup-and-restore). Do not use `down -v`, volume removal or secret regeneration to troubleshoot a failed start.
+
+For the multidimensional feature branch, verify migrations 0028 through 0030 on a disposable copy before upgrading any real library. Settle/drain incompatible in-flight jobs before changing their served profile definitions. Keep old local settings and secrets, merge the new example, run `make ai-check`, then perform the full installation/rebuild sequence above (`make compose-up`, verify/start Booru, `make ingestion-up`, `make metadata-up`). The new migrate binary must provision the profiles/spaces and JetStream consumers before API/worker admission. `make ai-up` is for a provider/key setting change on an already compatible running stack, not a replacement for a cross-version upgrade. Refresh v5 uses existing v3 vision evidence and derivatives; it does not rerun Vision or upgrade historical v1/v2 snapshots. Use a supported new analysis/recovery path after verifying its prerequisites, not blind duplicate uploads. See [Testing](testing.md) for the separate live acceptance gates.
 
 ## 7. Documentation
 

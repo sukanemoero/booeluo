@@ -300,7 +300,10 @@ compose-down:
 # implicitly: Moebooru (make booru-secrets-init booru-image booru-provision
 # booru-up; docs/booru.md), worker-ingestion (make ingestion-up) and, for the
 # optional metadata step, worker-metadata (make metadata-up).
-AI_COMPOSE = $(COMPOSE)$(if $(AI_ON),, -f deploy/compose.ai.yaml)
+# ai-check may run before AI is enabled. Insert its overlay before the
+# local override, exactly as COMPOSE does when enabled. Preserve custom
+# COMPOSE commands and any later compatibility overlays.
+AI_COMPOSE = $(if $(AI_ON),$(COMPOSE),$(if $(and $(COMPOSE_OVERRIDE),$(findstring -f $(COMPOSE_OVERRIDE),$(COMPOSE))),$(subst -f $(COMPOSE_OVERRIDE),-f deploy/compose.ai.yaml -f $(COMPOSE_OVERRIDE),$(COMPOSE)),$(COMPOSE) -f deploy/compose.ai.yaml))
 AI_HOWTO = { echo "AI is not enabled (BOOELUO_AI_ENABLED=$(AI_ENABLED)). To enable it:"; \
   echo "  1. cp deploy/config/providers.example.yaml deploy/config/providers.yaml   and edit it"; \
   echo "  2. put the provider API key in a file under $(AI_SECRETS_HOST)/ (make secrets-init creates the directory;"; \

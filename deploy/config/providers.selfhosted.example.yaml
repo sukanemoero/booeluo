@@ -1,11 +1,15 @@
-# AI provider file, version 2: one self-hosted endpoint, no key, no cost.
+# AI provider file, version 2: VLM-only self-hosted example, no key, no cost.
 #
-# A local Ollama server (OpenAI-compatible /v1 API) serves the three
-# capabilities that need a vision-language model: vision, regions, compare.
-# Embedding and rerank are not bound: an Ollama target declares no image
-# embeddings and no reranker, so the plans and searches that need them stay
-# unavailable. For vLLM set `target: vllm` and list `capabilities: [vision]`
-# (a vllm target declares nothing by default).
+# This partial capability example does NOT enable p2-semantic-v5 or its
+# representation spaces. A local Ollama server (OpenAI-compatible /v1 API)
+# serves vision, regions and compare only. To enable full analysis, bind a
+# verified text/image/mixed embedding endpoint and all five representations,
+# and upgrade vision to v3 under a new immutable ID. See configuration.md.
+# 127.0.0.1 works only for a process in the provider's network namespace;
+# it is NOT the host from a normal Compose container. For Compose use a
+# reachable HTTPS service/DNS name with a trusted CA (tls.ca_file for a
+# private CA). Do not disable TLS or use host networking to bypass this.
+# For vLLM set target: vllm and explicitly declare verified capabilities.
 #
 # Copy to providers.yaml and adjust the model names to models you have pulled.
 # The profile ids are new ids, not the reviewed OpenRouter ones; choose a new

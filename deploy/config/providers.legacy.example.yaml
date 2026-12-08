@@ -1,4 +1,7 @@
-# AI provider file, version 2: OpenRouter for every capability.
+# AI provider file, version 2: legacy OpenRouter profile set (vision v1).
+# Compatibility/rollback reference, not a database downgrade. Drain old jobs
+# before switching profiles. All five derived representations are disabled.
+# Free reranker: use only approved non-private fixtures.
 #
 # Copy this file to providers.yaml (same directory) and adjust it. Nothing in
 # it is a secret: keys live in separate files or environment variables.
@@ -45,7 +48,7 @@ connections:
 
 profiles:
   vision:
-    id: or-qwen4-vision-v2
+    id: or-qwen4-vision-v1
     connection: openrouter
     model: qwen/qwen4-35b-a3b
     routing:
@@ -86,7 +89,7 @@ profiles:
       only: [nvidia]
 
   regions:
-    id: or-qwen4-detect-v2
+    id: or-qwen4-detect-v1
     connection: openrouter
     max_regions: 8
     model: qwen/qwen4-35b-a3b
@@ -103,7 +106,7 @@ profiles:
       snapshot: openrouter-2026-12-07
 
   compare:
-    id: or-qwen4-compare-v3
+    id: or-qwen4-compare-v2
     connection: openrouter
     model: qwen/qwen4-35b-a3b
     routing:

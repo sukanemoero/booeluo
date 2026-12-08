@@ -2,7 +2,10 @@
 # labels preserve multi-container access; never point these mounts at a
 # system directory or an entire home directory. See docs/operations.md#selinux.
 # Optional AI overlay for deploy/compose.yaml: provider-backed steps (vision,
-# embeddings, rerank, regions, compare).
+# embeddings, rerank, regions, compare). The full provider example enables
+# v3 vision and five derived representations (v5 plan); existing local YAML
+# files are not overwritten. Adaptive search uses the existing API role.
+# No additional services or key-reading roles are required.
 #
 # The Makefile adds this file and the Compose profile `semantic` to every
 # compose command when BOOELUO_AI_ENABLED=true (environment or deploy/.env);
@@ -34,8 +37,9 @@
 #                   from the provider file and never receives a key; no other
 #                   Processing role and no Moebooru service mounts it.
 #   artifacts       worker-embedding gets the `artifacts` volume read-only
-#                   (embed_image reads stored derivatives; worker-vision
-#                   already mounts it in deploy/compose.yaml).
+#                   (embed_image, embed_region and embed_enriched read stored
+#                   derivatives; worker-vision already mounts it in the base
+#                   file). Semantic, affective and subject use snapshots.
 #
 # The role hardening of deploy/compose.yaml (read-only root, no capabilities,
 # no-new-privileges, memory and pids limits) is unchanged: this file only

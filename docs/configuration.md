@@ -611,9 +611,11 @@ Storage chain: the analysis plans store the image through Moebooru before analys
 
 ### Provider examples
 
-The [installation guide](installation.md#ai-providers) uses a generic OpenAI-compatible connection and explicit capability declarations. These additional templates are under `deploy/config/`. Use a new local `providers.yaml` or merge changes into an existing configuration; never overwrite an active provider file unintentionally.
+The [installation guide](installation.md#ai-providers) starts with the full OpenRouter example and also gives a generic OpenAI-compatible alternative. Templates are under `deploy/config/`. Use a new local `providers.yaml` or merge changes into an existing configuration; never overwrite an active provider file unintentionally.
 
 #### OpenRouter example
+
+`providers.example.yaml` now selects `or-qwen4-understanding-v3`, `analysis_version: v3`, `max_tokens: 8192` and all five derived representations. It shares model selections through `defaults` while preserving reviewed visual, region, comparison and optional rerank definitions. The visual space is unchanged. `providers.legacy.example.yaml` preserves the old version-2 provider format with the reviewed vision v1 profile and no derived representations; this is not the older unversioned ledger format. Drain/settle old work before changing served profiles. Use remote providers only on approved non-private fixtures, not as a privacy approval for a production collection. The free reranker is optional and unsuitable for confidential material.
 
 ```bash
 cp -n deploy/config/providers.example.yaml deploy/config/providers.yaml
@@ -626,7 +628,7 @@ chmod 644 deploy/config/providers.yaml "$AI_SECRETS_DIR/openrouter_api_key"
 make ai-check
 ```
 
-Review the budget, model availability, price snapshots, and routing restrictions before enabling the AI switch in `deploy/.env`. The template uses the reviewed OpenRouter profiles. No provider key is stored in the YAML. Follow [Installation](installation.md#4-installation) for a new stack or [AI services](operations.md#ai-services) for an existing one.
+Review the budget, model availability, price snapshots, and routing restrictions before enabling the AI switch in `deploy/.env`. The full template preserves the reviewed visual, detector, comparison and rerank profiles and uses a new v3 vision profile plus five derived spaces. Require both v5 plans to be available in the offline check; verify upstream capability separately. No provider key is stored in the YAML. Follow [Installation](installation.md#4-installation) for a new stack or [AI services](operations.md#ai-services) for an existing one.
 
 #### Mixed-provider example
 
@@ -787,8 +789,8 @@ Keys of individual blocks:
 
 | Block | Key | Default | Allowed |
 |---|---|---|---|
-| `vision` | `analysis_version` | `v1` (also when omitted) | `v1` or opt-in `v2`; v2 requires a new profile id and a version-2 provider file |
-| `vision` | `max_tokens` | `768` (v1), `4096` (v2) | 16 .. 768 (v1), 16 .. 4096 (v2) |
+| `vision` | `analysis_version` | `v1` (also when omitted) | `v1`, `v2`, `v3`; v2/v3 require a new profile ID and a version-2 provider file. The full shipped example selects v3. |
+| `vision` | `max_tokens` | `768` (v1), `4096` (v2), `8192` (v3) | 16 .. the corresponding version maximum |
 | `vision`, `regions`, `compare` | `temperature` | `0` | 0 .. 1 |
 | `vision`, `regions`, `compare` | `reasoning_effort` | `none` | `none` or `low` (sent by the `openrouter` dialect) |
 | `vision`, `embedding`, `regions`, `compare` | `max_long_side` | `1536` | 64 .. 1536 pixels of the image sent |
@@ -831,7 +833,7 @@ Apply migration 0028 and provision the new NATS consumers before enabling v4. Fo
 
 #### Experimental multi-dimensional vision (v2)
 
-The v1 profile remains the default. To test v2, copy your existing version-2 provider file and change only the following entries in `profiles.vision`; retain its connection, model, routing, prices and privacy restrictions. Do not overwrite a reviewed profile definition.
+Omitting `analysis_version` keeps the v1 contract for existing files; the current full example explicitly chooses v3. To test v2, copy your existing version-2 provider file and change the following entries in `profiles.vision`; retain its connection, model, routing, prices and privacy restrictions. Disable v5-dependent plans/expectations when using v2. Do not overwrite a reviewed profile definition.
 
 ```yaml
 profiles:
@@ -881,8 +883,12 @@ Each of the five capabilities is assigned independently, so different providers 
 |---|---|
 | Upload plan `p2-semantic-v2` | `vision`, `embedding` |
 | Upload plan `p2-semantic-v3` | `vision`, `embedding`, `regions`, `compare` |
+| Upload plan `p2-semantic-v4` | v3 bindings plus `semantic`, `affective` representations |
+| Upload plan `p2-semantic-v5` | v4 bindings plus `subject`, `region`, `enriched` representations; vision contract v3 |
 | Analysis refresh (`p2-semantic-v3-refresh`) | `regions`, `compare` |
-| Text search | `embedding` |
+| Analysis refresh (`p2-semantic-v4-refresh`) | `semantic`, `affective` |
+| Analysis refresh (`p2-semantic-v5-refresh`) | `regions` and all five derived representations; existing snapshot/derivative evidence required |
+| Text search | appropriate configured query embedding profile (adaptive local-only modes require none) |
 | Reranked search | `rerank` (without it a rerank request falls back to the retrieval order, or fails with `reranker_not_configured` when the request requires reranking) |
 | Storage plans `p1-storage-v1`, `p1-storage-v2` | none |
 
@@ -909,7 +915,9 @@ representations:
 
 `subject` produces one bounded text document per visible subject, preserving the observation UUID/local ID in storage. An ambiguous source on refresh fails rather than merges subjects across analyses. `region` waits for the same job's region fan-out and embeds only genuine committed non-synthetic crops. `enriched` embeds the verified whole-image derivative together with the semantic document in one mixed input. Region requires `embedding.image` and `embedding.text`; enriched requires `embedding.mixed` and `embedding.text`. Image prices are explicit for paid connections. Declared capabilities are not proof that an upstream model supports mixed batches; verify approved fixtures first.
 
-Provision migration 0029, profiles/spaces and the three new consumers before admitting `p2-semantic-v5`. It requires the v3 vision contract and all five representation bindings, and extends v4 with three optional steps. `p2-semantic-v5-refresh` (existing analysis refresh API, empty body and idempotency key) uses the existing snapshot and whole derivative, reruns region detection/crops but does not rerun vision; a v2-only snapshot cannot produce subject documents. Missing evidence is an explicit optional failure, not a zero vector. No existing job plan is rewritten. Each enabled representation uses a separate immutable space; per-asset transfer approval and provider budgets still apply to text and images. Batch size is at most eight, with a combined sent image payload bound of 8 MiB before encoding. Region crop status remains the original crop-step status; the independent embedding job result records vector IDs. The snapshot/subject and exact derivative source are retained in vector records. Search `subject` with scope `text`, `region` with scope `region`, and `enriched` with scope `enriched` via single-space text search. Candidate components include subject and snapshot references when present. Region reads may include geometric `subject_bindings` only for the same input artifact, compatible labels, and mutually best IoU at least 0.5 with margin 0.1; these are not entity links. Subject-level hard constraints, region-level multi-space fusion, and calibrated scoring remain subsequent work.
+Provision migration 0029, profiles/spaces and the three new consumers before admitting `p2-semantic-v5`. It requires the v3 vision contract and all five representation bindings, and extends v4 with three optional steps. `p2-semantic-v5-refresh` (existing analysis refresh API, empty body and idempotency key) uses the existing snapshot and whole derivative, reruns region detection/crops but does not rerun vision; a v2-only snapshot cannot produce subject documents. Missing evidence is an explicit optional failure, not a zero vector. No existing job plan is rewritten. Each enabled representation uses a separate immutable space; per-asset transfer approval and provider budgets still apply to text and images. Batch size is at most eight, with a combined sent image payload bound of 8 MiB before encoding. Region crop status remains the original crop-step status; the independent embedding job result records vector IDs. The snapshot/subject and exact derivative source are retained in vector records. Search `subject` with scope `text`, `region` with scope `region`, and `enriched` with scope `enriched` via single-space text search. Candidate components include subject and snapshot references when present. Region reads may include geometric `subject_bindings` only for the same input artifact, compatible labels, and mutually best IoU at least 0.5 with margin 0.1; these are not entity links. The adaptive mode below adds same-subject constraints, region-aware retrieval and configurable score transforms. Calibration fitting and quality validation remain outstanding.
+
+For named NATS backends, the worker-embedding base steps (`embedding`, `embed_image`, `index`) and every enabled representation step (`embed_semantic`, `embed_affective`, `embed_subject`, `embed_region`, `embed_enriched`) must share one backend. A partial provider file requires only its enabled steps; an older deployment with none enabled need not move routes. Update the named backend's `steps` list and increment its `route_revision` when the route changes; preserve/drain pending jobs and the old route definitions as described in Operations. `make ai-check` and normal migrate reject a split enabled route before provider sends or database migration. The worker repeats the same check at startup.
 
 #### Multi-space text retrieval
 

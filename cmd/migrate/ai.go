@@ -99,9 +99,22 @@ func aiCatalog(cfg *config.Config) (*aiwire.Runtime, error) {
 	return aiwire.Catalog(reg)
 }
 
+// checkedAICatalog also validates worker routing. Keep the plain catalog
+// for budget status/recovery when an operator is repairing bad routes.
+func checkedAICatalog(cfg *config.Config) (*aiwire.Runtime, error) {
+	cat, err := aiCatalog(cfg)
+	if err != nil {
+		return nil, err
+	}
+	if err := aiwire.ValidateRepresentationRoutes(cfg, cat); err != nil {
+		return nil, err
+	}
+	return cat, nil
+}
+
 // aiCheck implements -ai-check.
 func aiCheck(cfg *config.Config, out io.Writer) error {
-	cat, err := aiCatalog(cfg)
+	cat, err := checkedAICatalog(cfg)
 	if err != nil {
 		return err
 	}

@@ -81,3 +81,21 @@ services:
         bind:
           create_host_path: false
           selinux: z
+  worker-attributes:
+    volumes:
+      - type: bind
+        source: ${BOOELUO_TLS_DIR:?set BOOELUO_TLS_DIR to the host directory holding the TLS files}
+        target: /run/tls
+        read_only: true
+        bind:
+          create_host_path: false
+          selinux: z
+  worker-vision:
+    volumes:
+      - type: bind
+        source: ${BOOELUO_TLS_DIR:?set BOOELUO_TLS_DIR to the host directory holding the TLS files}
+        target: /run/tls
+        read_only: true
+        bind:
+          create_host_path: false
+          selinux: z

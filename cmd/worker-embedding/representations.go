@@ -29,20 +29,24 @@ func startRepresentations(ctx context.Context, pool *pgxpool.Pool, conn *natsjs.
 	var out []representationRuntime
 	vs := postgres.NewVectorStore(pool)
 	for _, rep := range prov.Representations {
-		step, consumer := "", ""
-		switch rep.Name {
-		case "semantic":
-			step, consumer = jobs.P2EmbedSemanticStep, natsjs.EmbedSemanticConsumer
-		case "affective":
-			step, consumer = jobs.P2EmbedAffectiveStep, natsjs.EmbedAffectiveConsumer
-		case "subject":
-			step, consumer = jobs.P2EmbedSubjectStep, natsjs.EmbedSubjectConsumer
-		case "region":
-			step, consumer = jobs.P2EmbedRegionStep, natsjs.EmbedRegionConsumer
-		case "enriched":
-			step, consumer = jobs.P2EmbedEnrichedStep, natsjs.EmbedEnrichedConsumer
+		step, err := rep.StepName()
+		if err != nil {
+			return nil, err
+		}
+		var consumer string
+		switch step {
+		case jobs.P2EmbedSemanticStep:
+			consumer = natsjs.EmbedSemanticConsumer
+		case jobs.P2EmbedAffectiveStep:
+			consumer = natsjs.EmbedAffectiveConsumer
+		case jobs.P2EmbedSubjectStep:
+			consumer = natsjs.EmbedSubjectConsumer
+		case jobs.P2EmbedRegionStep:
+			consumer = natsjs.EmbedRegionConsumer
+		case jobs.P2EmbedEnrichedStep:
+			consumer = natsjs.EmbedEnrichedConsumer
 		default:
-			return nil, fmt.Errorf("unknown representation binding")
+			return nil, fmt.Errorf("unknown representation step %q", step)
 		}
 		if err := verifyProfile(ctx, profiles, rep.Profile); err != nil {
 			return nil, err

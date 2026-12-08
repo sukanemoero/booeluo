@@ -66,6 +66,9 @@ func startP2(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool, conn *
 	if err != nil {
 		return nil, err
 	}
+	if err := aiwire.ValidateRepresentationRoutes(cfg, prov); err != nil {
+		return nil, err
+	}
 	emb := prov.Embedding
 	if emb == nil {
 		// AI is enabled for other capabilities only: this worker keeps
@@ -124,20 +127,6 @@ func startP2(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool, conn *
 	}
 	if out.index, err = worker.New(isrc, steps, postgres.NewJobStore(pool), ih, opts); err != nil {
 		return fail(err)
-	}
-	routes, err := cfg.RoutePlan()
-	if err != nil { return fail(err) }
-	for _, rep := range prov.Representations {
-		step := jobs.P2EmbedSemanticStep
-		switch rep.Name {
-		case "affective":step=jobs.P2EmbedAffectiveStep
-		case "subject":step=jobs.P2EmbedSubjectStep
-		case "region":step=jobs.P2EmbedRegionStep
-		case "enriched":step=jobs.P2EmbedEnrichedStep
-		}
-		if routes.BackendFor(step) != cfg.NATSBackend() {
-			return fail(fmt.Errorf("representation step %s must be routed to the worker-embedding backend %q", step, cfg.NATSBackend()))
-		}
 	}
 	if out.representations, err = startRepresentations(ctx, pool, conn, profiles, prov, &derivatives.Source{Artifacts: attrs, Files: arts}, opts, log); err != nil {
 		return fail(err)

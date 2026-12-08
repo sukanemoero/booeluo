@@ -37,10 +37,10 @@ func templateCatalog(t *testing.T, name string) *Runtime {
 	return cat
 }
 
-// The reviewed template must keep the reviewed identities byte for byte:
-// installations provisioned from the pinned profiles stay compatible.
+// The compatibility template must keep the reviewed identities byte for
+// byte: installations provisioned from the pinned profiles stay compatible.
 func TestCatalogExampleTemplateEqualsPinnedProfiles(t *testing.T) {
-	cat := templateCatalog(t, "providers.example.yaml")
+	cat := templateCatalog(t, "providers.legacy.example.yaml")
 	pinned, err := PinnedProfiles()
 	if err != nil {
 		t.Fatal(err)
@@ -91,7 +91,7 @@ func TestCatalogExampleTemplateEqualsPinnedProfiles(t *testing.T) {
 
 func TestCatalogMixedAndSelfHostedTemplates(t *testing.T) {
 	mixed := templateCatalog(t, "providers.mixed.example.yaml")
-	if len(mixed.Profiles()) != 5 || mixed.Bindings() != jobs.DefaultSemanticBindings() {
+	if len(mixed.Profiles()) != 10 || len(mixed.Representations) != 5 || mixed.Bindings().Vision != "or-qwen4-understanding-v3" || len(mixed.Bindings().Missing(jobs.P2FineGrainedPlanVersion)) != 0 {
 		t.Fatalf("mixed bindings %+v", mixed.Bindings())
 	}
 	if r := mixed.Rerank; r.Profile.Connection != "reranker" || r.Conn.Spec.Billing != providers.BillingEstimated ||
@@ -553,7 +553,9 @@ func TestSearchPortsRefuseOtherProfilesAndImages(t *testing.T) {
 
 func TestPlanAvailability(t *testing.T) {
 	no, yes := false, true
-	aiPlans := []string{jobs.P2SemanticV2PlanVersion, jobs.P2SemanticV3PlanVersion, jobs.P2SemanticV3RefreshPlanVersion}
+	aiPlans := []string{jobs.P2SemanticV2PlanVersion, jobs.P2SemanticV3PlanVersion, jobs.P2SemanticV3RefreshPlanVersion,
+		jobs.P2RepresentationPlanVersion, jobs.P2RepresentationRefreshPlanVersion,
+		jobs.P2FineGrainedPlanVersion, jobs.P2FineGrainedRefreshPlanVersion}
 	localPlans := []string{jobs.P0PlanVersion, jobs.P1StoragePlanVersion, jobs.P1StorageMetadataPlanVersion, "p2-semantic-v1"}
 
 	full := templateCatalog(t, "providers.example.yaml")
