@@ -147,7 +147,7 @@ func decodeUnderstandingWithPolicy(raw json.RawMessage, policy string) (*provide
 	switch policy {
 	case "":
 		normalized, err = provider.NormalizeUnderstanding(*u)
-	case provider.UnderstandingRepairV1:
+	case provider.UnderstandingRepairV1, provider.VisionRepairV1:
 		normalized, repair, err = provider.RepairUnderstanding(*u)
 	default:
 		return nil, repair, fmt.Errorf("invalid image understanding validation policy")

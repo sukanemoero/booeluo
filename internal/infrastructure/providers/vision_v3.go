@@ -54,16 +54,45 @@ func visionV3Schema() map[string]any {
 	return schema
 }
 
-func decodeSubjectAnalysis(raw json.RawMessage) (*provider.SubjectAnalysis, error) {
+func parseSubjectAnalysis(raw json.RawMessage) (*provider.SubjectAnalysis, error) {
 	var a *provider.SubjectAnalysis
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&a); err != nil || a == nil || dec.Decode(new(any)) != io.EOF {
 		return nil, fmt.Errorf("missing or invalid subject analysis")
 	}
+	return a, nil
+}
+
+func decodeSubjectAnalysis(raw json.RawMessage) (*provider.SubjectAnalysis, error) {
+	a, err := parseSubjectAnalysis(raw)
+	if err != nil {
+		return nil, err
+	}
 	out, err := provider.NormalizeSubjectAnalysis(*a)
 	if err != nil {
 		return nil, err
 	}
 	return &out, nil
+}
+
+// The new policy isolates a malformed subject extension without accepting
+// malformed top-level JSON, invalid Understanding, or an invalid caption.
+// Keep the old policies strictly rejecting invalid subject analysis. A
+// discarded extension is absent (nil), not a fabricated coverage=none.
+func decodeSubjectAnalysisWithPolicy(raw json.RawMessage, policy string) (*provider.SubjectAnalysis, provider.SubjectRepair, error) {
+	if policy != provider.VisionRepairV1 {
+		a, err := decodeSubjectAnalysis(raw)
+		return a, provider.SubjectRepair{}, err
+	}
+	a, err := parseSubjectAnalysis(raw)
+	if err != nil {
+		return nil, provider.SubjectRepair{SectionDiscarded: true, Reason: "malformed_subject_analysis"}, nil
+	}
+	out, repair, err := provider.RepairSubjectAnalysis(*a)
+	if err != nil {
+		// Core errors contain fixed diagnostics only. No model text is exposed.
+		return nil, provider.SubjectRepair{SectionDiscarded: true, Reason: err.Error()}, nil
+	}
+	return &out, repair, nil
 }

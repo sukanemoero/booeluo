@@ -115,8 +115,12 @@ func NewVision(c *Client, cfg VisionConfig) (*Vision, error) {
 		if cfg.AnalysisVersion != VisionAnalysisV2 && cfg.AnalysisVersion != VisionAnalysisV3 {
 			return nil, errors.New("vision: validation_policy requires analysis_version v2 or v3 and a new profile id")
 		}
+	case provider.VisionRepairV1:
+		if cfg.AnalysisVersion != VisionAnalysisV3 {
+			return nil, errors.New("vision: repair-vision-v1 requires analysis_version v3 and a new profile id")
+		}
 	default:
-		return nil, errors.New("vision: validation_policy must be empty or repair-understanding-v1")
+		return nil, errors.New("vision: validation_policy must be empty, repair-understanding-v1 or repair-vision-v1")
 	}
 	if !c.conn.Supports(CapVision) {
 		return nil, fmt.Errorf("provider connection %q does not declare capability %s", c.conn.Name, CapVision)
@@ -319,11 +323,16 @@ func (v *Vision) validate(cr chatResponse, info provider.CallInfo) (provider.Vis
 		return provider.VisionResult{}, invalidOutput("output_schema_invalid", "v2 understanding is not allowed by v1", info, nil)
 	}
 	if v.cfg.AnalysisVersion == VisionAnalysisV3 {
-		a, err := decodeSubjectAnalysis(out.SubjectAnalysis)
+		a, repair, err := decodeSubjectAnalysisWithPolicy(out.SubjectAnalysis, v.cfg.ValidationPolicy)
 		if err != nil {
-			return provider.VisionResult{}, invalidOutput("output_schema_invalid", "model subject analysis is invalid", info, err)
+			return provider.VisionResult{}, invalidOutput("output_schema_invalid", fmt.Sprintf("model subject analysis is invalid: %v", err), info, err)
 		}
 		cls.SubjectAnalysis = a
+		if repair.Changed() {
+			norm.Fields = append(norm.Fields, "subject_analysis")
+			norm.Raw["subject_analysis_repair"] = repair
+			slices.Sort(norm.Fields)
+		}
 	} else if len(out.SubjectAnalysis) != 0 {
 		return provider.VisionResult{}, invalidOutput("output_schema_invalid", "subject analysis requires v3", info, nil)
 	}
