@@ -266,8 +266,8 @@ func TestRegistryTemplatesLoad(t *testing.T) {
 		return r
 	}
 
-	t.Run("openrouter", func(t *testing.T) {
-		r := load("providers.example.yaml")
+	t.Run("openrouter-legacy", func(t *testing.T) {
+		r := load("providers.legacy.example.yaml")
 		def := OpenRouterDefaults("")
 		spec, _ := r.Connection("openrouter")
 		if spec.Auth != AuthAPIKey || spec.Billing != BillingReported || spec.BudgetAccount != "default" ||
@@ -303,8 +303,30 @@ func TestRegistryTemplatesLoad(t *testing.T) {
 		}
 	})
 
+	t.Run("openrouter-full", func(t *testing.T) {
+		r := load("providers.example.yaml")
+		def := OpenRouterDefaults("")
+		if v := r.Profiles.Vision; v.ID != "or-qwen4-understanding-v3" || v.AnalysisVersion != VisionAnalysisV3 || v.MaxTokens != MaxVisionV3Tokens || v.Model != def.Vision.Model {
+			t.Fatalf("vision = %+v", v)
+		}
+		if p := r.Profiles.Embedding; p.ID != jobs.P2EmbeddingProfileID || p.Space != jobs.P2VisualSpaceID || !reflect.DeepEqual(p.EmbeddingConfig, def.Embedding) {
+			t.Fatalf("visual identity changed: %+v", p)
+		}
+		if len(r.Representations) != 5 {
+			t.Fatalf("representations: %+v", r.Representations)
+		}
+		for _, rep := range r.Representations {
+			if rep.Connection != "openrouter" || !reflect.DeepEqual(rep.Config, r.Profiles.Embedding.EmbeddingConfig) {
+				t.Fatalf("representation %s did not inherit the visual profile", rep.Name)
+			}
+		}
+	})
+
 	t.Run("mixed", func(t *testing.T) {
 		r := load("providers.mixed.example.yaml")
+		if len(r.Representations) != 5 || r.Profiles.Vision.AnalysisVersion != VisionAnalysisV3 {
+			t.Fatalf("mixed template lacks full v5 bindings")
+		}
 		if got := r.UsedConnections(); !reflect.DeepEqual(got, []string{"openrouter", "reranker"}) {
 			t.Fatalf("used = %v", got)
 		}

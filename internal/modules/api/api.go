@@ -260,7 +260,7 @@ func (o Options) Validate() error {
 	if len(o.Principals) == 0 {
 		add("api: at least one principal is required")
 	}
-	for _, id := range []string{o.SemanticBindings.Vision, o.SemanticBindings.Embedding, o.SemanticBindings.Detect, o.SemanticBindings.Compare} {
+	for _, id := range []string{o.SemanticBindings.Vision, o.SemanticBindings.Embedding, o.SemanticBindings.Detect, o.SemanticBindings.Compare, o.SemanticBindings.Semantic, o.SemanticBindings.Affective} {
 		if id != "" && !jobs.ValidProfileID(id) {
 			add("api: semantic bindings: invalid profile id %q", id)
 		}

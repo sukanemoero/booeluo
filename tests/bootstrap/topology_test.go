@@ -678,8 +678,8 @@ func TestComposeTargetsUseRecordedProfiles(t *testing.T) {
 
 // Processing roles receive only their own BOOELUO_<MODULE>_POSTGRES_* and
 // never BOOELUO_BOORU_POSTGRES_* / BOOELUO_BOORU_MIGRATION_*; migrate gets no
-// module override. worker-ingestion and worker-metadata alone receive the
-// Booru HTTP client variables (never a direct API key).
+// module override. api (read-only BFF), worker-ingestion and worker-metadata
+// receive the Booru HTTP client variables (never a direct API key).
 func TestProcessingEnvPassThrough(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
@@ -688,7 +688,7 @@ func TestProcessingEnvPassThrough(t *testing.T) {
 	modules := map[string]string{"api": "API", "coordinator": "COORDINATOR", "outbox": "OUTBOX", "worker-embedding": "EMBEDDING",
 		"worker-ingestion": "INGESTION", "worker-metadata": "METADATA"}
 	all := []string{"API", "COORDINATOR", "OUTBOX", "EMBEDDING", "INGESTION", "METADATA"}
-	booruClients := []string{"worker-ingestion", "worker-metadata"}
+	booruClients := []string{"api", "worker-ingestion", "worker-metadata"}
 	extra := map[string]string{}
 	for _, m := range append(all, "BOORU", "BOORU_MIGRATION") {
 		for _, f := range fields {
@@ -771,9 +771,10 @@ func TestProcessingEnvPassThrough(t *testing.T) {
 
 // worker-ingestion: opt-in profile, one replica, the worker hardening and
 // limits, staging read-only, runtime login, loopback readiness, and the
-// service API key as its only Booru secret. Without the Booru overlay and
-// with it, no other service of deploy/compose.yaml mounts a Moebooru secret,
-// and the Moebooru services never receive the Processing secrets.
+// service API key as its only Booru secret. In both overlay combinations,
+// the API may mount only the service key for its read-only BFF; other
+// Processing roles get no Booru secrets. Moebooru services never receive
+// the Processing secrets.
 func TestIngestionWorkerService(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
@@ -822,11 +823,15 @@ func TestIngestionWorkerService(t *testing.T) {
 		if got := strings.Join(secretSources(doc, "worker-ingestion"), ","); got != "moebooru_service_api_key,nats_password,postgres_app_password" {
 			t.Errorf("%v: worker-ingestion mounts %s", files, got)
 		}
+		if got := secretAt(doc, "api", "moebooru_service_api_key"); got != "moebooru_service_api_key" {
+			t.Errorf("%v: api lacks the Booru service key: %q", files, got)
+		}
 		for name := range doc["services"].(map[string]any) {
 			for _, sec := range secretSources(doc, name) {
 				moebooru := strings.HasPrefix(name, "moebooru")
 				switch {
 				case name == "worker-ingestion":
+				case name == "api" && sec == "moebooru_service_api_key":
 				case !moebooru && (strings.HasPrefix(sec, "moebooru_") || strings.HasPrefix(sec, "booru_")) && !(name == "postgres-booru" && sec == "booru_postgres_password"):
 					t.Errorf("%v: %s mounts %s", files, name, sec)
 				case moebooru && (sec == "postgres_app_password" || sec == "postgres_migrator_password" || sec == "nats_password" || strings.HasPrefix(sec, "api_")):
@@ -904,11 +909,15 @@ func TestMetadataWorkerService(t *testing.T) {
 		if got := secretAt(doc, "worker-metadata", "postgres_password"); got != "postgres_app_password" {
 			t.Errorf("%v: /run/secrets/postgres_password comes from %q", files, got)
 		}
+		if got := secretAt(doc, "api", "moebooru_service_api_key"); got != "moebooru_service_api_key" {
+			t.Errorf("%v: api lacks the Booru service key: %q", files, got)
+		}
 		for name := range doc["services"].(map[string]any) {
 			for _, sec := range secretSources(doc, name) {
 				moebooru := strings.HasPrefix(name, "moebooru")
 				switch {
 				case name == "worker-ingestion" || name == "worker-metadata":
+				case name == "api" && sec == "moebooru_service_api_key":
 				case !moebooru && (strings.HasPrefix(sec, "moebooru_") || strings.HasPrefix(sec, "booru_")) && !(name == "postgres-booru" && sec == "booru_postgres_password"):
 					t.Errorf("%v: %s mounts %s", files, name, sec)
 				case moebooru && (sec == "postgres_app_password" || sec == "postgres_migrator_password" || sec == "nats_password" || strings.HasPrefix(sec, "api_")):

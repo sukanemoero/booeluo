@@ -126,7 +126,7 @@ func p2SemanticV2(b SemanticBindings) Plan {
 // The v3 refresh plan is not one: it neither stores, measures nor
 // acquires metadata (see VerifiesStored, HasRegionBranches).
 func IsSemanticPlan(v string) bool {
-	return v == P2SemanticPlanVersion || v == P2SemanticV2PlanVersion || v == P2SemanticV3PlanVersion
+	return v == P2SemanticPlanVersion || v == P2SemanticV2PlanVersion || v == P2SemanticV3PlanVersion || v == P2RepresentationPlanVersion || v == P2FineGrainedPlanVersion
 }
 
 // MeasuresAttributes reports whether plan v has the attributes step
@@ -136,17 +136,17 @@ func MeasuresAttributes(v string) bool { return IsSemanticPlan(v) }
 // UploadPlanVersions lists the plans a client may select on POST
 // /v1/uploads (IsUploadPlan), for error messages.
 func UploadPlanVersions() []string {
-	return []string{P0PlanVersion, P1StoragePlanVersion, P1StorageMetadataPlanVersion, P2SemanticPlanVersion, P2SemanticV2PlanVersion, P2SemanticV3PlanVersion}
+	return []string{P0PlanVersion, P1StoragePlanVersion, P1StorageMetadataPlanVersion, P2SemanticPlanVersion, P2SemanticV2PlanVersion, P2SemanticV3PlanVersion, P2RepresentationPlanVersion, P2FineGrainedPlanVersion}
 }
 
 // StoragePlanVersions lists the plans that store their staged_upload input
 // permanently (StoresPermanently), for SQL filters.
 func StoragePlanVersions() []string {
-	return []string{P1StoragePlanVersion, P1StorageMetadataPlanVersion, P2SemanticPlanVersion, P2SemanticV2PlanVersion, P2SemanticV3PlanVersion}
+	return []string{P1StoragePlanVersion, P1StorageMetadataPlanVersion, P2SemanticPlanVersion, P2SemanticV2PlanVersion, P2SemanticV3PlanVersion, P2RepresentationPlanVersion, P2FineGrainedPlanVersion}
 }
 
 // MetadataPlanVersions lists the plans with a metadata step
 // (AcquiresMetadata), for SQL filters.
 func MetadataPlanVersions() []string {
-	return []string{P1StorageMetadataPlanVersion, P1MetadataRefreshPlanVersion, P2SemanticPlanVersion, P2SemanticV2PlanVersion, P2SemanticV3PlanVersion}
+	return []string{P1StorageMetadataPlanVersion, P1MetadataRefreshPlanVersion, P2SemanticPlanVersion, P2SemanticV2PlanVersion, P2SemanticV3PlanVersion, P2RepresentationPlanVersion, P2FineGrainedPlanVersion}
 }

@@ -208,14 +208,21 @@ type Job struct {
 
 // Step is the durable state of one logical step.
 type Step struct {
-	ID                 string
-	JobID              string
-	Name               string
-	DependsOn          []string
-	ProfileID          string
-	State              State
-	Attempt            int
-	MaxAttempts        int
+	ID          string
+	JobID       string
+	Name        string
+	DependsOn   []string
+	ProfileID   string
+	State       State
+	Attempt     int
+	MaxAttempts int
+
+	// Capacity deferrals count claims that did not consume the execution
+	// retry budget. Attempt still identifies the physical claim.
+	CapacityDeferrals int
+	CapacityAccount   string
+	CapacityWaitSince *time.Time
+
 	LeaseOwner         string
 	LeaseExpiresAt     *time.Time
 	FencingToken       int64
@@ -268,6 +275,8 @@ type Lease struct {
 	FencingToken       int64
 	DispatchGeneration int64
 	ExpiresAt          time.Time
+	// RetryUsed is the charged claim count at the time of this lease.
+	RetryUsed int
 }
 
 // Event is a persisted job event. Seq is a per-job cursor assigned in commit
@@ -299,7 +308,9 @@ type Dispatch struct {
 // provider profile. It is the single rule shared by plan/step validation
 // (ValidateSteps) and the dispatch envelope (messaging.Dispatch.Validate),
 // so an accepted plan can always be dispatched.
-func StepRequiresProfile(name string) bool { return name == P0EmbeddingStep }
+func StepRequiresProfile(name string) bool {
+	return name == P0EmbeddingStep || name == P2EmbedSemanticStep || name == P2EmbedAffectiveStep || name == P2EmbedSubjectStep || name == P2EmbedRegionStep || name == P2EmbedEnrichedStep
+}
 
 // ValidStepName reports whether s is a valid step name.
 func ValidStepName(s string) bool { return stepNameRe.MatchString(s) }

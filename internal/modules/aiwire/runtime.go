@@ -95,12 +95,13 @@ type CompareBinding struct {
 // the capabilities bound from it. A capability the provider file does not
 // configure is nil.
 type Runtime struct {
-	Registry  *providers.Registry
-	Vision    *VisionBinding
-	Embedding *EmbeddingBinding
-	Rerank    *RerankBinding
-	Regions   *RegionsBinding
-	Compare   *CompareBinding
+	Registry        *providers.Registry
+	Vision          *VisionBinding
+	Embedding       *EmbeddingBinding
+	Representations []RepresentationBinding
+	Rerank          *RerankBinding
+	Regions         *RegionsBinding
+	Compare         *CompareBinding
 	// Phase is the ledger phase of the gates (campaign for the native
 	// ledger).
 	Phase budget.Phase
@@ -129,6 +130,20 @@ func (r *Runtime) Bindings() jobs.SemanticBindings {
 	if r.Compare != nil {
 		b.Compare = r.Compare.Profile.ID
 	}
+	for _, rep := range r.Representations {
+		switch rep.Name {
+		case "semantic":
+			b.Semantic = rep.Profile.ID
+		case "affective":
+			b.Affective = rep.Profile.ID
+		case "subject":
+			b.Subject = rep.Profile.ID
+		case "region":
+			b.RegionEmbedding = rep.Profile.ID
+		case "enriched":
+			b.Enriched = rep.Profile.ID
+		}
+	}
 	return b
 }
 
@@ -150,6 +165,9 @@ func (r *Runtime) Profiles() []jobs.Profile {
 	}
 	if r.Compare != nil {
 		out = append(out, r.Compare.Profile)
+	}
+	for _, rep := range r.Representations {
+		out = append(out, rep.Profile)
 	}
 	return out
 }
@@ -337,11 +355,14 @@ func bind(reg *providers.Registry, caps []string, open func(name string) (*Conn,
 		if err != nil {
 			return nil, err
 		}
-		pr, err := newProfile(b.ID, jobs.CapabilityVision, c.Spec, b.Model, 0, "remote-whole-1536", providers.VisionPromptID, ad.Params())
+		if ad.PromptID() != providers.VisionPromptID && b.ID == jobs.P2VisionProfileID {
+			return nil, errors.New("aiwire: vision v2 requires a new profile id")
+		}
+		pr, err := newProfile(b.ID, jobs.CapabilityVision, c.Spec, b.Model, 0, "remote-whole-1536", ad.PromptID(), ad.Params())
 		if err != nil {
 			return nil, err
 		}
-		rt.Vision = &VisionBinding{Binding{pr, c}, ad, b.VisionConfig}
+		rt.Vision = &VisionBinding{Binding{pr, c}, ad, ad.Config()}
 	}
 	if b := p.Embedding; b != nil && wants(caps, providers.ProfileEmbedding) {
 		c, err := conn(b.Connection)
@@ -362,6 +383,19 @@ func bind(reg *providers.Registry, caps []string, open func(name string) (*Conn,
 			return nil, err
 		}
 		rt.Embedding = &EmbeddingBinding{Binding{pr, c}, ad, b.EmbeddingConfig, sp, m}
+	}
+	if wants(caps, providers.ProfileEmbedding) {
+		for _, b := range reg.Representations {
+			c, err := conn(b.Connection)
+			if err != nil {
+				return nil, err
+			}
+			rep, err := bindRepresentation(b, c)
+			if err != nil {
+				return nil, err
+			}
+			rt.Representations = append(rt.Representations, rep)
+		}
 	}
 	if b := p.Rerank; b != nil && wants(caps, providers.ProfileRerank) {
 		c, err := conn(b.Connection)

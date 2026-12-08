@@ -33,9 +33,10 @@ import (
 )
 
 type p2Runtimes struct {
-	embed, index *worker.Runtime
-	profile      jobs.Profile
-	arts         *artifactfs.Store
+	embed, index    *worker.Runtime
+	profile         jobs.Profile
+	arts            *artifactfs.Store
+	representations []representationRuntime
 }
 
 func (p *p2Runtimes) close() { _ = p.arts.Close() }
@@ -63,6 +64,9 @@ func startP2(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool, conn *
 	}
 	prov, err := aiwire.Open(ctx, cfg.Providers, aiwire.PostgresDeps(pool, log), providers.ProfileEmbedding)
 	if err != nil {
+		return nil, err
+	}
+	if err := aiwire.ValidateRepresentationRoutes(cfg, prov); err != nil {
 		return nil, err
 	}
 	emb := prov.Embedding
@@ -122,6 +126,9 @@ func startP2(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool, conn *
 		return fail(err)
 	}
 	if out.index, err = worker.New(isrc, steps, postgres.NewJobStore(pool), ih, opts); err != nil {
+		return fail(err)
+	}
+	if out.representations, err = startRepresentations(ctx, pool, conn, profiles, prov, &derivatives.Source{Artifacts: attrs, Files: arts}, opts, log); err != nil {
 		return fail(err)
 	}
 	log.Info("p2 embed_image and index steps enabled", "profile_id", profile.ID, "space_id", sp.ID,

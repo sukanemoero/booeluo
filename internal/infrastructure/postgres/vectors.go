@@ -207,6 +207,33 @@ func insertEmbedding(ctx context.Context, tx pgx.Tx, l *jobs.Lease, sp vectors.S
 			return "", false, err
 		}
 		asset, rev, sum = &src.AssetID, &src.Revision, src.StoredSHA256[:]
+		if e.Input.TextKind == vectors.TextSnapshot && e.Input.SnapshotID != "" {
+			if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('semantic_snapshot:' || $1::text || ':' || $2::int, 0))`, src.AssetID, src.Revision); err != nil {
+				return "", false, mapErr(err)
+			}
+			var latest string
+			err := tx.QueryRow(ctx, `SELECT id::text FROM semantic_snapshots WHERE asset_id = $1 AND asset_revision = $2 AND source_sha256 = $3 ORDER BY snapshot_version DESC LIMIT 1`, src.AssetID, src.Revision, src.StoredSHA256[:]).Scan(&latest)
+			if errors.Is(err, pgx.ErrNoRows) || err == nil && latest != e.Input.SnapshotID {
+				return "", false, fmt.Errorf("%w: semantic snapshot is no longer current", jobs.ErrInputInvalidated)
+			}
+			if err != nil {
+				return "", false, mapErr(err)
+			}
+			if e.Input.SubjectRef != "" {
+				var exists bool
+				err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM semantic_snapshots sn,
+				    jsonb_array_elements(coalesce(sn.content->'classifications','[]'::jsonb)) c,
+				    jsonb_array_elements(coalesce(c->'value'->'subject_analysis'->'subjects','[]'::jsonb)) sub
+				    WHERE sn.id=$1 AND c->>'source_kind'='model' AND c->'value'->>'subject_taxonomy'='subject-analysis.v1'
+				      AND (c->>'observation_id') || '/' || (sub->>'id') = $2)`, latest, e.Input.SubjectRef).Scan(&exists)
+				if err != nil {
+					return "", false, mapErr(err)
+				}
+				if !exists {
+					return "", false, fmt.Errorf("%w: subject is not in the bound snapshot", jobs.ErrInputInvalidated)
+				}
+			}
+		}
 	}
 	if e.Input.TextDigest != ([32]byte{}) {
 		text = e.Input.TextDigest[:]
@@ -214,13 +241,13 @@ func insertEmbedding(ctx context.Context, tx pgx.Tx, l *jobs.Lease, sp vectors.S
 	err = tx.QueryRow(ctx, `
 		INSERT INTO embedding_vectors (space_id, profile_id, dimension, input_scope, input_key, asset_id, asset_revision,
 		    source_sha256, artifact_id, semantic_snapshot_id, text_digest, text_kind, embedding,
-		    job_id, step_id, attempt, fencing_token)
+		    job_id, step_id, attempt, fencing_token, subject_ref)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NULLIF($9, '')::uuid, NULLIF($10, '')::uuid, $11, NULLIF($12, ''),
-		    $13::text::public.vector, $14, $15, $16, $17)
+		    $13::text::public.vector, $14, $15, $16, $17, NULLIF($18,''))
 		ON CONFLICT (space_id, profile_id, input_key) DO NOTHING
 		RETURNING id::text`,
 		e.SpaceID, e.ProfileID, sp.Dimension, e.Input.Scope, key[:], asset, rev, sum, e.Input.ArtifactID,
-		e.Input.SnapshotID, text, string(e.Input.TextKind), vec, job, step, attempt, token).Scan(&id)
+		e.Input.SnapshotID, text, string(e.Input.TextKind), vec, job, step, attempt, token, e.Input.SubjectRef).Scan(&id)
 	if err == nil {
 		return id, true, nil
 	}
@@ -233,6 +260,16 @@ func insertEmbedding(ctx context.Context, tx pgx.Tx, l *jobs.Lease, sp vectors.S
 		WHERE space_id = $1 AND profile_id = $2 AND input_key = $3`, e.SpaceID, e.ProfileID, key[:], vec).
 		Scan(&id, &same); err != nil {
 		return "", false, mapErr(err)
+	}
+	if e.Input.TextKind == vectors.TextSnapshot && e.Input.SnapshotID != "" {
+		var active bool
+		if err := tx.QueryRow(ctx, `SELECT lifecycle = 'active' FROM embedding_vectors WHERE id=$1`, id).Scan(&active); err != nil {
+			return "", false, mapErr(err)
+		}
+		if !active {
+			return "", false, fmt.Errorf("%w: representation vector is invalidated", jobs.ErrInputInvalidated)
+		}
+		return id, false, nil
 	}
 	if !same {
 		return "", false, fmt.Errorf("%w: a different vector exists for this input", jobs.ErrConflict)
@@ -316,14 +353,14 @@ func (s *VectorStore) NearestVisible(ctx context.Context, q vectors.Query, v kno
 	}
 	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (vectors.Hit, error) {
 		var h vectors.Hit
-		err := r.Scan(&h.EmbeddingID, &h.Scope, &h.AssetID, &h.Revision, &h.ArtifactID, &h.Distance)
+		err := r.Scan(&h.EmbeddingID, &h.Scope, &h.AssetID, &h.Revision, &h.ArtifactID, &h.Distance, &h.SubjectRef, &h.SnapshotID)
 		return h, err
 	})
 }
 
-const nearestSQL = `
+const nearestBaseSQL = `
 	SELECT ev.id::text, ev.input_scope, ev.asset_id::text, ev.asset_revision, coalesce(ev.artifact_id::text, ''),
-	       (ev.embedding {op} $1::text::public.vector)::float8 AS distance
+	       (ev.embedding {op} $1::text::public.vector)::float8 AS distance, coalesce(ev.subject_ref, ''), coalesce(ev.semantic_snapshot_id::text, '')
 	FROM embedding_vectors ev
 	JOIN vector_space_members m ON m.space_id = ev.space_id AND m.profile_id = ev.profile_id
 	JOIN assets a ON a.id = ev.asset_id
@@ -343,7 +380,9 @@ const nearestSQL = `
 	      WHERE ss.asset_id = ev.asset_id AND ss.asset_revision = ev.asset_revision
 	      ORDER BY ss.snapshot_version DESC LIMIT 1))
 	  AND ($4::uuid IS NULL OR ev.asset_id <> $4::uuid)
-	  AND ($5::text IS NULL OR a.owner_principal = $5::text)
+	  AND ($5::text IS NULL OR a.owner_principal = $5::text)`
+
+const nearestSQL = nearestBaseSQL + `
 	ORDER BY distance, ev.id
 	LIMIT $6`
 
@@ -366,6 +405,8 @@ func (s *VectorStore) OriginVector(ctx context.Context, v knowledge.Viewer, spac
 		  AND ev.asset_revision = CASE WHEN $4 = 0 THEN a.current_revision ELSE $4 END
 		  AND a.lifecycle = 'active' AND st.state = 'stored' AND st.stored_sha256 = ev.source_sha256
 		  AND NOT EXISTS (SELECT 1 FROM asset_integrity qi WHERE qi.asset_id = a.id AND qi.quarantined)
+		  AND (ev.artifact_id IS NULL OR EXISTS(SELECT 1 FROM artifacts ar WHERE ar.id=ev.artifact_id AND ar.lifecycle='active'))
+		  AND (ev.semantic_snapshot_id IS NULL OR ev.semantic_snapshot_id=(SELECT ss.id FROM semantic_snapshots ss WHERE ss.asset_id=ev.asset_id AND ss.asset_revision=ev.asset_revision ORDER BY ss.snapshot_version DESC LIMIT 1))
 		  AND ($5::text IS NULL OR a.owner_principal = $5::text)
 		ORDER BY ev.created_at, ev.id LIMIT 1`, spaceID, assetID, scope, revision, owner).Scan(&text, &profileID, &rev)
 	if err != nil {
@@ -373,6 +414,28 @@ func (s *VectorStore) OriginVector(ctx context.Context, v knowledge.Viewer, spac
 	}
 	vec, err = ParseVector(text)
 	return vec, profileID, rev, err
+}
+
+// FindReusableVector reads an exact active snapshot document. The fenced
+// commit independently rechecks the current snapshot under its advisory lock.
+func (s *VectorStore) FindReusableVector(ctx context.Context, spaceID, profileID string, in vectors.Input) ([]float32, bool, error) {
+	if err := in.Validate(); err != nil {
+		return nil, false, err
+	}
+	if in.Scope != vectors.ScopeRegion && (in.TextKind != vectors.TextSnapshot || in.SnapshotID == "") {
+		return nil, false, nil
+	}
+	key := in.Key()
+	var raw string
+	err := s.pool.QueryRow(ctx, `SELECT embedding::text FROM embedding_vectors WHERE space_id=$1 AND profile_id=$2 AND input_key=$3 AND lifecycle='active'`, spaceID, profileID, key[:]).Scan(&raw)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, mapErr(err)
+	}
+	v, err := ParseVector(raw)
+	return v, err == nil, err
 }
 
 // ParseVector parses pgvector text output "[1,2,3]".

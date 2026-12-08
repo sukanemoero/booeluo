@@ -32,8 +32,8 @@ func knowledgeService(ctx context.Context, cfg *config.Config, pool *pgxpool.Poo
 		if err != nil {
 			return nil, err
 		}
-		if prov.Embedding != nil {
-			ports.QueryEmbedder = &aiwire.QueryEmbedder{B: prov.Embedding}
+		if prov.Embedding != nil || len(prov.Representations) > 0 {
+			ports.QueryEmbedder = &aiwire.QueryEmbedder{B: prov.Embedding, Representations: prov.Representations}
 		}
 		if prov.Rerank != nil {
 			ports.Reranker = &aiwire.TextReranker{B: prov.Rerank}

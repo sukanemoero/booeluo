@@ -79,7 +79,7 @@ func TestProcessingCredentialSeparation(t *testing.T) {
 		"postgres":         "postgres_password",
 		"db-provision":     "postgres_app_password,postgres_migrator_password,postgres_password",
 		"migrate":          "nats_password,postgres_migrator_password",
-		"api":              "api_admin_token,api_client_token,postgres_app_password",
+		"api":              "api_admin_token,api_client_token,moebooru_service_api_key,postgres_app_password",
 		"coordinator":      "postgres_app_password",
 		"outbox":           "nats_password,postgres_app_password",
 		"worker-embedding": "nats_password,postgres_app_password",

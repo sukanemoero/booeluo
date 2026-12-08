@@ -42,9 +42,24 @@ const EventAnalysisRefresh = "analysis.refresh_requested"
 // jobs.ErrInvalidTransition with metadata.ErrNotStored (not stored),
 // jobs.ErrQuarantined.
 func (s *JobStore) CreateAnalysisRefresh(ctx context.Context, principal string, admin bool, assetID, key, traceID string, b jobs.SemanticBindings) (jobs.Job, bool, error) {
+	return s.createAnalysisRefresh(ctx, principal, admin, assetID, key, traceID, b, jobs.P2SemanticV3RefreshPlanVersion, AnalysisRefreshScope)
+}
+
+// CreateRepresentationRefresh uses the same authorization and idempotency
+// checks as region refresh, but a separate scope and immutable plan.
+func (s *JobStore) CreateRepresentationRefresh(ctx context.Context, principal string, admin bool, assetID, key, traceID string, b jobs.SemanticBindings) (jobs.Job, bool, error) {
+	return s.createAnalysisRefresh(ctx, principal, admin, assetID, key, traceID, b, jobs.P2RepresentationRefreshPlanVersion, "POST/v1/assets/representations/refresh")
+}
+
+// CreateFineGrainedRefresh keeps its own idempotency scope.
+func (s *JobStore) CreateFineGrainedRefresh(ctx context.Context, principal string, admin bool, assetID, key, traceID string, b jobs.SemanticBindings) (jobs.Job, bool, error) {
+	return s.createAnalysisRefresh(ctx, principal, admin, assetID, key, traceID, b, jobs.P2FineGrainedRefreshPlanVersion, "POST/v1/assets/fine-grained/refresh")
+}
+
+func (s *JobStore) createAnalysisRefresh(ctx context.Context, principal string, admin bool, assetID, key, traceID string, b jobs.SemanticBindings, version, scope string) (jobs.Job, bool, error) {
 	var job jobs.Job
 	var created bool
-	plan, err := jobs.PlanWithBindings(jobs.P2SemanticV3RefreshPlanVersion, b.OrDefault())
+	plan, err := jobs.PlanWithBindings(version, b.OrDefault())
 	if err != nil {
 		return jobs.Job{}, false, err
 	}
@@ -63,7 +78,7 @@ func (s *JobStore) CreateAnalysisRefresh(ctx context.Context, principal string, 
 		if err != nil {
 			return mapErr(wrapNotFound(err, "asset"))
 		}
-		sub := jobs.Submission{Principal: principal, Scope: AnalysisRefreshScope,
+		sub := jobs.Submission{Principal: principal, Scope: scope,
 			IdempotencyKey: key, AssetID: assetID, AssetRevision: revision, TraceID: traceID}
 		nj, err := plan.NewJob(sub)
 		if err != nil {
@@ -97,7 +112,7 @@ func (s *JobStore) CreateAnalysisRefresh(ctx context.Context, principal string, 
 			SELECT j.id::text FROM jobs j
 			WHERE j.asset_id = $1 AND j.asset_revision = $2 AND j.plan_version = $3
 			  AND j.state NOT IN ('succeeded', 'failed', 'canceled', 'superseded')
-			ORDER BY j.created_at, j.id LIMIT 1`, assetID, revision, jobs.P2SemanticV3RefreshPlanVersion).Scan(&active)
+			ORDER BY j.created_at, j.id LIMIT 1`, assetID, revision, version).Scan(&active)
 		switch {
 		case err == nil:
 			job, err = getJob(ctx, tx, active, false)

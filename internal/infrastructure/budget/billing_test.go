@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/sukanemoero/booeluo/internal/core/jobs"
 	"github.com/sukanemoero/booeluo/internal/core/provider"
@@ -255,6 +256,23 @@ func TestWithPaidSlots(t *testing.T) {
 		if g.WithPaidSlots(tc.set) != g {
 			t.Fatal("WithPaidSlots must return the gate")
 		}
+		// Cancellation is checked before admission, even with an empty gate.
+		if _, err := g.Admit(canceled, paid(98)); !errors.Is(err, context.Canceled) || len(led.reserves) != 0 {
+			t.Fatalf("slots %d: canceled paid attempt reserved capacity: %v", tc.set, err)
+		}
+		// Use a live context for the nonblocking capacity test. A canceled
+		// context alone no longer proves that every slot is occupied.
+		assertFull := func(i int) {
+			t.Helper()
+			before := len(led.reserves)
+			var refused *RefusedError
+			if _, err := g.admit(ctx, paid(i), true); !errors.As(err, &refused) || !refused.Concurrency {
+				t.Fatalf("slots %d: expected capacity refusal, got %v", tc.set, err)
+			}
+			if len(led.reserves) != before {
+				t.Fatalf("slots %d: full gate created a reservation", tc.set)
+			}
+		}
 		var tickets []*Ticket
 		for i := 0; i < tc.want; i++ {
 			tk, err := g.Admit(ctx, paid(i))
@@ -263,8 +281,9 @@ func TestWithPaidSlots(t *testing.T) {
 			}
 			tickets = append(tickets, tk)
 		}
-		// Every slot is taken: the next paid attempt waits (here: until
-		// its context ends) and reserves nothing.
+		// Every slot is taken: a nonblocking admission must be refused.
+		assertFull(97)
+		// A canceled blocking admission must also reserve nothing.
 		if _, err := g.Admit(canceled, paid(99)); !errors.Is(err, context.Canceled) {
 			t.Fatalf("slots %d: attempt beyond the slots: %v", tc.set, err)
 		}
@@ -276,7 +295,15 @@ func TestWithPaidSlots(t *testing.T) {
 			{Capability: "rerank", Model: "some/model:free", LogicalID: "f1", EstUSD: "0"},
 			{Capability: "vision", Model: "paid/model", LogicalID: "f2", EstUSD: "0.0005", Free: true},
 		} {
-			tk, err := g.Admit(canceled, r)
+			before := len(led.reserves)
+			if _, err := g.Admit(canceled, r); !errors.Is(err, context.Canceled) || len(led.reserves) != before {
+				t.Fatalf("slots %d: canceled free attempt reserved capacity: %v", tc.set, err)
+			}
+			// A valid free request must not wait for a paid slot. Bound the
+			// context so a regression cannot hang the test.
+			freeCtx, freeCancel := context.WithTimeout(ctx, time.Second)
+			tk, err := g.Admit(freeCtx, r)
+			freeCancel()
 			if err != nil || !tk.Free {
 				t.Fatalf("slots %d: free attempt: %v", tc.set, err)
 			}
@@ -295,9 +322,7 @@ func TestWithPaidSlots(t *testing.T) {
 		if err != nil {
 			t.Fatalf("slots %d: slot not released: %v", tc.set, err)
 		}
-		if _, err := g.Admit(canceled, paid(101)); !errors.Is(err, context.Canceled) {
-			t.Fatalf("slots %d: settling released more than one slot: %v", tc.set, err)
-		}
+		assertFull(101)
 		_ = tk.Settle(ctx, SettleRequest{ActualUSD: "0", Status: SettleFailed})
 	}
 }

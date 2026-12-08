@@ -25,17 +25,19 @@ type RetrievalStore struct {
 func NewRetrievalStore(pool *pgxpool.Pool) *RetrievalStore { return &RetrievalStore{pool: pool} }
 
 type spaceJSON struct {
-	Origin         string `json:"origin"`
-	SpaceID        string `json:"space_id"`
-	Fingerprint    string `json:"space_fingerprint"`
-	QueryProfileID string `json:"query_profile_id"`
-	Metric         string `json:"metric"`
+	Origin         string               `json:"origin"`
+	SpaceID        string               `json:"space_id"`
+	Fingerprint    string               `json:"space_fingerprint"`
+	QueryProfileID string               `json:"query_profile_id"`
+	Metric         string               `json:"metric"`
+	Scopes         []vectors.InputScope `json:"scopes,omitempty"`
 }
 
 type paramsJSON struct {
-	TopK   int      `json:"top_k"`
-	Scopes []string `json:"scopes"`
-	Fusion string   `json:"fusion,omitempty"`
+	TopK     int                     `json:"top_k"`
+	Scopes   []string                `json:"scopes"`
+	Fusion   string                  `json:"fusion,omitempty"`
+	Adaptive *knowledge.AdaptivePlan `json:"adaptive,omitempty"`
 }
 
 type componentJSON struct {
@@ -46,6 +48,8 @@ type componentJSON struct {
 	Rank        int     `json:"rank"`
 	Distance    float64 `json:"distance"`
 	Metric      string  `json:"metric"`
+	SubjectRef  string  `json:"subject_ref,omitempty"`
+	SnapshotID  string  `json:"snapshot_id,omitempty"`
 }
 
 // SaveCandidateSet inserts the set and its candidates in one transaction
@@ -56,14 +60,18 @@ func (s *RetrievalStore) SaveCandidateSet(ctx context.Context, n knowledge.NewCa
 	}
 	sp := make([]spaceJSON, len(n.Spaces))
 	for i, u := range n.Spaces {
-		sp[i] = spaceJSON{u.Origin, u.SpaceID, u.Fingerprint, u.QueryProfileID, string(u.Metric)}
+		sp[i] = spaceJSON{Origin: u.Origin, SpaceID: u.SpaceID, Fingerprint: u.Fingerprint,
+			QueryProfileID: u.QueryProfileID, Metric: string(u.Metric), Scopes: u.Scopes}
 	}
-	pj := paramsJSON{TopK: n.TopK, Scopes: []string{}, Fusion: n.Fusion}
+	pj := paramsJSON{TopK: n.TopK, Scopes: []string{}, Fusion: n.Fusion, Adaptive: n.Adaptive}
 	for _, sc := range n.Scopes {
 		pj.Scopes = append(pj.Scopes, string(sc))
 	}
 	spaces, _ := json.Marshal(sp)
-	params, _ := json.Marshal(pj)
+	params, err := json.Marshal(pj)
+	if err != nil || len(params) > 4096 {
+		return knowledge.CandidateSet{}, fmt.Errorf("%w: invalid retrieval parameters", jobs.ErrInvalidArgument)
+	}
 	var digest []byte
 	if n.QueryDigest != nil {
 		digest = n.QueryDigest[:]
@@ -74,8 +82,8 @@ func (s *RetrievalStore) SaveCandidateSet(ctx context.Context, n knowledge.NewCa
 		origin, originRev = &n.OriginAssetID, &n.OriginRevision
 	}
 	set := knowledge.CandidateSet{Principal: n.Principal, QueryKind: n.QueryKind, OriginAssetID: n.OriginAssetID,
-		OriginRevision: n.OriginRevision, Spaces: n.Spaces, TopK: n.TopK, Fusion: n.Fusion}
-	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		OriginRevision: n.OriginRevision, Spaces: n.Spaces, TopK: n.TopK, Fusion: n.Fusion, Adaptive: n.Adaptive}
+	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		if err := tx.QueryRow(ctx, `
 			INSERT INTO retrieval_candidate_sets (principal, query_kind, query_digest, origin_asset_id, origin_revision,
 			    spaces, params, candidate_count)
@@ -87,13 +95,28 @@ func (s *RetrievalStore) SaveCandidateSet(ctx context.Context, n knowledge.NewCa
 		for i, c := range n.Candidates {
 			comps := make([]componentJSON, len(c.Components))
 			for j, k := range c.Components {
-				comps[j] = componentJSON{k.Origin, k.SpaceID, k.EmbeddingID, string(k.Scope), k.Rank, k.Distance, string(k.Metric)}
+				comps[j] = componentJSON{Origin: k.Origin, SpaceID: k.SpaceID, EmbeddingID: k.EmbeddingID, Scope: string(k.Scope), Rank: k.Rank, Distance: k.Distance, Metric: string(k.Metric), SubjectRef: k.SubjectRef, SnapshotID: k.SnapshotID}
 			}
-			cj, _ := json.Marshal(comps)
+			cj, err := json.Marshal(comps)
+			if err != nil {
+				return err
+			}
+			var assessment []byte
+			var snapshot string
+			if (n.Adaptive == nil) != (c.Assessment == nil) {
+				return fmt.Errorf("%w: adaptive assessment mismatch", jobs.ErrInvalidArgument)
+			}
+			if c.Assessment != nil {
+				assessment, err = json.Marshal(c.Assessment)
+				if err != nil || len(assessment) > 8192 {
+					return fmt.Errorf("%w: invalid candidate assessment", jobs.ErrInvalidArgument)
+				}
+				snapshot = c.Assessment.SnapshotID
+			}
 			if err := tx.QueryRow(ctx, `
-				INSERT INTO retrieval_candidates (set_id, ordinal, asset_id, asset_revision, artifact_id, components, fusion_score)
-				VALUES ($1, $2, $3, $4, NULLIF($5, '')::uuid, $6, $7) RETURNING id::text`,
-				set.ID, i, c.AssetID, c.Revision, c.ArtifactID, cj, c.FusionScore).Scan(&c.ID); err != nil {
+				INSERT INTO retrieval_candidates (set_id, ordinal, asset_id, asset_revision, artifact_id, components, fusion_score, assessment, evidence_snapshot_id)
+				VALUES ($1, $2, $3, $4, NULLIF($5, '')::uuid, $6, $7, $8::jsonb, NULLIF($9, '')::uuid) RETURNING id::text`,
+				set.ID, i, c.AssetID, c.Revision, c.ArtifactID, cj, c.FusionScore, assessment, snapshot).Scan(&c.ID); err != nil {
 				return err
 			}
 			c.Ordinal = i
@@ -107,11 +130,44 @@ func (s *RetrievalStore) SaveCandidateSet(ctx context.Context, n knowledge.NewCa
 	return set, nil
 }
 
+// multiTextComponentsCurrent is used in both candidate and rerank reads.
+// A multi-space image-level candidate may have no artifact_id even though
+// its component embeddings do. Withhold the whole historical candidate if
+// ANY contributing embedding is now stale; never silently rewrite RRF or
+// revive a superseded semantic snapshot. Single-space and old hybrid sets
+// retain their established read semantics. Aliases: cs=set, c=candidate,
+// st=stored revision. The component IDs are generated by the search store.
+const multiTextComponentsCurrent = `((CASE WHEN cs.params ? 'adaptive' THEN
+    c.assessment IS NOT NULL AND c.evidence_snapshot_id IS NOT DISTINCT FROM (
+        SELECT ss.id FROM semantic_snapshots ss
+        WHERE ss.asset_id=c.asset_id AND ss.asset_revision=c.asset_revision AND ss.source_sha256=st.stored_sha256
+        ORDER BY ss.snapshot_version DESC LIMIT 1)
+    ELSE true END) AND (CASE WHEN cs.params ? 'adaptive' OR (cs.query_kind = 'text' AND jsonb_array_length(cs.spaces) > 1) OR EXISTS (SELECT 1 FROM jsonb_array_elements(c.components) part WHERE part ? 'snapshot_id' OR part ? 'subject_ref') THEN
+    NOT EXISTS (
+        SELECT 1 FROM jsonb_array_elements(c.components) part
+        WHERE NOT EXISTS (
+            SELECT 1 FROM embedding_vectors ev
+            JOIN vector_space_members vm ON vm.space_id = ev.space_id AND vm.profile_id = ev.profile_id
+            LEFT JOIN artifacts ea ON ea.id = ev.artifact_id
+            WHERE ev.id = (part ->> 'embedding_id')::uuid
+              AND ev.space_id = part ->> 'space_id'
+              AND ev.input_scope = part ->> 'input_scope'
+              AND ev.asset_id = c.asset_id AND ev.asset_revision = c.asset_revision
+              AND ev.lifecycle = 'active' AND ev.source_sha256 = st.stored_sha256
+              AND vm.role IN ('document', 'both') AND ev.input_scope = ANY (vm.input_scopes)
+              AND (ev.artifact_id IS NULL OR ea.lifecycle = 'active')
+              AND (ev.semantic_snapshot_id IS NULL OR ev.semantic_snapshot_id = (
+                  SELECT ss.id FROM semantic_snapshots ss
+                  WHERE ss.asset_id = c.asset_id AND ss.asset_revision = c.asset_revision
+                  ORDER BY ss.snapshot_version DESC LIMIT 1))
+        )
+    ) ELSE true END))`
+
 // CandidateSet reads a set visible to the viewer (its creator or an
 // administrator; otherwise jobs.ErrNotFound) with its rerank runs.
 // Candidates whose asset is no longer active, stored and current, or no
 // longer visible to the viewer, are withheld at read time and counted in
-// hidden.
+// hidden. Multi-space text sets additionally check each embedding component.
 func (s *RetrievalStore) CandidateSet(ctx context.Context, v knowledge.Viewer, id string) (set knowledge.CandidateSet, hidden int, err error) {
 	if !corecontent.ValidUUID(id) {
 		return set, 0, fmt.Errorf("%w: candidate set", jobs.ErrNotFound)
@@ -142,21 +198,23 @@ func (s *RetrievalStore) CandidateSet(ctx context.Context, v knowledge.Viewer, i
 	}
 	for _, u := range sp {
 		set.Spaces = append(set.Spaces, knowledge.SpaceUse{Origin: u.Origin, SpaceID: u.SpaceID, Fingerprint: u.Fingerprint,
-			QueryProfileID: u.QueryProfileID, Metric: vectors.Metric(u.Metric)})
+			QueryProfileID: u.QueryProfileID, Metric: vectors.Metric(u.Metric), Scopes: u.Scopes})
 	}
-	set.TopK, set.Fusion = pj.TopK, pj.Fusion
+	set.TopK, set.Fusion, set.Adaptive = pj.TopK, pj.Fusion, pj.Adaptive
 	var owner *string
 	if !v.Admin {
 		owner = &v.Principal
 	}
 	rows, err := s.pool.Query(ctx, `
 		SELECT c.id::text, c.ordinal, c.asset_id::text, c.asset_revision, coalesce(c.artifact_id::text, ''), c.components,
-		       c.fusion_score,
+		       c.fusion_score, c.assessment,
 		       a.lifecycle = 'active' AND a.current_revision = c.asset_revision AND r.lifecycle = 'active'
 		       AND st.state = 'stored' AND ($2::text IS NULL OR a.owner_principal = $2::text)
 		       AND (c.artifact_id IS NULL OR ar.lifecycle = 'active')
-		       AND NOT EXISTS (SELECT 1 FROM asset_integrity qi WHERE qi.asset_id = a.id AND qi.quarantined) AS visible
+		       AND NOT EXISTS (SELECT 1 FROM asset_integrity qi WHERE qi.asset_id = a.id AND qi.quarantined)
+		       AND `+multiTextComponentsCurrent+` AS visible
 		FROM retrieval_candidates c
+		JOIN retrieval_candidate_sets cs ON cs.id = c.set_id
 		JOIN assets a ON a.id = c.asset_id
 		JOIN asset_revisions r ON r.asset_id = c.asset_id AND r.revision = c.asset_revision
 		LEFT JOIN asset_storage st ON st.asset_id = c.asset_id AND st.asset_revision = c.asset_revision
@@ -168,14 +226,21 @@ func (s *RetrievalStore) CandidateSet(ctx context.Context, v knowledge.Viewer, i
 	defer rows.Close()
 	for rows.Next() {
 		var c knowledge.Candidate
-		var cj []byte
+		var cj, assessment []byte
 		var visible *bool
-		if err := rows.Scan(&c.ID, &c.Ordinal, &c.AssetID, &c.Revision, &c.ArtifactID, &cj, &c.FusionScore, &visible); err != nil {
+		if err := rows.Scan(&c.ID, &c.Ordinal, &c.AssetID, &c.Revision, &c.ArtifactID, &cj, &c.FusionScore, &assessment, &visible); err != nil {
 			return set, 0, err
 		}
 		if visible == nil || !*visible {
 			hidden++
 			continue
+		}
+		if len(assessment) > 0 {
+			var a knowledge.CandidateAssessment
+			if err := json.Unmarshal(assessment, &a); err != nil {
+				return set, 0, err
+			}
+			c.Assessment = &a
 		}
 		var comps []componentJSON
 		if err := json.Unmarshal(cj, &comps); err != nil {
@@ -183,7 +248,7 @@ func (s *RetrievalStore) CandidateSet(ctx context.Context, v knowledge.Viewer, i
 		}
 		for _, k := range comps {
 			c.Components = append(c.Components, knowledge.Component{Origin: k.Origin, SpaceID: k.SpaceID, EmbeddingID: k.EmbeddingID,
-				Scope: vectors.InputScope(k.Scope), Rank: k.Rank, Distance: k.Distance, Metric: vectors.Metric(k.Metric)})
+				Scope: vectors.InputScope(k.Scope), Rank: k.Rank, Distance: k.Distance, Metric: vectors.Metric(k.Metric), SubjectRef: k.SubjectRef, SnapshotID: k.SnapshotID})
 		}
 		set.Candidates = append(set.Candidates, c)
 	}
@@ -191,6 +256,24 @@ func (s *RetrievalStore) CandidateSet(ctx context.Context, v knowledge.Viewer, i
 		return set, 0, err
 	}
 	set.Reranks, err = s.rerankRuns(ctx, id)
+	if err == nil && hidden > 0 {
+		// Do not expose scores of withheld candidates. The persisted run,
+		// its original ranks and the other scores remain unchanged.
+		present := make(map[string]bool, len(set.Candidates))
+		for _, c := range set.Candidates {
+			present[c.ID] = true
+		}
+		for i := range set.Reranks {
+			run := &set.Reranks[i]
+			kept := make([]knowledge.RerankScore, 0, len(run.Scores))
+			for _, score := range run.Scores {
+				if present[score.CandidateID] {
+					kept = append(kept, score)
+				}
+			}
+			run.Scores = kept
+		}
+	}
 	return set, hidden, err
 }
 
@@ -290,6 +373,7 @@ func (s *RetrievalStore) RerankMaterial(ctx context.Context, v knowledge.Viewer,
 		                 WHERE ss.asset_id = c.asset_id AND ss.asset_revision = c.asset_revision
 		                 ORDER BY ss.snapshot_version DESC LIMIT 1), '')
 		FROM retrieval_candidates c
+		JOIN retrieval_candidate_sets cs ON cs.id = c.set_id
 		JOIN assets a ON a.id = c.asset_id
 		JOIN asset_revisions r ON r.asset_id = c.asset_id AND r.revision = c.asset_revision
 		JOIN asset_storage st ON st.asset_id = c.asset_id AND st.asset_revision = c.asset_revision
@@ -298,6 +382,7 @@ func (s *RetrievalStore) RerankMaterial(ctx context.Context, v knowledge.Viewer,
 		  AND st.state = 'stored' AND (c.artifact_id IS NULL OR ar.lifecycle = 'active')
 		  AND ($2::text IS NULL OR a.owner_principal = $2::text)
 		  AND NOT EXISTS (SELECT 1 FROM asset_integrity qi WHERE qi.asset_id = a.id AND qi.quarantined)
+		  AND `+multiTextComponentsCurrent+`
 		ORDER BY c.ordinal`, setID, owner)
 	if err != nil {
 		return nil, err

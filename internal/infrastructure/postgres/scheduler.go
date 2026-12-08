@@ -179,9 +179,8 @@ func (s *SchedulerStore) QueueDue(ctx context.Context, limit int) ([]jobs.StepCh
 	cs, err := s.candidates(ctx, `
 		SELECT s.job_id, s.id FROM job_steps s JOIN jobs j ON j.id = s.job_id
 		WHERE j.cancel_requested_at IS NULL AND (
-		      `+readyPredicate+`
-		   OR (s.state = 'retry_wait' AND s.due_at <= clock_timestamp()))
-		ORDER BY coalesce(s.due_at, s.created_at), s.id
+		      `+readyPredicate+` OR `+retryReadyPredicate+`)
+		ORDER BY coalesce(s.capacity_wait_since, s.due_at, s.created_at), s.id
 		LIMIT $1`, limit)
 	if err != nil {
 		return nil, err
@@ -378,7 +377,7 @@ func (s *SchedulerStore) recoverDispatch(ctx context.Context, tx pgx.Tx, job job
 		return s.rerouteDispatch(ctx, tx, job, st, messaging.Route{Backend: *backend, Revision: *revision})
 	}
 	ds := jobs.DispatchState{PublishedAt: publishedAt, RedispatchCount: st.RedispatchCount,
-		Attempt: st.Attempt, MaxAttempts: st.MaxAttempts, DispatchedAt: st.UpdatedAt}
+		Attempt: st.RetryUsed(), MaxAttempts: st.MaxAttempts, DispatchedAt: st.UpdatedAt}
 	if st.DispatchedAt != nil {
 		ds.DispatchedAt = *st.DispatchedAt
 	}

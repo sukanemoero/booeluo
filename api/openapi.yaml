@@ -325,8 +325,8 @@ paths:
         - name: plan
           in: query
           required: false
-          description: Execution plan of the job (default `api.uploads.default_plan`).
-          schema: {type: string, enum: [p0-embedding-v1, p1-storage-v1, p1-storage-v2, p2-semantic-v1, p2-semantic-v2, p2-semantic-v3]}
+          description: Execution plan of the job (default `api.uploads.default_plan`). Version 4 additionally embeds semantic and affective snapshot documents when configured. Version 5 adds subject, region and enriched representations with vision v3.
+          schema: {type: string, enum: [p0-embedding-v1, p1-storage-v1, p1-storage-v2, p2-semantic-v1, p2-semantic-v2, p2-semantic-v3, p2-semantic-v4, p2-semantic-v5]}
         - name: batch
           in: query
           required: false
@@ -483,7 +483,8 @@ paths:
       summary: Job snapshot
       description: |
         Durable job state with every step (state, attempt, timestamps, safe
-        error category/code) and result availability. `result.available`
+        error category/code/message), outcome, observed execution phase and
+        safe provider-request metadata when recorded. `result.available`
         is true only when every result-producing step succeeded and its
         effective result is stored; job success and result availability are
         reported separately. A storage job (`p1-storage-v1`,
@@ -532,6 +533,13 @@ paths:
         `event: <type>` (e.g. `job.accepted`, `step.queued`,
         `step.running`, `step.succeeded`, `job.state_changed`); `data` is a
         JSON `JobEvent`.
+
+        `step.phase_changed` is a best-effort, lease-fenced checkpoint with
+        step_id, step, attempt, dispatch_generation, phase, optional worker_role and local
+        measured item counts. It is not a result commit or model percentage.
+        `step.capacity_deferred` is a durable, fenced wait event (not a failure),
+        with step_id, step, attempt, dispatch_generation, retry_budget_used,
+        capacity_deferrals and reason. Capacity waits retain state `retry_wait`.
 
         Storage jobs (`p1-storage-v1`, `p1-storage-v2`) additionally carry
         `storage.uploading`, `storage.uncertain`, `storage.stored`,
@@ -1123,26 +1131,53 @@ paths:
     post:
       tags: [knowledge]
       operationId: searchText
-      summary: Exact text-origin search in one verified vector space
+      summary: Exact text-origin search in one or multiple verified vector spaces
       description: |
         Embeds the text with `query_profile_id` (a member of `space_id` with
         role `query` or `both` and the `text` scope) and runs an exact
         pgvector search over active, stored, current-revision documents of
-        the same space. The result is an immutable candidate set; the query
-        text is never stored (digest only). An optional `rerank` with
-        strategy `text_query` is reported in `rerank`; when it is optional
-        and fails, `rerank.status` is `fallback`, `rerank.degraded` is true
-        and the candidate set keeps its retrieval order.
+        the same space. Alternatively, supply `targets`: 2..4 distinct
+        spaces, each with its query profile and explicit full/text/enriched
+        document scopes. Omit the single-space fields in this mode.
+        All targets are preflighted before any provider call. Each space
+        searches independently; calls are sequential and budgeted. A failed
+        target fails the request; an empty ranking is valid. At most
+        `4 * top_k` hits per target enter the fusion window. Per asset
+        revision, only the nearest hit in each space contributes an equal
+        RRF vote, 1/(60 + zero-based rank + 1). Raw distances stay per space.
+        The fused set has `query_kind: text`, `fusion: rrf`, image-level
+        candidates (no artifact_id) and per-space scopes. Historical sets
+        with obsolete component vectors hide those candidates on read;
+        a change during the search may return 409 instead of stale results.
+        The result is an immutable candidate set; the query text is never
+        stored (digest only). Optional `text_query` reranking uses the
+        existing text-only rerank port, not candidate images; it is not
+        automatically selected for affective queries. Optional failure
+        reports `fallback` and retains retrieval order.
+        Alternatively opt in with `adaptive`. This uses the served representation
+        registry, local tag/subject evidence, bounded candidate union and exact
+        per-space score completion. Required tags and same-subject predicates
+        must match; missing evidence is unknown, not a match. Local-only
+        `tags`/`structured` intents do not embed a query. The adaptive fusion
+        score is a [0,1] pessimistic ranking bound, not a probability. The set
+        records strategy/version, weights, coverage, upper bound and evidence.
+        Adaptive rerank is explicit, text-only and requires current external
+        transfer approval for every candidate whose material may be sent.
       requestBody:
         required: true
         content:
           application/json:
-            schema: {$ref: '#/components/schemas/TextSearchRequest'}
+            schema:
+              oneOf:
+                - {$ref: '#/components/schemas/TextSearchRequest'}
+                - {$ref: '#/components/schemas/MultiTextSearchRequest'}
+                - {$ref: '#/components/schemas/AdaptiveTextSearchRequest'}
       responses:
         '200': {$ref: '#/components/responses/SearchResult'}
         '400': {$ref: '#/components/responses/BadRequest'}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/KnowledgeConflict'}
         '422': {$ref: '#/components/responses/KnowledgeUnprocessable'}
         '502': {$ref: '#/components/responses/RerankFailed'}
         '503': {$ref: '#/components/responses/Unavailable'}
@@ -1857,11 +1892,21 @@ paths:
         whole-image derivative and indexed vector from an earlier
         p2-semantic-v2/v3 job and repeats no vision or embedding call.
         Provider steps send only approved assets (a pair needs both).
+        With `plan=p2-semantic-v4-refresh`, verifies storage and embeds the
+        current semantic snapshot as separate semantic and affective text
+        documents instead, without resending the image or rerunning vision.
+        With `plan=p2-semantic-v5-refresh`, also embeds the existing subject
+        documents, detects and embeds genuine region crops, and embeds the
+        whole derivative with semantic text. Does not rerun vision.
+        No snapshot or no applicable evidence is reported as an optional step failure.
         Takes no body; `Idempotency-Key` is required. At most one refresh
-        per revision is in progress (returned with `200`).
+        per revision and refresh plan is in progress (returned with `200`).
       parameters:
         - {$ref: '#/components/parameters/ResourceId'}
         - $ref: '#/components/parameters/IdempotencyKey'
+        - name: plan
+          in: query
+          schema: {type: string, enum: [p2-semantic-v3-refresh, p2-semantic-v4-refresh, p2-semantic-v5-refresh], default: p2-semantic-v3-refresh}
       responses:
         '202':
           description: Refresh job accepted.
@@ -3049,8 +3094,8 @@ components:
         state: {$ref: '#/components/schemas/State'}
         depends_on: {type: array, items: {type: string}}
         profile_id: {type: [string, 'null']}
-        attempt: {type: integer}
-        max_attempts: {type: integer}
+        attempt: {type: integer, description: Physical claims in this retry epoch; may exceed max_attempts after capacity deferrals.}
+        max_attempts: {type: integer, description: Maximum charged execution claims (retry_budget_used).}
         created_at: {$ref: '#/components/schemas/Timestamp'}
         updated_at: {$ref: '#/components/schemas/Timestamp'}
         started_at: {oneOf: [{$ref: '#/components/schemas/Timestamp'}, {type: 'null'}]}
@@ -3067,8 +3112,58 @@ components:
                 category: {type: string, enum: [transient, permanent]}
                 code: {type: string}
                 class: {type: string, description: Typed failure class (runtime S2), when recorded.}
+                message: {type: string, description: Filtered public error message; the stable code remains authoritative.}
+                retry_scheduled: {type: boolean, description: The step is currently waiting for a scheduled retry.}
+        execution: {$ref: '#/components/schemas/StepExecutionObservation'}
       allOf:
         - $ref: '#/components/schemas/StepRuntime'
+    StepExecutionObservation:
+      type: object
+      description: Last observed phase and latest recorded provider request of the exact current attempt. Absent for unobserved steps; an old job may have provider audit data but no phase. Neither the lease nor raw provider bodies are returned.
+      required: [attempt, phase, phase_observed_at, first_checkpoint_at, phase_event_seq, provider_request_count]
+      properties:
+        attempt: {type: integer, minimum: 1}
+        phase: {type: [string, 'null'], description: Last checkpoint actually reached; consult step.state for lifecycle.}
+        phase_observed_at: {oneOf: [{$ref: '#/components/schemas/Timestamp'}, {type: 'null'}]}
+        first_checkpoint_at: {oneOf: [{$ref: '#/components/schemas/Timestamp'}, {type: 'null'}]}
+        phase_event_seq: {type: [integer, 'null']}
+        worker_role: {type: string, description: Known role label when observed; no raw lease owner or instance identity.}
+        progress:
+          type: object
+          description: Measured units of the current local batch phase, never model inference percentage or committed result count.
+          required: [unit, completed, total]
+          properties:
+            unit: {type: string, enum: [items]}
+            completed: {type: integer, minimum: 0}
+            total: {type: integer, minimum: 1, maximum: 64}
+        provider_request_count: {type: integer, minimum: 0}
+        provider:
+          type: object
+          description: Latest recorded provider request of this attempt, not a proof of delivery or resolved upstream.
+          required: [id, capability, request_class, connection, model, requested_routing, state, http_status, duration_ms, created_at, finished_at]
+          properties:
+            id: {type: string, format: uuid, description: Internal provider audit record ID.}
+            capability: {type: string}
+            request_class: {type: string}
+            connection: {type: string}
+            model: {type: string}
+            requested_routing:
+              type: object
+              properties:
+                only: {type: array, maxItems: 4, items: {type: string}}
+                require_parameters: {type: boolean}
+                data_collection: {type: string, enum: [deny]}
+                zdr: {type: boolean}
+                allow_fallbacks: {type: boolean}
+            state: {type: string, enum: [dispatched, succeeded, failed, unknown, not_sent]}
+            http_status: {type: [integer, 'null'], minimum: 100, maximum: 599}
+            duration_ms: {type: [integer, 'null'], minimum: 0}
+            error_code: {type: string}
+            failure_class: {type: string}
+            cost_status: {type: string}
+            settlement: {type: string}
+            created_at: {oneOf: [{$ref: '#/components/schemas/Timestamp'}, {type: 'null'}]}
+            finished_at: {oneOf: [{$ref: '#/components/schemas/Timestamp'}, {type: 'null'}]}
     JobSnapshot:
       allOf:
         - $ref: '#/components/schemas/JobSummary'
@@ -3134,10 +3229,15 @@ components:
         ai_capabilities:
           type: object
           description: |
-            Semantic plans only: the state of each AI capability step.
-            `missing` means not in the plan, canceled, superseded, or never
-            finished in a terminal job.
+            Semantic plans only: state of the base steps and present extended
+            steps (region, comparison and representation branches). Repeated
+            children are pending while any is pending, failed if any failed
+            after completion, missing if any missing, otherwise succeeded.
+            `missing` means not in the base plan, canceled, superseded, or
+            never finished in a terminal job. Absent fan-out children are
+            not fabricated; branch manifests describe empty/not-selected work.
           required: [vision, embed_image, index, snapshot]
+          additionalProperties: {$ref: '#/components/schemas/AICapabilityState'}
           properties:
             vision: {$ref: '#/components/schemas/AICapabilityState'}
             embed_image: {$ref: '#/components/schemas/AICapabilityState'}
@@ -3428,6 +3528,8 @@ components:
         branch_key: {type: [string, 'null'], description: Key of a fan-out child within its manifest.}
         dispatch_generation: {type: integer}
         redispatch_count: {type: integer}
+        capacity_deferrals: {type: integer, minimum: 0, description: Pre-reservation claims deferred without charging retry budget.}
+        retry_budget_used: {type: integer, minimum: 0, description: Attempt minus capacity deferrals in the current retry epoch.}
         blocked:
           oneOf:
             - type: 'null'
@@ -3437,13 +3539,16 @@ components:
                 reason:
                   type: string
                   enum: [waiting_for_dependency, waiting_for_optional_dependency, waiting_for_manifest,
-                         waiting_for_children, ready_to_queue, retry_scheduled, waiting_for_worker, cancel_requested]
+                         waiting_for_children, ready_to_queue, retry_scheduled, waiting_for_provider_capacity, waiting_for_worker, cancel_requested]
                 steps: {type: array, items: {type: string}}
+                since: {$ref: '#/components/schemas/Timestamp'}
     JobRuntime:
       description: Runtime fields of a job snapshot (partial results, progress, fan-out manifests).
       type: object
       properties:
         partial: {type: boolean}
+        outcome: {type: string, enum: [in_progress, succeeded, partial, failed, canceled, superseded], description: Presentation outcome; does not change the durable job state.}
+        diagnostics_status: {type: string, enum: [available, unavailable, not_supported], description: Whether execution observation could be read; available does not guarantee that each step reported a checkpoint.}
         missing_evidence: {type: array, items: {type: string}, description: Optional steps that ended without success.}
         progress:
           type: object
@@ -3452,6 +3557,8 @@ components:
             completed: {type: integer}
             known: {type: integer, description: Grows when a fan-out expands; no percentage is implied.}
             expansion_final: {type: boolean}
+            state_counts: {type: object, additionalProperties: {type: integer, minimum: 0}}
+            active_step_ids: {type: array, items: {type: string, format: uuid}, description: Running or cancel-requested steps; may contain multiple IDs.}
         branches:
           type: array
           items:
@@ -3529,6 +3636,181 @@ components:
         top_k: {type: integer, minimum: 1, maximum: 100, default: 20}
         scopes: {type: array, items: {type: string, enum: [full, region, text, enriched]}}
         rerank: {$ref: '#/components/schemas/RerankRequest'}
+    MultiTextSearchRequest:
+      type: object
+      additionalProperties: false
+      required: [text, targets]
+      properties:
+        text: {type: string, minLength: 1, maxLength: 2048}
+        top_k: {type: integer, minimum: 1, maximum: 100, default: 20}
+        targets:
+          type: array
+          minItems: 2
+          maxItems: 4
+          description: Distinct verified space IDs; all selected spaces must succeed.
+          items:
+            type: object
+            additionalProperties: false
+            required: [space_id, query_profile_id, scopes]
+            properties:
+              space_id: {type: string}
+              query_profile_id: {type: string}
+              scopes:
+                type: array
+                minItems: 1
+                maxItems: 3
+                uniqueItems: true
+                items: {type: string, enum: [full, text, enriched]}
+        rerank:
+          allOf:
+            - {$ref: '#/components/schemas/RerankRequest'}
+            - type: object
+              properties:
+                strategy: {type: string, enum: [text_query]}
+                with_images: {type: boolean, enum: [false]}
+    AdaptiveTextSearchRequest:
+      type: object
+      additionalProperties: false
+      required: [adaptive]
+      properties:
+        text: {type: string, maxLength: 2048, description: Required nonempty for vector intent; omit for local tag or structured intent.}
+        top_k: {type: integer, minimum: 1, maximum: 100, default: 20}
+        adaptive: {$ref: '#/components/schemas/AdaptiveOptions'}
+        rerank:
+          allOf:
+            - {$ref: '#/components/schemas/RerankRequest'}
+            - type: object
+              properties:
+                strategy: {type: string, enum: [text_query]}
+                with_images: {type: boolean, enum: [false]}
+    AdaptiveOptions:
+      type: object
+      additionalProperties: false
+      properties:
+        intent: {type: string, enum: [auto, general, appearance, mood, visual, relationship, comprehensive, tags, structured], default: auto}
+        strategy: {type: string, enum: [rrf, weighted_rrf, weighted_score, product_distance], description: Default weighted_rrf for vector intent, weighted_score for local-only intent.}
+        roles:
+          type: array
+          maxItems: 6
+          uniqueItems: true
+          items: {type: string, enum: [visual, semantic, affective, subject, region, enriched]}
+        weights:
+          type: object
+          description: Positive weights keyed by selected role, tag or constraint. Not accepted by equal-weight rrf.
+          additionalProperties: {type: number, exclusiveMinimum: 0, maximum: 1000000}
+        calibrations:
+          type: object
+          description: Supplied logistic transforms for all selected vector roles, bound to the current space fingerprint and query profile. Not certified probabilities.
+          additionalProperties: {$ref: '#/components/schemas/AdaptiveCalibration'}
+        candidate_window: {type: integer, minimum: 1, maximum: 128, description: At least top_k; per recall branch.}
+        tag_hints:
+          type: array
+          maxItems: 8
+          items: {type: string, minLength: 1, maxLength: 128}
+        required_tags:
+          type: array
+          maxItems: 8
+          items: {type: string, minLength: 1, maxLength: 128}
+        subject: {$ref: '#/components/schemas/AdaptiveSubjectRequirement'}
+        min_score: {type: number, minimum: 0, maximum: 1, description: Optional lower-bound ranking cutoff; not probability.}
+    AdaptiveCalibration:
+      type: object
+      additionalProperties: false
+      required: [space_fingerprint, query_profile_id, sample_id, slope, midpoint]
+      properties:
+        space_fingerprint: {type: string, pattern: '^[0-9a-f]{64}$'}
+        query_profile_id: {type: string}
+        sample_id: {type: string, description: Identifier of the supplied offline fit/evaluation.}
+        slope: {type: number, exclusiveMinimum: 0, maximum: 1000000}
+        midpoint: {type: number, minimum: -1000000000, maximum: 1000000000}
+    AdaptiveFeatureRequirement:
+      type: object
+      additionalProperties: false
+      required: [dimension, tag]
+      properties:
+        dimension: {type: string, enum: [appearance, clothing, actions, expression, objects]}
+        tag: {type: string, minLength: 1, maxLength: 128}
+    AdaptiveSubjectPredicate:
+      type: object
+      additionalProperties: false
+      properties:
+        kind: {type: string, enum: [person, character, animal, object, other]}
+        features:
+          type: array
+          maxItems: 8
+          items: {$ref: '#/components/schemas/AdaptiveFeatureRequirement'}
+    AdaptiveSubjectRequirement:
+      type: object
+      additionalProperties: false
+      properties:
+        kind: {type: string, enum: [person, character, animal, object, other]}
+        features:
+          type: array
+          maxItems: 8
+          items: {$ref: '#/components/schemas/AdaptiveFeatureRequirement'}
+        profile_id: {type: string, description: Optional exact vision profile for disambiguating sources.}
+        relation:
+          type: object
+          additionalProperties: false
+          required: [kind, to]
+          properties:
+            kind: {type: string, enum: [left_of, right_of, in_front_of, behind, near, holding, wearing, touching, looking_at, interacting_with, overlaps]}
+            to: {$ref: '#/components/schemas/AdaptiveSubjectPredicate'}
+    AdaptivePlan:
+      type: object
+      properties:
+        version: {type: string, enum: [adaptive-retrieval.v1]}
+        intent: {type: string}
+        strategy: {type: string}
+        unavailable_roles: {type: array, items: {type: string}}
+        candidate_window: {type: integer}
+        criteria_digest: {type: string, description: Digest of canonical structured criteria; raw terms are not stored.}
+        min_score: {type: number}
+        union_count: {type: integer}
+        eligible_count: {type: integer}
+        channels:
+          type: array
+          items:
+            type: object
+            properties:
+              role: {type: string}
+              space_id: {type: string}
+              weight: {type: number, minimum: 0, maximum: 1}
+              calibration: {$ref: '#/components/schemas/AdaptiveCalibration'}
+    CandidateAssessment:
+      type: object
+      properties:
+        snapshot_id: {type: string, format: uuid}
+        ranking_score: {type: number, minimum: 0, maximum: 1, description: Pessimistic fusion bound used for retrieval ordering.}
+        upper_bound: {type: number, minimum: 0, maximum: 1, description: Optimistic bound if missing signals were maximal.}
+        coverage: {type: number, minimum: 0, maximum: 1, description: Fraction of selected channel weight with measured evidence.}
+        signals:
+          type: array
+          items:
+            type: object
+            properties:
+              role: {type: string}
+              state: {type: string, enum: [measured, missing]}
+              normalized_score: {type: number, minimum: 0, maximum: 1}
+              rank: {type: integer, minimum: 1, description: Within eligible candidate union; absent for zero tag matches or missing signals.}
+              transform: {type: string}
+        constraints:
+          type: object
+          properties:
+            tag_state: {type: string, enum: [not_requested, matched, contradicted, unknown]}
+            subject_state: {type: string, enum: [not_requested, matched, contradicted, unknown]}
+            tag_matches: {type: integer}
+            tag_terms: {type: integer}
+            tag_observation_ids: {type: array, items: {type: string, format: uuid}}
+            matched_subject_refs: {type: array, items: {type: string}}
+            matched_relations:
+              type: array
+              items:
+                type: object
+                properties:
+                  from: {type: string}
+                  to: {type: string}
+                  kind: {type: string}
     ImageSearchRequest:
       type: object
       additionalProperties: false
@@ -3569,8 +3851,13 @@ components:
               space_fingerprint: {type: string}
               query_profile_id: {type: string}
               metric: {type: string}
+              scopes:
+                type: array
+                description: Explicit document scopes of a multi-space or adaptive text target; absent for legacy sets.
+                items: {type: string, enum: [full, region, text, enriched]}
         top_k: {type: integer}
-        fusion: {type: string, enum: [rrf]}
+        fusion: {type: string, enum: [rrf, adaptive_rrf, adaptive_weighted_rrf, adaptive_weighted_score, adaptive_product_distance]}
+        adaptive: {$ref: '#/components/schemas/AdaptivePlan'}
         candidates:
           type: array
           items:
@@ -3582,7 +3869,8 @@ components:
               revision: {type: integer}
               artifact_id: {type: string, format: uuid}
               fusion_score: {type: number}
-              fusion_score_kind: {type: string, enum: [rrf]}
+              fusion_score_kind: {type: string, enum: [rrf, adaptive_rrf, adaptive_weighted_rrf, adaptive_weighted_score, adaptive_product_distance]}
+              assessment: {$ref: '#/components/schemas/CandidateAssessment'}
               components:
                 type: array
                 items:
@@ -3596,6 +3884,8 @@ components:
                     distance: {type: number, description: Raw metric value (smaller is closer); not a probability}
                     score_kind: {type: string, enum: [distance]}
                     metric: {type: string}
+                    subject_ref: {type: string, description: Observation UUID/local subject key; not an entity identity}
+                    snapshot_id: {type: string, format: uuid, description: Immutable source snapshot when applicable}
         hidden_candidates: {type: integer}
         reranks: {type: array, items: {$ref: '#/components/schemas/RerankRun'}}
         ranking: {type: array, items: {type: string, format: uuid}}
@@ -3825,6 +4115,18 @@ components:
         job_id: {type: string, format: uuid}
         created_at: {type: string, format: date-time}
         regions: {type: array, items: {$ref: '#/components/schemas/Region'}}
+        subject_bindings:
+          type: array
+          description: Proposed mutual-best same-derivative associations; IoU is geometric overlap, not identity confidence.
+          items:
+            type: object
+            required: [subject_ref, region_id, snapshot_id, iou, method]
+            properties:
+              subject_ref: {type: string}
+              region_id: {type: string, format: uuid}
+              snapshot_id: {type: string, format: uuid}
+              iou: {type: number, minimum: 0, maximum: 1}
+              method: {type: string, enum: [subject-region-iou.v1]}
     ComparisonImageRef:
       type: object
       required: [asset_id, revision]

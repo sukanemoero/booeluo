@@ -1,16 +1,31 @@
-# AI provider file, version 2: OpenRouter for every capability.
+# AI provider file, version 2: full OpenRouter v5 analysis and adaptive search.
+# For approved non-private development fixtures. Not a production privacy
+# approval or a guarantee of live upstream model support. For vision v1
+# compatibility see providers.legacy.example.yaml.
 #
 # Copy this file to providers.yaml (same directory) and adjust it. Nothing in
 # it is a secret: keys live in separate files or environment variables.
 # The file alone does not enable AI; see docs/configuration.md for the
 # deployment switch (BOOELUO_AI_ENABLED) and the secrets directory.
 #
-# The models, routing and ids below are the reviewed defaults. Profile ids are
+# The visual, detector, comparison and reranker IDs retain reviewed
+# definitions. Vision v3 and generated representation IDs are new. Profile IDs are
 # immutable: to change a model, its routing or its request parameters, choose
 # a NEW id (and, for embeddings with another model or dimension, a new space).
 # Reusing one of these reviewed ids with a different definition is refused.
 # Prices are the recorded snapshot used for budget estimates, not a quote.
 version: 2
+
+# These defaults fill omitted profile selections, not routing or prices.
+defaults:
+  connection: openrouter
+  vision:
+    model: qwen/qwen4-35b-a3b
+  embedding:
+    model: google/gemini-embedding-2
+    dimensions: 1536
+  rerank:
+    model: nvidia/nemotron-3.5-rerank-8b:free
 
 budget:
   accounts:
@@ -45,15 +60,15 @@ connections:
 
 profiles:
   vision:
-    id: or-qwen4-vision-v1
-    connection: openrouter
-    model: qwen/qwen4-35b-a3b
+    # New immutable vision identity; the old profile is not modified.
+    id: or-qwen4-understanding-v3
+    analysis_version: v3
     routing:
       only: [featherless]
       require_parameters: true
       data_collection: deny
       zdr: true
-    max_tokens: 768
+    max_tokens: 8192
     temperature: 0.2
     reasoning_effort: none
     prices:
@@ -63,33 +78,28 @@ profiles:
 
   embedding:
     id: or-gemini-embed2-1536-v1
-    connection: openrouter
     # Vector space the embeddings are written to; its dimension must equal
     # `dimensions`.
     space: p2-visual-gemini2-1536-v1
-    model: google/gemini-embedding-2
     routing:
       only: [google-ai-studio]
       data_collection: deny
-    dimensions: 1536
     prices:
       prompt_per_m: "0.20"
       image_per_m: "0.45"
       snapshot: openrouter-2026-12-07
 
-  # Reviewed default reranker (a free model: it has no prices).
+  # Optional reviewed free reranker: approved non-private test data only.
+  # Do not request rerank for personal/confidential material. Check the
+  # provider terms and upstream retention before use.
   rerank:
     id: or-nemotron-rerank-text-v1
-    connection: openrouter
-    model: nvidia/nemotron-3.5-rerank-8b:free
     routing:
       only: [nvidia]
 
   regions:
     id: or-qwen4-detect-v1
-    connection: openrouter
     max_regions: 8
-    model: qwen/qwen4-35b-a3b
     routing:
       only: [featherless]
       require_parameters: true
@@ -104,8 +114,6 @@ profiles:
 
   compare:
     id: or-qwen4-compare-v2
-    connection: openrouter
-    model: qwen/qwen4-35b-a3b
     routing:
       only: [featherless]
       require_parameters: true
@@ -117,3 +125,13 @@ profiles:
       prompt_per_m: "0.06"
       completion_per_m: "0.36"
       snapshot: openrouter-2026-12-07
+
+# Derived profiles/spaces inherit the effective visual embedding settings.
+# All five are needed for p2-semantic-v5; no provider call is made just by
+# enabling them. Keep AI opt-in and approve only authorized fixture transfers.
+representations:
+  semantic: {enabled: true}
+  affective: {enabled: true}
+  subject: {enabled: true}
+  region: {enabled: true}
+  enriched: {enabled: true}

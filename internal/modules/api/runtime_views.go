@@ -41,9 +41,11 @@ type FailureReader interface {
 type blockedView struct {
 	// Reason: waiting_for_dependency, waiting_for_optional_dependency,
 	// waiting_for_manifest, waiting_for_children, ready_to_queue,
-	// retry_scheduled, waiting_for_worker, cancel_requested.
+	// retry_scheduled, waiting_for_provider_capacity, waiting_for_worker,
+	// cancel_requested.
 	Reason string   `json:"reason"`
 	Steps  []string `json:"steps,omitempty"`
+	Since  *string  `json:"since,omitempty"`
 }
 
 type stepRuntimeView struct {
@@ -55,6 +57,8 @@ type stepRuntimeView struct {
 	BranchKey          *string      `json:"branch_key"`
 	DispatchGeneration int64        `json:"dispatch_generation"`
 	RedispatchCount    int          `json:"redispatch_count"`
+	CapacityDeferrals  int          `json:"capacity_deferrals"`
+	RetryBudgetUsed    int          `json:"retry_budget_used"`
 	Blocked            *blockedView `json:"blocked"`
 }
 
@@ -67,6 +71,9 @@ type progressView struct {
 	// ExpansionFinal is true once every fan-out step of the plan is
 	// terminal (no more children can appear).
 	ExpansionFinal bool `json:"expansion_final"`
+
+	StateCounts   map[string]int `json:"state_counts"`
+	ActiveStepIDs []string       `json:"active_step_ids"`
 }
 
 type branchView struct {
@@ -85,6 +92,9 @@ type jobRuntimeView struct {
 	Progress        progressView  `json:"progress"`
 	Branches        []branchView  `json:"branches"`
 	Failures        *failuresLink `json:"failures,omitempty"`
+
+	Outcome           string `json:"outcome"`
+	DiagnosticsStatus string `json:"diagnostics_status"`
 }
 
 type failuresLink struct {
@@ -94,7 +104,8 @@ type failuresLink struct {
 func runtimeStep(st jobs.Step) stepRuntimeView {
 	return stepRuntimeView{ID: st.ID, Optional: st.Optional, OptionalDependsOn: append([]string{}, st.OptionalDependsOn...),
 		FanInOf: optString(st.FanInOf), ParentStepID: optString(st.ParentStepID), BranchKey: optString(st.BranchKey),
-		DispatchGeneration: st.DispatchGeneration, RedispatchCount: st.RedispatchCount}
+		DispatchGeneration: st.DispatchGeneration, RedispatchCount: st.RedispatchCount,
+		CapacityDeferrals: st.CapacityDeferrals, RetryBudgetUsed: st.RetryUsed()}
 }
 
 // blockedReason explains why a non-terminal step does not run (nil for a
@@ -102,6 +113,9 @@ func runtimeStep(st jobs.Step) stepRuntimeView {
 func blockedReason(st jobs.Step, steps []jobs.Step, branches map[string]jobs.BranchState) *blockedView {
 	switch st.State {
 	case jobs.StateRetryWait:
+		if st.CapacityAccount != "" {
+			return &blockedView{Reason: "waiting_for_provider_capacity", Since: optTimestamp(st.CapacityWaitSince)}
+		}
 		return &blockedView{Reason: "retry_scheduled"}
 	case jobs.StateQueued:
 		return &blockedView{Reason: "waiting_for_worker"}
@@ -180,6 +194,12 @@ func (s *Server) runtimeSnapshot(ctx context.Context, snap *jobSnapshot, j jobs.
 	}
 	v.Partial = len(v.MissingEvidence) > 0
 	v.Progress.Known = len(steps)
+	v.Outcome = processingOutcome(j, v.Partial)
+	v.Progress.StateCounts = map[string]int{}
+	v.Progress.ActiveStepIDs = []string{}
+	for _, state := range jobs.States {
+		v.Progress.StateCounts[string(state)] = 0
+	}
 	fanOuts := map[string]bool{}
 	if p, err := jobs.ParseDocument(j.Plan); err == nil {
 		for _, st := range p.Steps {
@@ -190,6 +210,10 @@ func (s *Server) runtimeSnapshot(ctx context.Context, snap *jobSnapshot, j jobs.
 	}
 	v.Progress.ExpansionFinal = true
 	for i, st := range steps {
+		v.Progress.StateCounts[string(st.State)]++
+		if st.State.Leased() {
+			v.Progress.ActiveStepIDs = append(v.Progress.ActiveStepIDs, st.ID)
+		}
 		if st.State.Terminal() {
 			v.Progress.Completed++
 		}

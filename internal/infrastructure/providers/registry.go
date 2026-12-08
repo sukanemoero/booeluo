@@ -136,10 +136,11 @@ type Profiles struct {
 // Registry is a loaded provider file of either format.
 type Registry struct {
 	// Version is RegistryVersion, or 0 for a legacy file.
-	Version     int
-	Budget      struct{ Accounts map[string]budget.AccountSpec }
-	Connections map[string]ConnectionSpec
-	Profiles    Profiles
+	Version         int
+	Budget          struct{ Accounts map[string]budget.AccountSpec }
+	Connections     map[string]ConnectionSpec
+	Profiles        Profiles
+	Representations []RepresentationProfile
 
 	legacy    Config
 	lookupEnv func(string) (string, bool)
@@ -161,8 +162,10 @@ type registryFile struct {
 	Budget  struct {
 		Accounts map[string]budget.AccountSpec `yaml:"accounts"`
 	} `yaml:"budget"`
-	Connections map[string]ConnectionSpec `yaml:"connections"`
-	Profiles    Profiles                  `yaml:"profiles"`
+	Connections     map[string]ConnectionSpec        `yaml:"connections"`
+	Profiles        Profiles                         `yaml:"profiles"`
+	Defaults        ProviderDefaults                 `yaml:"defaults"`
+	Representations map[string]RepresentationOptions `yaml:"representations"`
 }
 
 const maxProviderFileBytes = 64 << 10
@@ -225,7 +228,12 @@ func LoadRegistry(path string, o RegistryOptions) (*Registry, error) {
 	if err := dec.Decode(&f); err != nil {
 		return nil, fmt.Errorf("provider config: %w", sanitizeYAMLError(err))
 	}
-	r := &Registry{Version: f.Version, Connections: f.Connections, Profiles: f.Profiles, lookupEnv: lookup}
+	applyProviderDefaults(&f.Profiles, f.Defaults)
+	reps, err := resolveRepresentations(f.Profiles, f.Representations)
+	if err != nil {
+		return nil, fmt.Errorf("provider config: %w", err)
+	}
+	r := &Registry{Version: f.Version, Connections: f.Connections, Profiles: f.Profiles, Representations: reps, lookupEnv: lookup}
 	r.Budget.Accounts = f.Budget.Accounts
 	dir := o.SecretsDir
 	if dir == "" {
@@ -383,6 +391,11 @@ func (r *Registry) UsedConnections(caps ...string) []string {
 		if _, conn, ok := r.Binding(cp); ok {
 			seen[conn] = true
 		}
+		if cp == ProfileEmbedding {
+			for _, rep := range r.Representations {
+				seen[rep.Connection] = true
+			}
+		}
 	}
 	return sortedKeys(seen)
 }
@@ -468,9 +481,12 @@ func (r *Registry) resolveKey(name string, spec ConnectionSpec) (secrets.Secret,
 
 // Validate checks the registry and reports every problem, each prefixed
 // with its YAML path. It reads no key and no TLS file. A legacy registry
-// is checked exactly like BuildPlanOnly checks its Config.
+// only binds the original pinned vision profile.
 func (r *Registry) Validate() error {
 	if r.Legacy() {
+		if r.legacy.Vision.AnalysisVersion == VisionAnalysisV2 || r.legacy.Vision.AnalysisVersion == VisionAnalysisV3 {
+			return errors.New("vision: v2 requires a versioned provider file and a new profile id")
+		}
 		_, err := BuildPlanOnly(r.legacy)
 		return err
 	}
@@ -506,6 +522,7 @@ func (r *Registry) problems() []error {
 		errs = append(errs, ce...)
 	}
 	errs = append(errs, r.profileProblems(connOK)...)
+	errs = append(errs, r.representationProblems(connOK)...)
 	return errs
 }
 

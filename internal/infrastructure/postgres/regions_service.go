@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 
+	"github.com/sukanemoero/booeluo/internal/core/jobs"
+
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -29,14 +31,65 @@ func NewRegionReadService(pool *pgxpool.Pool) *RegionReadService {
 	return &RegionReadService{Regions: NewRegionStore(pool), Comparisons: NewComparisonStore(pool), Transfers: NewTransferStore(pool)}
 }
 
-// RegionSets lists region sets.
+// RegionSets lists region sets, with snapshot-local geometric proposals.
 func (s *RegionReadService) RegionSets(ctx context.Context, v knowledge.Viewer, assetID string, revision, limit int) ([]regions.Set, error) {
-	return s.Regions.RegionSets(ctx, v, assetID, revision, limit)
+	sets, err := s.Regions.RegionSets(ctx, v, assetID, revision, limit)
+	if err != nil {
+		return nil, err
+	}
+	for i := range sets {
+		if err := s.bindSubjects(ctx, v, &sets[i]); err != nil {
+			return nil, err
+		}
+	}
+	return sets, nil
 }
 
-// RegionView returns one region.
+// RegionView returns one region; compute mutual uniqueness against the
+// entire set, then retain only that region's proposed bindings.
 func (s *RegionReadService) RegionView(ctx context.Context, v knowledge.Viewer, id string) (regions.Set, error) {
-	return s.Regions.RegionView(ctx, v, id)
+	set, err := s.Regions.RegionView(ctx, v, id)
+	if err != nil {
+		return set, err
+	}
+	one := set.Regions
+	set.Regions, err = s.Regions.allSetRegions(ctx, set.ID)
+	if err != nil {
+		return set, err
+	}
+	if err := s.bindSubjects(ctx, v, &set); err != nil {
+		return set, err
+	}
+	bindings := set.SubjectBindings[:0]
+	for _, b := range set.SubjectBindings {
+		if b.RegionID == id {
+			bindings = append(bindings, b)
+		}
+	}
+	set.SubjectBindings = bindings
+	set.Regions = one
+	return set, nil
+}
+
+func (s *RegionReadService) bindSubjects(ctx context.Context, v knowledge.Viewer, set *regions.Set) error {
+	if set.Synthetic || !set.Detected || set.InputArtifactID == "" {
+		return nil
+	}
+	sn, err := NewSemanticStore(s.Regions.pool).CurrentSnapshot(ctx, v, set.Ref.AssetID, set.Ref.Revision)
+	if errors.Is(err, jobs.ErrNotFound) || errors.Is(err, jobs.ErrInputInvalidated) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	sources, err := provider.SubjectSources(sn.Content)
+	if err != nil {
+		return err
+	}
+	for _, src := range sources {
+		set.SubjectBindings = append(set.SubjectBindings, regions.BindSubjects(*set, sn.ID, src)...)
+	}
+	return nil
 }
 
 // ComparisonRuns lists comparison runs.

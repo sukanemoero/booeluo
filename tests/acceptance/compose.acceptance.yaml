@@ -21,3 +21,5 @@ secrets:
     file: ${BOOELUO_ACC_SECRETS_DIR:?run through tests/acceptance/stack.sh}/api_admin_token
   api_client_token:
     file: ${BOOELUO_ACC_SECRETS_DIR:?run through tests/acceptance/stack.sh}/api_client_token
+  moebooru_service_api_key:
+    file: ${BOOELUO_ACC_SECRETS_DIR:?run through tests/acceptance/stack.sh}/moebooru_service_api_key

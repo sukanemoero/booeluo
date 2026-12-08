@@ -75,11 +75,18 @@ func semanticAI(d *dimensionsView, steps []jobs.Step, jobTerminal bool) {
 		caps[name] = "missing"
 	}
 	for _, st := range steps {
-		if _, ok := caps[st.Name]; ok && st.ParentStepID == "" {
-			caps[st.Name] = aiCapabilityState(st.State)
-			if jobTerminal && caps[st.Name] == "pending" {
-				caps[st.Name] = "missing"
+		state := aiCapabilityState(st.State)
+		if jobTerminal && state == "pending" {
+			state = "missing"
+		}
+		switch st.Name {
+		case jobs.P2VisionStep, jobs.P2EmbedImageStep, jobs.P2IndexStep, jobs.P2SnapshotStep:
+			if !st.IsChild() {
+				caps[st.Name] = state
 			}
+		case jobs.P2RegionDetectStep, jobs.P2RegionAnalyzeStep, jobs.P2CompareSelectStep, jobs.P2ComparePairStep,
+			jobs.P2EmbedSemanticStep, jobs.P2EmbedAffectiveStep, jobs.P2EmbedSubjectStep, jobs.P2EmbedRegionStep, jobs.P2EmbedEnrichedStep:
+			caps[st.Name] = extendedAIState(caps[st.Name], state)
 		}
 	}
 	n := map[string]int{}

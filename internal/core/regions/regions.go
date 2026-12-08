@@ -309,10 +309,11 @@ type SelectionMode string
 
 // Selection modes.
 const (
-	// ModeAlways: run for every image.
+	// ModeAlways: run region detection for every image; the v2 comparison
+	// origin still has to be eligible for fictional-character analysis.
 	ModeAlways SelectionMode = "always"
-	// ModeCharacters: run only when a vision classification is available
-	// and says acg/mixed or lists character subjects.
+	// ModeCharacters: v2 uses explicit visible subject counts. Existing v1
+	// observations keep the old acg/mixed/character selection rule.
 	ModeCharacters SelectionMode = "characters"
 	// ModeNever: never run (the branch records not_selected).
 	ModeNever SelectionMode = "never"
@@ -334,12 +335,42 @@ func Selected(m SelectionMode, cls *provider.Classification) (bool, string) {
 		if cls == nil {
 			return false, "classification_missing"
 		}
+		if u := cls.Understanding; u != nil {
+			if u.RealPersonCount.Positive() || u.FictionalCharacterCount.Positive() {
+				return true, "classification_visible_people"
+			}
+			if u.RealPersonCount != provider.CountNone || u.FictionalCharacterCount != provider.CountNone {
+				return false, "classification_people_unknown"
+			}
+			return false, "classification_no_people"
+		}
 		if cls.Domain == "acg" || cls.Domain == "mixed" || slices.Contains(cls.Subjects, "character") {
 			return true, "classification_characters"
 		}
 		return false, "classification_no_characters"
 	}
 	return false, "mode_never"
+}
+
+// SelectedComparison is stricter than region detection for v2 origins.
+// Never send a known or potentially real-person origin into the automatic
+// fictional-character comparison path. Existing v1 decisions are unchanged;
+// the pair adapter's real-person and external-transfer guards remain required.
+func SelectedComparison(m SelectionMode, cls *provider.Classification) (bool, string) {
+	if !m.Valid() || m == ModeNever {
+		return false, "mode_never"
+	}
+	if cls != nil && cls.Understanding != nil {
+		u := cls.Understanding
+		if u.RealPersonCount != provider.CountNone {
+			return false, "comparison_real_people_or_unknown"
+		}
+		if !u.FictionalCharacterCount.Positive() || (cls.Domain != "acg" && cls.Domain != "mixed") {
+			return false, "comparison_no_eligible_fictional_character"
+		}
+		return true, "comparison_fictional_character"
+	}
+	return Selected(m, cls)
 }
 
 // Outcome is a detection set's outcome (the fan-out decision).
@@ -366,11 +397,12 @@ type Set struct {
 	// Counts of Select.
 	Rejected, Filtered, Truncated int
 	// RequestRef is the provider request record (remote detectors).
-	RequestRef string
-	JobID      string
-	StepID     string
-	CreatedAt  time.Time
-	Regions    []Region
+	RequestRef      string
+	JobID           string
+	StepID          string
+	CreatedAt       time.Time
+	Regions         []Region
+	SubjectBindings []SubjectRegionBinding
 }
 
 // Region is one persisted region.

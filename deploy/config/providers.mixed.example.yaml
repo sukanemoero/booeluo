@@ -1,13 +1,23 @@
 # AI provider file, version 2: two connections sharing one budget account.
 #
-# OpenRouter serves vision, embedding, regions and compare (the reviewed
-# definitions of providers.example.yaml); a second OpenAI-compatible endpoint
+# OpenRouter serves vision v3, all six vector spaces, regions and compare
+# (as in providers.example.yaml); a second OpenAI-compatible endpoint
 # serves the text reranker. Replace the second connection's base_url, model
 # and prices with your own: the values below are placeholders.
+# OpenRouter is for approved non-private development fixtures only.
 #
 # Copy to providers.yaml and adjust. Profile ids are immutable: a new model,
 # routing or parameter set needs a NEW id.
 version: 2
+
+# These defaults fill omitted profile selections, not routing or prices.
+defaults:
+  connection: openrouter
+  vision:
+    model: qwen/qwen4-35b-a3b
+  embedding:
+    model: google/gemini-embedding-2
+    dimensions: 1536
 
 budget:
   accounts:
@@ -48,15 +58,15 @@ connections:
 
 profiles:
   vision:
-    id: or-qwen4-vision-v1
-    connection: openrouter
-    model: qwen/qwen4-35b-a3b
+    # New immutable vision identity; the old profile is not modified.
+    id: or-qwen4-understanding-v3
+    analysis_version: v3
     routing:
       only: [featherless]
       require_parameters: true
       data_collection: deny
       zdr: true
-    max_tokens: 768
+    max_tokens: 8192
     temperature: 0.2
     reasoning_effort: none
     prices:
@@ -66,13 +76,10 @@ profiles:
 
   embedding:
     id: or-gemini-embed2-1536-v1
-    connection: openrouter
     space: p2-visual-gemini2-1536-v1
-    model: google/gemini-embedding-2
     routing:
       only: [google-ai-studio]
       data_collection: deny
-    dimensions: 1536
     prices:
       prompt_per_m: "0.20"
       image_per_m: "0.45"
@@ -92,9 +99,7 @@ profiles:
 
   regions:
     id: or-qwen4-detect-v1
-    connection: openrouter
     max_regions: 8
-    model: qwen/qwen4-35b-a3b
     routing:
       only: [featherless]
       require_parameters: true
@@ -109,8 +114,6 @@ profiles:
 
   compare:
     id: or-qwen4-compare-v2
-    connection: openrouter
-    model: qwen/qwen4-35b-a3b
     routing:
       only: [featherless]
       require_parameters: true
@@ -122,3 +125,13 @@ profiles:
       prompt_per_m: "0.06"
       completion_per_m: "0.36"
       snapshot: openrouter-2026-12-07
+
+# Derived profiles/spaces inherit the effective visual embedding settings.
+# All five are needed for p2-semantic-v5; no provider call is made just by
+# enabling them. Keep AI opt-in and approve only authorized fixture transfers.
+representations:
+  semantic: {enabled: true}
+  affective: {enabled: true}
+  subject: {enabled: true}
+  region: {enabled: true}
+  enriched: {enabled: true}

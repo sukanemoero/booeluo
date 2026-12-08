@@ -51,6 +51,7 @@ coverage.*
 /deploy/config/*.local.yaml
 # AI provider file (template: deploy/config/providers.example.yaml).
 /deploy/config/providers.yaml
+/deploy/config/providers.yaml.*
 /deploy/compose.override.yaml
 # Topology recorded by `make bootstrap` (deploy/bootstrap.sh).
 /deploy/.bootstrap-state

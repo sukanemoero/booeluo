@@ -134,13 +134,28 @@ type SpaceRef struct {
 	QueryProfileID string
 }
 
-// TextSearch is a text-origin query.
-type TextSearch struct {
+// MaxTextTargets matches the persisted candidate set's space count bound.
+const MaxTextTargets = 4
+
+// TextTarget selects one verified query/profile pairing and explicit
+// document scopes for an image-level multi-space text query.
+type TextTarget struct {
 	Space  SpaceRef
-	Text   string
-	TopK   int
 	Scopes []vectors.InputScope
-	Rerank *RerankOptions
+}
+
+// TextSearch is a text-origin query. With Targets (2..4 distinct spaces)
+// the same text is searched separately in each space and the image-level
+// rankings are fused. Space and Scopes are then unused. Nil Targets
+// preserves the original single-space request; an empty list is invalid.
+type TextSearch struct {
+	Space    SpaceRef
+	Text     string
+	TopK     int
+	Scopes   []vectors.InputScope
+	Rerank   *RerankOptions
+	Targets  []TextTarget
+	Adaptive *AdaptiveOptions
 }
 
 // ImageSearch is an image-origin query: the origin's stored vector in the
@@ -175,6 +190,8 @@ type Component struct {
 	Rank        int
 	Distance    float64
 	Metric      vectors.Metric
+	SubjectRef  string
+	SnapshotID  string
 }
 
 // Candidate is one stable entry of a candidate set.
@@ -185,8 +202,9 @@ type Candidate struct {
 	Revision   int
 	ArtifactID string
 	Components []Component
-	// FusionScore is the RRF score (hybrid only; score kind rrf).
+	// FusionScore is the legacy RRF score or the adaptive lower bound.
 	FusionScore *float64
+	Assessment  *CandidateAssessment
 }
 
 // RerankScore is a reranker relevance mapped onto a candidate.
@@ -229,6 +247,9 @@ type SpaceUse struct {
 	Fingerprint    string // hex
 	QueryProfileID string
 	Metric         vectors.Metric
+	// Scopes records the per-target document selection of a multi-space
+	// text query. Nil for older sets and single-space/hybrid searches.
+	Scopes []vectors.InputScope
 }
 
 // CandidateSet is an immutable bounded retrieval result.
@@ -240,7 +261,8 @@ type CandidateSet struct {
 	OriginRevision int
 	Spaces         []SpaceUse
 	TopK           int
-	Fusion         string // "" or rrf
+	Fusion         string // "", rrf or adaptive_<strategy>
+	Adaptive       *AdaptivePlan
 	Candidates     []Candidate
 	Reranks        []RerankRun
 	CreatedAt      time.Time
@@ -474,6 +496,7 @@ type NewCandidateSet struct {
 	TopK           int
 	Scopes         []vectors.InputScope
 	Fusion         string
+	Adaptive       *AdaptivePlan
 	Candidates     []Candidate
 }
 

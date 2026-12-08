@@ -42,8 +42,8 @@ SECRETS_DIR := $(BOOELUO_SECRETS_DIR)
 ifeq ($(filter /%,$(SECRETS_DIR)),)
 $(error BOOELUO_SECRETS_DIR must be an absolute dedicated directory)
 endif
-DEPLOY_BASE_SECRETS := postgres_password postgres_migrator_password postgres_app_password nats_password api_admin_token api_client_token
-DEPLOY_EXTRA_SECRETS := booru_postgres_password moebooru_secret_key_base moebooru_password_salt moebooru_owner_password moebooru_app_password moebooru_admin_password moebooru_service_api_key
+DEPLOY_BASE_SECRETS := postgres_password postgres_migrator_password postgres_app_password nats_password api_admin_token api_client_token moebooru_service_api_key
+DEPLOY_EXTRA_SECRETS := booru_postgres_password moebooru_secret_key_base moebooru_password_salt moebooru_owner_password moebooru_app_password moebooru_admin_password
 SECRET_FILES = bash deploy/secret-files.sh
 PREPARE_SERVICE_KEY = $(SECRET_FILES) prepare '$(SECRETS_DIR)' moebooru_service_api_key
 PREPARE_OPTIONAL_SECRETS = $(SECRET_FILES) prepare-existing '$(SECRETS_DIR)' booru_postgres_password moebooru_service_api_key
@@ -223,7 +223,8 @@ compose-config:
 	done; done
 
 # Creates local secret files (database and broker passwords, API bearer
-# tokens) with random values if they do not exist yet.
+# tokens and the Booru service key) with random values if absent. Restore the
+# original service key first for an existing Booru or external service.
 # Never overwrites existing secrets. The directory is private to the current
 # user; the files are world-readable so the container users (which differ from
 # the host user) can read the bind-mounted secrets. Values are alphanumeric
@@ -300,7 +301,10 @@ compose-down:
 # implicitly: Moebooru (make booru-secrets-init booru-image booru-provision
 # booru-up; docs/booru.md), worker-ingestion (make ingestion-up) and, for the
 # optional metadata step, worker-metadata (make metadata-up).
-AI_COMPOSE = $(COMPOSE)$(if $(AI_ON),, -f deploy/compose.ai.yaml)
+# ai-check may run before AI is enabled. Insert its overlay before the
+# local override, exactly as COMPOSE does when enabled. Preserve custom
+# COMPOSE commands and any later compatibility overlays.
+AI_COMPOSE = $(if $(AI_ON),$(COMPOSE),$(if $(and $(COMPOSE_OVERRIDE),$(findstring -f $(COMPOSE_OVERRIDE),$(COMPOSE))),$(subst -f $(COMPOSE_OVERRIDE),-f deploy/compose.ai.yaml -f $(COMPOSE_OVERRIDE),$(COMPOSE)),$(COMPOSE) -f deploy/compose.ai.yaml))
 AI_HOWTO = { echo "AI is not enabled (BOOELUO_AI_ENABLED=$(AI_ENABLED)). To enable it:"; \
   echo "  1. cp deploy/config/providers.example.yaml deploy/config/providers.yaml   and edit it"; \
   echo "  2. put the provider API key in a file under $(AI_SECRETS_HOST)/ (make secrets-init creates the directory;"; \
@@ -320,7 +324,7 @@ ai-require-file:
 # source would be created as an empty directory by some engines, so the
 # one-shot AI commands refuse to run before the secrets exist.
 ai-require-secrets:
-	@for f in postgres_password postgres_migrator_password postgres_app_password nats_password api_admin_token api_client_token; do \
+	@for f in postgres_password postgres_migrator_password postgres_app_password nats_password api_admin_token api_client_token moebooru_service_api_key; do \
 	  test -f '$(SECRETS_DIR)'/$$f || { echo "ai: $(SECRETS_DIR)/$$f is missing: run make secrets-init first (it keeps existing files)" >&2; exit 1; }; \
 	done
 	@$(SECRET_FILES) prepare '$(SECRETS_DIR)' $(DEPLOY_BASE_SECRETS)

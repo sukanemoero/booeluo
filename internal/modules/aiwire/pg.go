@@ -81,6 +81,16 @@ func Provision(ctx context.Context, pool *pgxpool.Pool, reg *providers.Registry,
 		log.Info("vector space registered", "space_id", e.Space.ID, "dimension", e.Space.Dimension, "created", created,
 			"member_created", mcreated)
 	}
+	for _, rep := range cat.Representations {
+		vs := postgres.NewVectorStore(pool)
+		if _, err := vs.CreateSpace(ctx, rep.Space); err != nil {
+			return fmt.Errorf("register representation space %q: %w", rep.Space.ID, err)
+		}
+		if _, err := vs.AddMember(ctx, rep.Member); err != nil {
+			return fmt.Errorf("register representation member %q: %w", rep.Profile.ID, err)
+		}
+		log.Info("representation space registered", "representation", rep.Name, "space_id", rep.Space.ID, "profile_id", rep.Profile.ID)
+	}
 	for _, id := range sortedAccounts(reg) {
 		created, err := postgres.EnsureBudgetAccount(ctx, pool, id, reg.Budget.Accounts[id])
 		if err != nil {
@@ -298,6 +308,9 @@ func PlanAvailability(pc config.ProvidersConfig, cat *Runtime, problem string) f
 		}
 		if missing := cat.Bindings().Missing(version); len(missing) > 0 {
 			return false, fmt.Sprintf("no provider profile is configured for %v", missing)
+		}
+		if version == jobs.P2FineGrainedPlanVersion && (cat.Vision == nil || cat.Vision.Config.AnalysisVersion != providers.VisionAnalysisV3) {
+			return false, "fine-grained upload requires vision analysis_version v3"
 		}
 		return true, ""
 	}

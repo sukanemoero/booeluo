@@ -29,18 +29,48 @@ func TestLoadMigrations(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(ms) != 27 || ms[0].Version != 1 || len(ms[0].Checksum) != 64 ||
-		ms[0].Name != "init" || ms[1].Name != "job_steps_immutable" || ms[2].Name != "coordinator" ||
-		ms[3].Name != "api_listing" || ms[4].Name != "service_heartbeats" || ms[5].Name != "asset_owner" ||
-		ms[6].Name != "storage_ingestion" || ms[7].Name != "post_metadata" || ms[8].Name != "staging_principal_quota" ||
-		ms[9].Name != "plan_branches_failures" || ms[10].Name != "content_artifacts_attributes" ||
-		ms[11].Name != "profiles_vector_spaces" || ms[12].Name != "evidence_snapshots" || ms[13].Name != "stream_events_routes" ||
-		ms[14].Name != "runtime_branches_results" || ms[15].Name != "upload_security_verdicts" || ms[16].Name != "worker_roles" ||
-		ms[17].Name != "provider_requests" || ms[18].Name != "retrieval_semantic_graph" ||
-		ms[19].Name != "writeback" || ms[20].Name != "lifecycle" || ms[21].Name != "regions_comparison" ||
-		ms[22].Name != "comparison_evidence_dropped" || ms[23].Name != "upload_batch" ||
-		ms[24].Name != "budget_native_ledger" || ms[25].Name != "budget_runtime" || ms[26].Name != "automatic_writeback" {
-		t.Fatalf("embedded migrations = %+v", ms)
+	wantNames := []string{
+		"init",
+		"job_steps_immutable",
+		"coordinator",
+		"api_listing",
+		"service_heartbeats",
+		"asset_owner",
+		"storage_ingestion",
+		"post_metadata",
+		"staging_principal_quota",
+		"plan_branches_failures",
+		"content_artifacts_attributes",
+		"profiles_vector_spaces",
+		"evidence_snapshots",
+		"stream_events_routes",
+		"runtime_branches_results",
+		"upload_security_verdicts",
+		"worker_roles",
+		"provider_requests",
+		"retrieval_semantic_graph",
+		"writeback",
+		"lifecycle",
+		"regions_comparison",
+		"comparison_evidence_dropped",
+		"upload_batch",
+		"budget_native_ledger",
+		"budget_runtime",
+		"automatic_writeback",
+		"snapshot_text_documents",
+		"subject_vector_sources",
+		"adaptive_retrieval",
+		"provider_capacity_wait",
+	}
+	if len(ms) != len(wantNames) {
+		t.Fatalf("embedded migration count = %d, want %d", len(ms), len(wantNames))
+	}
+	for i, want := range wantNames {
+		m := ms[i]
+		if m.Version != i+1 || m.Name != want || len(m.Checksum) != 64 {
+			t.Errorf("migration %d: version=%d name=%q checksum length=%d; want version=%d name=%q checksum length=64",
+				i+1, m.Version, m.Name, len(m.Checksum), i+1, want)
+		}
 	}
 	ok := fstest.MapFS{
 		"0002_b.sql": {Data: []byte("SELECT 2")},

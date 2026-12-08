@@ -49,10 +49,17 @@ type VectorOptions struct {
 	Space       vectors.Space
 	Revisions   content.RevisionReader
 	Derivatives providerstep.DerivativeSource
-	Profiles    ProfileReader
-	Embedder    RemoteEmbedder
-	Guard       providerstep.Guard
-	Commit      VectorCommitter
+	// InputBuilder overrides the whole-image derivative source (snapshot text).
+	InputBuilder VectorInputBuilder
+	BatchBuilder BatchInputBuilder
+	BatchCommit  BatchVectorCommitter
+	Reuse        interface {
+		FindReusableVector(context.Context, string, string, vectors.Input) ([]float32, bool, error)
+	}
+	Profiles ProfileReader
+	Embedder RemoteEmbedder
+	Guard    providerstep.Guard
+	Commit   VectorCommitter
 	// Transfer gates sending the image: the asset must carry an active
 	// external transfer approval (S4). Required; a refusal fails the step
 	// with transfer_not_approved before anything is reserved or sent.
@@ -85,8 +92,11 @@ func NewVectorHandler(o VectorOptions) (*VectorHandler, error) {
 	if o.Space.Dimension != o.Profile.Dimension {
 		return nil, fmt.Errorf("embedding: profile dimension %d differs from space dimension %d", o.Profile.Dimension, o.Space.Dimension)
 	}
-	if o.Revisions == nil || o.Derivatives == nil || o.Profiles == nil || o.Embedder == nil || o.Commit == nil || o.Transfer == nil {
-		return nil, errors.New("embedding: revisions, derivatives, profiles, embedder, committer and transfer checker are required")
+	if o.BatchBuilder != nil && (o.BatchCommit == nil || o.InputBuilder != nil) {
+		return nil, errors.New("embedding: batch builder needs an exclusive batch committer")
+	}
+	if o.Revisions == nil || (o.Derivatives == nil && o.InputBuilder == nil && o.BatchBuilder == nil) || o.Profiles == nil || o.Embedder == nil || o.Commit == nil || o.Transfer == nil {
+		return nil, errors.New("embedding: revisions, input builder or derivatives, profiles, embedder, committer and transfer checker are required")
 	}
 	if err := o.Guard.Validate(); err != nil {
 		return nil, err
@@ -110,6 +120,7 @@ func (h *VectorHandler) Handle(ctx context.Context, t worker.Task) (worker.Commi
 	if err := providerstep.VerifyProfile(ctx, h.o.Profiles.Get, p); err != nil {
 		return nil, err
 	}
+	jobs.ReportPhase(ctx, jobs.PhaseInputPreparation)
 	ref, err := h.o.Revisions.StoredRevision(ctx, t.Job.AssetID, t.Job.AssetRevision)
 	if err != nil {
 		return nil, providerstep.DerivativeFailure(ctx, err)
@@ -120,25 +131,63 @@ func (h *VectorHandler) Handle(ctx context.Context, t worker.Task) (worker.Commi
 	if err := providerstep.RequireTransfer(ctx, h.o.Transfer, ref.AssetID); err != nil {
 		return nil, err
 	}
-	d, err := h.o.Derivatives.WholeImage(ctx, ref)
-	if err != nil {
-		return nil, providerstep.DerivativeFailure(ctx, err)
+	jobs.ReportPhase(ctx, jobs.PhaseInputPreparation)
+	if h.o.BatchBuilder != nil {
+		return h.handleBatch(ctx, t, ref)
 	}
-	if d.Artifact.Source.AssetID != ref.AssetID || d.Artifact.Source.Revision != ref.Revision || d.Artifact.Source.StoredSHA256 != ref.StoredSHA256 {
-		return nil, providerstep.Classified(jobs.ClassDataIntegrity, "derivative_mismatch", "derivative is not derived from the bound revision", nil)
+	var built BuiltInput
+	if h.o.InputBuilder != nil {
+		built, err = h.o.InputBuilder.Build(ctx, ref)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		d, err := h.o.Derivatives.WholeImage(ctx, ref)
+		if err != nil {
+			return nil, providerstep.DerivativeFailure(ctx, err)
+		}
+		if d.Artifact.Source.AssetID != ref.AssetID || d.Artifact.Source.Revision != ref.Revision || d.Artifact.Source.StoredSHA256 != ref.StoredSHA256 {
+			return nil, providerstep.Classified(jobs.ClassDataIntegrity, "derivative_mismatch", "derivative is not derived from the bound revision", nil)
+		}
+		img, err := d.Image()
+		if err != nil {
+			return nil, providerstep.DerivativeFailure(ctx, err)
+		}
+		built = BuiltInput{Input: vectors.Input{Scope: vectors.ScopeFull, Source: &ref, ArtifactID: d.Artifact.ID},
+			Items: []provider.EmbedItem{{Image: &img}}, RequestClass: "embedding.image",
+			Digest:  providerstep.InputDigest(d.Artifact.ID, hex.EncodeToString(d.Artifact.SHA256[:])),
+			Summary: map[string]any{"images": 1, "width": img.Width, "height": img.Height, "bytes": len(img.Data)}, Purpose: "visual embedding step"}
 	}
-	img, err := d.Image()
-	if err != nil {
-		return nil, providerstep.DerivativeFailure(ctx, err)
+	if err := built.Input.Validate(); err != nil || built.Input.Source == nil || *built.Input.Source != ref || len(built.Items) != 1 {
+		return nil, providerstep.Classified(jobs.ClassDataIntegrity, "embedding_input_invalid", "embedding input is not bound to the verified revision", err)
 	}
-	items := []provider.EmbedItem{{Image: &img}}
+	if h.o.InputBuilder != nil {
+		// Derived text can contain private source tags/captions. Recheck the
+		// same per-asset transfer gate immediately before reserving/sending.
+		if err := providerstep.RequireTransfer(ctx, h.o.Transfer, ref.AssetID); err != nil {
+			return nil, err
+		}
+	}
+	if h.o.InputBuilder != nil && h.o.Reuse != nil {
+		vec, found, err := h.o.Reuse.FindReusableVector(ctx, h.o.Space.ID, p.ID, built.Input)
+		if err != nil {
+			return nil, worker.Transient("store_unavailable", "lookup existing representation vector", err)
+		}
+		if found {
+			e := vectors.Embedding{SpaceID: h.o.Space.ID, ProfileID: p.ID, Input: built.Input, Vector: vec}
+			if err := e.Validate(h.o.Space); err != nil {
+				return nil, err
+			}
+			return func(ctx context.Context, l jobs.Lease) error { return h.o.Commit.CompleteVector(ctx, l, e) }, nil
+		}
+	}
+	items := built.Items
 	var vec []float32
 	settle, err := h.o.Guard.Run(ctx, providerstep.CallSpec{
-		Capability: jobs.CapabilityEmbedding, RequestClass: "embedding.image", Profile: p, Routing: h.o.Routing,
+		Capability: jobs.CapabilityEmbedding, RequestClass: built.RequestClass, Profile: p, Routing: h.o.Routing,
 		Upstream: h.o.Upstream, EstimatedUSD: h.o.Embedder.Estimate(items),
-		InputDigest:  providerstep.InputDigest(d.Artifact.ID, hex.EncodeToString(d.Artifact.SHA256[:])),
-		InputSummary: map[string]any{"images": 1, "width": img.Width, "height": img.Height, "bytes": len(img.Data)},
-		Purpose:      "visual embedding step", Price: h.o.Price, Bounds: h.o.Bounds, Task: t,
+		InputDigest: built.Digest, InputSummary: built.Summary,
+		Purpose: built.Purpose, Price: h.o.Price, Bounds: h.o.Bounds, Task: t,
 	}, func(ctx context.Context) (provider.CallInfo, json.RawMessage, error) {
 		r, err := h.o.Embedder.Embed(ctx, provider.EmbedRequest{Items: items})
 		if err != nil {
@@ -154,7 +203,7 @@ func (h *VectorHandler) Handle(ctx context.Context, t worker.Task) (worker.Commi
 		return nil, providerstep.Failure(ctx, err)
 	}
 	e := vectors.Embedding{SpaceID: h.o.Space.ID, ProfileID: p.ID,
-		Input: vectors.Input{Scope: vectors.ScopeFull, Source: &ref, ArtifactID: d.Artifact.ID}, Vector: vec}
+		Input: built.Input, Vector: vec}
 	if err := e.Validate(h.o.Space); err != nil {
 		if len(vec) != h.o.Space.Dimension {
 			return nil, providerstep.Classified(jobs.ClassUnsupportedCapability, "dimension_unsupported",

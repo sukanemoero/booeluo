@@ -68,14 +68,29 @@ type Ticket struct {
 // Admit reserves an attempt. Paid attempts wait for the in-process paid
 // slot (bounded by ctx) before reserving.
 func (g *Gate) Admit(ctx context.Context, r ReserveRequest) (*Ticket, error) {
+	return g.admit(ctx, r, false)
+}
+
+func (g *Gate) admit(ctx context.Context, r ReserveRequest, tryLocal bool) (*Ticket, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	r.Phase = g.phase
 	free := r.Free || IsFree(r.Model)
 	r.Free = free
 	if !free {
-		select {
-		case g.paid <- struct{}{}:
-		case <-ctx.Done():
-			return nil, ctx.Err()
+		if tryLocal {
+			select {
+			case g.paid <- struct{}{}:
+			default:
+				return nil, &RefusedError{Reason: "local paid capacity is busy", Concurrency: true}
+			}
+		} else {
+			select {
+			case g.paid <- struct{}{}:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
 		}
 	}
 	// The reservation itself is never interrupted by the caller's
@@ -244,16 +259,30 @@ type Call func(ctx context.Context) (provider.CallInfo, json.RawMessage, error)
 //
 // It returns call's error (or a classified admission error).
 func (g *Gate) Execute(ctx context.Context, rec Recorder, spec Spec, call Call) (Settlement, error) {
+	jobs.ReportPhase(ctx, jobs.PhaseBudgetReservation)
 	r := spec.Record
-	t, err := g.Admit(ctx, ReserveRequest{Capability: string(r.Capability), Model: r.Model, LogicalID: r.LogicalID,
+	account := ""
+	// Only audited durable job work can be safely deferred. Synchronous
+	// search/rerank and legacy ledgers retain their existing behavior.
+	if r.JobID != "" && r.StepID != "" && r.FencingToken > 0 && rec != nil && spec.Billing != BillingFree && !IsFree(r.Model) {
+		if native, ok := g.ledger.(interface{ CapacityAccount() string }); ok {
+			account = native.CapacityAccount()
+		}
+	}
+	t, err := g.admit(ctx, ReserveRequest{Capability: string(r.Capability), Model: r.Model, LogicalID: r.LogicalID,
 		EstUSD: r.EstimatedUSD, Upstream: spec.Upstream, Purpose: spec.Purpose, FixtureRef: spec.FixtureRef,
-		PriceSnapshot: spec.PriceSnapshot, Bounds: spec.Bounds, Free: spec.Billing == BillingFree})
+		PriceSnapshot: spec.PriceSnapshot, Bounds: spec.Bounds, Free: spec.Billing == BillingFree}, account != "")
 	if err != nil {
+		var refused *RefusedError
+		if account != "" && errors.As(err, &refused) && refused.Concurrency {
+			return Settlement{}, &jobs.CapacityWait{Account: account}
+		}
 		return Settlement{}, AdmissionError(err)
 	}
 	st := Settlement{ReservationID: t.Reservation.ID, Attempt: t.Reservation.Attempt, ReservedUSD: t.Reservation.ReservedUSD}
 	r.LedgerAttempt, r.ReservationRef, r.ReservedUSD, r.Free = t.Reservation.Attempt, t.Reservation.ID, t.Reservation.ReservedUSD, t.Free
 	if rec != nil {
+		jobs.ReportPhase(ctx, jobs.PhaseProviderRecord)
 		id, err := rec.Begin(ctx, r)
 		if err != nil {
 			st.Status, st.ActualUSD = SettleFailed, "0"
@@ -263,7 +292,11 @@ func (g *Gate) Execute(ctx context.Context, rec Recorder, spec Spec, call Call) 
 		st.RecordID = id
 	}
 
+	jobs.ReportPhase(ctx, jobs.PhaseProviderCall)
 	info, summary, callErr := call(ctx)
+	if callErr == nil {
+		jobs.ReportPhase(ctx, jobs.PhaseProviderSettlement)
+	}
 	res := decide(info, callErr, t.Free)
 	if spec.Billing == BillingEstimated && !t.Free && res.CostStatus == CostUnknown && res.Settlement == string(SettleUnknown) &&
 		res.State != StateUnknown {
@@ -289,6 +322,9 @@ func (g *Gate) Execute(ctx context.Context, rec Recorder, spec Spec, call Call) 
 			g.log.Error("provider request record could not be finished", "record_id", st.RecordID, "error", err)
 		}
 		cancel()
+	}
+	if callErr == nil && st.SettleErr == nil {
+		jobs.ReportPhase(ctx, jobs.PhaseHandlerFinalize)
 	}
 	return st, callErr
 }

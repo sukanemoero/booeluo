@@ -57,7 +57,8 @@ func (s *Server) defaultUploadPlan(plans []views.AIPlan) string {
 	if jobs.StoresPermanently(def) && ok[def] {
 		return def
 	}
-	for _, v := range []string{jobs.P2SemanticV3PlanVersion, jobs.P2SemanticV2PlanVersion,
+	for _, v := range []string{jobs.P2FineGrainedPlanVersion, jobs.P2RepresentationPlanVersion,
+		jobs.P2SemanticV3PlanVersion, jobs.P2SemanticV2PlanVersion,
 		jobs.P1StorageMetadataPlanVersion, jobs.P1StoragePlanVersion} {
 		if ok[v] {
 			return v

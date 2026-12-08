@@ -85,6 +85,9 @@ type stepError struct {
 	Code     string `json:"code"`
 	// Class is the typed failure class (runtime S2), when recorded.
 	Class string `json:"class,omitempty"`
+	// Message uses the same public-message filter as the failure history.
+	Message        string `json:"message,omitempty"`
+	RetryScheduled bool   `json:"retry_scheduled"`
 }
 
 type stepView struct {
@@ -100,6 +103,9 @@ type stepView struct {
 	FinishedAt  *string    `json:"finished_at"`
 	DueAt       *string    `json:"due_at"`
 	Error       *stepError `json:"error"`
+
+	Execution *executionView `json:"execution,omitempty"`
+
 	// Runtime S2 fields (runtime_views.go).
 	stepRuntimeView
 }
@@ -158,10 +164,10 @@ func viewStep(st jobs.Step) stepView {
 	if st.State == jobs.StateRetryWait {
 		v.DueAt = optTimestamp(st.DueAt)
 	}
-	// Only the category and code are exposed: the stored message is meant
-	// to be safe, but codes are the stable contract.
+	// Codes are the stable contract; never expose an unfiltered message.
 	if st.ErrorCode != "" {
-		v.Error = &stepError{Category: string(st.ErrorCategory), Code: st.ErrorCode, Class: string(st.FailureClass)}
+		v.Error = &stepError{Category: string(st.ErrorCategory), Code: st.ErrorCode, Class: string(st.FailureClass),
+			Message: jobs.SafeMessage(st.ErrorMessage), RetryScheduled: st.State == jobs.StateRetryWait}
 	}
 	v.stepRuntimeView = runtimeStep(st)
 	return v
@@ -452,6 +458,7 @@ func (s *Server) getJob(w http.ResponseWriter, r *http.Request, p *principal) {
 		s.storeError(w, r, "get security", err)
 		return
 	}
+	s.executionSnapshot(r.Context(), &snap, j, steps)
 	s.writeJSON(w, r, http.StatusOK, snap)
 }
 
