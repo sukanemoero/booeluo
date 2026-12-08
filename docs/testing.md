@@ -207,7 +207,7 @@ BOOELUO_ACC_PROJECT=booeluo-acc-storage tests/acceptance/storage.sh test '^TestA
 BOOELUO_ACC_PROJECT=booeluo-acc-storage tests/acceptance/storage.sh down
 ```
 
-`BOOELUO_ACC_MOEBOORU_IMAGE_TAG` defaults to the tag of `deploy/moebooru/booru.mk` (`fc5b4e28-b2`). Ports (all on 127.0.0.1, overridable): `BOOELUO_ACC_PG_PORT` 55460, `BOOELUO_ACC_NATS_PORT` 54250, `BOOELUO_ACC_BOORU_PORT` 18310, `BOOELUO_ACC_BOORU_PG_PORT` 55461, `BOOELUO_ACC_BOORU_PROXY_PORT` 18311. Test-only secrets live in `BOOELUO_ACC_STATE_DIR` (default `${TMPDIR:-/tmp}/booeluo-acc/<project>-storage`); `deploy/secrets/` is never read. `BOOELUO_ACC_RACE=1` builds race-instrumented binaries, `BOOELUO_ACC_KEEP=1` leaves everything up, `BOOELUO_ACC_TIMEOUT` sets the `go test` timeout (default 90m). A full run takes about 15 minutes (retention is at least 1m, AckWait 60s, `stale_dispatch_after` 30s). The scenario list and what each asserts is in [STORAGE.md](../tests/acceptance/STORAGE.md#scenario-map); the status per scenario is in [acceptance.md](acceptance.md#p1-storage-fault-matrix).
+`BOOELUO_ACC_MOEBOORU_IMAGE_TAG` defaults to the tag of `deploy/moebooru/booru.mk` (`fc5b4e28-b2-wb2`). Ports (all on 127.0.0.1, overridable): `BOOELUO_ACC_PG_PORT` 55460, `BOOELUO_ACC_NATS_PORT` 54250, `BOOELUO_ACC_BOORU_PORT` 18310, `BOOELUO_ACC_BOORU_PG_PORT` 55461, `BOOELUO_ACC_BOORU_PROXY_PORT` 18311. Test-only secrets live in `BOOELUO_ACC_STATE_DIR` (default `${TMPDIR:-/tmp}/booeluo-acc/<project>-storage`); `deploy/secrets/` is never read. `BOOELUO_ACC_RACE=1` builds race-instrumented binaries, `BOOELUO_ACC_KEEP=1` leaves everything up, `BOOELUO_ACC_TIMEOUT` sets the `go test` timeout (default 90m). A full run takes about 15 minutes (retention is at least 1m, AckWait 60s, `stale_dispatch_after` 30s). The scenario list and what each asserts is in [STORAGE.md](../tests/acceptance/STORAGE.md#scenario-map); the status per scenario is in [acceptance.md](acceptance.md#p1-storage-fault-matrix).
 
 ## Topology matrix
 
@@ -279,3 +279,11 @@ All four `DRILL_*` variables are required (no default can reach a real installat
 **Fixes from the P1 security review** ([security.md](security.md#recent-fixes)): never-sent storage uploads discarded after the retention (`TestIntegrationStorageDiscardNeverSent`, `TestIntegrationStorageDiscardKeepsSent`, `TestIntegrationStorageDiscardRacesRetry`, `TestJobStorageViewDiscarded`, `TestStagedUploadReleaseRules`), the per-principal staging quota (`TestUploadPrincipalQuota`, `TestUploadPrincipalQuotaRefusedAtCommit`, `TestReserveForPrincipal`, `TestIntegrationCreateStagedPrincipalQuota`), the metadata refresh cooldown (`TestRefreshMetadataCooldown`, `TestIntegrationMetadataRefreshCooldown`) and the `actor` field withheld from non-admin event streams (`TestStorageEventsHideActor`).
 
 Not covered yet: network partitions between hosts, the role containers with TLS (`deploy/compose.tls.yaml` is only rendered), mTLS against real servers, Docker as the engine (every container run used Podman), and multi-host or high-availability operation (out of scope). External PostgreSQL and NATS are exercised by the topology matrix (cases with count 0).
+
+## Automatic writeback acceptance
+
+Use the tests and disposable fixture matrix in [Automatic tag writeback](writeback.md#verification).
+Run the PostgreSQL-backed tests as well as the live guard v2 tests; fake
+Booru tests alone cannot establish safe concurrent native edits. Verify
+migration 0027 on a database already at 0026 and preserve old approvals,
+origins and suppressions as audit records, without activating old requests.

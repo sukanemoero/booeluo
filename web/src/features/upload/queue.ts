@@ -53,6 +53,7 @@ export interface ItemMeta {
   plan: string
   batch: string
   externalTransfer: boolean
+  writebackOptOut?: boolean
 }
 
 export interface QueueItem extends ItemMeta {
@@ -111,10 +112,10 @@ export type Action =
   | { type: 'clearCompleted' }
   | { type: 'restore'; items: QueueItem[] }
 
-export function idempotencyKey(plan: string, sha256: string): string {
+export function idempotencyKey(plan: string, sha256: string, optOut = false): string {
   // Scoped per principal and endpoint by the server; content + plan make a
   // re-added identical file a replay instead of a second job.
-  return `ui-${plan}-${sha256.slice(0, 48)}`
+  return `ui-${plan}-${sha256.slice(0, 48)}${optOut ? '-wb0' : ''}`
 }
 
 /** The server refused the upload because the plan cannot run there (400). */
@@ -187,7 +188,7 @@ export function reducer(s: QueueState, a: Action): QueueState {
     case 'hashed':
       return upd(s, a.id, (it) => {
         if (it.phase !== 'hashing') return it
-        const key = idempotencyKey(it.plan, a.sha256)
+        const key = idempotencyKey(it.plan, a.sha256, it.writebackOptOut)
         const twin = findActiveTwin(s, it, key)
         if (twin) return { ...it, sha256: a.sha256, key, phase: 'duplicate', duplicateOf: twin.id }
         return { ...it, sha256: a.sha256, key, phase: 'waiting' }
@@ -198,10 +199,10 @@ export function reducer(s: QueueState, a: Action): QueueState {
       )
     case 'setMeta':
       return upd(s, a.id, (it) => {
-        if (it.phase !== 'waiting' && it.phase !== 'hashing') return it
+        if ((it.phase !== 'waiting' && it.phase !== 'hashing') || it.attempts > 0) return it
         const n = { ...it, ...a.meta }
         if (n.sha256) {
-          n.key = idempotencyKey(n.plan, n.sha256)
+          n.key = idempotencyKey(n.plan, n.sha256, n.writebackOptOut)
           const twin = findActiveTwin(s, n, n.key)
           if (twin) return { ...n, phase: 'duplicate', duplicateOf: twin.id }
         }
@@ -212,7 +213,7 @@ export function reducer(s: QueueState, a: Action): QueueState {
       // the same bytes are queued again under another plan (a new key).
       return upd(s, a.id, (it) => {
         if (it.phase !== 'rejected' || it.error?.code !== PLAN_UNAVAILABLE || !it.sha256 || !a.hasFile || a.plan === it.plan) return it
-        const key = idempotencyKey(a.plan, it.sha256)
+        const key = idempotencyKey(a.plan, it.sha256, it.writebackOptOut)
         const n: QueueItem = { ...it, plan: a.plan, key, error: null, sent: 0 }
         const twin = findActiveTwin(s, n, key)
         return twin ? { ...n, phase: 'duplicate', duplicateOf: twin.id } : { ...n, phase: 'waiting' }

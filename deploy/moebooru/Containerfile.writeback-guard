@@ -1,4 +1,4 @@
-# Optional Moebooru image with the booeluo writeback guard (S5).
+# Compatibility build of the guard-v2 image. The regular image now includes it.
 #
 # Derived from the regular image (deploy/moebooru/Containerfile, built by
 # `make booru-image`); adds only config/initializers/zz_booeluo_writeback_guard.rb
@@ -9,7 +9,7 @@
 #
 #   podman build --build-arg BASE_TAG=fc5b4e28-b2 \
 #     -f deploy/moebooru/Containerfile.writeback-guard \
-#     -t localhost/booeluo/moebooru:fc5b4e28-b2-wb1 deploy/moebooru
+#     -t localhost/booeluo/moebooru:fc5b4e28-b2-wb2 deploy/moebooru
 ARG BASE_TAG=fc5b4e28-b2
 FROM localhost/booeluo/moebooru:${BASE_TAG}
 COPY booeluo_writeback_guard.rb /app/config/initializers/zz_booeluo_writeback_guard.rb

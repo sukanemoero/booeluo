@@ -90,7 +90,7 @@ func (s *Service) AddHumanObservation(ctx context.Context, v knowledge.Viewer, a
 	if err != nil {
 		return "", knowledge.RebuildResult{}, err
 	}
-	res, err := s.rebuild(ctx, v, ref, nil)
+	res, err := s.rebuild(ctx, v, ref, nil, nil)
 	return id, res, err
 }
 
@@ -134,16 +134,16 @@ func (s *Service) RebuildSnapshot(ctx context.Context, v knowledge.Viewer, asset
 	if err != nil {
 		return knowledge.RebuildResult{}, err
 	}
-	return s.rebuild(ctx, v, ref, nil)
+	return s.rebuild(ctx, v, ref, nil, nil)
 }
 
 // RebuildFenced is the worker path: the commit is fenced by the producing
 // attempt's lease and the revision's generation.
 func (s *Service) RebuildFenced(ctx context.Context, l jobs.Lease, ref content.RevisionRef) (knowledge.RebuildResult, error) {
-	return s.rebuild(ctx, knowledge.Viewer{Admin: true, Principal: "system"}, ref, &l)
+	return s.rebuild(ctx, knowledge.Viewer{Admin: true, Principal: "system"}, ref, &l, nil)
 }
 
-func (s *Service) rebuild(ctx context.Context, v knowledge.Viewer, ref content.RevisionRef, lease *jobs.Lease) (knowledge.RebuildResult, error) {
+func (s *Service) rebuild(ctx context.Context, v knowledge.Viewer, ref content.RevisionRef, lease *jobs.Lease, intent *knowledge.WritebackIntent) (knowledge.RebuildResult, error) {
 	obs, err := s.st.ActiveObservations(ctx, ref.AssetID, ref.Revision)
 	if err != nil {
 		return knowledge.RebuildResult{}, err
@@ -188,7 +188,7 @@ func (s *Service) rebuild(ctx context.Context, v knowledge.Viewer, ref content.R
 	if len(raw) > evidence.MaxSnapshotBytes {
 		return knowledge.RebuildResult{}, fmt.Errorf("%w: snapshot content exceeds %d bytes", jobs.ErrInvalidArgument, evidence.MaxSnapshotBytes)
 	}
-	res, err := s.st.CommitSnapshot(ctx, lease, knowledge.SnapshotCommit{Ref: ref, PolicyVersion: s.policy.Version,
+	res, err := s.st.CommitSnapshot(ctx, lease, knowledge.SnapshotCommit{Ref: ref, Writeback: intent, PolicyVersion: s.policy.Version,
 		ObservationIDs: f.Adopted, Content: raw, ImageNodeID: imageNode, Edges: edges})
 	if err != nil {
 		return res, err
@@ -334,4 +334,18 @@ func (s *Service) SplitEntity(ctx context.Context, v knowledge.Viewer, nodeID st
 		return knowledge.EntityChange{}, fmt.Errorf("%w: display name 1..256 bytes and note up to %d bytes", jobs.ErrInvalidArgument, knowledge.MaxNoteLen)
 	}
 	return s.st.SplitEntity(ctx, v.Principal, nodeID, req)
+}
+
+// RebuildSnapshotWithWriteback is only called by the explicit authenticated
+// admin rebuild endpoint after admission. Background reconciliation calls the
+// existing RebuildSnapshot method and never creates a writeback intent.
+func (s *Service) RebuildSnapshotWithWriteback(ctx context.Context, v knowledge.Viewer, assetID string, revision int, intent *knowledge.WritebackIntent) (knowledge.RebuildResult, error) {
+	if !v.Admin {
+		return knowledge.RebuildResult{}, jobs.ErrInvalidArgument
+	}
+	ref, err := s.st.StoredRevision(ctx, v, assetID, revision)
+	if err != nil {
+		return knowledge.RebuildResult{}, err
+	}
+	return s.rebuild(ctx, v, ref, nil, intent)
 }

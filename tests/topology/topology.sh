@@ -53,7 +53,7 @@
 #                        base+10*i .. +4, the separate Moebooru base+90..
 #   TOPO_IMAGE_TAG       processing image tag (default 0.1.0-p0-topo); built by
 #                        compose-up (cache reused), never removed here
-#   TOPO_MOEBOORU_IMAGE_TAG  existing Moebooru image tag (default fc5b4e28-b2;
+#   TOPO_MOEBOORU_IMAGE_TAG  existing Moebooru image tag (default fc5b4e28-b2-wb2;
 #                        never built here: make booru-image first)
 #   TOPO_STATE_DIR       state/secrets root (default ${TMPDIR:-/tmp}/booeluo-topo)
 #   TOPO_LOG_DIR         per-case logs (default <state>/logs)
@@ -74,7 +74,7 @@ CASES=${TOPO_CASES:-0:0 0:1 1:0 1:1 2:0 2:1}
 STORAGE_CASES=${TOPO_STORAGE_CASES:-2:1 0:0}
 PORT_BASE=${TOPO_PORT_BASE:-56500}
 IMAGE_TAG=${TOPO_IMAGE_TAG:-0.1.0-p0-topo}
-MB_TAG=${TOPO_MOEBOORU_IMAGE_TAG:-fc5b4e28-b2}
+MB_TAG=${TOPO_MOEBOORU_IMAGE_TAG:-fc5b4e28-b2-wb2}
 STATE_ROOT=${TOPO_STATE_DIR:-${TMPDIR:-/tmp}/booeluo-topo}
 LOG_DIR=${TOPO_LOG_DIR:-$STATE_ROOT/logs}
 PG_IMAGE=docker.io/pgvector/pgvector:0.8.7-pg18-bookworm@sha256:38681dc6eaf55308e2a4c6de392d131652dcfac70e1263e35cd9b5ea3fe39782

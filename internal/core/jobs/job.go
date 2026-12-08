@@ -65,6 +65,7 @@ type StepSpec struct {
 
 // NewJob is an accepted job request with its bound immutable plan.
 type NewJob struct {
+	WritebackOptOut bool
 	// Principal and Scope identify the caller and endpoint the idempotency
 	// key belongs to.
 	Principal      string
@@ -181,18 +182,21 @@ func ValidateLeaseDuration(d time.Duration) error {
 
 // Job is the durable state of an accepted job.
 type Job struct {
-	ID              string
-	Principal       string
-	Scope           string
-	IdempotencyKey  string
-	RequestHash     [32]byte
-	AssetID         string
-	AssetRevision   int
-	AssetGeneration int64
-	PlanVersion     string
-	Plan            json.RawMessage
-	State           State
-	TraceID         string
+	WritebackOptOut   bool
+	WritebackRevision *int64
+	WritebackReason   string
+	ID                string
+	Principal         string
+	Scope             string
+	IdempotencyKey    string
+	RequestHash       [32]byte
+	AssetID           string
+	AssetRevision     int
+	AssetGeneration   int64
+	PlanVersion       string
+	Plan              json.RawMessage
+	State             State
+	TraceID           string
 	// RetryCount counts explicit job retries (JobStore.Retry).
 	RetryCount        int
 	LastEventSeq      int64

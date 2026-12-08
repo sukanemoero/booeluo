@@ -297,7 +297,7 @@ func serve(ctx context.Context, cfg *config.Config, log *slog.Logger) (err error
 	stores.Regions = postgres.NewRegionReadService(pool)
 	stores.Transfers = postgres.NewTransferStore(pool)
 	stores.Analysis = jobStore
-	// S5: writeback ledger (off by default; production refuses sends) and
+	// S5: guarded automatic writeback and
 	// the integrity watchdog's status/operator routes. The watchdog loop
 	// itself runs in worker-metadata.
 	var booruClient *moebooru.Client
@@ -306,11 +306,23 @@ func serve(ctx context.Context, cfg *config.Config, log *slog.Logger) (err error
 			return err
 		}
 	}
-	s5, err := s5wire.Open(pool, booruClient, cfg.Writeback, cfg.Lifecycle, log)
+	s5, err := s5wire.OpenLazy(pool, booruClient, cfg.Writeback, cfg.Lifecycle, log)
 	if err != nil {
 		return err
 	}
 	stores.Writeback, stores.Lifecycle = s5.Writeback, s5.Lifecycle
+	// Preserve offline startup and initialize the durable default only after
+	// the schema is ready. Bootstrap never changes an existing setting.
+	checks[1].Checker = corehealth.CheckFunc(schema.Name(), func(ctx context.Context) corehealth.Result {
+		r := schema.Check(ctx)
+		if r.Status != corehealth.StatusOK {
+			return r
+		}
+		if err := s5.Writeback.Bootstrap(ctx, cfg.Writeback.Enabled()); err != nil {
+			return corehealth.Failing(corehealth.CodeDatabaseUnavailable, err)
+		}
+		return corehealth.OK()
+	})
 	log.Info("writeback and lifecycle routes enabled", "writeback_mode", cfg.Writeback.Mode,
 		"writeback_production", cfg.Writeback.IsProduction(), "booru_client", booruClient != nil)
 	closeWeb, err := webWiring(cfg, pool, booruClient, &stores, &opts, log)

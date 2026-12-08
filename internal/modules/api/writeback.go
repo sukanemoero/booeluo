@@ -50,6 +50,7 @@ var (
 )
 
 var writebackRouteTable = []routeSpec{
+	{http.MethodPatch, "/v1/writeback/settings", authAdmin, false, (*Server).updateWritebackSettings},
 	{http.MethodGet, "/v1/writeback/status", authAdmin, false, (*Server).writebackStatus},
 	{http.MethodGet, "/v1/writeback/proposals", authAdmin, false, (*Server).listProposals},
 	{http.MethodGet, "/v1/writeback/proposals/{id}", authAdmin, false, (*Server).getProposal},
@@ -248,6 +249,8 @@ func (s *Server) writebackStatus(w http.ResponseWriter, r *http.Request, _ *prin
 	}
 	s.writeJSON(w, r, http.StatusOK, map[string]any{
 		"mode": st.Mode, "production": st.Production, "sending_allowed": st.SendingAllowed,
+		"enabled": st.Settings.Enabled, "revision": st.Settings.Revision, "effective_state": st.EffectiveState, "blocked_reason": st.BlockedReason,
+		"updated_at": timestamp(st.Settings.UpdatedAt), "updated_by": st.Settings.UpdatedBy, "requests_by_state": st.Requests,
 		"requires_verified_cas": st.RequiresVerifiedCAS, "allow_unguarded_review_send": st.AllowUnguardedReviewSend,
 		"booru_instance": st.Instance, "capability": capView,
 		"policy": map[string]any{"version": st.Policy.Version, "technical": viewDomain(st.Policy.Technical),

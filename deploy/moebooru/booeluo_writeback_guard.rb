@@ -1,7 +1,4 @@
-# booeluo writeback guard (S5, optional deployment-local patch). Installed as
-# config/initializers/zz_booeluo_writeback_guard.rb by
-# deploy/moebooru/Containerfile.writeback-guard (a separate image tag; the
-# default image does not contain it).
+# booeluo writeback guard v2, installed in the pinned normal image.
 #
 # Problem (reports/writeback-spike.md, upstream
 # fc5b4e2810d799075cfc28b350d6a819ea8f3100): Post#commit_tags (after_save)
@@ -31,27 +28,36 @@
 # the precondition actively (a mismatching expected set must answer 409)
 # before relying on it.
 module BooeluoWritebackGuard
-  VERSION = 1
+  VERSION = 2
   PARAM = "booeluo_expected_tags".freeze
   THREAD_KEY = :booeluo_expected_tags
+  ADDITIVE_KEY = :booeluo_additive_writeback
+  ADDITIVE_PATH = "/booeluo/writeback_tags.json".freeze
+  PLAIN_TAG = /\A[a-z0-9_()!?'.][a-z0-9_()!?'.-]{0,99}\z/
+  RESERVED = %w[hold unhold show hide flag q s e tagme].freeze
 
   class PreconditionFailed < StandardError; end
+  class NonAdditive < StandardError; end
 
   def self.capabilities
     {
       booeluo_writeback_guard: VERSION,
       post_row_lock: true,
       expected_tags_precondition: PARAM,
-      precondition_status: 409
+      precondition_status: 409,
+      additive_path: ADDITIVE_PATH
     }
   end
 
-  def self.with_expected(value)
+  def self.with_expected(value, additive: false)
     previous = Thread.current[THREAD_KEY]
+    previous_additive = Thread.current[ADDITIVE_KEY]
     Thread.current[THREAD_KEY] = value
+    Thread.current[ADDITIVE_KEY] = additive
     yield
   ensure
     Thread.current[THREAD_KEY] = previous
+    Thread.current[ADDITIVE_KEY] = previous_additive
   end
 
   module PostLock
@@ -71,21 +77,60 @@ module BooeluoWritebackGuard
         have = locked.to_s.scan(/\S+/).uniq.sort
         raise BooeluoWritebackGuard::PreconditionFailed, "tags changed" if want != have
       end
-      super
+      additive = Thread.current[BooeluoWritebackGuard::ADDITIVE_KEY]
+      before = locked.to_s.split
+      if additive
+        # Reject alias substitutions instead of recording misleading origins.
+        # Implications may add plain tags, but must not change existing tags.
+        canonical = TagAlias.to_aliased(new_tags)
+        implied = TagImplication.with_implied(canonical)
+        unless canonical.sort == new_tags.uniq.sort && implied.all? { |tag| BooeluoWritebackGuard.plain_tag?(tag) }
+          raise BooeluoWritebackGuard::NonAdditive, "canonical plain tags required"
+        end
+      end
+      result = super
+      if additive && !(before - self[:cached_tags].to_s.split).empty?
+        # Raising inside the save transaction rolls back alias-induced removal.
+        raise BooeluoWritebackGuard::NonAdditive, "existing tags must be preserved"
+      end
+      result
     end
   end
 
   module ControllerHook
     def self.included(base)
+      base.prepend_before_action :booeluo_validate_additive, only: [ :update ]
       base.around_action :booeluo_expected_tags_scope, only: [ :update ]
       base.rescue_from BooeluoWritebackGuard::PreconditionFailed, with: :booeluo_precondition_failed
+      base.rescue_from BooeluoWritebackGuard::NonAdditive, with: :booeluo_non_additive
     end
 
     private
 
+    def booeluo_validate_additive
+      return unless request.path_parameters[:booeluo_additive_writeback] == true
+      allowed = %w[controller action format id username api_key authenticity_token post booeluo_expected_tags booeluo_additive_writeback]
+      fields = params[:post]
+      expected = params[BooeluoWritebackGuard::PARAM]
+      valid = request.post? && (params.keys - allowed).empty? &&
+        params[:id].to_s.match?(/\A[1-9][0-9]*\z/) &&
+        params.key?(BooeluoWritebackGuard::PARAM) && expected.is_a?(String) && expected.bytesize <= 101000 && expected.split.length <= 1000 &&
+        fields.is_a?(ActionController::Parameters) && (fields.keys - %w[tags old_tags]).empty? &&
+        fields.key?(:old_tags) && fields[:old_tags] == "" && fields[:tags].is_a?(String) &&
+        fields[:tags].bytesize <= 6464 && fields[:tags].split.length <= 64 &&
+        fields[:tags].split.all? { |tag| BooeluoWritebackGuard.plain_tag?(tag) }
+      unless valid
+        render json: { success: false, reason: "booeluo_invalid_additive_request" }, status: :unprocessable_entity
+      end
+    end
+
+    def booeluo_non_additive
+      render json: { success: false, reason: "booeluo_non_additive_result" }, status: :unprocessable_entity
+    end
+
     def booeluo_expected_tags_scope(&block)
       if params.key?(BooeluoWritebackGuard::PARAM)
-        BooeluoWritebackGuard.with_expected(params[BooeluoWritebackGuard::PARAM].to_s, &block)
+        BooeluoWritebackGuard.with_expected(params[BooeluoWritebackGuard::PARAM].to_s, additive: request.path_parameters[:booeluo_additive_writeback] == true, &block)
       else
         BooeluoWritebackGuard.with_expected(nil, &block)
       end
@@ -101,6 +146,10 @@ module BooeluoWritebackGuard
     end
   end
 
+  def self.plain_tag?(tag)
+    tag.is_a?(String) && tag.match?(PLAIN_TAG) && !RESERVED.include?(tag)
+  end
+
   def self.install!
     return if Post.instance_variable_get(:@booeluo_writeback_guard)
 
@@ -113,6 +162,7 @@ end
 # Static capability description (no authentication, no data): a plain Rack
 # endpoint, so no controller (and no helper loading) is involved.
 Rails.application.routes.prepend do
+  post "booeluo/writeback_tags.json", to: "post#update", defaults: { format: "json", booeluo_additive_writeback: true }
   get "booeluo/writeback_capabilities(.:format)",
       to: lambda { |_env|
         [ 200, { "content-type" => "application/json; charset=utf-8", "cache-control" => "no-store" },

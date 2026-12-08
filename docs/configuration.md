@@ -46,7 +46,7 @@ The normal limit is 16 MiB and 16,777,216 pixels. The API upload limit, security
 
 AI is off by default and the library works without it. To enable it you create a provider file and a key file and set `BOOELUO_AI_ENABLED=true` in `deploy/.env`; no application YAML has to be edited. The configuration procedure is in [installation.md](installation.md#ai-providers); for an existing library follow [AI services](operations.md#ai-services). Environment values override the relevant `.env` settings. Export an absolute `BOOELUO_SECRETS_DIR` in the shell, not just in `.env`; the default AI key directory follows it. Every AI setting is described under [AI providers](#ai-providers).
 
-Enabling AI does not by itself spend money or send an image anywhere: paid calls reserve an estimate against the configured budget before dispatch, and an image is sent to a provider only when external transfer was approved for it. Automatic AI tag writeback to Moebooru is off by default; do not bypass the production send restriction or its guard.
+Enabling AI does not by itself spend money or send an image anywhere: paid calls reserve an estimate against the configured budget before dispatch, and an image is sent to a provider only when external transfer was approved for it. New eligible semantic work inherits automatic additive writeback. Guard v2 is mandatory in every environment, independently of external AI transfer approval. See [Automatic tag writeback](writeback.md).
 
 ### Root configuration preview
 
@@ -1167,3 +1167,16 @@ BOOELUO_POSTGRES_HOST=db.internal BOOELUO_NATS_URL=tls://nats.internal:4222 \
 ```
 
 Start order: `migrate` waits for `postgres` and `nats` to be healthy, and `api`, `coordinator`, `outbox`, `worker-embedding` and the opt-in `worker-ingestion` and `worker-metadata` wait for `migrate` to exit 0 (`service_completed_successfully`); the roles also wait for the bundled services they use to be healthy. All `depends_on` entries on `postgres` and `nats` are marked `required: false`, so a disabled profile does not block anything and the roles connect to the external services instead. `make compose-up` (`up --wait`) then waits until every role's health check passes, which with external services means they are reachable, migrated and, for NATS, connected. Running against external services is exercised end to end by the topology matrix (cases with count 0, [testing.md](testing.md#topology-matrix)).
+
+## Automatic tag writeback
+
+`writeback.enabled` seeds the durable administrator switch once (default true
+unless an explicit legacy mode disables it). The API and worker-metadata
+share this state; after initialization use `PATCH /v1/writeback/settings`.
+`writeback.interval` defaults to `1m`, `writeback.batch` to `16`,
+`writeback.max_attempts` to `3`, `writeback.max_tags_per_send` to `16`,
+`writeback.capability_ttl` to `10m`, and `writeback.sending_timeout` to `5m`.
+The old `mode` field is only a compatibility seed. Do not set
+`allow_unguarded_reviewed_send: true`. `production` remains true by default;
+there is no unguarded automatic-send exception. The AI Compose overlay mounts
+the API's Booru service key. See [deployment and verification](writeback.md).

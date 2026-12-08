@@ -86,6 +86,7 @@ export function UploadPage() {
   const [batch, setBatch] = useState(newBatchLabel)
   // Explicit per page visit: never pre-checked, never implied by AI being enabled.
   const [externalTransfer, setExternalTransfer] = useState(false)
+  const [writebackOptOut, setWritebackOptOut] = useState(false)
   const [switched, setSwitched] = useState<{ from: string; to: string; reason: string } | null>(null)
   const [drag, setDrag] = useState(false)
   const files = useRef<HTMLInputElement>(null)
@@ -117,7 +118,7 @@ export function UploadPage() {
   const canAdd = batchOk && plan !== null
   const add = (list: FileList | File[] | null) => {
     if (!list || !batchOk || plan === null) return
-    const meta: ItemMeta = { plan, batch, externalTransfer }
+    const meta: ItemMeta = { plan, batch, externalTransfer, writebackOptOut }
     const n = uploadRunner.addFiles(Array.from(list), meta)
     if (n) toast(`${n} file${n === 1 ? '' : 's'} added to the queue`, 'info')
   }
@@ -229,6 +230,10 @@ export function UploadPage() {
           <label className="check">
             <input type="checkbox" checked={externalTransfer} onChange={(e) => setExternalTransfer(e.target.checked)} />
             <span>Approve sending these images to the configured external AI provider</span>
+          </label>
+          <label className="check">
+            <input type="checkbox" checked={writebackOptOut} onChange={(e) => setWritebackOptOut(e.target.checked)} />
+            <span>Do not write back tags for these uploads</span>
           </label>
           {!externalTransfer && aiPlan && (
             <p className="small muted">Without approval, AI steps that need an external provider are not sent and are shown as “not sent”.</p>
@@ -349,6 +354,7 @@ function QueueRow({ it, plans }: { it: QueueItem; plans: readonly PlanOption[] }
             </>
           )}
           {it.externalTransfer ? ' · external AI approved' : ''}
+          {it.writebackOptOut ? ' · no tag writeback' : ''}
           {it.jobId && (
             <>
               {' '}
@@ -375,6 +381,11 @@ function QueueRow({ it, plans }: { it: QueueItem; plans: readonly PlanOption[] }
                 onChange={(e) => uploadRunner.dispatch({ type: 'setMeta', id: it.id, meta: { externalTransfer: e.target.checked } })}
               />
               <span>Approve external AI transfer</span>
+            </label>
+            <label className="check">
+              <input type="checkbox" checked={it.writebackOptOut === true} disabled={it.attempts > 0}
+                onChange={(e) => uploadRunner.dispatch({ type: 'setMeta', id: it.id, meta: { writebackOptOut: e.target.checked } })} />
+              <span>Do not write back tags for this upload</span>
             </label>
           </details>
         )}

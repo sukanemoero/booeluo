@@ -105,6 +105,7 @@ func Load(opts LoadOptions) (*Config, error) {
 	cfg.API.Postgres, cfg.Coordinator.Postgres, cfg.Outbox.Postgres = PostgresOverride{}, PostgresOverride{}, PostgresOverride{}
 	// The Booru client settings survive only for a role that requires
 	// them; the native database blocks never do.
+	cfg.BooruConfigured = cfg.Booru.Enabled
 	booruClient := BooruConfig{}
 	if cfg.Requires(DependencyBooru) {
 		booruClient = cfg.Booru

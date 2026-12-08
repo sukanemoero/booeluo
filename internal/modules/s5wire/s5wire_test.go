@@ -28,8 +28,8 @@ var (
 
 func TestOptionsMapping(t *testing.T) {
 	o := WritebackOptions(defaultWB)
-	if o.Mode != writeback.ModeOff || !o.Production || o.AllowUnguardedReviewedSend {
-		t.Fatalf("writeback must be off and production by default: %+v", o)
+	if o.Mode != writeback.ModeGuardedAuto || !o.Automatic || !o.Production || o.AllowUnguardedReviewedSend {
+		t.Fatalf("automatic policy must require guarded adds in production: %+v", o)
 	}
 	l := LifecycleOptions(defaultLC, nil)
 	if l.Thresholds != lifecycle.DefaultThresholds() || l.BatchSize != 50 || l.VerifyContent {
@@ -65,8 +65,8 @@ func TestWiredWatchdogSingle404AndAbsentPost(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if s.Writeback.Mode() != writeback.ModeOff {
-		t.Fatal("writeback must be off")
+	if st, err := s.Writeback.Status(ctx); err != nil || st.Settings.Enabled || st.Mode != writeback.ModeOff {
+		t.Fatalf("legacy off must stay disabled: %+v %v", st, err)
 	}
 	if _, err := s.Writeback.PlanAsset(ctx, a.ID); !errors.Is(err, writeback.ErrDisabled) {
 		t.Fatalf("plan with writeback off: %v", err)

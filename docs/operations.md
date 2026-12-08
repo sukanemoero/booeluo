@@ -877,3 +877,7 @@ How to move a running P0 installation (the stack built from the P0 sources, imag
 - External PostgreSQL and NATS (including provisioning the database roles on the external server with `make processing-db-provision`) are exercised by the topology matrix ([acceptance.md](acceptance.md#p1-topology-matrix)); TLS to them is exercised only by the host-process TLS/auth runner, not with the role containers and the TLS overlay.
 - Database password rotation is manual ([Rotating database passwords](#rotating-database-passwords)).
 - Backups are full, quiesced copies with upload downtime: no point-in-time recovery, no incremental backups, no retention or rotation, and only bundled servers ([Backup and restore](#backup-and-restore)). Schema migrations have no down steps; going back to an earlier version after its migrations ran means restoring a backup ([Upgrading from P0](#upgrading-from-p0)).
+
+## Automatic writeback upgrade and recovery
+
+Follow [Automatic tag writeback](writeback.md) for a non-destructive upgrade. Do not reset volumes or bypass the guard to recover a blocked request. The global switch is durable and changing the settings revision invalidates older unsent work.

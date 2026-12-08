@@ -128,14 +128,18 @@ func (s *JobStore) Create(ctx context.Context, nj jobs.NewJob) (job jobs.Job, cr
 // request hash differs.
 func insertJob(ctx context.Context, tx pgx.Tx, nj jobs.NewJob, gen int64) (job jobs.Job, inserted bool, err error) {
 	var id string
+	wrev, wreason, e := writebackAdmission(ctx, tx, nj.WritebackOptOut, jobs.IsSemanticPlan(nj.PlanVersion))
+	if e != nil {
+		return job, false, e
+	}
 	err = tx.QueryRow(ctx, `
 		INSERT INTO jobs (principal, scope, idempotency_key, request_hash, asset_id, asset_revision,
-		                  asset_generation, plan_version, plan, trace_id, upload_batch)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, coalesce(NULLIF($10, '')::uuid, gen_random_uuid()), NULLIF($11, ''))
+		                  asset_generation, plan_version, plan, trace_id, upload_batch, writeback_opt_out, writeback_revision, writeback_reason)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, coalesce(NULLIF($10, '')::uuid, gen_random_uuid()), NULLIF($11, ''), $12, $13, $14)
 		ON CONFLICT (principal, scope, idempotency_key) DO NOTHING
 		RETURNING id`,
 		nj.Principal, nj.Scope, nj.IdempotencyKey, nj.RequestHash[:], nj.AssetID, nj.AssetRevision,
-		gen, nj.PlanVersion, []byte(nj.Plan), nj.TraceID, nj.UploadBatch).Scan(&id)
+		gen, nj.PlanVersion, []byte(nj.Plan), nj.TraceID, nj.UploadBatch, nj.WritebackOptOut, wrev, wreason).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		// A concurrent request with the same key committed first.
 		existing, found, err := findJobByKey(ctx, tx, nj)
@@ -542,7 +546,7 @@ func refreshJobState(ctx context.Context, tx pgx.Tx, jobID string, prev jobs.Sta
 const jobSelect = `
 	SELECT id, principal, scope, idempotency_key, request_hash, asset_id, asset_revision, asset_generation,
 	       plan_version, plan, state, trace_id::text, retry_count, last_event_seq, created_at, updated_at,
-	       cancel_requested_at, finished_at
+	       cancel_requested_at, finished_at, writeback_opt_out, writeback_revision, writeback_reason
 	FROM jobs`
 
 // getJob reads a job, optionally locking its row (FOR UPDATE). Every
@@ -560,7 +564,7 @@ func scanJob(row pgx.Row) (jobs.Job, error) {
 	var hash, plan []byte
 	err := row.Scan(&j.ID, &j.Principal, &j.Scope, &j.IdempotencyKey, &hash, &j.AssetID, &j.AssetRevision,
 		&j.AssetGeneration, &j.PlanVersion, &plan, &j.State, &j.TraceID, &j.RetryCount, &j.LastEventSeq, &j.CreatedAt, &j.UpdatedAt,
-		&j.CancelRequestedAt, &j.FinishedAt)
+		&j.CancelRequestedAt, &j.FinishedAt, &j.WritebackOptOut, &j.WritebackRevision, &j.WritebackReason)
 	if err != nil {
 		return jobs.Job{}, wrapNotFound(err, "job")
 	}

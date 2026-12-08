@@ -116,6 +116,13 @@ export function useCorrection(assetId: string) {
 
 // ---- writeback (admin)
 export interface WritebackStatus {
+  enabled?: boolean
+  revision?: number
+  effective_state?: "disabled" | "checking" | "blocked" | "enabled"
+  blocked_reason?: string
+  requests_by_state?: Record<string, number>
+  updated_at?: string
+  updated_by?: string
   mode?: string
   production?: boolean
   sending_allowed?: boolean
@@ -132,6 +139,14 @@ export interface WritebackStatus {
 
 export function useWritebackStatus() {
   return useQuery({ queryKey: qk.writeback.status, queryFn: ({ signal }) => api.get<WritebackStatus>('/v1/writeback/status', { signal }) })
+}
+
+export function useWritebackSettings() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (enabled: boolean) => api.patch<{enabled: boolean; revision: number}>('/v1/writeback/settings', {body: {enabled}}),
+    onSettled: () => qc.invalidateQueries({queryKey: qk.writeback.all}),
+  })
 }
 
 export function useProposals(p: { state: string; after: string }) {

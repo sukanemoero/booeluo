@@ -277,7 +277,7 @@ func serve(ctx context.Context, cfg *config.Config, log *slog.Logger) (err error
 		{Name: "nats-connection", Run: conn.Wait},
 	}
 	// S5: the integrity watchdog (lifecycle.enabled, default off; run it
-	// on one replica) and the writeback reconcile/run loop (writeback.mode,
+	// on one replica) and the writeback reconcile/run loop (durable writeback settings,
 	// default off: the loop idles).
 	s5, err := s5wire.Open(pool, client, cfg.Writeback, cfg.Lifecycle, log)
 	if err != nil {

@@ -112,7 +112,7 @@ func noKey(t *testing.T, err error, key string) {
 func TestLiveTagWriterOnPatchedBooru(t *testing.T) {
 	l := newLive(t)
 	v, err := l.port.GuardCapability(l.ctx)
-	if err != nil || v != 1 {
+	if err != nil || v < 1 {
 		t.Fatalf("guard version %d %v (is this the patched instance?)", v, err)
 	}
 	id := l.upload("manual_a", "manual_b")
@@ -318,4 +318,38 @@ func (l *live) nativeRemove(t *testing.T, id int64, tag string) {
 		t.Fatalf("native remove: %v", err)
 	}
 	resp.Body.Close()
+}
+
+// TestLiveAutomaticWriterV2 exercises the actual additive-only route.
+func TestLiveAutomaticWriterV2(t *testing.T) {
+	l := newLive(t)
+	port := booruport.Moebooru{W: moebooru.NewAutomaticTagWriter(l.client)}
+	version, err := port.GuardCapability(l.ctx)
+	if err != nil || version < 2 {
+		t.Fatalf("guard v2 required: %d %v", version, err)
+	}
+	id := l.upload("manual_a", "manual_b")
+	before := l.tags(id)
+	if err := port.VerifyPrecondition(l.ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	if err := port.AddTags(l.ctx, id, []string{l.prefix + "_sky"}, before); err != nil {
+		t.Fatal(err)
+	}
+	after := l.tags(id)
+	if !sameSet(after, append(slices.Clone(before), l.prefix+"_sky")) {
+		t.Fatalf("not an additive union: %v", after)
+	}
+	if err := port.AddTags(l.ctx, id, []string{l.prefix + "_stale"}, before); !errors.Is(err, writeback.ErrPreconditionFailed) {
+		t.Fatalf("stale guard: %v", err)
+	}
+	if !sameSet(l.tags(id), after) {
+		t.Fatal("refused write changed tags")
+	}
+	if err := port.RemoveTags(l.ctx, id, []string{l.prefix + "_sky"}, after); err == nil {
+		t.Fatal("automatic removal accepted")
+	}
+	if !sameSet(l.tags(id), after) {
+		t.Fatal("removal changed tags")
+	}
 }

@@ -300,3 +300,13 @@ vision:
   worker:
     concurrency: 1
     handler_timeout: 3m
+
+# Automatic additive tag writeback (api and worker-metadata).
+# A missing setting defaults to enabled for new eligible semantic work.
+# Legacy explicit off/dry_run/export/review seeds disabled. Set enabled
+# before first startup only; later changes use PATCH /v1/writeback/settings.
+# Verified guard v2 is mandatory, including in production. See docs/writeback.md.
+# writeback:
+#   enabled: true
+#   interval: 1m
+#   batch: 16

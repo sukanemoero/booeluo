@@ -265,12 +265,14 @@ const (
 // role's effective connection; Load returns the override blocks, Embedding
 // and Booru zeroed.
 type Config struct {
-	Role     Role           `yaml:"-"`
-	Log      LogConfig      `yaml:"log"`
-	Shutdown ShutdownConfig `yaml:"shutdown"`
-	Postgres PostgresConfig `yaml:"postgres"`
-	NATS     NATSConfig     `yaml:"nats"`
-	Outbox   OutboxConfig   `yaml:"outbox"`
+	// BooruConfigured records availability before role-specific secret stripping.
+	BooruConfigured bool           `yaml:"-"`
+	Role            Role           `yaml:"-"`
+	Log             LogConfig      `yaml:"log"`
+	Shutdown        ShutdownConfig `yaml:"shutdown"`
+	Postgres        PostgresConfig `yaml:"postgres"`
+	NATS            NATSConfig     `yaml:"nats"`
+	Outbox          OutboxConfig   `yaml:"outbox"`
 	// NATSBackends are the optional named independent messaging backends
 	// and the single step route plan (config_nats_backends.go; S2).
 	NATSBackends map[string]NATSBackendConfig `yaml:"nats_backends"`

@@ -67,10 +67,26 @@ type TagState struct {
 
 // TagWriter performs tag-only updates through the Client's credentials and
 // transport.
-type TagWriter struct{ c *Client }
+type TagWriter struct {
+	c         *Client
+	automatic bool
+}
 
 // NewTagWriter wraps c.
 func NewTagWriter(c *Client) *TagWriter { return &TagWriter{c: c} }
+
+// NewAutomaticTagWriter only uses the guard-v2 route. A stock/v1 server
+// cannot ignore a precondition on that route: there is no unsafe fallback.
+func NewAutomaticTagWriter(c *Client) *TagWriter { return &TagWriter{c: c, automatic: true} }
+
+const automaticTagPath = "/booeluo/writeback_tags.json"
+
+func (w *TagWriter) updatePath() string {
+	if w.automatic {
+		return automaticTagPath
+	}
+	return "/post/update.json"
+}
 
 // Instance returns the configured instance identity.
 func (w *TagWriter) Instance() booru.InstanceID { return w.c.instance }
@@ -129,6 +145,18 @@ func checkTags(op string, tags []string) error {
 }
 
 func (w *TagWriter) update(ctx context.Context, op string, id int64, oldTags string, tags, expected []string) error {
+	if w.automatic {
+		if oldTags != "" || expected == nil {
+			return newError(booru.ErrInvalidInput, op, 0, "automatic writes require additive tags and an expected set", nil)
+		}
+		v, err := w.GuardVersion(ctx)
+		if err != nil {
+			return err
+		}
+		if v < 2 {
+			return newError(booru.ErrUnsupported, op, 0, "guard v2 is required", nil)
+		}
+	}
 	if id <= 0 {
 		return newError(booru.ErrInvalidInput, op, 0, "post id must be positive", nil)
 	}
@@ -160,7 +188,7 @@ func (w *TagWriter) update(ctx context.Context, op string, id int64, oldTags str
 	}
 	ctx, cancel := context.WithTimeout(ctx, w.c.requestTimeout)
 	defer cancel()
-	hr, err := http.NewRequestWithContext(ctx, http.MethodPost, w.c.apiURL("/post/update.json", nil).String(),
+	hr, err := http.NewRequestWithContext(ctx, http.MethodPost, w.c.apiURL(w.updatePath(), nil).String(),
 		strings.NewReader(form.Encode()))
 	if err != nil {
 		return w.c.fail(booru.ErrInvalidInput, op, 0, "build request", nil)
@@ -230,15 +258,19 @@ func (w *TagWriter) GuardVersion(ctx context.Context) (int, error) {
 		return 0, w.c.fail(booru.ErrUnavailable, op, resp.StatusCode, "response", rerr)
 	}
 	var caps struct {
-		Version  int    `json:"booeluo_writeback_guard"`
-		RowLock  bool   `json:"post_row_lock"`
-		Param    string `json:"expected_tags_precondition"`
-		Conflict int    `json:"precondition_status"`
+		Version      int    `json:"booeluo_writeback_guard"`
+		AdditivePath string `json:"additive_path"`
+		RowLock      bool   `json:"post_row_lock"`
+		Param        string `json:"expected_tags_precondition"`
+		Conflict     int    `json:"precondition_status"`
 	}
 	if err := json.Unmarshal(raw, &caps); err != nil {
 		return 0, w.c.fail(booru.ErrUnsupported, op, resp.StatusCode, "malformed response", nil)
 	}
 	if caps.Version < 1 || !caps.RowLock || caps.Param != guardParam || caps.Conflict != http.StatusConflict {
+		return 0, nil
+	}
+	if w.automatic && (caps.Version < 2 || caps.AdditivePath != automaticTagPath) {
 		return 0, nil
 	}
 	return caps.Version, nil
@@ -268,7 +300,7 @@ func (w *TagWriter) VerifyPrecondition(ctx context.Context, id int64) error {
 	form.Set(guardParam, strings.Join(expected, " "))
 	rctx, cancel := context.WithTimeout(ctx, w.c.requestTimeout)
 	defer cancel()
-	hr, err := http.NewRequestWithContext(rctx, http.MethodPost, w.c.apiURL("/post/update.json", nil).String(),
+	hr, err := http.NewRequestWithContext(rctx, http.MethodPost, w.c.apiURL(w.updatePath(), nil).String(),
 		strings.NewReader(form.Encode()))
 	if err != nil {
 		return w.c.fail(booru.ErrInvalidInput, op, 0, "build request", nil)

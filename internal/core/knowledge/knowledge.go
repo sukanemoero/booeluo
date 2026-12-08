@@ -536,7 +536,14 @@ type DesiredEdge struct {
 }
 
 // SnapshotCommit is a new snapshot version with its derived graph edges.
+type WritebackIntent struct {
+	Key      string
+	Actor    string
+	Revision int64
+}
+
 type SnapshotCommit struct {
+	Writeback      *WritebackIntent
 	Ref            content.RevisionRef
 	PolicyVersion  string
 	ObservationIDs []string

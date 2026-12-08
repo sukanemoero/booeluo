@@ -1,36 +1,40 @@
-// Writeback (admin): mode and capability as reported (off by default and
-// shown as off, never as "idle"), proposals with their audit fields and
-// decisions, a plan for one asset (persisted or not, as the API says) and
-// incidents. Send/run is not offered from the UI.
+// Writeback (admin): one durable automatic-add switch, plus audit diagnostics.
 import { useState } from 'react'
 import { Link } from 'react-router'
 import type { WritebackIncident, WritebackProposal } from '../../core/api/types'
 import { formatTime, shortId } from '../../core/format'
 import { Button, CursorPager, Dialog, Drawer, EmptyState, ErrorState, Select, Spinner, StateBadge, StatusBadge, Table, TextField, toast, type Column } from '../../core/ui'
-import { useIncidents, useProposalDecision, useProposals, useResolveIncident, useWritebackPlan, useWritebackStatus, type WritebackStatus } from './api'
+import { useIncidents, useProposalDecision, useProposals, useResolveIncident, useWritebackPlan, useWritebackSettings, useWritebackStatus, type WritebackStatus } from './api'
 import { AdminOnly, ProcessingPage } from './Nav'
 
 const STATES = ['proposed', 'approved', 'sending', 'ambiguous', 'applied', 'rejected', 'superseded', 'stale', 'failed', 'blocked']
 
 function ModePanel({ st }: { st: WritebackStatus }) {
-  const off = st.mode === 'off'
+  const settings = useWritebackSettings()
+  const state = st.effective_state ?? (st.mode === 'off' ? 'disabled' : 'checking')
   return (
     <div className="panel" data-writeback-mode={st.mode}>
       <div className="panel-head">
-        <h2>Mode</h2>
-        {off ? (
-          <StatusBadge tone="neutral" icon="ban" label="Writeback is off (default): nothing is proposed or sent to the Booru" />
-        ) : (
-          <StatusBadge tone={st.sending_allowed ? 'warn' : 'info'} label={`mode ${st.mode}${st.sending_allowed ? ', sending allowed' : ', sending not allowed'}`} />
-        )}
+        <h2>Automatic tag writeback</h2>
+        <StatusBadge tone={state === 'blocked' ? 'warn' : 'info'} label={state} />
       </div>
+      <label className="check">
+        <input type="checkbox" checked={settings.isPending ? settings.variables ?? false : st.enabled === true}
+          disabled={settings.isPending || st.enabled === undefined} onChange={(e) => settings.mutate(e.target.checked)} />
+        <span>Automatically append accepted tags</span>
+      </label>
+      <p className="small muted">Additive only (OR). Existing tags are preserved; no approval required. Disabling skips unsent work; in-flight attempts are reconciled.</p>
+      {st.blocked_reason && <p className="small">Safety status: {st.blocked_reason}</p>}
+      {settings.isError && <ErrorState compact title="Setting update failed" error={settings.error} />}
       <dl className="kv">
         <dt>Mode</dt>
         <dd className="mono">{st.mode ?? 'unknown'}</dd>
         <dt>Sending</dt>
         <dd>{st.sending_allowed ? 'allowed' : 'not allowed'}</dd>
-        <dt>Production</dt>
-        <dd>{st.production ? 'yes' : 'no'}</dd>
+        <dt>Settings revision</dt>
+        <dd>{st.revision ?? '—'}</dd>
+        <dt>Requests</dt>
+        <dd>{Object.entries(st.requests_by_state ?? {}).map(([k, v]) => `${k}: ${v}`).join(', ') || '—'}</dd>
         <dt>Booru</dt>
         <dd className="mono">{st.booru_instance ?? '—'}</dd>
         <dt>Guard capability</dt>
@@ -73,10 +77,10 @@ function PlanPanel({ off }: { off: boolean }) {
         if (ok) plan.mutate(asset.toLowerCase())
       }}
     >
-      <h2>Plan one asset</h2>
+      <h2>Preview one asset</h2>
       <p className="small muted">
-        Plans tag proposals for the asset&apos;s current revision. Whether they are persisted depends on the mode; in a dry run nothing is stored and nothing is sent.
-        {off && ' With writeback off the API refuses planning.'}
+        Previews eligible tags for diagnostics only. No proposal is authorized or sent.
+        {off && ' Automatic writeback is disabled.'}
       </p>
       <div className="form-row">
         <TextField label="Asset ID" value={asset} onChange={(e) => setAsset(e.target.value.trim())} className="grow" />
@@ -121,14 +125,12 @@ function ProposalDrawer({ p, onClose }: { p: WritebackProposal | null; onClose: 
       onClose={onClose}
       title="Proposal"
       footer={
-        p?.state === 'proposed' ? (
+        (p?.state === 'proposed' || p?.state === 'approved') ? (
           <>
             <Button variant="danger" disabled={d.isPending} onClick={() => p.id && d.mutate({ id: p.id, approve: false, note }, { onSuccess: () => (toast('Rejected; an add becomes a suppression for this post.'), onClose()) })}>
               Reject
             </Button>
-            <Button variant="primary" disabled={d.isPending} onClick={() => p.id && d.mutate({ id: p.id, approve: true, note }, { onSuccess: () => (toast('Approved. Nothing is sent until a writeback run.'), onClose()) })}>
-              Approve
-            </Button>
+
           </>
         ) : undefined
       }
@@ -171,7 +173,7 @@ function ProposalDrawer({ p, onClose }: { p: WritebackProposal | null; onClose: 
             <dt>Created</dt>
             <dd className="num">{formatTime(p.created_at)}</dd>
           </dl>
-          {p.state === 'proposed' && <TextField label="Note (optional)" value={note} maxLength={512} onChange={(e) => setNote(e.target.value)} />}
+          {(p.state === 'proposed' || p.state === 'approved') && <TextField label="Note (optional)" value={note} maxLength={512} onChange={(e) => setNote(e.target.value)} />}
           {d.isError && <ErrorState compact error={d.error} />}
         </>
       )}
@@ -303,12 +305,12 @@ function WritebackBody() {
     <div className="stack">
       <div className="cols">
         <ModePanel st={st.data} />
-        <PlanPanel off={st.data.mode === 'off'} />
+        <details className="panel"><summary>Advanced preview</summary><PlanPanel off={st.data.enabled === false} /></details>
       </div>
       <Proposals />
       <Incidents />
-      <EmptyState title="Sending is not started from the UI" icon="info">
-        Approved proposals are sent only by an operator writeback run in a mode that allows it.
+      <EmptyState title="Automatic processing" icon="info">
+        The metadata worker processes authorized requests when the safety guard is verified. The ledger and incidents remain available for inspection.
       </EmptyState>
     </div>
   )

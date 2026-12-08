@@ -51,9 +51,12 @@ func DefaultPolicy() Policy {
 
 // Options configures the Service.
 type Options struct {
-	Mode   Mode
-	Policy Policy
-	// Production: sending (review sends and guarded_auto) is refused.
+	// Automatic is used by application composition; legacy constructors are
+	// retained only for diagnostic/test compatibility, never config-selected.
+	Automatic bool
+	Mode      Mode
+	Policy    Policy
+	// Production restricts legacy sends; automatic sends always require guard v2.
 	Production bool
 	// AllowUnguardedReviewedSend lets review mode send human-approved
 	// proposals to a Booru without a verified conditional-update
@@ -113,7 +116,7 @@ func (o Options) Validate() error {
 	if !o.Mode.Valid() {
 		errs = append(errs, fmt.Errorf("writeback: unknown mode %q", o.Mode))
 	}
-	if o.Production && o.Mode == ModeGuardedAuto {
+	if !o.Automatic && o.Production && o.Mode == ModeGuardedAuto {
 		errs = append(errs, errors.New("writeback: guarded_auto is refused in production"))
 	}
 	if o.Production && o.AllowUnguardedReviewedSend {

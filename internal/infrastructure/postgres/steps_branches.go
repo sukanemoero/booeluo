@@ -204,6 +204,9 @@ func (s *StepStore) CompleteStepWith(ctx context.Context, l jobs.Lease, fn StepT
 				return mapErr(fmt.Errorf("postgres: write step result: %w", err))
 			}
 		}
+		if err := enqueueSnapshotWriteback(ctx, tx, job, st, res.Output); err != nil {
+			return err
+		}
 		var manifest *jobs.BranchManifest
 		switch {
 		case spec.FanOut == nil && res.Branch != nil:

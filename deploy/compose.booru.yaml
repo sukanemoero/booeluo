@@ -51,7 +51,7 @@
 # reach the service. Keep it on the private backend network (docs/booru.md).
 
 x-moebooru: &moebooru
-  image: localhost/booeluo/moebooru:${BOOELUO_MOEBOORU_IMAGE_TAG:-fc5b4e28-b2}
+  image: localhost/booeluo/moebooru:${BOOELUO_MOEBOORU_IMAGE_TAG:-fc5b4e28-b2-wb2}
   pull_policy: never
   networks:
     - backend

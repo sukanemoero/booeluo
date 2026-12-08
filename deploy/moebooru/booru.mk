@@ -14,7 +14,7 @@
 #   booru-compose-config  validate the Compose overlay renders (nothing started)
 #
 # Variables (make command line or environment):
-#   BOOELUO_MOEBOORU_IMAGE_TAG  image tag (default fc5b4e28-b2; never latest)
+#   BOOELUO_MOEBOORU_IMAGE_TAG  image tag (default fc5b4e28-b2-wb2; never latest)
 #   BOORU_BUILD_FLAGS           extra build flags, e.g. --no-cache --pull=always
 #   BOORU_DB_SERVER             postgres | postgres-booru | external
 #                               (default: postgres-booru when `make bootstrap`
@@ -27,7 +27,7 @@
 #                               (default deploy/moebooru/booeluo.booru.compose.yaml)
 #   BOOELUO_MOEBOORU_HOST_PORT  publish Moebooru on 127.0.0.1:<port> (default: not published)
 
-MOEBOORU_IMAGE_TAG := $(or $(BOOELUO_MOEBOORU_IMAGE_TAG),fc5b4e28-b2)
+MOEBOORU_IMAGE_TAG := $(or $(BOOELUO_MOEBOORU_IMAGE_TAG),fc5b4e28-b2-wb2)
 MOEBOORU_IMAGE     := localhost/booeluo/moebooru:$(MOEBOORU_IMAGE_TAG)
 BOORU_BUILD_FLAGS  ?=
 

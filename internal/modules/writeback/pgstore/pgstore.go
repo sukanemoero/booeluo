@@ -99,7 +99,7 @@ func (s *Store) Subject(ctx context.Context, assetID string) (writeback.Subject,
 const proposalCols = `id::text, booru_instance_id, external_post_id, asset_id::text, asset_revision, asset_generation,
 	coalesce(snapshot_id::text, ''), domain, op, tag, policy_version, state, expected_tags, expected_change,
 	coalesce(evidence::text, ''), attempt, coalesce(attempt_token::text, ''), coalesce(error_code, ''),
-	coalesce(decided_by, ''), decided_at, coalesce(decision_note, ''), applied_at, created_at, updated_at`
+	coalesce(decided_by, ''), decided_at, coalesce(decision_note, ''), applied_at, created_at, updated_at, coalesce(request_id::text,'')`
 
 func scanProposal(row pgx.Row) (writeback.Proposal, error) {
 	var p writeback.Proposal
@@ -108,7 +108,7 @@ func scanProposal(row pgx.Row) (writeback.Proposal, error) {
 	err := row.Scan(&p.ID, &p.Post.Instance, &p.Post.PostID, &p.AssetID, &p.AssetRevision, &p.AssetGeneration,
 		&p.SnapshotID, &domain, &op, &p.Tag, &p.PolicyVersion, &state, &p.ExpectedTags, &change, &evidence,
 		&p.Attempt, &p.AttemptToken, &p.ErrorCode, &p.DecidedBy, &p.DecidedAt, &p.DecisionNote, &p.AppliedAt,
-		&p.CreatedAt, &p.UpdatedAt)
+		&p.CreatedAt, &p.UpdatedAt, &p.RequestID)
 	if err != nil {
 		return p, err
 	}
@@ -222,12 +222,12 @@ func (s *Store) InsertProposals(ctx context.Context, ps []writeback.NewProposal)
 			row := tx.QueryRow(ctx, `
 				INSERT INTO writeback_proposals (booru_instance_id, external_post_id, asset_id, asset_revision,
 					asset_generation, snapshot_id, domain, op, tag, policy_version, state, expected_tags, expected_change,
-					evidence, decided_by, decided_at)
-				VALUES ($1, $2, $3::uuid, $4, $5, $6::uuid, $7, $8, $9, $10, $11, $12, $13, $14::jsonb, $15, $16)
+					evidence, decided_by, decided_at, request_id)
+				VALUES ($1, $2, $3::uuid, $4, $5, $6::uuid, $7, $8, $9, $10, $11, $12, $13, $14::jsonb, $15, $16, $17::uuid)
 				ON CONFLICT DO NOTHING
 				RETURNING `+proposalCols,
 				p.Post.Instance, p.Post.PostID, p.AssetID, p.AssetRevision, p.AssetGeneration, nullStr(p.SnapshotID),
-				string(p.Domain), string(p.Op), p.Tag, p.PolicyVersion, state, expected, change, ev, by, at)
+				string(p.Domain), string(p.Op), p.Tag, p.PolicyVersion, state, expected, change, ev, by, at, nullStr(p.RequestID))
 			got, err := scanProposal(row)
 			if errors.Is(err, pgx.ErrNoRows) {
 				continue // open slot taken
@@ -280,7 +280,7 @@ func (s *Store) Decide(ctx context.Context, id string, approve bool, by, note st
 		if err != nil {
 			return mapErr(err)
 		}
-		if cur.State != writeback.StateProposed {
+		if cur.State != writeback.StateProposed && !(!approve && cur.RequestID != "" && cur.State == writeback.StateApproved) {
 			return fmt.Errorf("%w: proposal is %s", writeback.ErrConflict, cur.State)
 		}
 		state := "rejected"
@@ -334,6 +334,31 @@ func (s *Store) RefreshExpectation(ctx context.Context, ids []string, tags []str
 // BeginAttempt implements writeback.Store.
 func (s *Store) BeginAttempt(ctx context.Context, a writeback.Attempt) error {
 	return postgres.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		if a.Automatic {
+			if a.Op != writeback.OpAdd || !a.Guarded {
+				return writeback.ErrFenced
+			}
+			if _, err := tx.Exec(ctx, `SELECT revision FROM writeback_settings WHERE singleton FOR SHARE`); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1,0))`, a.Post.String()); err != nil {
+				return err
+			}
+			allowed, err := authorize(ctx, tx, a.ProposalIDs)
+			if err != nil {
+				return err
+			}
+			if !allowed {
+				return writeback.ErrFenced
+			}
+			var pending bool
+			if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM writeback_proposals WHERE booru_instance_id=$1 AND external_post_id=$2 AND state IN ('sending','ambiguous'))`, a.Post.Instance, a.Post.PostID).Scan(&pending); err != nil {
+				return err
+			}
+			if pending {
+				return writeback.ErrConflict
+			}
+		}
 		rows, err := tx.Query(ctx, `SELECT id::text, state, booru_instance_id, external_post_id, asset_id::text,
 				asset_revision, asset_generation, op, tag
 			FROM writeback_proposals WHERE id = ANY($1::uuid[]) ORDER BY id FOR UPDATE`, a.ProposalIDs)
@@ -421,6 +446,32 @@ func (s *Store) FinishAttempt(ctx context.Context, r writeback.AttemptResult) er
 			return mapErr(err)
 		}
 		for id, u := range r.States {
+			// Reconciliation must never reopen an obsolete automatic request.
+			// Keep legacy direct-service tests compatible, but terminalize
+			// legacy approvals when runtime settings have been initialized.
+			if u.State == writeback.StateApproved {
+				var requestID string
+				if err := tx.QueryRow(ctx, `SELECT coalesce(request_id::text,'') FROM writeback_proposals WHERE id=$1::uuid`, id).Scan(&requestID); err != nil {
+					return err
+				}
+				if requestID != "" {
+					ok, err := authorize(ctx, tx, []string{id})
+					if err != nil {
+						return err
+					}
+					if !ok {
+						u = writeback.ProposalUpdate{State: writeback.StateSuperseded, ErrorCode: "request_closed"}
+					}
+				} else {
+					var initialized bool
+					if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM writeback_settings)`).Scan(&initialized); err != nil {
+						return err
+					}
+					if initialized {
+						u = writeback.ProposalUpdate{State: writeback.StateSuperseded, ErrorCode: "legacy_not_authorized"}
+					}
+				}
+			}
 			if !u.State.Valid() {
 				return fmt.Errorf("%w: state %q", writeback.ErrInvalidArgument, u.State)
 			}

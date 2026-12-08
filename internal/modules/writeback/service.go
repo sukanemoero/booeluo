@@ -108,12 +108,15 @@ func (s *Service) PlanAsset(ctx context.Context, assetID string) (PlanOutcome, e
 		return PlanOutcome{}, err
 	}
 	desired, skips, err := DesiredFromSubject(sub)
+	if s.opts.Automatic {
+		desired, skips, err = automaticDesired(sub)
+	}
 	if err != nil {
 		return PlanOutcome{}, err
 	}
 	res := Plan(PlanInput{Subject: sub, Post: post, Ledger: ledger, Desired: desired, Policy: s.opts.Policy, Mode: s.opts.Mode})
 	out := PlanOutcome{Mode: s.opts.Mode, Planned: res.Proposals, Skipped: append(skips, res.Skipped...)}
-	if !s.opts.Mode.Persists() || len(res.Proposals) == 0 {
+	if s.opts.Automatic || !s.opts.Mode.Persists() || len(res.Proposals) == 0 {
 		return out, nil
 	}
 	ps, err := s.store.InsertProposals(ctx, res.Proposals)
@@ -129,6 +132,9 @@ func (s *Service) PlanAsset(ctx context.Context, assetID string) (PlanOutcome, e
 // Decide approves or rejects a proposed proposal (review and guarded_auto
 // only). Rejecting an add suppresses the tag for the post permanently.
 func (s *Service) Decide(ctx context.Context, id string, approve bool, by, note string) (Proposal, error) {
+	if s.opts.Automatic && approve {
+		return Proposal{}, ErrDisabled
+	}
 	switch s.opts.Mode {
 	case ModeReview, ModeGuardedAuto:
 	case ModeExport:
@@ -151,7 +157,7 @@ func (s *Service) Decide(ctx context.Context, id string, approve bool, by, note 
 // whether a verified capability is required.
 func (s *Service) sendAllowed() (requireGuard bool, err error) {
 	switch {
-	case s.opts.Production:
+	case s.opts.Production && !s.opts.Automatic:
 		return false, fmt.Errorf("%w: sending is refused in production", ErrDisabled)
 	case s.booru == nil:
 		return false, fmt.Errorf("%w: no booru configured", ErrDisabled)
@@ -171,6 +177,11 @@ func (s *Service) EnsureCapability(ctx context.Context, probePost int64) (Capabi
 		return Capability{}, fmt.Errorf("%w: no booru configured", ErrDisabled)
 	}
 	inst := s.booru.Instance()
+	// Automatic mode actively verifies the currently bound endpoint. The
+	// stored capability is a status observation, never a transferable grant.
+	if s.opts.Automatic {
+		return s.VerifyCapability(ctx, probePost)
+	}
 	c, err := s.store.Capability(ctx, inst)
 	if err == nil && c.Verified && s.opts.Now().Sub(c.CheckedAt) < s.opts.CapabilityTTL {
 		return c, nil
@@ -193,7 +204,7 @@ func (s *Service) VerifyCapability(ctx context.Context, probePost int64) (Capabi
 	switch {
 	case err != nil:
 		c.Detail = "capability read failed: " + errClass(err)
-	case v < 1:
+	case v < 1 || (s.opts.Automatic && v < 2):
 		c.Detail = "no conditional-update capability advertised"
 	case probePost <= 0:
 		c.GuardVersion, c.Detail = v, "advertised; no probe post available for active verification"
@@ -246,6 +257,9 @@ func (r *RunReport) count(o string) {
 // all gates. It never sends in off/dry_run/export, in production, or —
 // unless explicitly allowed for review — without a verified capability.
 func (s *Service) Run(ctx context.Context, limit int) (RunReport, error) {
+	if s.opts.Automatic {
+		return s.runAutomatic(ctx, limit)
+	}
 	var rep RunReport
 	requireGuard, err := s.sendAllowed()
 	if err != nil {
@@ -298,15 +312,6 @@ func (s *Service) runPost(ctx context.Context, k PostKey, ps []Proposal, require
 		return err
 	}
 	var guarded bool
-	if requireGuard {
-		if _, err := s.EnsureCapability(ctx, k.PostID); err != nil {
-			if errors.Is(err, ErrCapabilityUnverified) {
-				return nil // stays approved; nothing sent
-			}
-			return err
-		}
-		guarded = true
-	}
 	ledger, err := s.store.Ledger(ctx, k)
 	if err != nil {
 		return err
@@ -323,6 +328,23 @@ func (s *Service) runPost(ctx context.Context, k PostKey, ps []Proposal, require
 	var live []Proposal
 	subjects := map[string]Subject{}
 	for _, p := range ps {
+		if s.opts.Automatic {
+			if p.Op != OpAdd || p.RequestID == "" {
+				if err := block([]Proposal{p}, "not_authorized"); err != nil {
+					return err
+				}
+				continue
+			}
+			if err := s.authorizeAutomatic(ctx, []string{p.ID}); err != nil {
+				if errors.Is(err, ErrFenced) {
+					if err := block([]Proposal{p}, "fenced"); err != nil {
+						return err
+					}
+					continue
+				}
+				return err
+			}
+		}
 		sub, ok := subjects[p.AssetID]
 		if !ok {
 			sub, err = s.store.Subject(ctx, p.AssetID)
@@ -358,7 +380,33 @@ func (s *Service) runPost(ctx context.Context, k PostKey, ps []Proposal, require
 	if post.Held {
 		return block(live, "post_held")
 	}
+	if requireGuard {
+		if _, err := s.EnsureCapability(ctx, k.PostID); err != nil {
+			if errors.Is(err, ErrCapabilityUnverified) {
+				return nil // stays approved; nothing sent
+			}
+			return err
+		}
+		guarded = true
+	}
 	present := tagSet(post.Tags)
+	if s.opts.Automatic {
+		var gone []string
+		for tag, origin := range ledger.Origins {
+			if origin.State == OriginPresent && !present[tag] {
+				gone = append(gone, tag)
+			}
+		}
+		if len(gone) > 0 {
+			if err := s.store.ObserveExternalRemovals(ctx, k, gone); err != nil {
+				return err
+			}
+			ledger, err = s.store.Ledger(ctx, k)
+			if err != nil {
+				return err
+			}
+		}
+	}
 	var adds, removes []Proposal
 	for _, p := range live {
 		switch {
@@ -423,15 +471,18 @@ func (s *Service) runPost(ctx context.Context, k PostKey, ps []Proposal, require
 // send persists one attempt, sends it, reads back and records the result.
 // It returns the post's readback state when the next batch may proceed.
 func (s *Service) send(ctx context.Context, k PostKey, op Op, batch []Proposal, before PostState, guarded bool, rep *RunReport) (*PostState, error) {
+	if s.opts.Automatic && (op != OpAdd || !guarded) {
+		return nil, ErrDisabled
+	}
 	tags := make([]string, len(batch))
 	pids := make([]string, len(batch))
 	for i, p := range batch {
 		tags[i], pids[i] = p.Tag, p.ID
 	}
-	expected := append([]string(nil), before.Tags...)
+	expected := append([]string{}, before.Tags...)
 	sort.Strings(expected)
 	a := Attempt{Token: newToken(), Post: k, ProposalIDs: pids, Mode: s.opts.Mode, Guarded: guarded, Op: op,
-		Tags: tags, ExpectedTags: expected}
+		Tags: tags, ExpectedTags: expected, Automatic: s.opts.Automatic}
 	if err := s.store.BeginAttempt(ctx, a); err != nil {
 		if errors.Is(err, ErrFenced) || errors.Is(err, ErrConflict) {
 			return nil, nil
@@ -444,6 +495,15 @@ func (s *Service) send(ctx context.Context, k PostKey, op Op, batch []Proposal, 
 		pre = expected
 	}
 	var serr error
+	if s.opts.Automatic {
+		if err := s.authorizeAutomatic(ctx, pids); err != nil {
+			res := AttemptResult{Token: a.Token, Outcome: OutcomeRejected, ErrorCode: "not_sent", States: map[string]ProposalUpdate{}}
+			for _, id := range pids {
+				res.States[id] = ProposalUpdate{State: StateSuperseded, ErrorCode: "not_sent"}
+			}
+			return nil, s.store.FinishAttempt(ctx, res)
+		}
+	}
 	if op == OpAdd {
 		serr = s.booru.AddTags(ctx, k.PostID, tags, pre)
 	} else {
@@ -667,6 +727,10 @@ func (s *Service) observePost(ctx context.Context, k PostKey, rep *ReconcileRepo
 
 // Status is the writeback status view.
 type Status struct {
+	Settings                 Settings
+	EffectiveState           string
+	BlockedReason            string
+	Requests                 map[string]int
 	Mode                     Mode
 	Production               bool
 	SendingAllowed           bool
@@ -699,6 +763,42 @@ func (s *Service) Status(ctx context.Context) (Status, error) {
 		return Status{}, err
 	}
 	st.Stats = stats
+	if s.opts.Automatic {
+		a, err := s.automaticStore()
+		if err != nil {
+			return Status{}, err
+		}
+		st.Settings, err = a.Settings(ctx)
+		if err != nil {
+			return Status{}, err
+		}
+		st.Requests, err = a.RequestCounts(ctx)
+		if err != nil {
+			return Status{}, err
+		}
+		st.RequiresVerifiedCAS = true
+		st.SendingAllowed = false
+		switch {
+		case !st.Settings.Enabled:
+			st.Mode = ModeOff
+			st.EffectiveState = "disabled"
+		case s.booru == nil:
+			st.EffectiveState = "blocked"
+			st.BlockedReason = "booru_unconfigured"
+		case st.Capability == nil:
+			st.EffectiveState = "checking"
+			st.BlockedReason = "capability_unverified"
+		case !st.Capability.Verified || st.Capability.GuardVersion < 2:
+			st.EffectiveState = "blocked"
+			st.BlockedReason = "capability_unverified"
+		case s.opts.Now().Sub(st.Capability.CheckedAt) >= s.opts.CapabilityTTL:
+			st.EffectiveState = "checking"
+			st.BlockedReason = "capability_expired"
+		default:
+			st.EffectiveState = "enabled"
+			st.SendingAllowed = true
+		}
+	}
 	return st, nil
 }
 

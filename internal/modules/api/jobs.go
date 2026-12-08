@@ -54,6 +54,8 @@ type jobLinks struct {
 
 // jobSummary is the job representation of listings and mutations.
 type jobSummary struct {
+	WritebackOptOut   bool     `json:"writeback_opt_out"`
+	WritebackReason   string   `json:"writeback_reason"`
 	ID                string   `json:"id"`
 	State             string   `json:"state"`
 	PlanVersion       string   `json:"plan_version"`
@@ -70,7 +72,7 @@ type jobSummary struct {
 
 func summarize(j jobs.Job) jobSummary {
 	return jobSummary{
-		ID: j.ID, State: string(j.State), PlanVersion: j.PlanVersion,
+		ID: j.ID, State: string(j.State), PlanVersion: j.PlanVersion, WritebackOptOut: j.WritebackOptOut, WritebackReason: j.WritebackReason,
 		Asset: assetRef{ID: j.AssetID, Revision: j.AssetRevision}, TraceID: j.TraceID, RetryCount: j.RetryCount,
 		LastEventSeq: j.LastEventSeq, CreatedAt: timestamp(j.CreatedAt), UpdatedAt: timestamp(j.UpdatedAt),
 		CancelRequestedAt: optTimestamp(j.CancelRequestedAt), FinishedAt: optTimestamp(j.FinishedAt),

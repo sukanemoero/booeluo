@@ -38,7 +38,7 @@
 #                              scenario (default 18311)
 #   BOOELUO_ACC_MOEBOORU_IMAGE_TAG  Moebooru image tag, built beforehand with
 #                              `make booru-image BOOELUO_MOEBOORU_IMAGE_TAG=<tag>`
-#                              (default fc5b4e28-b2); never built here
+#                              (default fc5b4e28-b2-wb2); never built here
 #   BOOELUO_ACC_STATE_DIR      test-only secrets (default ${TMPDIR:-/tmp}/booeluo-acc/<project>-storage)
 #   BOOELUO_ACC_KEEP=1         `run` leaves everything up (remove with `down`)
 #   BOOELUO_ACC_RACE=1         build the role binaries with -race
@@ -64,7 +64,7 @@ NATS_PORT=${BOOELUO_ACC_NATS_PORT:-54250}
 BOORU_PORT=${BOOELUO_ACC_BOORU_PORT:-18310}
 BOORU_PG_PORT=${BOOELUO_ACC_BOORU_PG_PORT:-55461}
 PROXY_PORT=${BOOELUO_ACC_BOORU_PROXY_PORT:-18311}
-IMAGE_TAG=${BOOELUO_ACC_MOEBOORU_IMAGE_TAG:-fc5b4e28-b2}
+IMAGE_TAG=${BOOELUO_ACC_MOEBOORU_IMAGE_TAG:-fc5b4e28-b2-wb2}
 PG_NAME="$PROJECT-pg"
 NATS_NAME="$PROJECT-nats"
 BOORU_CONTAINER="$PROJECT-moebooru-1"

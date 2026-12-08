@@ -57,7 +57,7 @@ make booru-secrets-init                 # add-only Moebooru secrets
 make bootstrap                          # or POSTGRES_INSTANCES=2 for a separate Booru server
 make compose-up                         # Processing stack (unchanged)
 make booru-plan                         # redacted plan: server, admin role, secrets (names only)
-make booru-image                        # builds localhost/booeluo/moebooru:fc5b4e28-b2
+make booru-image                        # builds localhost/booeluo/moebooru:fc5b4e28-b2-wb2
 make booru-provision                    # explicit, one-shot: database + roles (server admin credential)
 make booru-up                           # moebooru-setup (migrations + accounts), then moebooru
 make ingestion-up                       # optional: worker-ingestion (profile ingestion), see below
@@ -812,3 +812,12 @@ Puma, memcached, reverse proxies, Moebooru upgrades, backup/restore with an
 external Moebooru or an external PostgreSQL server (bundled servers only; see
 [operations.md](operations.md#backup-and-restore)), bit-for-bit reproducible
 images.
+
+## Automatic additive tag writeback
+
+The normal bundled image now includes guard v2 (`fc5b4e28-b2-wb2`). Its
+additive-only endpoint checks the expected tags under the post lock and
+preserves the existing set. Unverified or stock upstream endpoints block
+automatic sending. See [Automatic tag writeback](writeback.md) for upgrade,
+settings and disposable concurrency acceptance. Manual BFF edits remain a
+separate capability.

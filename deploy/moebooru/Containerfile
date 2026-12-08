@@ -134,6 +134,7 @@ RUN SECRET_KEY_BASE_DUMMY=1 MB_DATABASE_URL=postgres://build@127.0.0.1:1/build \
 COPY --from=booru-config /out/booru-config /usr/local/bin/booru-config
 COPY --from=moebooru local_config.rb /app/config/local_config.rb
 COPY --from=moebooru booeluo_signup_guard.rb /app/config/initializers/zz_booeluo_signup_guard.rb
+COPY --from=moebooru booeluo_writeback_guard.rb /app/config/initializers/zz_booeluo_writeback_guard.rb
 COPY --from=moebooru setup_accounts.rb provision.sql /opt/booeluo-moebooru/
 COPY --from=moebooru --chmod=0755 entrypoint.sh /usr/local/bin/moebooru-entrypoint
 COPY --from=moebooru --chmod=0755 provision.sh /opt/booeluo-moebooru/provision.sh
@@ -155,6 +156,7 @@ RUN set -eu; \
     test ! -e config/database.yml; \
     ruby -c config/local_config.rb >/dev/null; \
     ruby -c config/initializers/zz_booeluo_signup_guard.rb >/dev/null; \
+    ruby -c config/initializers/zz_booeluo_writeback_guard.rb >/dev/null; \
     ruby -c /opt/booeluo-moebooru/setup_accounts.rb >/dev/null; \
     rc=0; /usr/local/bin/booru-config -h 2>/dev/null || rc=$?; test "$rc" -eq 2
 

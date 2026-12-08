@@ -348,13 +348,11 @@ vision:
     concurrency: 1
     handler_timeout: 3m
 
-# S5 tag writeback (api, worker-metadata). OFF by default: mode off
-# proposes, exports and sends nothing; production (default true) refuses
-# every send in any mode. A mode other than off (or lifecycle.enabled)
-# makes the api load the booru client section as well.
+# Automatic additive tag writeback (api, worker-metadata).
+# New eligible semantic work inherits the durable switch (default enabled).
+# Guard v2 is mandatory in production and development. See docs/writeback.md.
 # writeback:
-#   mode: off            # off | dry_run | export | review | guarded_auto
-#   production: true
+#   enabled: true        # initial value only; PATCH /v1/writeback/settings controls durable state
 #   interval: 1m
 #   batch: 16
 

@@ -61,6 +61,9 @@ services:
   # Text-query embeddings, rerank and the AI status (GET /v1/system/ai). It
   # opens no derivative artifact for provider calls: no artifact root here.
   api:
+    # Writeback and the optional Booru BFF need only the service key.
+    secrets:
+      - moebooru_service_api_key
     volumes:
       - *ai-provider-file
       - *ai-key-dir

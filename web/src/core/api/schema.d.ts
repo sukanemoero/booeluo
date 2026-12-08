@@ -127,12 +127,12 @@ export interface paths {
          *     `Content-Type` `image/png`, `image/jpeg` or
          *     `image/x-portable-pixmap` (as allowed by
          *     `api.uploads.allowed_formats` and the plan). The only query
-         *     parameter is `plan`.
+         *     parameters are `plan`, `batch`, `external_transfer`, and `writeback`.
          *
          *     Limits and checks, in order (nothing is stored for a rejected
          *     request):
          *     * `Idempotency-Key` header (required; 1..128 printable ASCII).
-         *     * Query: only `plan`, at most once (`400 unknown_parameter`, `400
+         *     * Query: supported parameters at most once (`400 unknown_parameter`, `400
          *       invalid_parameter`, `400 invalid_query` for a malformed query
          *       string); a known plan (`400 unknown_plan`) enabled on this server
          *       and accepting at least one of `api.uploads.allowed_formats` (`400
@@ -1245,7 +1245,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Writeback mode, verified Booru capability, policy and ledger counts */
+        /** Automatic additive writeback settings, effective safety status and audit counts (admin) */
         get: operations["writebackStatus"];
         put?: never;
         post?: never;
@@ -1253,6 +1253,26 @@ export interface paths {
         options?: never;
         head?: never;
         patch?: never;
+        trace?: never;
+    };
+    "/v1/writeback/settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Set global automatic additive writeback (admin)
+         * @description Disabling invalidates older unsent work. Re-enabling never revives it. In-flight attempts are reconciled. Same-value changes do not increment revision. Cookie-authenticated writes require CSRF.
+         */
+        patch: operations["updateWritebackSettings"];
         trace?: never;
     };
     "/v1/writeback/proposals": {
@@ -1988,6 +2008,10 @@ export interface components {
             state: components["schemas"]["State"];
             /** @example p0-embedding-v1 */
             plan_version: string;
+            /** @description Explicit opt-out for this admitted job. */
+            writeback_opt_out?: boolean;
+            /** @description Admission decision; not a claim of completed writeback. */
+            writeback_reason?: string;
             asset: {
                 /** Format: uuid */
                 id: string;
@@ -2901,6 +2925,39 @@ export interface components {
             note: string;
             /** Format: date-time */
             revoked_at: string | null;
+        };
+        WritebackSettings: {
+            enabled: boolean;
+            /** Format: int64 */
+            revision: number;
+            updated_at: components["schemas"]["Timestamp"];
+            updated_by: string;
+        };
+        WritebackStatus: components["schemas"]["WritebackSettings"] & {
+            /** @enum {string} */
+            effective_state: "disabled" | "checking" | "blocked" | "enabled";
+            blocked_reason?: string;
+            mode?: string;
+            production?: boolean;
+            sending_allowed: boolean;
+            requires_verified_cas: boolean;
+            allow_unguarded_review_send?: boolean;
+            booru_instance?: string;
+            capability?: {
+                [key: string]: unknown;
+            } | null;
+            policy?: {
+                [key: string]: unknown;
+            };
+            requests_by_state?: {
+                [key: string]: number;
+            };
+            proposals_by_state?: {
+                [key: string]: number;
+            };
+            open_incidents?: number;
+            suppressions?: number;
+            applied_origins?: number;
         };
         WritebackProposal: {
             /** Format: uuid */
@@ -3897,6 +3954,8 @@ export interface operations {
                  *     the same Idempotency-Key returns the original job and batch.
                  */
                 batch?: string;
+                /** @description Inherit global automatic additive writeback (default or true), or permanently opt this upload out (false). False is part of request identity; AI and storage are unchanged. */
+                writeback?: boolean;
                 /**
                  * @description `approve`: the uploader grants the new asset's external transfer
                  *     approval (scope `external_model`) right after the job is
@@ -5051,6 +5110,8 @@ export interface operations {
         parameters: {
             query?: {
                 revision?: number;
+                /** @description False opts this explicit rebuild out; omitted or true inherits global settings. Does not invoke an AI provider. */
+                writeback?: boolean;
             };
             header?: never;
             path: {
@@ -5704,17 +5765,48 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Status. */
+            /** @description Status; configured enabled does not imply permission to send. */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": Record<string, never>;
+                    "application/json": components["schemas"]["WritebackStatus"];
                 };
             };
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    updateWritebackSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    enabled: boolean;
+                };
+            };
+        };
+        responses: {
+            /** @description Committed settings; does not perform upstream I/O. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WritebackSettings"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            409: components["responses"]["WritebackRefused"];
             503: components["responses"]["Unavailable"];
         };
     };

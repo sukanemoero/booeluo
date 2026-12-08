@@ -392,3 +392,7 @@ Not covered by this section:
 ### Installation follow-up (2026-12-08)
 
 An operator's Podman deployment exposed a stale migrate image (`flag provided but not defined: -ai-check`), a JPEG submitted with `Content-Type: image/png` (HTTP 415), and an accepted semantic job with every step pending and zero attempts. The container list and system health showed no coordinator, outbox, Moebooru, ingestion or metadata services after starting only the AI roles. These are observed failures, not successful end-to-end acceptance. The `ai-check` target now requests a build before running the one-shot; regression assertions cover the enabled and disabled commands. The installation and getting-started instructions distinguish complete deployment from AI reconfiguration, check ready instances and show MIME-aware uploads and job tracking. Fresh-image, stale-image and full AI-enabled Compose acceptance with a real provider remain to be run; this follow-up does not claim they passed.
+
+## Automatic writeback candidate (dev port)
+
+The earlier automatic-writeback candidate was ported onto dev, retaining the current provider bindings, AI status and budget migrations. Migration 0027, guard v2, settings/epoch admission, and the new deployment instructions require fresh verification. The delivery environment did not execute the Go 1.27.4 suite, PostgreSQL integration suite, real Moebooru concurrency tests, Compose or browser acceptance. No production-readiness claim is made.

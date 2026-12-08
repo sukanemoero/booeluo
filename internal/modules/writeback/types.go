@@ -136,6 +136,7 @@ func (k PostKey) String() string { return fmt.Sprintf("%s/%d", k.Instance, k.Pos
 
 // Proposal is one persisted intent.
 type Proposal struct {
+	RequestID       string
 	ID              string
 	Post            PostKey
 	AssetID         string
@@ -164,6 +165,7 @@ type Proposal struct {
 
 // NewProposal is a proposal to persist.
 type NewProposal struct {
+	RequestID       string
 	Post            PostKey
 	AssetID         string
 	AssetRevision   int
@@ -183,6 +185,7 @@ type NewProposal struct {
 
 // Attempt is one persisted send.
 type Attempt struct {
+	Automatic    bool
 	Token        string
 	Post         PostKey
 	ProposalIDs  []string

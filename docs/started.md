@@ -45,28 +45,39 @@ Choose a PNG or JPEG you own or may store. The MIME type is detected from the fi
 
 ```bash
 IMAGE=/path/to/image.jpg
-PLAN=p1-storage-v2
-QUERY="plan=$PLAN"
 REQUEST_ID=$(cat /proc/sys/kernel/random/uuid)
 ```
 
-For AI analysis, instead select an available semantic plan. Approve transfer only for an image that may be sent to the configured providers (including self-hosted endpoints); calls may incur charges.
+Choose exactly one plan block below. For storage without AI:
+
+```bash
+PLAN=p1-storage-v2
+QUERY="plan=$PLAN"
+```
+
+Alternatively, for AI analysis, select an available semantic plan (do not execute both plan blocks). Approve transfer only for an image that may be sent to the configured providers (including self-hosted endpoints); calls may incur charges.
 
 ```bash
 PLAN=p2-semantic-v3
 QUERY="plan=$PLAN&external_transfer=approve"
 ```
 
+To opt out of tag writeback for this upload while keeping AI analysis, append
+`&writeback=false` to `QUERY` before submitting. The decision is bound to the
+request identity; use a new key for a genuinely different request.
+
 Submit once:
 
 ```bash
+UPLOAD_RC=0
 UPLOAD=$(curl --fail-with-body -sS -X POST \
   "$BASE_URL/v1/uploads?$QUERY" \
   -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: $(file -b --mime-type "$IMAGE")" \
   -H "Idempotency-Key: $REQUEST_ID" \
-  --data-binary "@$IMAGE") &&
-  printf '%s\n' "$UPLOAD" | jq
+  --data-binary "@$IMAGE") || UPLOAD_RC=$?
+printf '%s\n' "$UPLOAD" | jq
+[ "$UPLOAD_RC" -eq 0 ]
 ```
 
 A successful new upload returns HTTP 202 and a job summary, not a completed analysis. On failure inspect `UPLOAD` for the JSON error; HTTP 415 means the declared/detected format is not accepted. Do not continue with a failed response.
@@ -160,7 +171,22 @@ curl --fail-with-body -sS "$BASE_URL/v1/assets/$ASSET_ID/comparisons" \
   -H "Authorization: Bearer $TOKEN" | jq
 ```
 
-A region box is a proposal, not a verified detection. Comparison judgments are evidence, not identity merges. A new collection can have no comparison candidates. AI tag writeback is currently disabled; an analysis is not a guarantee that tags appear on Moebooru.
+A region box is a proposal, not a verified detection. Comparison judgments are evidence, not identity merges. A new collection can have no comparison candidates. Automatic tag writeback is asynchronous. A completed analysis does not by itself prove that tags have been added to Moebooru.
+
+## Tag writeback
+
+Inspect the durable writeback switch, verified capability and request ledger
+with the administrator token:
+
+```bash
+curl --fail-with-body -sS "$BASE_URL/v1/writeback/status" \
+  -H "Authorization: Bearer $ADMIN_TOKEN" | jq
+curl --fail-with-body -sS "$BASE_URL/v1/writeback/proposals?asset_id=$ASSET_ID" \
+  -H "Authorization: Bearer $ADMIN_TOKEN" | jq
+```
+
+See [Automatic tag writeback](writeback.md) for verification against the actual
+Booru tags, global disable, per-upload opt-out and existing-asset rebuild.
 
 ## Search
 

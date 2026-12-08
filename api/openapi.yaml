@@ -242,12 +242,12 @@ paths:
         `Content-Type` `image/png`, `image/jpeg` or
         `image/x-portable-pixmap` (as allowed by
         `api.uploads.allowed_formats` and the plan). The only query
-        parameter is `plan`.
+        parameters are `plan`, `batch`, `external_transfer`, and `writeback`.
 
         Limits and checks, in order (nothing is stored for a rejected
         request):
         * `Idempotency-Key` header (required; 1..128 printable ASCII).
-        * Query: only `plan`, at most once (`400 unknown_parameter`, `400
+        * Query: supported parameters at most once (`400 unknown_parameter`, `400
           invalid_parameter`, `400 invalid_query` for a malformed query
           string); a known plan (`400 unknown_plan`) enabled on this server
           and accepting at least one of `api.uploads.allowed_formats` (`400
@@ -336,6 +336,10 @@ paths:
             accepted. It is not part of the request identity: a replay with
             the same Idempotency-Key returns the original job and batch.
           schema: {type: string}
+        - name: writeback
+          in: query
+          description: "Inherit global automatic additive writeback (default or true), or permanently opt this upload out (false). False is part of request identity; AI and storage are unchanged."
+          schema: {type: boolean, default: true}
         - name: external_transfer
           in: query
           required: false
@@ -1358,6 +1362,7 @@ paths:
       parameters:
         - $ref: '#/components/parameters/ResourceId'
         - {name: revision, in: query, schema: {type: integer, minimum: 1}}
+        - {name: writeback, in: query, description: "False opts this explicit rebuild out; omitted or true inherits global settings. Does not invoke an AI provider.", schema: {type: boolean, default: true}}
       responses:
         '200':
           description: Rebuild result.
@@ -1895,15 +1900,42 @@ paths:
     get:
       tags: [operations]
       operationId: writebackStatus
-      summary: 'Writeback mode, verified Booru capability, policy and ledger counts'
+      summary: Automatic additive writeback settings, effective safety status and audit counts (admin)
       responses:
         '200':
-          description: 'Status.'
+          description: Status; configured enabled does not imply permission to send.
           content:
             application/json:
-              schema: {type: object}
+              schema: {$ref: '#/components/schemas/WritebackStatus'}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /v1/writeback/settings:
+    patch:
+      tags: [operations]
+      operationId: updateWritebackSettings
+      summary: Set global automatic additive writeback (admin)
+      description: Disabling invalidates older unsent work. Re-enabling never revives it. In-flight attempts are reconciled. Same-value changes do not increment revision. Cookie-authenticated writes require CSRF.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [enabled]
+              properties:
+                enabled: {type: boolean}
+      responses:
+        '200':
+          description: Committed settings; does not perform upstream I/O.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/WritebackSettings'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '409': {$ref: '#/components/responses/WritebackRefused'}
         '503': {$ref: '#/components/responses/Unavailable'}
   /v1/writeback/proposals:
     get:
@@ -2959,6 +2991,8 @@ components:
         id: {type: string, format: uuid}
         state: {$ref: '#/components/schemas/State'}
         plan_version: {type: string, example: p0-embedding-v1}
+        writeback_opt_out: {type: boolean, description: Explicit opt-out for this admitted job.}
+        writeback_reason: {type: string, description: Admission decision; not a claim of completed writeback.}
         asset:
           type: object
           required: [id, revision]
@@ -3883,6 +3917,35 @@ components:
         revoked_at: {type: string, format: date-time, nullable: true}
     # ---- end of the regions + comparison components
     # ---- Writeback components (S5 additive block)
+    WritebackSettings:
+      type: object
+      required: [enabled, revision, updated_at, updated_by]
+      properties:
+        enabled: {type: boolean}
+        revision: {type: integer, format: int64, minimum: 1}
+        updated_at: {$ref: '#/components/schemas/Timestamp'}
+        updated_by: {type: string}
+    WritebackStatus:
+      allOf:
+        - $ref: '#/components/schemas/WritebackSettings'
+        - type: object
+          required: [effective_state, sending_allowed, requires_verified_cas]
+          properties:
+            effective_state: {type: string, enum: [disabled, checking, blocked, enabled]}
+            blocked_reason: {type: string}
+            mode: {type: string}
+            production: {type: boolean}
+            sending_allowed: {type: boolean}
+            requires_verified_cas: {type: boolean}
+            allow_unguarded_review_send: {type: boolean}
+            booru_instance: {type: string}
+            capability: {type: [object, 'null'], additionalProperties: true}
+            policy: {type: object, additionalProperties: true}
+            requests_by_state: {type: object, additionalProperties: {type: integer}}
+            proposals_by_state: {type: object, additionalProperties: {type: integer}}
+            open_incidents: {type: integer}
+            suppressions: {type: integer}
+            applied_origins: {type: integer}
     WritebackProposal:
       type: object
       properties:

@@ -33,6 +33,19 @@ describe('upload queue', () => {
     expect(s.items[0]!.key).toBe(idempotencyKey('p2-semantic-v3', SHA('a')))
   })
 
+  it('preserves legacy identity but distinguishes an explicit writeback opt-out', () => {
+    let s = add(initialState, 'a', 'b')
+    s = run(s, { type: 'setMeta', id: 'b', meta: { writebackOptOut: true } }, { type: 'hashed', id: 'a', sha256: SHA('a') }, { type: 'hashed', id: 'b', sha256: SHA('a') })
+    expect(phase(s, 'b')).toBe('waiting')
+    expect(s.items[0]!.key).toBe(idempotencyKey(meta.plan, SHA('a')))
+    expect(s.items[1]!.key).toBe(idempotencyKey(meta.plan, SHA('a'), true))
+    expect(s.items[1]!.key).not.toBe(s.items[0]!.key)
+    const key = s.items[1]!.key
+    s = run(s, { type: 'start', id: 'b' }, { type: 'setMeta', id: 'b', meta: { writebackOptOut: false } })
+    expect(s.items[1]!.key).toBe(key)
+    expect(s.items[1]!.writebackOptOut).toBe(true)
+  })
+
   it('starts at most `concurrency` transfers and keeps the rest waiting (FIFO)', () => {
     let s = add(initialState, 'a', 'b', 'c', 'd')
     for (const [id, c] of [['a', 'a'], ['b', 'b'], ['c', 'c'], ['d', 'd']] as const) s = reducer(s, { type: 'hashed', id, sha256: SHA(c) })

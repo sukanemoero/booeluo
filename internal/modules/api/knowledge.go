@@ -600,7 +600,7 @@ func (s *Server) rebuildSnapshot(w http.ResponseWriter, r *http.Request, p *prin
 	if !s.knowledgeOn(w, r) {
 		return
 	}
-	rev, _, ok := revisionParam(w, r, s)
+	rev, _, ok := revisionParam(w, r, s, "writeback")
 	if !ok {
 		return
 	}
@@ -608,7 +608,34 @@ func (s *Server) rebuildSnapshot(w http.ResponseWriter, r *http.Request, p *prin
 		s.writeError(w, r, e)
 		return
 	}
-	res, err := s.st.Knowledge.RebuildSnapshot(r.Context(), viewer(p), pathID(r), rev)
+	q, e := parseQuery(r)
+	if e != nil {
+		s.writeError(w, r, e)
+		return
+	}
+	optOut, e := parseWriteback(q)
+	if e != nil {
+		s.writeError(w, r, e)
+		return
+	}
+	var intent *knowledge.WritebackIntent
+	if !optOut && s.st.Writeback != nil {
+		st, err := s.st.Writeback.Status(r.Context())
+		if err != nil {
+			s.writebackError(w, r, "writeback admission", err)
+			return
+		}
+		if st.Settings.Enabled && st.Settings.Revision > 0 {
+			intent = &knowledge.WritebackIntent{Key: newRequestID(), Actor: p.name, Revision: st.Settings.Revision}
+		}
+	}
+	var res knowledge.RebuildResult
+	var err error
+	if rebuild, ok := s.st.Knowledge.(explicitRebuilder); ok {
+		res, err = rebuild.RebuildSnapshotWithWriteback(r.Context(), viewer(p), pathID(r), rev, intent)
+	} else {
+		res, err = s.st.Knowledge.RebuildSnapshot(r.Context(), viewer(p), pathID(r), rev)
+	}
 	if err != nil {
 		s.knowledgeError(w, r, "rebuild snapshot", err)
 		return

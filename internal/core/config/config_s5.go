@@ -7,17 +7,15 @@ import (
 )
 
 // WritebackConfig configures the S5 tag writeback ledger (api and
-// worker-metadata). Writeback is OFF by default: mode off proposes,
-// exports and sends nothing.
+// worker-metadata). The durable settings singleton controls automatic sends.
 type WritebackConfig struct {
-	// Mode: off (default), dry_run, export, review or guarded_auto.
+	// InitialEnabled seeds shared settings once; PATCH controls later changes.
+	InitialEnabled *bool `yaml:"enabled"`
+	// Mode is a deprecated bootstrap setting; only guarded_auto enables.
 	Mode string `yaml:"mode"`
-	// Production refuses every send (review sends and guarded_auto).
-	// Default true; only a disposable Booru may set false.
+	// Production is retained for compatibility; safety gates are identical.
 	Production *bool `yaml:"production"`
-	// AllowUnguardedReviewedSend lets review mode send approved proposals
-	// to a Booru without a verified conditional update (documented
-	// lost-update race). Default false; refused with production.
+	// AllowUnguardedReviewedSend is obsolete; true is rejected.
 	AllowUnguardedReviewedSend bool          `yaml:"allow_unguarded_reviewed_send"`
 	MaxAttempts                int           `yaml:"max_attempts"`
 	MaxTagsPerSend             int           `yaml:"max_tags_per_send"`
@@ -33,7 +31,12 @@ type WritebackConfig struct {
 func (w WritebackConfig) IsProduction() bool { return w.Production == nil || *w.Production }
 
 // Enabled reports whether writeback is configured to do anything.
-func (w WritebackConfig) Enabled() bool { return w.Mode != "" && w.Mode != "off" }
+func (w WritebackConfig) Enabled() bool {
+	if w.InitialEnabled != nil {
+		return *w.InitialEnabled
+	}
+	return w.Mode == "" || w.Mode == "guarded_auto"
+}
 
 // LifecycleConfig configures the S5 integrity watchdog (hosted by
 // worker-metadata; the api serves its status and operator routes).
@@ -68,7 +71,7 @@ type LifecycleThresholds struct {
 }
 
 func defaultWriteback() WritebackConfig {
-	return WritebackConfig{Mode: "off", MaxAttempts: 3, MaxTagsPerSend: 16, CapabilityTTL: 10 * time.Minute,
+	return WritebackConfig{MaxAttempts: 3, MaxTagsPerSend: 16, CapabilityTTL: 10 * time.Minute,
 		SendingTimeout: 5 * time.Minute, Interval: time.Minute, Batch: 16}
 }
 
@@ -82,21 +85,23 @@ func (r Role) usesS5() bool { return r == RoleAPI || r == RoleWorkerMetadata }
 
 // NeedsBooruForS5 reports whether the writeback or lifecycle settings need
 // the Booru HTTP client (the api then loads it with AlsoRequire).
-func (c *Config) NeedsBooruForS5() bool { return c.Writeback.Enabled() || c.Lifecycle.Enabled }
+func (c *Config) NeedsBooruForS5() bool {
+	return (c.BooruConfigured && c.ProvidersEnabled()) || c.Lifecycle.Enabled
+}
 
 func (w WritebackConfig) validate() []error {
 	var errs []error
 	add := func(format string, a ...any) { errs = append(errs, fmt.Errorf(format, a...)) }
 	switch w.Mode {
-	case "off", "dry_run", "export", "review", "guarded_auto":
+	case "", "off", "dry_run", "export", "review", "guarded_auto":
 	default:
 		add("writeback.mode must be off, dry_run, export, review or guarded_auto")
 	}
-	if w.IsProduction() && w.Mode == "guarded_auto" {
-		add("writeback.mode guarded_auto is refused while writeback.production is true")
+	if w.InitialEnabled != nil && w.Mode != "" && *w.InitialEnabled != (w.Mode == "guarded_auto") {
+		add("writeback.enabled contradicts legacy writeback.mode; remove mode")
 	}
-	if w.AllowUnguardedReviewedSend && (w.IsProduction() || w.Mode != "review") {
-		add("writeback.allow_unguarded_reviewed_send needs mode review and production false")
+	if w.AllowUnguardedReviewedSend {
+		add("writeback.allow_unguarded_reviewed_send is unsupported; remove the unsafe option")
 	}
 	if w.MaxAttempts < 1 || w.MaxAttempts > 10 {
 		add("writeback.max_attempts must be between 1 and 10")

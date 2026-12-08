@@ -229,3 +229,7 @@ Found by the security review at the end of P0 and fixed with tests:
 - PostgreSQL TLS now sets TLS 1.2 as the minimum explicitly (as NATS and the API listener already did).
 - Bundled PostgreSQL and NATS gained `no-new-privileges`, PID limits and dropped capabilities; role containers gained PID limits.
 - `.gitignore` now excludes private key and certificate files at the repository root and under `deploy/`.
+
+## Automatic writeback safety
+
+Automatic writes require the verified additive-only guard v2 regardless of the production flag. The service credential is scoped to the Booru HTTP API; no Booru database or administrator credential is added to Processing. Existing tags are preserved, known AI-origin removals are suppressed, and uncertain sends are reconciled before retry. See [Automatic tag writeback](writeback.md).

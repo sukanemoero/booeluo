@@ -238,15 +238,15 @@ func (s *Server) selectPlan(q map[string][]string) (uploadPlan, *apiError) {
 // jobs.BoundPlan) — never the currently configured bindings, which only
 // apply to new jobs. Another plan version, or other content, is a
 // different request.
-func sameUpload(job jobs.Job, planVersion string, sum [32]byte, size int64, format string) bool {
-	if job.PlanVersion != planVersion {
+func sameUpload(job jobs.Job, planVersion string, sum [32]byte, size int64, format string, writebackOptOut bool) bool {
+	if job.PlanVersion != planVersion || job.WritebackOptOut != writebackOptOut {
 		return false
 	}
 	own, err := jobs.BoundPlan(job)
 	if err != nil {
 		return false
 	}
-	h, err := own.UploadHash(sum, size, format)
+	h, err := own.UploadHashWithWriteback(sum, size, format, writebackOptOut)
 	return err == nil && h == job.RequestHash
 }
 
@@ -343,11 +343,15 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request, p *principal) {
 	key, e := idempotencyKey(r)
 	var sel uploadPlan
 	var batch string
+	var writebackOptOut bool
 	approveTransfer := false
 	if e == nil {
 		var q map[string][]string
 		if q, e = parseQuery(r); e == nil {
-			e = onlyParams(q, "plan", "external_transfer", "batch")
+			e = onlyParams(q, "plan", "external_transfer", "batch", "writeback")
+		}
+		if e == nil {
+			writebackOptOut, e = parseWriteback(q)
 		}
 		if e == nil {
 			batch, e = uploadBatchParam(q)
@@ -501,7 +505,7 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request, p *principal) {
 	// persisted plan (sameUpload), so a replay stays a replay after the
 	// configured profile bindings changed.
 	plan := sel.plan
-	reqHash, err := plan.UploadHash(sum, size, string(info.Format))
+	reqHash, err := plan.UploadHashWithWriteback(sum, size, string(info.Format), writebackOptOut)
 	if err != nil {
 		s.uploadError(w, r, errInvalidArgument)
 		return
@@ -509,7 +513,7 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request, p *principal) {
 	in := uploadInput{SourceType: string(sel.source), SHA256: hex.EncodeToString(sum[:]), SizeBytes: size,
 		Format: string(info.Format), Width: info.Width, Height: info.Height, Storage: sel.storage, Permanent: false}
 	if found {
-		if !sameUpload(existing, plan.Version, sum, size, string(info.Format)) {
+		if !sameUpload(existing, plan.Version, sum, size, string(info.Format), writebackOptOut) {
 			s.metrics.uploadRejected("idempotency_conflict")
 			s.conflict(w, r)
 			return
@@ -529,6 +533,7 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request, p *principal) {
 		nj, err := plan.NewStagedJob(jobs.Submission{Principal: p.name, Scope: ScopeUpload, IdempotencyKey: key,
 			AssetID: assetID, AssetRevision: revision, TraceID: traceID}, reqHash)
 		nj.UploadBatch = batch
+		nj.WritebackOptOut = writebackOptOut
 		return nj, err
 	})
 	if errors.Is(err, jobs.ErrConflict) {
@@ -538,7 +543,7 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request, p *principal) {
 		// bindings (configuration change, or another API instance): it is
 		// a replay when it is the same upload under its own plan.
 		if j, ferr := s.st.Jobs.FindByKey(r.Context(), p.name, ScopeUpload, key); ferr == nil &&
-			sameUpload(j, plan.Version, sum, size, string(info.Format)) {
+			sameUpload(j, plan.Version, sum, size, string(info.Format), writebackOptOut) {
 			job, created, err = j, false, nil
 		}
 	}

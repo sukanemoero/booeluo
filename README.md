@@ -13,7 +13,7 @@ Keep your illustrations in a private collection, organize them with tags, and ex
 - **Private by design.** Keep the library on your own server. External image analysis requires explicit transfer approval.
 - **Browser interface.** Browse the library, manage uploads, explore analysis results and monitor processing.
 
-booeluo is under active development. Permanent storage and the basic processing pipeline run without any AI account. AI is optional. Configure one or more providers, choose models and set a spending cap; the library also works without AI. Automatic tag writeback is currently disabled.
+booeluo is under active development. Permanent storage and the basic processing pipeline run without any AI account. AI is optional. Configure one or more providers, choose models and set a spending cap; the library also works without AI. New eligible semantic work inherits [automatic additive tag writeback](docs/writeback.md), with a durable administrator switch and a per-upload opt-out. Actual sending requires verified guard v2; full live acceptance of this revision is pending.
 
 ## Getting started
 
@@ -42,3 +42,5 @@ booeluo uses Go for its processing services, PostgreSQL with pgvector for applic
 ## Contributing
 
 See [Contributing](CONTRIBUTING.md) for development setup and [Testing](docs/testing.md) for the test suites. Known deployment limitations and verification results are documented in [Acceptance](docs/acceptance.md).
+
+For the upgrade procedure and writeback controls, see [Automatic tag writeback](docs/writeback.md).

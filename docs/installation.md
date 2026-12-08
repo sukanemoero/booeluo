@@ -476,6 +476,37 @@ make metadata-up
 
 The first start downloads and builds images, applies database migrations, starts the required services and prepares the malware scanner. With AI enabled, `make compose-up` also starts the semantic workers. Check the database target from `make booru-plan` before provisioning, especially with external databases. `make ai-up` is not a first-install command: it does not start the entire Processing and storage stack. Check [Operations](operations.md) if a command fails.
 
+### Standalone frontend (optional)
+
+For the separate `booeluo-frontend` repository, the API must also expose the
+Booru BFF. In the selected local backend YAML, merge (do not replace) these
+keys into the existing `api` section:
+
+```yaml
+api:
+  booru:
+    enabled: true
+    edits: "off"
+```
+
+The AI overlay mounts `moebooru_service_api_key` automatically. With AI off,
+create the optional Compose override if it does not yet exist:
+
+```bash
+cp -n deploy/compose.frontend.example.yaml deploy/compose.override.yaml
+```
+
+If the override already exists, merge the API's `secrets` entry from the
+example; preserve every existing mount and environment setting. Do not copy
+placeholder paths from other override examples. The service key is created
+by `make booru-secrets-init`; neither a database password nor a Booru admin
+credential is needed. From the repository root, `make -n compose-up` must show
+the selected override when present. Run `make compose-up` to apply the change.
+The standalone frontend uses a loopback bearer gateway: it does not require
+mkcert, TLS mounts, browser sessions, or the backend's embedded `web/` build.
+Follow that frontend repository's Live Mode instructions with the actual API
+URL and absolute token-file paths.
+
 ## 5. Verify installation
 
 Set the API address to the configured host port. For HTTPS, use a trusted certificate or `curl --cacert`; do not disable verification.
@@ -560,3 +591,5 @@ Before upgrading, back up the databases, original images, local configuration an
 | [Acceptance](acceptance.md) | Verified deployment paths and remaining limitations |
 
 The current AI configuration and native budget ledger have been verified with mock providers and disposable infrastructure. The full AI-enabled Compose stack and real-provider behavior for this configuration path still require live acceptance. See [Acceptance](acceptance.md#ai-provider-configuration-2026-12-08).
+
+For automatic tag writeback and upgrading existing installations without deleting data, see [Automatic tag writeback](writeback.md). The bundled Booru image must include guard v2; the installation builds it with `make booru-image`.

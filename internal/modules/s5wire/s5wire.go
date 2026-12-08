@@ -4,8 +4,8 @@
 // watchdog loop and the writeback reconcile/run loop).
 //
 // Rules enforced here:
-//   - Writeback is OFF unless writeback.mode says otherwise; production
-//     (the default) refuses every send whatever the mode.
+//   - Automatic writeback inherits the persisted settings epoch and requires
+//     a verified guarded additive endpoint in every environment.
 //   - Without a Booru client both services are built with no Booru port
 //     (an untyped nil): every operation that would read or write the Booru
 //     answers "disabled" instead of failing open.
@@ -34,7 +34,7 @@ import (
 
 // WritebackOptions maps the writeback section.
 func WritebackOptions(c config.WritebackConfig) writeback.Options {
-	return writeback.Options{Mode: writeback.Mode(c.Mode), Production: c.IsProduction(),
+	return writeback.Options{Automatic: true, Mode: writeback.ModeGuardedAuto, Policy: writeback.UnionPolicy(), Production: c.IsProduction(),
 		AllowUnguardedReviewedSend: c.AllowUnguardedReviewedSend, CapabilityTTL: c.CapabilityTTL,
 		MaxAttempts: c.MaxAttempts, SendingTimeout: c.SendingTimeout, MaxTagsPerSend: c.MaxTagsPerSend}
 }
@@ -56,15 +56,33 @@ type Services struct {
 
 // Open builds both services on pool. client may be nil (no Booru port).
 func Open(pool *pgxpool.Pool, client *moebooru.Client, wc config.WritebackConfig, lc config.LifecycleConfig, log *slog.Logger) (Services, error) {
-	if client == nil {
-		return OpenWith(pool, nil, nil, wc, lc, log)
+	s, err := OpenLazy(pool, client, wc, lc, log)
+	if err != nil {
+		return Services{}, err
 	}
-	return OpenWith(pool, booruport.Moebooru{W: moebooru.NewTagWriter(client)}, client, wc, lc, log)
+	return bootstrap(s, wc)
+}
+
+// OpenLazy constructs services without requiring the database to be reachable.
+// The API initializes settings as part of its readiness check.
+func OpenLazy(pool *pgxpool.Pool, client *moebooru.Client, wc config.WritebackConfig, lc config.LifecycleConfig, log *slog.Logger) (Services, error) {
+	if client == nil {
+		return build(pool, nil, nil, wc, lc, log)
+	}
+	return build(pool, booruport.Moebooru{W: moebooru.NewAutomaticTagWriter(client)}, client, wc, lc, log)
 }
 
 // OpenWith builds both services with explicit Booru ports (nil: none).
 func OpenWith(pool *pgxpool.Pool, wbBooru writeback.Booru, lcBooru lifecycle.Booru, wc config.WritebackConfig, lc config.LifecycleConfig,
 	log *slog.Logger) (Services, error) {
+	s, err := build(pool, wbBooru, lcBooru, wc, lc, log)
+	if err != nil {
+		return Services{}, err
+	}
+	return bootstrap(s, wc)
+}
+
+func build(pool *pgxpool.Pool, wbBooru writeback.Booru, lcBooru lifecycle.Booru, wc config.WritebackConfig, lc config.LifecycleConfig, log *slog.Logger) (Services, error) {
 	wb, err := writeback.New(wbpg.New(pool), wbBooru, WritebackOptions(wc))
 	if err != nil {
 		return Services{}, err
@@ -76,16 +94,19 @@ func OpenWith(pool *pgxpool.Pool, wbBooru writeback.Booru, lcBooru lifecycle.Boo
 	return Services{Writeback: wb, Lifecycle: l}, nil
 }
 
-// WritebackLoop reconciles recent writeback attempts and, when the mode
-// sends (review with approved proposals, guarded_auto outside production),
-// sends approved proposals, every interval until ctx ends. It is a no-op
-// loop while writeback is off.
+func bootstrap(s Services, wc config.WritebackConfig) (Services, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := s.Writeback.Bootstrap(ctx, wc.Enabled()); err != nil {
+		return Services{}, err
+	}
+	return s, nil
+}
+
+// WritebackLoop reconciles attempts even while disabled and drains bounded
+// automatic requests using the current durable settings.
 func WritebackLoop(wb *writeback.Service, c config.WritebackConfig, log *slog.Logger) func(context.Context) error {
 	return func(ctx context.Context) error {
-		if !c.Enabled() {
-			<-ctx.Done()
-			return nil
-		}
 		t := time.NewTicker(c.Interval)
 		defer t.Stop()
 		var after writeback.PostKey
@@ -98,12 +119,10 @@ func WritebackLoop(wb *writeback.Service, c config.WritebackConfig, log *slog.Lo
 				after = next
 				log.Debug("writeback reconciled", "report", rep)
 			}
-			if !c.IsProduction() && (c.Mode == "review" || c.Mode == "guarded_auto") {
-				if rr, err := wb.Run(ctx, c.Batch); err != nil && !errors.Is(err, writeback.ErrDisabled) && ctx.Err() == nil {
-					log.Warn("writeback run failed", "error", err)
-				} else if err == nil {
-					log.Info("writeback run", "report", rr)
-				}
+			if rr, err := wb.Run(ctx, c.Batch); err != nil && !errors.Is(err, writeback.ErrDisabled) && ctx.Err() == nil {
+				log.Warn("writeback run failed", "error", err)
+			} else if err == nil {
+				log.Info("writeback run", "report", rr)
 			}
 			select {
 			case <-ctx.Done():

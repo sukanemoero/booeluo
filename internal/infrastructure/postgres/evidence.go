@@ -307,7 +307,7 @@ func (s *SemanticStore) commit(ctx context.Context, lease *jobs.Lease, c knowled
 			}
 			if same {
 				res.Snapshot = prev
-				return nil
+				return enqueueExplicitWriteback(ctx, tx, c, prev.ID)
 			}
 		}
 		version, prevID := 1, ""
@@ -364,7 +364,10 @@ func (s *SemanticStore) commit(ctx context.Context, lease *jobs.Lease, c knowled
 			}
 		}
 		res.Snapshot, err = s.latestSnapshot(ctx, tx, c.Ref.AssetID, c.Ref.Revision)
-		return err
+		if err != nil {
+			return err
+		}
+		return enqueueExplicitWriteback(ctx, tx, c, res.Snapshot.ID)
 	})
 	return res, mapErr(err)
 }

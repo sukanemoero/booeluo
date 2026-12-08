@@ -300,6 +300,7 @@ export class UploadRunner {
     const qs = new URLSearchParams({ plan: it.plan })
     if (it.batch) qs.set('batch', it.batch)
     if (it.externalTransfer) qs.set('external_transfer', 'approve')
+    if (it.writebackOptOut) qs.set('writeback', 'false')
     const x = new XMLHttpRequest()
     this.xhrs.set(id, x)
     x.open('POST', `/v1/uploads?${qs}`)

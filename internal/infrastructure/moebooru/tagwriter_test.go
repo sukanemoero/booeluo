@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -18,6 +19,10 @@ import (
 )
 
 func tagWriter(t *testing.T, h http.HandlerFunc) *moebooru.TagWriter {
+	return testTagWriter(t, h, false)
+}
+
+func testTagWriter(t *testing.T, h http.HandlerFunc, automatic bool) *moebooru.TagWriter {
 	t.Helper()
 	srv := httptest.NewServer(h)
 	t.Cleanup(srv.Close)
@@ -29,6 +34,9 @@ func tagWriter(t *testing.T, h http.HandlerFunc) *moebooru.TagWriter {
 		t.Fatal(err)
 	}
 	t.Cleanup(c.Close)
+	if automatic {
+		return moebooru.NewAutomaticTagWriter(c)
+	}
 	return moebooru.NewTagWriter(c)
 }
 
@@ -123,5 +131,42 @@ func TestTagWriterGuardVersion(t *testing.T) {
 	code, resp = 200, `{"booeluo_writeback_guard":1,"post_row_lock":false}`
 	if v, _ := w.GuardVersion(context.Background()); v != 0 {
 		t.Fatal("incomplete capability accepted")
+	}
+}
+
+func TestAutomaticTagWriterRequiresGuardOnlyRoute(t *testing.T) {
+	var writes, version atomic.Int32
+	version.Store(1)
+	w := testTagWriter(t, func(rw http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/booeluo/writeback_capabilities.json" {
+			if version.Load() == 1 {
+				io.WriteString(rw, `{"booeluo_writeback_guard":1,"post_row_lock":true,"expected_tags_precondition":"booeluo_expected_tags","precondition_status":409}`)
+			} else {
+				io.WriteString(rw, `{"booeluo_writeback_guard":2,"post_row_lock":true,"expected_tags_precondition":"booeluo_expected_tags","precondition_status":409,"additive_path":"/booeluo/writeback_tags.json"}`)
+			}
+			return
+		}
+		writes.Add(1)
+		if r.URL.Path != "/booeluo/writeback_tags.json" || r.Method != http.MethodPost {
+			t.Errorf("unsafe route %s %s", r.Method, r.URL.Path)
+		}
+		if err := r.ParseForm(); err != nil || r.Form.Get("post[old_tags]") != "" || !r.Form.Has("post[old_tags]") || r.Form.Get("post[tags]") != "new_tag" || r.Form.Get("booeluo_expected_tags") != "manual" {
+			t.Errorf("invalid additive body: %v", err)
+		}
+		rw.WriteHeader(404)
+	}, true)
+	ctx := context.Background()
+	if err := w.AddTags(ctx, 5, []string{"new_tag"}, []string{"manual"}); err == nil || writes.Load() != 0 {
+		t.Fatalf("v1 send: %v", err)
+	}
+	version.Store(2)
+	if err := w.RemoveTags(ctx, 5, []string{"manual"}, []string{"manual"}); err == nil || writes.Load() != 0 {
+		t.Fatalf("remove: %v", err)
+	}
+	if err := w.AddTags(ctx, 5, []string{"new_tag"}, nil); err == nil || writes.Load() != 0 {
+		t.Fatalf("missing expectation: %v", err)
+	}
+	if err := w.AddTags(ctx, 5, []string{"new_tag"}, []string{"manual"}); !errors.Is(err, booru.ErrNotFound) || writes.Load() != 1 {
+		t.Fatalf("downgrade: %v writes=%d", err, writes.Load())
 	}
 }
