@@ -127,18 +127,33 @@ func visionV2Schema() map[string]any {
 }
 
 func decodeUnderstanding(raw json.RawMessage) (*provider.ImageUnderstanding, error) {
+	u, _, err := decodeUnderstandingWithPolicy(raw, "")
+	return u, err
+}
+
+func decodeUnderstandingWithPolicy(raw json.RawMessage, policy string) (*provider.ImageUnderstanding, provider.UnderstandingRepair, error) {
 	var u *provider.ImageUnderstanding
+	var repair provider.UnderstandingRepair
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&u); err != nil || u == nil {
-		return nil, fmt.Errorf("missing or invalid image understanding")
+		return nil, repair, fmt.Errorf("missing or invalid image understanding")
 	}
 	if dec.Decode(new(any)) != io.EOF {
-		return nil, fmt.Errorf("trailing image understanding data")
+		return nil, repair, fmt.Errorf("trailing image understanding data")
 	}
-	normalized, err := provider.NormalizeUnderstanding(*u)
+	var normalized provider.ImageUnderstanding
+	var err error
+	switch policy {
+	case "":
+		normalized, err = provider.NormalizeUnderstanding(*u)
+	case provider.UnderstandingRepairV1, provider.VisionRepairV1:
+		normalized, repair, err = provider.RepairUnderstanding(*u)
+	default:
+		return nil, repair, fmt.Errorf("invalid image understanding validation policy")
+	}
 	if err != nil {
-		return nil, err
+		return nil, repair, err
 	}
-	return &normalized, nil
+	return &normalized, repair, nil
 }

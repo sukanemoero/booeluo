@@ -790,6 +790,7 @@ Keys of individual blocks:
 | Block | Key | Default | Allowed |
 |---|---|---|---|
 | `vision` | `analysis_version` | `v1` (also when omitted) | `v1`, `v2`, `v3`; v2/v3 require a new profile ID and a version-2 provider file. The full shipped example selects v3. |
+| `vision` | `validation_policy` | omitted (strict) | `repair-understanding-v1` for v2/v3; `repair-vision-v1` for v3 only (includes understanding repair, quarantines invalid subject facets as unknown and omits an irreparable subject extension with normalization provenance). Each policy requires a new immutable vision profile ID. The upstream prompt and schema are unchanged. |
 | `vision` | `max_tokens` | `768` (v1), `4096` (v2), `8192` (v3) | 16 .. the corresponding version maximum |
 | `vision`, `regions`, `compare` | `temperature` | `0` | 0 .. 1 |
 | `vision`, `regions`, `compare` | `reasoning_effort` | `none` | `none` or `low` (sent by the `openrouter` dialect) |

@@ -153,7 +153,7 @@ func NormalizeUnderstanding(u ImageUnderstanding) (ImageUnderstanding, error) {
 		}
 		for _, tag := range p.EvidenceTags {
 			if !observed[tag] {
-				return ImageUnderstanding{}, badUnderstanding("impression refers to a missing visible feature")
+				return ImageUnderstanding{}, errUngroundedImpression
 			}
 		}
 		out.Impressions = append(out.Impressions, p)
