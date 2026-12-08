@@ -174,11 +174,12 @@ type textSearchBody struct {
 	Scopes         []string               `json:"scopes,omitempty"`
 	Rerank         *rerankBody            `json:"rerank,omitempty"`
 	Targets        []textSearchTargetBody `json:"targets,omitempty"`
+	Adaptive *knowledge.AdaptiveOptions `json:"adaptive,omitempty"`
 }
 
 func (b textSearchBody) req() knowledge.TextSearch {
 	r := knowledge.TextSearch{Space: knowledge.SpaceRef{SpaceID: b.SpaceID, QueryProfileID: b.QueryProfileID}, Text: b.Text,
-		TopK: b.TopK, Scopes: scopes(b.Scopes), Rerank: b.Rerank.opts()}
+		TopK: b.TopK, Scopes: scopes(b.Scopes), Rerank: b.Rerank.opts(), Adaptive: b.Adaptive}
 	if b.Targets != nil {
 		r.Targets = make([]knowledge.TextTarget, len(b.Targets))
 		for i, t := range b.Targets {
@@ -242,6 +243,7 @@ type candidateView struct {
 	Components  []componentView `json:"components"`
 	FusionScore *float64        `json:"fusion_score,omitempty"`
 	FusionKind  string          `json:"fusion_score_kind,omitempty"`
+	Assessment *knowledge.CandidateAssessment `json:"assessment,omitempty"`
 }
 
 type rerankScoreView struct {
@@ -298,6 +300,7 @@ type candidateSetView struct {
 	Spaces           []spaceUseView  `json:"spaces"`
 	TopK             int             `json:"top_k"`
 	Fusion           string          `json:"fusion,omitempty"`
+	Adaptive         *knowledge.AdaptivePlan `json:"adaptive,omitempty"`
 	Candidates       []candidateView `json:"candidates"`
 	HiddenCandidates int             `json:"hidden_candidates"`
 	Reranks          []rerankView    `json:"reranks"`
@@ -310,8 +313,9 @@ type candidateSetView struct {
 
 func viewSet(set knowledge.CandidateSet, hidden int) candidateSetView {
 	v := candidateSetView{ID: set.ID, QueryKind: set.QueryKind, OriginAssetID: set.OriginAssetID, OriginRevision: set.OriginRevision,
-		TopK: set.TopK, Fusion: set.Fusion, Candidates: []candidateView{}, HiddenCandidates: hidden, Reranks: []rerankView{},
+		TopK: set.TopK, Fusion: set.Fusion, Adaptive: set.Adaptive, Candidates: []candidateView{}, HiddenCandidates: hidden, Reranks: []rerankView{},
 		Ranking: []string{}, RankingSource: "retrieval", CreatedAt: timestamp(set.CreatedAt)}
+	if set.Adaptive != nil { v.Spaces = []spaceUseView{} }
 	for _, u := range set.Spaces {
 		v.Spaces = append(v.Spaces, spaceUseView{Origin: u.Origin, SpaceID: u.SpaceID, Fingerprint: u.Fingerprint,
 			QueryProfileID: u.QueryProfileID, Metric: string(u.Metric), Scopes: u.Scopes})
@@ -319,9 +323,10 @@ func viewSet(set knowledge.CandidateSet, hidden int) candidateSetView {
 	present := map[string]bool{}
 	for _, c := range set.Candidates {
 		cv := candidateView{ID: c.ID, Ordinal: c.Ordinal, AssetID: c.AssetID, Revision: c.Revision, ArtifactID: c.ArtifactID,
-			Components: []componentView{}, FusionScore: c.FusionScore}
+			Components: []componentView{}, FusionScore: c.FusionScore, Assessment: c.Assessment}
 		if c.FusionScore != nil {
 			cv.FusionKind = "rrf"
+			if set.Adaptive != nil { cv.FusionKind = set.Fusion }
 		}
 		for _, k := range c.Components {
 			cv.Components = append(cv.Components, componentView{Origin: k.Origin, SpaceID: k.SpaceID, EmbeddingID: k.EmbeddingID,
@@ -412,8 +417,8 @@ func (s *Server) searchHybrid(w http.ResponseWriter, r *http.Request, p *princip
 		s.writeError(w, r, e)
 		return
 	}
-	if b.Text.Targets != nil {
-		s.writeError(w, r, badRequest("invalid_argument", "targets are only supported by /v1/search/text"))
+	if b.Text.Targets != nil || b.Text.Adaptive != nil {
+		s.writeError(w, r, badRequest("invalid_argument", "targets and adaptive options are only supported by /v1/search/text"))
 		return
 	}
 	if b.Text.Rerank != nil || b.Image.Rerank != nil {

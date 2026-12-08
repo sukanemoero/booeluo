@@ -155,6 +155,7 @@ type TextSearch struct {
 	Scopes  []vectors.InputScope
 	Rerank  *RerankOptions
 	Targets []TextTarget
+	Adaptive *AdaptiveOptions
 }
 
 // ImageSearch is an image-origin query: the origin's stored vector in the
@@ -201,8 +202,9 @@ type Candidate struct {
 	Revision   int
 	ArtifactID string
 	Components []Component
-	// FusionScore is the RRF score (fused rankings; score kind rrf).
+	// FusionScore is the legacy RRF score or the adaptive lower bound.
 	FusionScore *float64
+	Assessment *CandidateAssessment
 }
 
 // RerankScore is a reranker relevance mapped onto a candidate.
@@ -259,7 +261,8 @@ type CandidateSet struct {
 	OriginRevision int
 	Spaces         []SpaceUse
 	TopK           int
-	Fusion         string // "" or rrf
+	Fusion         string // "", rrf or adaptive_<strategy>
+	Adaptive       *AdaptivePlan
 	Candidates     []Candidate
 	Reranks        []RerankRun
 	CreatedAt      time.Time
@@ -493,6 +496,7 @@ type NewCandidateSet struct {
 	TopK           int
 	Scopes         []vectors.InputScope
 	Fusion         string
+	Adaptive       *AdaptivePlan
 	Candidates     []Candidate
 }
 

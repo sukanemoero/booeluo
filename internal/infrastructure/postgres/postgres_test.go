@@ -59,6 +59,7 @@ func TestLoadMigrations(t *testing.T) {
 		"automatic_writeback",
 		"snapshot_text_documents",
 		"subject_vector_sources",
+		"adaptive_retrieval",
 	}
 	if len(ms) != len(wantNames) {
 		t.Fatalf("embedded migration count = %d, want %d", len(ms), len(wantNames))

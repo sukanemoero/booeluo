@@ -348,7 +348,7 @@ func (s *VectorStore) NearestVisible(ctx context.Context, q vectors.Query, v kno
 	})
 }
 
-const nearestSQL = `
+const nearestBaseSQL = `
 	SELECT ev.id::text, ev.input_scope, ev.asset_id::text, ev.asset_revision, coalesce(ev.artifact_id::text, ''),
 	       (ev.embedding {op} $1::text::public.vector)::float8 AS distance, coalesce(ev.subject_ref, ''), coalesce(ev.semantic_snapshot_id::text, '')
 	FROM embedding_vectors ev
@@ -370,7 +370,9 @@ const nearestSQL = `
 	      WHERE ss.asset_id = ev.asset_id AND ss.asset_revision = ev.asset_revision
 	      ORDER BY ss.snapshot_version DESC LIMIT 1))
 	  AND ($4::uuid IS NULL OR ev.asset_id <> $4::uuid)
-	  AND ($5::text IS NULL OR a.owner_principal = $5::text)
+	  AND ($5::text IS NULL OR a.owner_principal = $5::text)`
+
+const nearestSQL = nearestBaseSQL + `
 	ORDER BY distance, ev.id
 	LIMIT $6`
 

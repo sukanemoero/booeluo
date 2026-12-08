@@ -1146,6 +1146,15 @@ paths:
         existing text-only rerank port, not candidate images; it is not
         automatically selected for affective queries. Optional failure
         reports `fallback` and retains retrieval order.
+        Alternatively opt in with `adaptive`. This uses the served representation
+        registry, local tag/subject evidence, bounded candidate union and exact
+        per-space score completion. Required tags and same-subject predicates
+        must match; missing evidence is unknown, not a match. Local-only
+        `tags`/`structured` intents do not embed a query. The adaptive fusion
+        score is a [0,1] pessimistic ranking bound, not a probability. The set
+        records strategy/version, weights, coverage, upper bound and evidence.
+        Adaptive rerank is explicit, text-only and requires current external
+        transfer approval for every candidate whose material may be sent.
       requestBody:
         required: true
         content:
@@ -1154,6 +1163,7 @@ paths:
               oneOf:
                 - {$ref: '#/components/schemas/TextSearchRequest'}
                 - {$ref: '#/components/schemas/MultiTextSearchRequest'}
+                - {$ref: '#/components/schemas/AdaptiveTextSearchRequest'}
       responses:
         '200': {$ref: '#/components/responses/SearchResult'}
         '400': {$ref: '#/components/responses/BadRequest'}
@@ -3588,6 +3598,149 @@ components:
               properties:
                 strategy: {type: string, enum: [text_query]}
                 with_images: {type: boolean, enum: [false]}
+    AdaptiveTextSearchRequest:
+      type: object
+      additionalProperties: false
+      required: [adaptive]
+      properties:
+        text: {type: string, maxLength: 2048, description: Required nonempty for vector intent; omit for local tag or structured intent.}
+        top_k: {type: integer, minimum: 1, maximum: 100, default: 20}
+        adaptive: {$ref: '#/components/schemas/AdaptiveOptions'}
+        rerank:
+          allOf:
+            - {$ref: '#/components/schemas/RerankRequest'}
+            - type: object
+              properties:
+                strategy: {type: string, enum: [text_query]}
+                with_images: {type: boolean, enum: [false]}
+    AdaptiveOptions:
+      type: object
+      additionalProperties: false
+      properties:
+        intent: {type: string, enum: [auto, general, appearance, mood, visual, relationship, comprehensive, tags, structured], default: auto}
+        strategy: {type: string, enum: [rrf, weighted_rrf, weighted_score, product_distance], description: Default weighted_rrf for vector intent, weighted_score for local-only intent.}
+        roles:
+          type: array
+          maxItems: 6
+          uniqueItems: true
+          items: {type: string, enum: [visual, semantic, affective, subject, region, enriched]}
+        weights:
+          type: object
+          description: Positive weights keyed by selected role, tag or constraint. Not accepted by equal-weight rrf.
+          additionalProperties: {type: number, exclusiveMinimum: 0, maximum: 1000000}
+        calibrations:
+          type: object
+          description: Supplied logistic transforms for all selected vector roles, bound to the current space fingerprint and query profile. Not certified probabilities.
+          additionalProperties: {$ref: '#/components/schemas/AdaptiveCalibration'}
+        candidate_window: {type: integer, minimum: 1, maximum: 128, description: At least top_k; per recall branch.}
+        tag_hints:
+          type: array
+          maxItems: 8
+          items: {type: string, minLength: 1, maxLength: 128}
+        required_tags:
+          type: array
+          maxItems: 8
+          items: {type: string, minLength: 1, maxLength: 128}
+        subject: {$ref: '#/components/schemas/AdaptiveSubjectRequirement'}
+        min_score: {type: number, minimum: 0, maximum: 1, description: Optional lower-bound ranking cutoff; not probability.}
+    AdaptiveCalibration:
+      type: object
+      additionalProperties: false
+      required: [space_fingerprint, query_profile_id, sample_id, slope, midpoint]
+      properties:
+        space_fingerprint: {type: string, pattern: '^[0-9a-f]{64}$'}
+        query_profile_id: {type: string}
+        sample_id: {type: string, description: Identifier of the supplied offline fit/evaluation.}
+        slope: {type: number, exclusiveMinimum: 0, maximum: 1000000}
+        midpoint: {type: number, minimum: -1000000000, maximum: 1000000000}
+    AdaptiveFeatureRequirement:
+      type: object
+      additionalProperties: false
+      required: [dimension, tag]
+      properties:
+        dimension: {type: string, enum: [appearance, clothing, actions, expression, objects]}
+        tag: {type: string, minLength: 1, maxLength: 128}
+    AdaptiveSubjectPredicate:
+      type: object
+      additionalProperties: false
+      properties:
+        kind: {type: string, enum: [person, character, animal, object, other]}
+        features:
+          type: array
+          maxItems: 8
+          items: {$ref: '#/components/schemas/AdaptiveFeatureRequirement'}
+    AdaptiveSubjectRequirement:
+      type: object
+      additionalProperties: false
+      properties:
+        kind: {type: string, enum: [person, character, animal, object, other]}
+        features:
+          type: array
+          maxItems: 8
+          items: {$ref: '#/components/schemas/AdaptiveFeatureRequirement'}
+        profile_id: {type: string, description: Optional exact vision profile for disambiguating sources.}
+        relation:
+          type: object
+          additionalProperties: false
+          required: [kind, to]
+          properties:
+            kind: {type: string, enum: [left_of, right_of, in_front_of, behind, near, holding, wearing, touching, looking_at, interacting_with, overlaps]}
+            to: {$ref: '#/components/schemas/AdaptiveSubjectPredicate'}
+    AdaptivePlan:
+      type: object
+      properties:
+        version: {type: string, enum: [adaptive-retrieval.v1]}
+        intent: {type: string}
+        strategy: {type: string}
+        unavailable_roles: {type: array, items: {type: string}}
+        candidate_window: {type: integer}
+        criteria_digest: {type: string, description: Digest of canonical structured criteria; raw terms are not stored.}
+        min_score: {type: number}
+        union_count: {type: integer}
+        eligible_count: {type: integer}
+        channels:
+          type: array
+          items:
+            type: object
+            properties:
+              role: {type: string}
+              space_id: {type: string}
+              weight: {type: number, minimum: 0, maximum: 1}
+              calibration: {$ref: '#/components/schemas/AdaptiveCalibration'}
+    CandidateAssessment:
+      type: object
+      properties:
+        snapshot_id: {type: string, format: uuid}
+        ranking_score: {type: number, minimum: 0, maximum: 1, description: Pessimistic fusion bound used for retrieval ordering.}
+        upper_bound: {type: number, minimum: 0, maximum: 1, description: Optimistic bound if missing signals were maximal.}
+        coverage: {type: number, minimum: 0, maximum: 1, description: Fraction of selected channel weight with measured evidence.}
+        signals:
+          type: array
+          items:
+            type: object
+            properties:
+              role: {type: string}
+              state: {type: string, enum: [measured, missing]}
+              normalized_score: {type: number, minimum: 0, maximum: 1}
+              rank: {type: integer, minimum: 1, description: Within eligible candidate union; absent for zero tag matches or missing signals.}
+              transform: {type: string}
+        constraints:
+          type: object
+          properties:
+            tag_state: {type: string, enum: [not_requested, matched, contradicted, unknown]}
+            subject_state: {type: string, enum: [not_requested, matched, contradicted, unknown]}
+            tag_matches: {type: integer}
+            tag_terms: {type: integer}
+            tag_observation_ids: {type: array, items: {type: string, format: uuid}}
+            matched_subject_refs: {type: array, items: {type: string}}
+            matched_relations:
+              type: array
+              items:
+                type: object
+                properties:
+                  from: {type: string}
+                  to: {type: string}
+                  kind: {type: string}
     ImageSearchRequest:
       type: object
       additionalProperties: false
@@ -3630,10 +3783,11 @@ components:
               metric: {type: string}
               scopes:
                 type: array
-                description: Explicit document scopes of a multi-space text target; absent for legacy sets.
-                items: {type: string, enum: [full, text, enriched]}
+                description: Explicit document scopes of a multi-space or adaptive text target; absent for legacy sets.
+                items: {type: string, enum: [full, region, text, enriched]}
         top_k: {type: integer}
-        fusion: {type: string, enum: [rrf]}
+        fusion: {type: string, enum: [rrf, adaptive_rrf, adaptive_weighted_rrf, adaptive_weighted_score, adaptive_product_distance]}
+        adaptive: {$ref: '#/components/schemas/AdaptivePlan'}
         candidates:
           type: array
           items:
@@ -3645,7 +3799,8 @@ components:
               revision: {type: integer}
               artifact_id: {type: string, format: uuid}
               fusion_score: {type: number}
-              fusion_score_kind: {type: string, enum: [rrf]}
+              fusion_score_kind: {type: string, enum: [rrf, adaptive_rrf, adaptive_weighted_rrf, adaptive_weighted_score, adaptive_product_distance]}
+              assessment: {$ref: '#/components/schemas/CandidateAssessment'}
               components:
                 type: array
                 items:

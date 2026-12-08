@@ -360,6 +360,9 @@ func (s *Service) SearchText(ctx context.Context, v knowledge.Viewer, req knowle
 	if err != nil {
 		return knowledge.SearchResult{}, err
 	}
+	if req.Adaptive != nil {
+		return s.searchAdaptiveText(ctx, v, req, k)
+	}
 	if req.Targets != nil {
 		return s.searchMultiText(ctx, v, req, k)
 	}
@@ -403,6 +406,9 @@ func (s *Service) SearchImage(ctx context.Context, v knowledge.Viewer, req knowl
 
 // SearchHybrid fuses a text ranking and an image-origin ranking.
 func (s *Service) SearchHybrid(ctx context.Context, v knowledge.Viewer, req knowledge.HybridSearch) (knowledge.SearchResult, error) {
+	if req.Text.Adaptive != nil {
+		return knowledge.SearchResult{}, fmt.Errorf("%w: adaptive options are only supported by text search", jobs.ErrInvalidArgument)
+	}
 	k, err := topK(req.TopK)
 	if err != nil {
 		return knowledge.SearchResult{}, err
@@ -446,7 +452,12 @@ func (s *Service) Rerank(ctx context.Context, v knowledge.Viewer, setID string, 
 	if err := s.precheck(ctx, &o, "", set.OriginAssetID != ""); err != nil {
 		return knowledge.RerankRun{}, err
 	}
-	res, err := s.withRerank(ctx, v, set, &o, "")
+	var res knowledge.SearchResult
+	if set.Adaptive != nil {
+		res, err = s.finishAdaptive(ctx, v, set, &o, "")
+	} else {
+		res, err = s.withRerank(ctx, v, set, &o, "")
+	}
 	if res.Rerank == nil {
 		return knowledge.RerankRun{}, err
 	}
@@ -460,6 +471,9 @@ func (s *Service) withRerank(ctx context.Context, v knowledge.Viewer, set knowle
 		return res, nil
 	}
 	opts := *o
+	if set.Adaptive != nil && opts.WithImages {
+		return res, fmt.Errorf("%w: adaptive rerank is text-only", jobs.ErrInvalidArgument)
+	}
 	if opts.Strategy == knowledge.StrategyTextQuery && opts.Query == "" {
 		opts.Query = searchText
 	}
@@ -479,6 +493,9 @@ func (s *Service) withRerank(ctx context.Context, v knowledge.Viewer, set knowle
 	}
 	mats, err := s.st.RerankMaterial(ctx, v, set.ID)
 	if err != nil {
+		return res, err
+	}
+	if err := s.adaptiveRerankMaterial(ctx, v, set, mats); err != nil {
 		return res, err
 	}
 	in := make([]rerank.Input, len(mats))
