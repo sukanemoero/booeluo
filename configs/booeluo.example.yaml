@@ -1,0 +1,367 @@
+# Example shared configuration for booeluo processing roles (local development).
+#
+# This file contains no secrets. Every secret (passwords, API tokens, TLS
+# keys and certificates) accepts a file (*_file key or BOOELUO_*_FILE
+# variable; recommended) or a direct value (YAML key such as `password`, or
+# its BOOELUO_* variable, e.g. provided by the environment). When both are
+# set the file is used and a warning naming the setting is logged. Do not
+# write real secrets into YAML files; see docs/configuration.md "Secrets".
+#
+# Every key can be overridden with an environment variable, e.g.
+# BOOELUO_LOG_LEVEL=debug or BOOELUO_POSTGRES_HOST=postgres.
+#
+# Each role resolves and validates only the dependencies it requires:
+# api, coordinator and migrate use postgres only (migrate also nats with
+# -provision-nats); outbox and worker-embedding use postgres and nats.
+# Sections a role does not require are ignored.
+
+log:
+  level: info # debug | info | warn | error
+  format: json # json | text
+
+shutdown:
+  timeout: 30s # 1s .. 10m; graceful drain deadline after SIGTERM/SIGINT
+
+postgres:
+  host: 127.0.0.1
+  port: 5432
+  database: booeluo_processing
+  # Runtime login of the long-running roles (booeluo_app: DML only; see
+  # docs/operations.md#processing-database-roles). Run migrate with the
+  # migration login instead: BOOELUO_POSTGRES_USER=booeluo_migrator
+  # BOOELUO_POSTGRES_PASSWORD_FILE=deploy/secrets/postgres_migrator_password.
+  user: booeluo_app
+  # Schema (namespace) of the processing tables; default public. Use one
+  # schema per environment to share a database (env BOOELUO_POSTGRES_SCHEMA).
+  # Lowercase letters, digits and _ only; create it beforehand or run
+  # `migrate -create-schema`.
+  schema: public
+  # TLS is off by default (sslmode disable). For an external or managed
+  # PostgreSQL use require / verify-ca / verify-full. sslrootcert is optional
+  # (verify-* falls back to the system trust store); sslcert and sslkey enable
+  # client-certificate authentication and must be set together. Unencrypted
+  # PEM keys only. Env overrides: BOOELUO_POSTGRES_SSLMODE, _SSLROOTCERT,
+  # _SSLCERT, _SSLKEY. Each of the three also accepts inline PEM
+  # (sslrootcert_pem, sslcert_pem, sslkey_pem / BOOELUO_POSTGRES_SSL*_PEM)
+  # and a TLS directory with ca.crt, tls.crt, tls.key (tls_dir /
+  # BOOELUO_POSTGRES_TLS_DIR); file > directory > inline.
+  sslmode: disable
+  # sslrootcert: /run/secrets/postgres_ca.pem
+  # sslcert: /run/secrets/postgres_client.pem
+  # sslkey: /run/secrets/postgres_client.key
+  # tls_dir: /run/secrets/postgres-tls
+  max_conns: 10 # 1 .. 100
+  # Password: password_file (BOOELUO_POSTGRES_PASSWORD_FILE) wins over a
+  # direct password (BOOELUO_POSTGRES_PASSWORD).
+  password_file: deploy/secrets/postgres_app_password
+  # Optional CloudNativePG-style secret directory (one file per key:
+  # username, password, host, port, dbname). It fills host, port, database,
+  # user and password only where they are not set above or in the
+  # environment (env BOOELUO_POSTGRES_CNPG_SECRET_DIR).
+  # cnpg_secret_dir: /run/secrets/postgres-app
+
+# Optional per-module PostgreSQL overrides (docs/configuration.md "Module
+# overrides"). The block above is the shared baseline; a role may refine it
+# with its own block, which takes any key of postgres:
+#   api.postgres (api), coordinator.postgres (coordinator),
+#   outbox.postgres (outbox), embedding.postgres (worker-embedding).
+# migrate always uses the baseline. A missing or empty ({}) block changes
+# nothing. Per setting: BOOELUO_<MODULE>_POSTGRES_* > the module block > its
+# cnpg_secret_dir > the baseline. Setting any credential key (password,
+# password_file, cnpg_secret_dir) or any TLS key replaces that whole group.
+# database and schema must equal the baseline (one logical database).
+# The api, coordinator and outbox blocks go inside their existing sections,
+# e.g. under `api:` below:
+#   api:
+#     postgres:
+#       max_conns: 20 # env BOOELUO_API_POSTGRES_MAX_CONNS
+#
+# embedding:
+#   postgres:
+#     max_conns: 5 # >= 2 x worker.concurrency + 1
+#     user: booeluo_embedding
+#     password_file: /run/secrets/embedding_password
+#
+# booru.postgres is Moebooru's own database (deployment layer only; no role
+# connects with it or reads its secrets). It inherits only host, port,
+# sslmode and sslrootcert from the baseline; database, user and a password
+# source are required.
+# booru:
+#   postgres:
+#     host: db-booru.internal
+#     database: moebooru
+#     user: moebooru
+#     password_file: /run/secrets/moebooru_password
+#     sslmode: verify-full
+
+nats:
+  # TLS is off by default and enabled exactly by a tls:// URL. A tls:// URL
+  # without a tls block verifies the server against the system trust store.
+  # tls.* settings with a nats:// URL are rejected. cert_file and key_file
+  # enable mutual TLS and must be set together (unencrypted PEM key).
+  # Env overrides: BOOELUO_NATS_URL, BOOELUO_NATS_TLS_CA_FILE, _CERT_FILE,
+  # _KEY_FILE, _SERVER_NAME, _DIR. Inline PEM: tls.ca / tls.cert / tls.key
+  # (BOOELUO_NATS_TLS_CA, _CERT, _KEY); a TLS directory: tls.dir (ca.crt,
+  # tls.crt, tls.key). File > directory > inline. Password:
+  # password_file (BOOELUO_NATS_PASSWORD_FILE) wins over
+  # BOOELUO_NATS_PASSWORD.
+  url: nats://127.0.0.1:4222
+  user: processing
+  password_file: deploy/secrets/nats_password
+  # tls:
+  #   ca_file: /run/secrets/nats_ca.pem
+  #   cert_file: /run/secrets/nats_client.pem
+  #   key_file: /run/secrets/nats_client.key
+  #   server_name: nats.internal
+  #   dir: /run/secrets/nats-tls
+  connect_timeout: 5s # 1s .. 1m, per connection attempt
+  reconnect_wait: 2s # 100ms .. 1m, plus client jitter
+  max_reconnects: 60 # 1 .. 10000; then the role exits non-zero and is restarted
+
+# Outbox publisher role only (ignored by other roles). Env overrides:
+# BOOELUO_OUTBOX_BATCH_SIZE, _POLL_INTERVAL, _PUBLISH_TIMEOUT, _CLAIM_TTL,
+# _MAX_ATTEMPTS, _BACKOFF_BASE, _BACKOFF_MAX.
+outbox:
+  batch_size: 16 # 1 .. 500 rows claimed per iteration
+  poll_interval: 1s # 100ms .. 1m idle wait
+  publish_timeout: 5s # 500ms .. 1m, publish + PubAck wait
+  claim_ttl: 2m # 5s .. 5m; must exceed batch_size * publish_timeout
+  max_attempts: 20 # 1 .. 1000 failed publishes, then the row is dead
+  backoff_base: 1s # capped exponential backoff with jitter
+  backoff_max: 5m # backoff_base .. 5m: every retry stays within the JetStream duplicate window
+
+# Coordinator role only (ignored by other roles). Env overrides:
+# BOOELUO_COORDINATOR_POLL_INTERVAL, _BATCH_SIZE, _RECLAIM_BATCH_SIZE,
+# _STALE_DISPATCH_AFTER, _MAX_REDISPATCHES, _RETRY_BACKOFF_BASE, _RETRY_BACKOFF_MAX.
+coordinator:
+  poll_interval: 1s # 100ms .. 1m idle wait between ticks
+  batch_size: 64 # 1 .. 1000 candidates per phase per tick (queue, settle, recover)
+  reclaim_batch_size: 64 # 1 .. 1000 expired leases reclaimed per tick
+  # 30s .. 24h: a published dispatch still unclaimed after this (doubling per
+  # redispatch, up to 16x) is redispatched. Keep it above the jobs consumer's
+  # redelivery span (AckWait 60s x MaxDeliver 10 = 10m) plus queueing delay.
+  stale_dispatch_after: 15m
+  max_redispatches: 3 # 0 .. 100 lost dispatches per step, then failed (redispatch_exhausted)
+  retry_backoff_base: 2s # backoff before a step whose lease expired is due again
+  retry_backoff_max: 5m # retry_backoff_base .. 24h
+
+# Embedding worker role only (ignored by other roles). Env overrides:
+# BOOELUO_WORKER_CONCURRENCY, _LEASE_DURATION, _RENEW_INTERVAL,
+# _HANDLER_TIMEOUT, _STORE_TIMEOUT, _FETCH_MAX_WAIT, _NAK_DELAY,
+# _DRAIN_DEADLINE, _RETRY_BACKOFF_BASE, _RETRY_BACKOFF_MAX, _FIXTURE_ROOT,
+# _STAGING_ROOT, _MAX_INPUT_BYTES. Bounds follow the provisioned JetStream
+# consumer (AckWait 60s, MaxDeliver 10, MaxAckPending 64, MaxRequestExpires 30s).
+worker:
+  concurrency: 1 # 1 .. 64 attempts in flight (= messages fetched); postgres.max_conns >= 2 x concurrency + 1
+  lease_duration: 30s # 5s .. 10m database lease per attempt (database time)
+  renew_interval: 10s # 500ms .. 30s and <= lease_duration / 2; lease renewal + broker InProgress
+  handler_timeout: 2m # 1s .. 10m (AckWait x MaxDeliver)
+  store_timeout: 5s # 500ms .. 1m per database call / ack; <= lease_duration - renew_interval
+  fetch_max_wait: 10s # 500ms .. 30s per pull request; fetch_max_wait + renew_interval + store_timeout < 60s (AckWait)
+  nak_delay: 5s # 100ms .. 5m redelivery delay after a database/commit error
+  drain_deadline: 15s # 1s .. 5m; shutdown.timeout must exceed drain_deadline + 2 x store_timeout
+  retry_backoff_base: 2s # backoff before a transiently failed step is retried (full jitter)
+  retry_backoff_max: 5m # retry_backoff_base .. 24h
+  fixture_root: testdata/fixtures # read-only registered fixtures (default /var/lib/booeluo/fixtures)
+  # staging_root: /var/lib/booeluo/staging # optional read-only staged mock inputs (api.uploads.staging_root)
+  max_input_bytes: 67108864 # 1 .. 1 GiB per input read
+
+# API role only (ignored by other roles). Callers authenticate with a bearer
+# token from token_file (recommended) or token (direct; the file wins). Each
+# principal is a client (submits and sees its own jobs) or an admin (all jobs,
+# /v1/workers, /metrics). `make secrets-init` creates the token files.
+# Env overrides: BOOELUO_API_LISTEN_ADDRESS, _TLS_CERT_FILE, _TLS_KEY_FILE,
+# _MAX_BODY_BYTES, _READ_HEADER_TIMEOUT, _READ_TIMEOUT, _WRITE_TIMEOUT,
+# _IDLE_TIMEOUT, _REQUEST_TIMEOUT, _DEFAULT_PAGE_SIZE, _MAX_PAGE_SIZE,
+# _SSE_POLL_INTERVAL, _SSE_KEEPALIVE_INTERVAL, _SSE_MAX_DURATION,
+# _SSE_MAX_CONNECTIONS, _SSE_BATCH_SIZE, and per principal
+# BOOELUO_API_PRINCIPAL_<NAME>_TOKEN_FILE / _TOKEN (name upper-cased).
+# TLS: cert_file/key_file (BOOELUO_API_TLS_CERT_FILE/_KEY_FILE), inline
+# cert/key (BOOELUO_API_TLS_CERT/_KEY) or a TLS directory dir
+# (BOOELUO_API_TLS_DIR: tls.crt, tls.key); file > directory > inline.
+api:
+  listen_address: 127.0.0.1:8080 # loopback by default; containers use 0.0.0.0:8080 via env
+  principals: # 1 .. 32; name ^[a-z][a-z0-9_]{0,31}$, token 32 .. 1024 printable ASCII chars
+    - name: admin
+      role: admin
+      token_file: deploy/secrets/api_admin_token
+    - name: client
+      role: client
+      token_file: deploy/secrets/api_client_token
+  # TLS is off by default (put a TLS-terminating reverse proxy in front, or
+  # set both files to serve HTTPS directly; unencrypted PEM key).
+  # tls:
+  #   cert_file: /run/tls/api.pem
+  #   key_file: /run/tls/api.key
+  #   # or: dir: /run/tls/api
+  max_body_bytes: 16384 # 1 KiB .. 1 MiB per request body
+  read_header_timeout: 5s # 1s .. 1m
+  read_timeout: 15s # 1s .. 5m
+  write_timeout: 30s # 1s .. 5m; lifted for SSE streams (bounded by sse.max_duration)
+  idle_timeout: 1m # 1s .. 10m
+  request_timeout: 10s # 1s .. 2m, below write_timeout
+  default_page_size: 20 # 1 .. max_page_size
+  max_page_size: 100 # 1 .. 500
+  # Cooldown of a non-admin's POST /v1/jobs/{id}/metadata/refresh per asset
+  # revision (429 metadata_refresh_too_soon); 0 disables it, admins are
+  # exempt. Env: BOOELUO_API_METADATA_REFRESH_MIN_INTERVAL.
+  # metadata_refresh_min_interval: 1m # 0 .. 24h
+  sse:
+    poll_interval: 1s # 100ms .. 30s database polling per stream
+    keepalive_interval: 15s # 1s .. 5m and >= poll_interval; comment line when idle
+    max_duration: 30m # 1m .. 24h, then the client reconnects with Last-Event-ID
+    max_connections: 64 # 1 .. 10000 concurrent streams
+    batch_size: 100 # 1 .. 1000 events per poll
+  # Staged mock uploads (POST /v1/uploads) and the staging cleanup loop run
+  # by this role. Off by default. Staging is bounded scratch storage for mock
+  # inputs, never permanent image storage. Workers read the same directory
+  # read-only (worker.staging_root); worker.max_input_bytes must be at least
+  # max_bytes. Env overrides: BOOELUO_API_UPLOADS_ENABLED, _STAGING_ROOT,
+  # _MAX_BYTES, _MAX_PIXELS, _ALLOWED_FORMATS (comma-separated), _QUOTA_BYTES,
+  # _CLEANUP_INTERVAL, _CLEANUP_ORPHAN_GRACE, _CLEANUP_RETENTION,
+  # _CLEANUP_BATCH_SIZE.
+  uploads:
+    enabled: false
+    # staging_root: /var/lib/booeluo/staging # absolute, existing, writable; required when enabled
+    max_bytes: 16777216 # 64 B .. 256 MiB per upload body
+    max_pixels: 16777216 # 1 .. 268435456 (width x height from the header)
+    allowed_formats: [png, jpeg, ppm]
+    quota_bytes: 1073741824 # max_bytes .. 1 TiB: finalized files + uploads in progress
+    # Per non-admin principal share of staging (retained inputs + uploads in
+    # progress; 507 staging_principal_quota_exceeded beyond it). 0 derives
+    # max(max_bytes, quota_bytes/4) and 10000 files. Admins are bound by
+    # quota_bytes only. Env: _MAX_BYTES_PER_PRINCIPAL, _MAX_FILES_PER_PRINCIPAL.
+    # max_bytes_per_principal: 0 # 0 or max_bytes .. quota_bytes
+    # max_files_per_principal: 0 # 0 or 1 .. 1048576
+    cleanup:
+      interval: 1m # 1s .. 1h between cleanup ticks
+      orphan_grace: 1h # 10m .. 7d before unregistered or stale temporary files are removed
+      retention: 24h # 1m .. 90d after the last job activity before an unreferenced input is released
+      # A storage-plan upload that never sent anything to the Booru is
+      # discarded after `retention` when all its jobs were canceled, but
+      # only after failed_unsent_retention when one of them failed (the
+      # Booru may be fixed and the job retried). 0 is not allowed.
+      failed_unsent_retention: 168h # retention .. 8760h
+      batch_size: 100 # 1 .. 1000 removals + releases per tick
+
+# Health: the readiness listener of the coordinator, outbox and
+# worker-embedding roles, and the heartbeat of every long-running role.
+#
+# listen_address: GET /health/live and /health/ready (used by
+# `<role> -healthcheck`, the container health check). Loopback addresses
+# only (127.0.0.0/8, ::1, localhost); empty or absent disables it. The api
+# serves /health/* on its own listener and ignores this key. Override per
+# process with BOOELUO_HEALTH_LISTEN_ADDRESS (each role needs its own port
+# when they share a network namespace).
+#
+# Heartbeat (api, coordinator, outbox, worker-embedding): each process
+# records its readiness report in PostgreSQL (service_heartbeats) for the
+# admin view GET /v1/system/health. Each process reads its own values
+# (BOOELUO_HEALTH_HEARTBEAT_INTERVAL, _STALE_AFTER, _RETENTION,
+# _INSTANCE_LABEL), so roles may differ.
+health:
+  # listen_address: 127.0.0.1:9101
+  heartbeat_interval: 10s # 1s .. 5m between heartbeats
+  # stale_after: 30s      # default 3 x heartbeat_interval; 2 x heartbeat_interval .. 1h
+  retention: 24h          # 10m .. 30d (>= 2 x stale_after); old rows are deleted by the coordinator
+  # instance_label: blue-1 # optional, ^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$; host names are never recorded
+
+# Upload security gate of worker-ingestion (clamd scan + structural walk +
+# isolated decode before anything is sent to the Booru; docs/security.md)
+# and content limits of worker-attributes. clamd must run with
+# AlertExceedsMax yes and StreamMaxLength >= stream_max_bytes (the bundled
+# clamav service of compose.yaml does). Other roles ignore this section.
+security:
+  clamav:
+    network: tcp
+    address: 127.0.0.1:3310
+    connect_timeout: 5s
+    scan_timeout: 1m
+    stream_max_bytes: 33554432
+  max_bytes: 16777216
+  max_pixels: 16777216
+  max_signature_age: 72h
+  verdict_reuse: 24h
+  preview_max_side: 512
+  decoder:
+    timeout: 30s
+    memory_bytes: 3221225472
+    cpu_seconds: 30
+    concurrency: 2
+    isolation: best_effort
+
+# Attributes worker (role worker-attributes, profile `semantic`): measures
+# objective image attributes of the stored original (read back from the
+# Booru) for the semantic plans, writes the whole-jpeg-1536.v1 derivative
+# the provider steps send, and hosts the snapshot step. Override with
+# BOOELUO_ATTRIBUTES_*.
+attributes:
+  artifact_root: /var/lib/booeluo/artifacts
+  worker:
+    concurrency: 1
+    handler_timeout: 3m
+    max_input_bytes: 67108864
+
+# AI (optional): provider-backed steps (worker-vision: vision, region
+# detection and comparison; worker-embedding: embed_image and index; api:
+# text query embedding, the TEXT-ONLY reranker and GET /v1/system/ai;
+# migrate: provisioning from the provider file, never a key). AI is off
+# while `enabled` is false, or while `enabled` is unset and `config_file` is
+# empty; the api then serves image search and the storage plans only.
+#   enabled        global switch (BOOELUO_PROVIDERS_ENABLED); true requires
+#                  config_file
+#   config_file    absolute path of the provider file: connections, models,
+#                  routing and budget accounts. It holds no key
+#                  (BOOELUO_PROVIDERS_CONFIG_FILE)
+#   secrets_dir    absolute directory that relative api_key_file and tls
+#                  paths of the provider file are resolved against; default:
+#                  the directory of config_file
+#                  (BOOELUO_PROVIDERS_SECRETS_DIR)
+#   artifact_root  absolute root of the stored derivatives (the directory of
+#                  attributes.artifact_root); required by worker-vision and
+#                  worker-embedding (BOOELUO_PROVIDERS_ARTIFACT_ROOT)
+# Compose: leave this section as it is. With BOOELUO_AI_ENABLED=true in
+# deploy/.env the Makefile adds the overlay deploy/compose.ai.yaml, which
+# mounts the provider file and the key directory and sets these four
+# settings through the environment. A version-2 provider file needs nothing
+# else: the paid-call budget is a ledger in PostgreSQL that migrate
+# provisions from the file. providers.ledger.* belongs only to the legacy
+# unversioned provider file. See docs/configuration.md#ai-providers.
+providers:
+  # Example for a role started outside Compose (the values the overlay sets):
+  # enabled: true
+  # config_file: /etc/booeluo/providers.yaml
+  # secrets_dir: /run/secrets/ai
+  # artifact_root: /var/lib/booeluo/artifacts
+
+# Vision worker (role worker-vision, profile `semantic`): one provider call
+# per attempt; the handler timeout covers the provider request timeout and
+# the ledger reservation.
+vision:
+  # p2-semantic-v3 (also hosted here): region_detect and compare_pair send
+  # image bytes only for assets with an external transfer approval
+  # (POST /v1/assets/{id}/transfer-approval). region_mode: always,
+  # characters (default) or never; compare_candidates: 1..8.
+  # region_mode: characters
+  # compare_candidates: 8
+  worker:
+    concurrency: 1
+    handler_timeout: 3m
+
+# Automatic additive tag writeback (api, worker-metadata).
+# New eligible semantic work inherits the durable switch (default enabled).
+# Guard v2 is mandatory in production and development. See docs/writeback.md.
+# writeback:
+#   enabled: true        # initial value only; PATCH /v1/writeback/settings controls durable state
+#   interval: 1m
+#   batch: 16
+
+# S5 integrity watchdog (runs in worker-metadata; enable on ONE replica).
+# A single 404 never changes a status (thresholds >= 2); an absent post
+# becomes unknown, never deleted; content changes quarantine the asset
+# (excluded from search, detail, similar and comparison reads).
+# lifecycle:
+#   enabled: false
+#   interval: 10m
+#   batch_size: 50
+#   thresholds: {missing: 3, changed: 2, deletion_pending: 2, unknown: 3, recover: 2}

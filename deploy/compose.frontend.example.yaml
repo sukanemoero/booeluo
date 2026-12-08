@@ -1,0 +1,7 @@
+# Standalone frontend: Booru BFF credentials only (no TLS or built UI).
+# Copy to deploy/compose.override.yaml only if absent; otherwise merge.
+# The AI overlay already mounts this key when AI is enabled.
+services:
+  api:
+    secrets:
+      - moebooru_service_api_key

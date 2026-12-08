@@ -1,0 +1,23 @@
+# Acceptance-test overlay for deploy/compose.yaml, used only by
+# tests/acceptance/stack.sh (never by `make compose-up`).
+#
+# It points the Compose secrets at a per-project directory created by the
+# runner (BOOELUO_ACC_SECRETS_DIR, test-only random values), so an
+# acceptance project never reads or changes deploy/secrets/. Volumes,
+# networks and containers are scoped by the runner's project name
+# (`-p booeluo-acc-...`); host ports come from BOOELUO_*_HOST_PORT set by the
+# runner.
+
+secrets:
+  postgres_password:
+    file: ${BOOELUO_ACC_SECRETS_DIR:?run through tests/acceptance/stack.sh}/postgres_password
+  postgres_migrator_password:
+    file: ${BOOELUO_ACC_SECRETS_DIR:?run through tests/acceptance/stack.sh}/postgres_migrator_password
+  postgres_app_password:
+    file: ${BOOELUO_ACC_SECRETS_DIR:?run through tests/acceptance/stack.sh}/postgres_app_password
+  nats_password:
+    file: ${BOOELUO_ACC_SECRETS_DIR:?run through tests/acceptance/stack.sh}/nats_password
+  api_admin_token:
+    file: ${BOOELUO_ACC_SECRETS_DIR:?run through tests/acceptance/stack.sh}/api_admin_token
+  api_client_token:
+    file: ${BOOELUO_ACC_SECRETS_DIR:?run through tests/acceptance/stack.sh}/api_client_token

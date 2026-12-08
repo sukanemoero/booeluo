@@ -1,0 +1,155 @@
+# Host bind paths must be dedicated to this deployment. Shared SELinux
+# labels preserve multi-container access; never point these mounts at a
+# system directory or an entire home directory. See docs/operations.md#selinux.
+# Structural local changes to deploy/compose.yaml (template).
+#
+#   cp deploy/compose.override.example.yaml deploy/compose.override.yaml
+#
+# deploy/compose.override.yaml is git-ignored. The Makefile adds
+# `-f deploy/compose.override.yaml` to every compose command when the file
+# exists; direct calls need it explicitly:
+#
+#   podman compose -f deploy/compose.yaml -f deploy/compose.override.yaml up -d
+#
+# Use it for structure (extra mounts, secrets, environment of a service),
+# not for application settings (deploy/config/booeluo.local.yaml) or
+# Compose knobs (deploy/.env).
+#
+# Merge rules (https://docs.docker.com/reference/compose-file/merge/):
+#   - mappings such as `environment:` are merged key by key;
+#   - `volumes:` and `secrets:` entries are merged by their container target
+#     (an entry with the same target replaces the base one, others are
+#     appended), `ports:` by host IP + published port + target + protocol;
+#   - other sequences are appended;
+#   - `!override` replaces a whole attribute instead of merging, `!reset`
+#     removes it. Both need Docker Compose v2.24.4 or later as the compose
+#     provider (compose-go v2.0.0-rc.3, which added `!override`).
+#
+# The examples below mount directories with one file per key. The same
+# layout is what CloudNativePG / Kubernetes produce for mounted Secrets
+# (including the `..data` symlink indirection, which booeluo follows only
+# inside the directory), so a directory exported from such a Secret works
+# unchanged. Files must be readable by the container user (UID 65532).
+# The host paths are placeholders: change them.
+
+services:
+  # --- PostgreSQL credentials from a CloudNativePG-style app secret ------
+  # Directory with username, password, host, port, dbname (CNPG <cluster>-app
+  # keys; extra keys such as uri, pgpass, jdbc-uri are ignored). It fills
+  # host/port/database/user/password ONLY where they are not set explicitly,
+  # and explicit values always win. Two defaults of the stack are explicit:
+  #
+  #   1. deploy/config/booeluo.compose.yaml sets postgres.host, port,
+  #      database and user. Use a local configuration without these four
+  #      keys: copy deploy/config/booeluo.local.example.yaml to
+  #      deploy/config/booeluo.local.yaml, delete the host/port/database/user
+  #      lines of its postgres: section, and select it in deploy/.env with
+  #      BOOELUO_CONFIG_FILE=./config/booeluo.local.yaml. (Alternatively keep
+  #      them and set BOOELUO_POSTGRES_HOST/_PORT/_DATABASE/_USER below to
+  #      the directory's values; then only the password comes from it.)
+  #   2. deploy/compose.yaml sets BOOELUO_POSTGRES_PASSWORD_FILE to the
+  #      Compose secret; point it at the directory's password file (below).
+  #
+  # Also make sure no BOOELUO_POSTGRES_HOST/_PORT/_DATABASE/_USER is set in
+  # your shell or deploy/.env: they are passed through and win as well.
+  migrate:
+    volumes:
+      - type: bind
+        source: /srv/booeluo/postgres-app
+        target: /run/secrets/postgres-app
+        read_only: true
+        bind:
+          create_host_path: false
+          selinux: z
+    environment:
+      BOOELUO_POSTGRES_CNPG_SECRET_DIR: /run/secrets/postgres-app
+      BOOELUO_POSTGRES_PASSWORD_FILE: /run/secrets/postgres-app/password
+  api:
+    volumes:
+      - type: bind
+        source: /srv/booeluo/postgres-app
+        target: /run/secrets/postgres-app
+        read_only: true
+        bind:
+          create_host_path: false
+          selinux: z
+      # --- HTTPS for the API from a TLS directory (tls.crt, tls.key) ----
+      - type: bind
+        source: /srv/booeluo/api-tls
+        target: /run/secrets/api-tls
+        read_only: true
+        bind:
+          create_host_path: false
+          selinux: z
+    environment:
+      BOOELUO_POSTGRES_CNPG_SECRET_DIR: /run/secrets/postgres-app
+      BOOELUO_POSTGRES_PASSWORD_FILE: /run/secrets/postgres-app/password
+      BOOELUO_API_TLS_DIR: /run/secrets/api-tls
+  coordinator:
+    volumes:
+      - type: bind
+        source: /srv/booeluo/postgres-app
+        target: /run/secrets/postgres-app
+        read_only: true
+        bind:
+          create_host_path: false
+          selinux: z
+    environment:
+      BOOELUO_POSTGRES_CNPG_SECRET_DIR: /run/secrets/postgres-app
+      BOOELUO_POSTGRES_PASSWORD_FILE: /run/secrets/postgres-app/password
+  outbox:
+    volumes:
+      - type: bind
+        source: /srv/booeluo/postgres-app
+        target: /run/secrets/postgres-app
+        read_only: true
+        bind:
+          create_host_path: false
+          selinux: z
+    environment:
+      BOOELUO_POSTGRES_CNPG_SECRET_DIR: /run/secrets/postgres-app
+      BOOELUO_POSTGRES_PASSWORD_FILE: /run/secrets/postgres-app/password
+  worker-embedding:
+    volumes:
+      - type: bind
+        source: /srv/booeluo/postgres-app
+        target: /run/secrets/postgres-app
+        read_only: true
+        bind:
+          create_host_path: false
+          selinux: z
+    environment:
+      BOOELUO_POSTGRES_CNPG_SECRET_DIR: /run/secrets/postgres-app
+      BOOELUO_POSTGRES_PASSWORD_FILE: /run/secrets/postgres-app/password
+
+  # A client certificate for PostgreSQL from a TLS directory (ca.crt,
+  # tls.crt, tls.key) works the same way: mount it and set
+  # BOOELUO_POSTGRES_TLS_DIR (plus BOOELUO_POSTGRES_SSLMODE=verify-full).
+  # For NATS: BOOELUO_NATS_TLS_DIR with a tls:// BOOELUO_NATS_URL.
+
+  # --- Optional AI: a provider API key from an environment variable -------
+  # The normal way is a key FILE under deploy/secrets/ai/ (api_key_file in
+  # deploy/config/providers.yaml; deploy/compose.ai.yaml mounts the
+  # directory, nothing to add here). Advanced: a connection that declares
+  # `api_key_env: OPENROUTER_API_KEY` instead reads the key from that
+  # variable, which must then reach the three key-reading roles and no
+  # other service (never migrate). The bare name passes the value of the
+  # invoking shell through (export it there; do not write the key into this
+  # file or deploy/.env). Environment values are visible in `inspect`,
+  # /proc/<pid>/environ and `compose config`: prefer the key file.
+  # Needs BOOELUO_AI_ENABLED=true (deploy/.env).
+  # api:
+  #   environment:
+  #     OPENROUTER_API_KEY:
+  # worker-vision:
+  #   environment:
+  #     OPENROUTER_API_KEY:
+  # worker-embedding:
+  #   environment:
+  #     OPENROUTER_API_KEY:
+
+  # Replacing a list instead of merging it (Compose v2.24.4+), e.g. publish
+  # the API on another loopback port only:
+  # api:
+  #   ports: !override
+  #     - "127.0.0.1:18080:8080"

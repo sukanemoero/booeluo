@@ -1,0 +1,105 @@
+# Isolated-verification overlay (tests/acceptance/stack.sh, mode "isolated").
+# NOT for normal use: select it only in an environment whose container engine
+# has no container DNS and no health check scheduler (for example rootless
+# Podman without a systemd user session, where aardvark-dns and the health
+# check timers cannot start).
+#
+# What it changes, and why:
+#   - every service uses host networking and listens on loopback-only ports
+#     chosen by the runner (no service-name DNS needed): PostgreSQL on
+#     BOOELUO_ACC_PG_PORT, NATS on BOOELUO_ACC_NATS_PORT (monitoring on
+#     BOOELUO_ACC_NATS_MON_PORT), the api on BOOELUO_ACC_API_PORT and the
+#     role readiness listeners on BOOELUO_{COORDINATOR,OUTBOX,WORKER}_HEALTH_ADDRESS;
+#   - health checks are removed (nothing would run them) and the
+#     postgres/nats dependencies wait only for "started"; the runner starts
+#     the stack in phases and runs the same health check commands itself
+#     (`pg_isready`, the NATS /healthz probe, `/app -healthcheck`).
+# Everything else (images, read-only roots, secrets, volumes, limits,
+# restart policies, stop grace periods) is unchanged.
+
+x-role-env: &acc-role-env
+  BOOELUO_POSTGRES_HOST: 127.0.0.1
+  BOOELUO_POSTGRES_PORT: ${BOOELUO_ACC_PG_PORT:?}
+  BOOELUO_NATS_URL: nats://127.0.0.1:${BOOELUO_ACC_NATS_PORT:?}
+
+x-infra-deps: &infra-deps
+  postgres:
+    condition: service_started
+    required: false
+  nats:
+    condition: service_started
+    required: false
+
+services:
+  postgres:
+    network_mode: host
+    networks: !reset []
+    ports: !reset []
+    healthcheck: !reset {}
+    environment:
+      PGPORT: ${BOOELUO_ACC_PG_PORT:?}
+    command: ["postgres", "-c", "listen_addresses=127.0.0.1"]
+
+  nats:
+    network_mode: host
+    networks: !reset []
+    ports: !reset []
+    healthcheck: !reset {}
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - 'NATS_PROCESSING_PASSWORD="$$(cat /run/secrets/nats_password)"; export NATS_PROCESSING_PASSWORD; exec nats-server --config /etc/nats/booeluo/nats-server.conf -a 127.0.0.1 -p ${BOOELUO_ACC_NATS_PORT:?} -m ${BOOELUO_ACC_NATS_MON_PORT:?}'
+
+  db-provision:
+    network_mode: host
+    networks: !reset []
+    environment:
+      PROVISION_HOST: 127.0.0.1
+      PROVISION_PORT: ${BOOELUO_ACC_PG_PORT:?}
+    depends_on: !reset {}
+
+  migrate:
+    network_mode: host
+    networks: !reset []
+    environment:
+      <<: *acc-role-env
+    depends_on:
+      <<: *infra-deps
+
+  api:
+    network_mode: host
+    networks: !reset []
+    ports: !reset []
+    healthcheck: !reset {}
+    environment:
+      <<: *acc-role-env
+      BOOELUO_API_LISTEN_ADDRESS: 127.0.0.1:${BOOELUO_ACC_API_PORT:?}
+    depends_on:
+      <<: *infra-deps
+
+  coordinator:
+    network_mode: host
+    networks: !reset []
+    healthcheck: !reset {}
+    environment:
+      <<: *acc-role-env
+    depends_on:
+      <<: *infra-deps
+
+  outbox:
+    network_mode: host
+    networks: !reset []
+    healthcheck: !reset {}
+    environment:
+      <<: *acc-role-env
+    depends_on:
+      <<: *infra-deps
+
+  worker-embedding:
+    network_mode: host
+    networks: !reset []
+    healthcheck: !reset {}
+    environment:
+      <<: *acc-role-env
+    depends_on:
+      <<: *infra-deps

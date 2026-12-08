@@ -1,0 +1,8 @@
+# Optional overlay: publish Moebooru on the host loopback only, e.g. for a
+# local browser. Added by deploy/moebooru/booru.mk when
+# BOOELUO_MOEBOORU_HOST_PORT is set; never a public address. Originals under
+# /data/ are not access-controlled (docs/booru.md).
+services:
+  moebooru:
+    ports:
+      - "127.0.0.1:${BOOELUO_MOEBOORU_HOST_PORT:?set BOOELUO_MOEBOORU_HOST_PORT}:3000"

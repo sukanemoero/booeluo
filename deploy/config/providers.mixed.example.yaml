@@ -1,0 +1,124 @@
+# AI provider file, version 2: two connections sharing one budget account.
+#
+# OpenRouter serves vision, embedding, regions and compare (the reviewed
+# definitions of providers.example.yaml); a second OpenAI-compatible endpoint
+# serves the text reranker. Replace the second connection's base_url, model
+# and prices with your own: the values below are placeholders.
+#
+# Copy to providers.yaml and adjust. Profile ids are immutable: a new model,
+# routing or parameter set needs a NEW id.
+version: 2
+
+budget:
+  accounts:
+    # Both connections draw from this one cap. The account is identified by
+    # its id, so rotating a key never creates a fresh allowance.
+    default:
+      cap_usd: "5.00"
+
+connections:
+  openrouter:
+    dialect: openrouter
+    target: openrouter
+    base_url: https://openrouter.ai/api/v1
+    auth: api_key
+    api_key_file: openrouter_api_key
+    budget_account: default
+    billing: reported
+
+  reranker:
+    dialect: openai_compatible
+    # One of: groq, litellm, ollama, vllm, openai, custom.
+    target: custom
+    # https is required for every non-loopback endpoint.
+    base_url: https://rerank.example.internal/v1
+    auth: api_key
+    api_key_file: reranker_api_key
+    budget_account: default
+    # This dialect does not report costs: calls are settled with the prices
+    # of the profile. Use `free` only when the endpoint really costs nothing.
+    billing: estimated
+    # A custom target declares nothing by default: list what it serves.
+    capabilities:
+      - rerank.text
+    # Optional: private CA or client certificate (relative paths are resolved
+    # against the provider secrets directory).
+    # tls:
+    #   ca_file: reranker_ca.pem
+
+profiles:
+  vision:
+    id: or-qwen4-vision-v1
+    connection: openrouter
+    model: qwen/qwen4-35b-a3b
+    routing:
+      only: [featherless]
+      require_parameters: true
+      data_collection: deny
+      zdr: true
+    max_tokens: 768
+    temperature: 0.2
+    reasoning_effort: none
+    prices:
+      prompt_per_m: "0.06"
+      completion_per_m: "0.36"
+      snapshot: openrouter-2026-12-07
+
+  embedding:
+    id: or-gemini-embed2-1536-v1
+    connection: openrouter
+    space: p2-visual-gemini2-1536-v1
+    model: google/gemini-embedding-2
+    routing:
+      only: [google-ai-studio]
+      data_collection: deny
+    dimensions: 1536
+    prices:
+      prompt_per_m: "0.20"
+      image_per_m: "0.45"
+      snapshot: openrouter-2026-12-07
+
+  rerank:
+    # A new id: this is not one of the reviewed OpenRouter profiles.
+    id: custom-rerank-text-v1
+    connection: reranker
+    model: example/text-reranker
+    # No routing block: only the openrouter dialect can enforce one.
+    prices:
+      # Flat estimate per request in USD (and/or prompt_per_m per million
+      # tokens).
+      request_usd: "0.001"
+      snapshot: operator-estimate
+
+  regions:
+    id: or-qwen4-detect-v1
+    connection: openrouter
+    max_regions: 8
+    model: qwen/qwen4-35b-a3b
+    routing:
+      only: [featherless]
+      require_parameters: true
+      data_collection: deny
+      zdr: true
+    temperature: 0.2
+    reasoning_effort: none
+    prices:
+      prompt_per_m: "0.06"
+      completion_per_m: "0.36"
+      snapshot: openrouter-2026-12-07
+
+  compare:
+    id: or-qwen4-compare-v2
+    connection: openrouter
+    model: qwen/qwen4-35b-a3b
+    routing:
+      only: [featherless]
+      require_parameters: true
+      data_collection: deny
+      zdr: true
+    temperature: 0.2
+    reasoning_effort: none
+    prices:
+      prompt_per_m: "0.06"
+      completion_per_m: "0.36"
+      snapshot: openrouter-2026-12-07

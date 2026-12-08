@@ -1,0 +1,25 @@
+# Host bind paths must be dedicated to this deployment. Shared SELinux
+# labels preserve multi-container access; never point these mounts at a
+# system directory or an entire home directory. See docs/operations.md#selinux.
+# Local browser UI mounts. Copy to compose.override.yaml.
+# Requires the library config, a built web/dist directory, generated Booru
+# service credentials and trusted local TLS files.
+services:
+  api:
+    secrets:
+      - moebooru_service_api_key
+    volumes:
+      - type: bind
+        source: ../web/dist
+        target: /opt/booeluo-ui
+        read_only: true
+        bind:
+          create_host_path: false
+          selinux: z
+      - type: bind
+        source: ${BOOELUO_UI_TLS_DIR:?set BOOELUO_UI_TLS_DIR in deploy/.env}
+        target: /run/booeluo-ui-tls
+        read_only: true
+        bind:
+          create_host_path: false
+          selinux: z

@@ -1,0 +1,317 @@
+# Local application settings for the Compose stack (template).
+#
+#   cp deploy/config/booeluo.local.example.yaml deploy/config/booeluo.local.yaml
+#   echo 'BOOELUO_CONFIG_FILE=./config/booeluo.local.yaml' >> deploy/.env
+#
+# booeluo.local.yaml is git-ignored. It is mounted at /etc/booeluo/config.yaml
+# in every role container instead of booeluo.compose.yaml; start from this
+# copy of the default and change what you need. BOOELUO_* environment
+# variables passed through by deploy/compose.yaml still override it.
+#
+# Secrets: never write real passwords, tokens or keys into this file. Every
+# secret accepts a direct value (e.g. `password:`), but the recommended
+# sources are files: Compose secrets under /run/secrets/ (as below), a
+# CloudNativePG-style secret directory (postgres.cnpg_secret_dir) or a TLS
+# directory (tls_dir / tls.dir) mounted with deploy/compose.override.yaml.
+# When a file and a direct value are both set, the file is used and a
+# warning is logged. See docs/configuration.md "Secrets".
+
+log:
+  level: info
+  format: json
+
+shutdown:
+  timeout: 30s
+
+postgres:
+  host: postgres
+  port: 5432
+  database: booeluo_processing
+  # Runtime role (least privilege: DML only, owns nothing; created by
+  # `make processing-db-provision`). migrate overrides user and password file
+  # with the migration role (BOOELUO_MIGRATE_POSTGRES_USER, default
+  # booeluo_migrator; deploy/compose.yaml). No role uses the administrator.
+  user: booeluo_app
+  # Override with BOOELUO_POSTGRES_SCHEMA (all roles); a new schema needs
+  # BOOELUO_MIGRATE_CREATE_SCHEMA=true once (see docs/configuration.md).
+  schema: public
+  sslmode: disable
+  max_conns: 4
+  # The container's own login password: the runtime role's in the roles,
+  # the migration role's in migrate (deploy/compose.yaml mounts each role's
+  # secret here; never the administrator's).
+  password_file: /run/secrets/postgres_password
+  # Alternative: a CloudNativePG-style secret directory (username, password,
+  # host, port, dbname) mounted by compose.override.yaml. It fills only the
+  # settings not set here, so remove host/port/database/user above to take
+  # them from the directory.
+  # cnpg_secret_dir: /run/secrets/postgres-app
+  # TLS (sslmode require/verify-ca/verify-full): files under /run/tls
+  # (compose.tls.yaml) or a TLS directory with ca.crt, tls.crt, tls.key.
+  # sslrootcert: /run/tls/pg-ca.pem
+  # tls_dir: /run/secrets/postgres-tls
+
+nats:
+  url: nats://nats:4222
+  user: processing
+  password_file: /run/secrets/nats_password
+  # TLS needs url: tls://...; files or a TLS directory:
+  # tls:
+  #   ca_file: /run/tls/nats-ca.pem
+  #   dir: /run/secrets/nats-tls
+
+outbox:
+  batch_size: 16
+  poll_interval: 1s
+  publish_timeout: 5s
+  claim_ttl: 2m
+  max_attempts: 20
+  backoff_base: 1s
+  backoff_max: 5m
+
+coordinator:
+  poll_interval: 1s
+  batch_size: 64
+  reclaim_batch_size: 64
+  stale_dispatch_after: 15m
+  max_redispatches: 3
+  retry_backoff_base: 2s
+  retry_backoff_max: 5m
+
+worker:
+  concurrency: 1
+  lease_duration: 30s
+  renew_interval: 10s
+  handler_timeout: 2m
+  store_timeout: 5s
+  fetch_max_wait: 10s
+  nak_delay: 5s
+  drain_deadline: 15s
+  retry_backoff_base: 2s
+  retry_backoff_max: 5m
+  fixture_root: /var/lib/booeluo/fixtures
+  # The staging volume, mounted read-only (written by the api role).
+  staging_root: /var/lib/booeluo/staging
+  max_input_bytes: 67108864
+
+# Ingestion worker (role worker-ingestion, Compose service worker-ingestion,
+# profile `ingestion`): uploads staged inputs of the storage plan
+# (p1-storage-v1) to the Booru, reads the stored original back and binds the
+# asset revision to the post (docs/booru.md#ingestion). Same runtime keys and
+# bounds as worker:; fixture_root is unused. Override with
+# BOOELUO_INGESTION_* (e.g. BOOELUO_INGESTION_WORKER_CONCURRENCY,
+# BOOELUO_INGESTION_MAX_SENDS); ingestion.postgres (module override,
+# BOOELUO_INGESTION_POSTGRES_*) is optional. Other roles ignore this section.
+ingestion:
+  worker:
+    concurrency: 1
+    lease_duration: 30s
+    renew_interval: 10s
+    # One attempt may upload (booru.http.upload_timeout) and then read the
+    # post and its stored original back: must exceed
+    # booru.http.upload_timeout + booru.http.request_timeout (startup error),
+    # plus the security gate (scan and isolated decode): at least 8m.
+    handler_timeout: 8m
+    store_timeout: 5s
+    fetch_max_wait: 10s
+    nak_delay: 5s
+    drain_deadline: 15s
+    # Larger than the embedding worker's, to space out transient Booru
+    # failures. An uncertain upload is re-sent only after
+    # booru.http.upload_timeout + visibility_window; the waiting attempt
+    # itself delays its retry until then (independent of this backoff).
+    retry_backoff_base: 30s
+    retry_backoff_max: 5m
+    # The staging volume, mounted read-only (written by the api role).
+    # Required. max_input_bytes must be at least api.uploads.max_bytes.
+    staging_root: /var/lib/booeluo/staging
+    max_input_bytes: 67108864
+  # After an uncertain send, only look the post up until
+  # booru.http.upload_timeout + this window after that send; then a tagless
+  # re-send of the identical bytes is allowed (1s..10m).
+  visibility_window: 30s
+  # Sends of one upload operation across all attempts (1..10); afterwards
+  # the storage becomes unresolved (operator reconcile, docs/operations.md).
+  max_sends: 3
+
+# Metadata worker (role worker-metadata, Compose service worker-metadata,
+# profile `metadata`): reads the source metadata of stored posts (tags,
+# reported tag types, source, rating, status, dimensions, file size/format,
+# MD5, upstream timestamps) through the Booru API and records versioned
+# snapshots (plans p1-storage-v2 and p1-metadata-refresh-v1;
+# docs/booru.md#metadata). Read-only towards the Booru: it never uploads,
+# edits or deletes a post. Same runtime keys and bounds as worker:;
+# fixture_root, staging_root and max_input_bytes are unused. Override with
+# BOOELUO_METADATA_* (e.g. BOOELUO_METADATA_WORKER_CONCURRENCY);
+# metadata.postgres (module override,
+# BOOELUO_METADATA_POSTGRES_*) is optional. Other roles ignore this section.
+metadata:
+  worker:
+    concurrency: 1
+    lease_duration: 30s
+    renew_interval: 10s
+    # One attempt reads the post through the Booru API and commits the
+    # snapshot: must exceed booru.http.request_timeout (config error).
+    handler_timeout: 2m
+    store_timeout: 5s
+    fetch_max_wait: 10s
+    nak_delay: 5s
+    drain_deadline: 15s
+    # Larger than the embedding worker's: transient failures are mostly an
+    # unreachable Booru; the step's 6 attempts should span an outage of
+    # minutes (full jitter: an average, not a minimum).
+    retry_backoff_base: 30s
+    retry_backoff_max: 5m
+
+# Booru HTTP client (used only by roles that require the Booru:
+# worker-ingestion and worker-metadata; every other role ignores this block
+# and never reads its secret). Moebooru runs from the overlay deploy/compose.booru.yaml on the
+# same backend network (docs/booru.md). The service account is created by
+# moebooru-setup from booru.auth.username of ITS configuration
+# (deploy/moebooru/booeluo.booru.compose.yaml): keep both usernames equal.
+# Only the service API key is mounted (worker-ingestion and
+# worker-metadata only); the Booru
+# database blocks (booru.postgres, booru.migration) never belong here.
+# Override with BOOELUO_BOORU_* client variables (BOOELUO_BOORU_ENDPOINT,
+# BOOELUO_BOORU_AUTH_USERNAME, ...), never BOOELUO_BOORU_POSTGRES_*.
+booru:
+  enabled: true
+  adapter: moebooru
+  # Stable logical identity of the Booru collection (recorded with every
+  # post binding); never change it for an existing installation.
+  instance_id: local-moebooru
+  # Internal server-to-server endpoint on the private backend network.
+  endpoint: http://moebooru:3000
+  auth:
+    username: booeluo_service
+    api_key_file: /run/secrets/moebooru_service_api_key
+
+# API role. The container listens on 0.0.0.0:8080 (BOOELUO_API_LISTEN_ADDRESS
+# set by compose.yaml); the host publishes it on 127.0.0.1 only. Tokens are
+# Compose secrets (`make secrets-init` creates them).
+api:
+  listen_address: 127.0.0.1:8080
+  principals:
+    - name: admin
+      role: admin
+      token_file: /run/secrets/api_admin_token
+    - name: client
+      role: client
+      token_file: /run/secrets/api_client_token
+  max_body_bytes: 16384
+  read_header_timeout: 5s
+  read_timeout: 15s
+  write_timeout: 30s
+  idle_timeout: 1m
+  request_timeout: 10s
+  default_page_size: 20
+  max_page_size: 100
+  sse:
+    poll_interval: 1s
+    keepalive_interval: 15s
+    max_duration: 30m
+    max_connections: 64
+    batch_size: 100
+  # Staged uploads into the shared staging volume (read-write here,
+  # read-only in worker-embedding and worker-ingestion). Bounded scratch
+  # storage, not permanent: storage-plan uploads become permanent only once
+  # the ingestion worker has stored and verified them in the Booru.
+  uploads:
+    enabled: true
+    staging_root: /var/lib/booeluo/staging
+    max_bytes: 16777216
+    max_pixels: 16777216
+    allowed_formats: [png, jpeg, ppm]
+    quota_bytes: 1073741824
+    cleanup:
+      interval: 1m
+      orphan_grace: 1h
+      retention: 24h
+      failed_unsent_retention: 168h
+      batch_size: 100
+
+# Upload security gate of worker-ingestion (clamd scan + structural walk +
+# isolated decode before anything is sent to the Booru; docs/security.md)
+# and content limits of worker-attributes. clamd must run with
+# AlertExceedsMax yes and StreamMaxLength >= stream_max_bytes (the bundled
+# clamav service of compose.yaml does). Other roles ignore this section.
+security:
+  clamav:
+    network: tcp
+    address: 127.0.0.1:3310
+    connect_timeout: 5s
+    scan_timeout: 1m
+    stream_max_bytes: 33554432
+  max_bytes: 16777216
+  max_pixels: 16777216
+  max_signature_age: 72h
+  verdict_reuse: 24h
+  preview_max_side: 512
+  decoder:
+    timeout: 30s
+    memory_bytes: 3221225472
+    cpu_seconds: 30
+    concurrency: 2
+    isolation: best_effort
+
+# Attributes worker (role worker-attributes, profile `semantic`): measures
+# objective image attributes of the stored original (read back from the
+# Booru) for the semantic plans, writes the whole-jpeg-1536.v1 derivative
+# the provider steps send, and hosts the snapshot step. Override with
+# BOOELUO_ATTRIBUTES_*.
+attributes:
+  artifact_root: /var/lib/booeluo/artifacts
+  worker:
+    concurrency: 1
+    handler_timeout: 3m
+    max_input_bytes: 67108864
+
+# AI (optional): provider-backed steps (worker-vision: vision, region
+# detection and comparison; worker-embedding: embed_image and index; api:
+# text query embedding, the TEXT-ONLY reranker and GET /v1/system/ai;
+# migrate: provisioning from the provider file, never a key). AI is off
+# while `enabled` is false, or while `enabled` is unset and `config_file` is
+# empty; the api then serves image search and the storage plans only.
+#   enabled        global switch (BOOELUO_PROVIDERS_ENABLED); true requires
+#                  config_file
+#   config_file    absolute path of the provider file: connections, models,
+#                  routing and budget accounts. It holds no key
+#                  (BOOELUO_PROVIDERS_CONFIG_FILE)
+#   secrets_dir    absolute directory that relative api_key_file and tls
+#                  paths of the provider file are resolved against; default:
+#                  the directory of config_file
+#                  (BOOELUO_PROVIDERS_SECRETS_DIR)
+#   artifact_root  absolute root of the stored derivatives (the directory of
+#                  attributes.artifact_root); required by worker-vision and
+#                  worker-embedding (BOOELUO_PROVIDERS_ARTIFACT_ROOT)
+# Compose: leave this section as it is. With BOOELUO_AI_ENABLED=true in
+# deploy/.env the Makefile adds the overlay deploy/compose.ai.yaml, which
+# mounts the provider file and the key directory and sets these four
+# settings through the environment. A version-2 provider file needs nothing
+# else: the paid-call budget is a ledger in PostgreSQL that migrate
+# provisions from the file. providers.ledger.* belongs only to the legacy
+# unversioned provider file. See docs/configuration.md#ai-providers.
+providers:
+  # Example for a role started outside Compose (the values the overlay sets):
+  # enabled: true
+  # config_file: /etc/booeluo/providers.yaml
+  # secrets_dir: /run/secrets/ai
+  # artifact_root: /var/lib/booeluo/artifacts
+
+# Vision worker (role worker-vision, profile `semantic`): one provider call
+# per attempt; the handler timeout covers the provider request timeout and
+# the ledger reservation.
+vision:
+  worker:
+    concurrency: 1
+    handler_timeout: 3m
+
+# Automatic additive tag writeback (api and worker-metadata).
+# A missing setting defaults to enabled for new eligible semantic work.
+# Legacy explicit off/dry_run/export/review seeds disabled. Set enabled
+# before first startup only; later changes use PATCH /v1/writeback/settings.
+# Verified guard v2 is mandatory, including in production. See docs/writeback.md.
+# writeback:
+#   enabled: true
+#   interval: 1m
+#   batch: 16

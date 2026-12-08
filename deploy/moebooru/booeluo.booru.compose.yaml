@@ -1,0 +1,48 @@
+# booeluo configuration mounted read-only into the Moebooru containers
+# (moebooru, moebooru-setup, moebooru-provision) by deploy/compose.booru.yaml
+# at /etc/booeluo/config.yaml. Select another file with
+# BOOELUO_BOORU_CONFIG_FILE (e.g. the same file as BOOELUO_CONFIG_FILE when
+# one configuration carries both the Processing and the booru: blocks).
+#
+# Only the booru: block is used there: booru-config (cmd/booru-config) turns
+# booru.postgres / booru.migration.postgres into Moebooru's MB_DATABASE_URL;
+# the account task reads booru.auth.username. No secret values here: every
+# password/key is a Compose secret file under /run/secrets/.
+#
+# It also documents the booru: block a Processing configuration needs once a
+# role talks to Moebooru (endpoint, auth): such a role mounts only
+# moebooru_service_api_key, never the database or administrator secrets,
+# and never resolves booru.postgres (docs/booru.md#configuration).
+#
+# Environment overrides (passed through to the Moebooru containers only when
+# set): BOOELUO_BOORU_POSTGRES_<FIELD> and
+# BOOELUO_BOORU_MIGRATION_POSTGRES_<FIELD>, e.g.
+# BOOELUO_BOORU_POSTGRES_HOST=postgres-booru with POSTGRES_INSTANCES=2.
+booru:
+  enabled: true
+  adapter: moebooru
+  # Stable logical collection identity; never derived from the endpoint.
+  instance_id: local-moebooru
+  # Internal server-to-server endpoint on the private backend network.
+  endpoint: http://moebooru:3000
+  auth:
+    # Service account created by the setup task (level Privileged).
+    username: booeluo_service
+    api_key_file: /run/secrets/moebooru_service_api_key
+  # Moebooru runtime connection (role moebooru_app: DML only).
+  postgres:
+    # The shared bundled server (POSTGRES_INSTANCES=1). With
+    # POSTGRES_INSTANCES=2 use postgres-booru.
+    host: postgres
+    port: 5432
+    database: moebooru
+    user: moebooru_app
+    sslmode: disable
+    password_file: /run/secrets/moebooru_app_password
+  # Native migrations and setup (role moebooru_owner: owns the schema
+  # objects). Inherits host, port, database, schema and TLS from
+  # booru.postgres; never inherits credentials.
+  migration:
+    postgres:
+      user: moebooru_owner
+      password_file: /run/secrets/moebooru_owner_password

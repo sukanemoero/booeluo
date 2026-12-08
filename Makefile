@@ -1,0 +1,511 @@
+# Reproducible developer commands for booeluo. Requires Go (see go.mod).
+# compose-* targets use Podman by default (`podman compose`, which delegates to
+# the installed compose provider). Use Docker with CONTAINER_ENGINE=docker.
+
+GO               ?= go
+CONTAINER_ENGINE ?= podman
+# deploy/compose.override.yaml (git-ignored; template
+# deploy/compose.override.example.yaml) is added when it exists. Compose
+# reads deploy/.env (template deploy/.env.example) itself: deploy/ is the
+# project directory.
+COMPOSE_OVERRIDE := $(wildcard deploy/compose.override.yaml)
+# Optional AI (provider-backed steps; deploy/compose.ai.yaml). The switch and
+# its two paths are read from the environment (or the make command line),
+# else from deploy/.env, which Compose reads itself:
+#   BOOELUO_AI_ENABLED       true | false (default false)
+#   BOOELUO_AI_CONFIG_FILE   provider file (default ./config/providers.yaml)
+#   BOOELUO_AI_SECRETS_DIR   provider key directory (default <secrets dir>/ai)
+# Relative paths are relative to deploy/, as in Compose. When true, the
+# overlay is added to $(COMPOSE) (before a local override, which therefore
+# wins) and the profile `semantic` to compose-up / compose-down.
+# DOTENV_FILE exists for tests only: Compose always reads deploy/.env.
+DOTENV_FILE ?= deploy/.env
+hash := \#
+# $(call dotenv,NAME): the last NAME=value of $(DOTENV_FILE) without trailing
+# blanks, an inline comment or surrounding quotes; empty when absent.
+dotenv = $(if $(wildcard $(DOTENV_FILE)),$(shell sed -n 's/^$(1)=//p' '$(DOTENV_FILE)' | tail -n 1 | sed -e 's/[[:space:]]*$$//' -e 's/[[:space:]][[:space:]]*$(hash).*$$//' -e 's/^"\(.*\)"$$/\1/' -e "s/^'\(.*\)'\$$/\1/"))
+AI_ENABLED := $(or $(BOOELUO_AI_ENABLED),$(call dotenv,BOOELUO_AI_ENABLED),false)
+ifneq ($(AI_ENABLED),true)
+ifneq ($(AI_ENABLED),false)
+$(error BOOELUO_AI_ENABLED must be true or false, not '$(AI_ENABLED)' (environment or $(DOTENV_FILE)))
+endif
+endif
+AI_ON := $(filter true,$(AI_ENABLED))
+COMPOSE          ?= $(CONTAINER_ENGINE) compose -f deploy/compose.yaml $(if $(AI_ON),-f deploy/compose.ai.yaml )$(if $(COMPOSE_OVERRIDE),-f $(COMPOSE_OVERRIDE))
+# Secret files (git-ignored). BOOELUO_SECRETS_DIR (absolute) selects another
+# directory, e.g. for a disposable test project; Compose reads the same
+# variable (deploy/compose.yaml).
+# Export the same absolute path to every Compose invocation. Do not let
+# an unrelated dotenv value select different secrets than the Makefile.
+export BOOELUO_SECRETS_DIR ?= $(CURDIR)/deploy/secrets
+SECRETS_DIR := $(BOOELUO_SECRETS_DIR)
+ifeq ($(filter /%,$(SECRETS_DIR)),)
+$(error BOOELUO_SECRETS_DIR must be an absolute dedicated directory)
+endif
+DEPLOY_BASE_SECRETS := postgres_password postgres_migrator_password postgres_app_password nats_password api_admin_token api_client_token
+DEPLOY_EXTRA_SECRETS := booru_postgres_password moebooru_secret_key_base moebooru_password_salt moebooru_owner_password moebooru_app_password moebooru_admin_password moebooru_service_api_key
+SECRET_FILES = bash deploy/secret-files.sh
+PREPARE_SERVICE_KEY = $(SECRET_FILES) prepare '$(SECRETS_DIR)' moebooru_service_api_key
+PREPARE_OPTIONAL_SECRETS = $(SECRET_FILES) prepare-existing '$(SECRETS_DIR)' booru_postgres_password moebooru_service_api_key
+# Host paths of the provider file and the provider key directory, as seen
+# from the repository root (Compose resolves relative ones against deploy/).
+ai-host-path = $(if $(filter /%,$(1)),$(1),deploy/$(patsubst ./%,%,$(1)))
+AI_CONFIG_HOST  := $(call ai-host-path,$(or $(BOOELUO_AI_CONFIG_FILE),$(call dotenv,BOOELUO_AI_CONFIG_FILE),./config/providers.yaml))
+AI_SECRETS_RAW  := $(or $(BOOELUO_AI_SECRETS_DIR),$(call dotenv,BOOELUO_AI_SECRETS_DIR))
+AI_SECRETS_HOST := $(if $(AI_SECRETS_RAW),$(call ai-host-path,$(AI_SECRETS_RAW)),$(SECRETS_DIR)/ai)
+# Topology recorded by `make bootstrap` (git-ignored; deploy/bootstrap.sh).
+# BOOELUO_BOOTSTRAP_STATE selects another file (relative to the repo root).
+BOOTSTRAP_STATE   := $(or $(BOOELUO_BOOTSTRAP_STATE),deploy/.bootstrap-state)
+BOOTSTRAP_RECORDED := $(wildcard $(BOOTSTRAP_STATE))
+RECORDED_PROFILES  := $(if $(BOOTSTRAP_RECORDED),$(shell sed -n 's/^profiles=//p' '$(BOOTSTRAP_STATE)'))
+# Compose profiles for the bundled infrastructure (see deploy/compose.yaml).
+# An explicit COMPOSE_PROFILES (command line or environment; empty = external
+# PostgreSQL/NATS only) wins; otherwise the profiles recorded by
+# `make bootstrap`, or bundled (postgres + nats) when nothing is recorded.
+ifeq ($(origin COMPOSE_PROFILES),undefined)
+ifneq ($(BOOTSTRAP_RECORDED),)
+COMPOSE_PROFILES := $(RECORDED_PROFILES)
+else
+COMPOSE_PROFILES := bundled
+endif
+endif
+# Profiles of compose-up / compose-down: the ones above plus `semantic`
+# (worker-attributes, worker-vision) when AI is enabled.
+comma := ,
+UP_PROFILES = $(COMPOSE_PROFILES)$(if $(AI_ON),$(if $(filter semantic,$(subst $(comma), ,$(COMPOSE_PROFILES))),,$(if $(COMPOSE_PROFILES),$(comma))semantic))
+# Runs deploy/bootstrap.sh with this Makefile's compose command. The counts
+# POSTGRES_INSTANCES / NATS_INSTANCES reach it from the make command line or
+# the environment (make exports both); their origin is reported in the plan.
+BOOTSTRAP = COMPOSE='$(COMPOSE)' CONTAINER_ENGINE='$(CONTAINER_ENGINE)' \
+  POSTGRES_INSTANCES_ORIGIN='$(origin POSTGRES_INSTANCES)' NATS_INSTANCES_ORIGIN='$(origin NATS_INSTANCES)' \
+  deploy/bootstrap.sh
+
+.PHONY: all check fmt fmt-check vet test test-race test-integration test-e2e test-acceptance test-storage-acceptance acceptance acceptance-isolated acceptance-topology acceptance-tlsauth build migrate compose-config compose-up compose-down secrets-init ai-check ai-status ai-unresolved ai-up ai-down ai-preflight ai-require-enabled ai-require-file ai-require-secrets bootstrap bootstrap-plan bootstrap-check ingestion-up ingestion-down metadata-up metadata-down semantic-up semantic-down
+
+all: check
+
+# The read-only commands never compile tools, pull images, or initialize state.
+# Host Go is one way for developers to build the CLI in advance.
+.PHONY: booeluoctl config plan validate
+booeluoctl:
+	$(GO) build -o bin/booeluoctl ./cmd/booeluoctl
+
+config plan validate:
+	@test -x bin/booeluoctl || { echo "Build bin/booeluoctl first (make booeluoctl)." >&2; exit 1; }
+	@set -- "$@"; \
+	  if [ "$${CONFIG+x}" = x ]; then set -- "$$@" --config "$$CONFIG"; fi; \
+	  if [ "$${ENV_FILE+x}" = x ]; then set -- "$$@" --env-file "$$ENV_FILE"; fi; \
+	  exec bin/booeluoctl "$$@"
+
+check: fmt-check vet test build compose-config
+
+fmt:
+	gofmt -w .
+
+fmt-check:
+	@out="$$(gofmt -l .)"; if [ -n "$$out" ]; then echo "gofmt needed:"; echo "$$out"; exit 1; fi
+
+vet:
+	$(GO) vet ./...
+
+test:
+	BOOELUO_BOOTSTRAP_TEST_ENGINE=$${BOOELUO_BOOTSTRAP_TEST_ENGINE:-$(CONTAINER_ENGINE)} $(GO) test ./...
+
+# Both engines use the same deployment tests; an absent Compose provider is
+# a failure here rather than the optional skip used by the general Go suite.
+.PHONY: test-deployment test-deployment-live deployment-prepare bootstrap-recover
+test-deployment:
+	$(CONTAINER_ENGINE) compose version
+	bash tests/deployment/secret-files.sh
+	BOOELUO_BOOTSTRAP_TEST_ENGINE=$(CONTAINER_ENGINE) $(GO) test -count=1 ./tests/bootstrap/...
+	$(MAKE) compose-config
+
+# Live infrastructure test: unique disposable project, never the real stack.
+test-deployment-live:
+	$(CONTAINER_ENGINE) compose version
+	$(CONTAINER_ENGINE) info >/dev/null
+	@test -n "$${BOOELUO_BOOTSTRAP_LIVE_PROJECT}" || { echo "Set BOOELUO_BOOTSTRAP_LIVE_PROJECT=booeluo-<unique-test-name>" >&2; exit 1; }
+	BOOELUO_BOOTSTRAP_LIVE=1 BOOELUO_BOOTSTRAP_TEST_ENGINE=$(CONTAINER_ENGINE) $(GO) test -count=1 -v -run '^TestBootstrapLive$$' ./tests/bootstrap/
+
+test-race:
+	$(GO) test -race ./...
+
+# Integration tests (real PostgreSQL 18 + pgvector, and NATS JetStream).
+# Requires BOOELUO_TEST_POSTGRES_DSN, e.g.
+#   postgres://user:pass@127.0.0.1:5432/db?sslmode=disable
+# Each test creates and drops its own schema; the role must be allowed to
+# create schemas and (once per database) the vector extension.
+# NATS tests additionally need BOOELUO_TEST_NATS_URL, BOOELUO_TEST_NATS_USER
+# and BOOELUO_TEST_NATS_PASSWORD (skipped otherwise). They delete and
+# recreate the IMAGEGRAPH_* streams: use a disposable NATS server only.
+test-integration:
+	@test -n "$$BOOELUO_TEST_POSTGRES_DSN" || { echo "BOOELUO_TEST_POSTGRES_DSN is required"; exit 1; }
+	# BOOELUO_TEST_E2E is cleared: the e2e test and the natsjs tests both reset
+	# the IMAGEGRAPH_* streams and must never share a broker concurrently.
+	# -p 1: the natsjs and outbox suites reset the same JetStream streams, so
+	# packages run one at a time. -parallel 4 and the modest per-test pools
+	# keep the shared PostgreSQL within its memory limit (C1: OOM at 2 GiB).
+	BOOELUO_TEST_E2E= $(GO) test -p 1 -parallel 4 -count=1 -race ./cmd/migrate/ ./internal/infrastructure/postgres/... ./internal/infrastructure/natsjs/... ./internal/modules/coordinator/... ./internal/modules/embedding/... ./internal/modules/api/... ./internal/modules/cleanup/... ./internal/infrastructure/staging/... ./internal/modules/outbox/... ./internal/runtime/... ./internal/modules/pipeline/... ./internal/modules/knowledgesvc/... ./internal/modules/writeback/... ./internal/modules/lifecycle/... ./internal/modules/s5wire/... ./internal/modules/aiwire/... ./tests/s4regions/...
+
+# In-process end-to-end tests (HTTP -> coordinator -> outbox -> JetStream ->
+# worker -> HTTP/SSE) for a fixture job and a staged upload. Needs the PostgreSQL and NATS variables
+# of test-integration; it resets the IMAGEGRAPH_* streams, so it runs on its
+# own, never concurrently with the natsjs tests.
+test-e2e:
+	@test -n "$$BOOELUO_TEST_POSTGRES_DSN" -a -n "$$BOOELUO_TEST_NATS_URL" || { echo "BOOELUO_TEST_POSTGRES_DSN and BOOELUO_TEST_NATS_URL are required"; exit 1; }
+	BOOELUO_TEST_E2E=1 $(GO) test -count=1 -race -run '^TestE2E' ./internal/modules/api/
+
+build:
+	$(GO) build ./...
+
+# One-shot schema migration binary: bin/migrate -config <file> [-verify] [-create-schema] [-provision-nats]
+migrate:
+	$(GO) build -o bin/migrate ./cmd/migrate
+
+# Validates the Compose file with and without the bundled infrastructure,
+# with a non-default PostgreSQL schema, with the TLS overlay plus TLS
+# settings, with the committed .env and override templates, and with the
+# acceptance overlays, and with the opt-in ingestion and metadata profiles
+# (alone and with the Booru overlay; placeholder paths and ports; nothing is
+# read or started), and with the AI overlay deploy/compose.ai.yaml plus the
+# profile `semantic` (default and explicit provider paths, alone and with the
+# Booru overlay). A local deploy/compose.override.yaml is included when present.
+# Then every bootstrap topology, POSTGRES_INSTANCES 0|1|2 x NATS_INSTANCES
+# 0|1 (profiles and checks of deploy/bootstrap.sh render; external
+# placeholder hosts where no local server is selected; no state, volume or
+# secret is read).
+compose-config:
+	COMPOSE_PROFILES= $(COMPOSE) config --quiet
+	COMPOSE_PROFILES=bundled $(COMPOSE) config --quiet
+	COMPOSE_PROFILES=bundled BOOELUO_POSTGRES_SCHEMA=booeluo_dev BOOELUO_MIGRATE_CREATE_SCHEMA=true $(COMPOSE) config --quiet
+	COMPOSE_PROFILES=bundled,ingestion BOOELUO_SECRETS_DIR=/nonexistent/booeluo-secrets $(COMPOSE) config --quiet
+	COMPOSE_PROFILES=bundled,booru,semantic BOOELUO_SECRETS_DIR=/nonexistent/booeluo-secrets \
+	  $(COMPOSE) -f deploy/compose.booru.yaml config --quiet
+	COMPOSE_PROFILES=bundled,booru,ingestion BOOELUO_SECRETS_DIR=/nonexistent/booeluo-secrets \
+	  $(COMPOSE) -f deploy/compose.booru.yaml config --quiet
+	COMPOSE_PROFILES=ingestion BOOELUO_SECRETS_DIR=/nonexistent/booeluo-secrets BOOELUO_POSTGRES_HOST=db.example.invalid \
+	  BOOELUO_NATS_URL=nats://nats.example.invalid:4222 BOOELUO_BOORU_ENDPOINT=https://booru.example.invalid \
+	  BOOELUO_INGESTION_POSTGRES_USER=booeluo_ingestion $(COMPOSE) config --quiet
+	COMPOSE_PROFILES=bundled,metadata BOOELUO_SECRETS_DIR=/nonexistent/booeluo-secrets $(COMPOSE) config --quiet
+	COMPOSE_PROFILES=bundled,booru,ingestion,metadata BOOELUO_SECRETS_DIR=/nonexistent/booeluo-secrets \
+	  $(COMPOSE) -f deploy/compose.booru.yaml config --quiet
+	COMPOSE_PROFILES=metadata BOOELUO_SECRETS_DIR=/nonexistent/booeluo-secrets BOOELUO_POSTGRES_HOST=db.example.invalid \
+	  BOOELUO_NATS_URL=nats://nats.example.invalid:4222 BOOELUO_BOORU_ENDPOINT=https://booru.example.invalid \
+	  BOOELUO_METADATA_POSTGRES_USER=booeluo_metadata $(COMPOSE) config --quiet
+	COMPOSE_PROFILES=bundled-nats,ingestion,metadata BOOELUO_SECRETS_DIR=/nonexistent/booeluo-secrets BOOELUO_TLS_DIR=/nonexistent/booeluo-tls \
+	  BOOELUO_POSTGRES_SSLMODE=verify-full BOOELUO_POSTGRES_SSLROOTCERT=/run/tls/pg-ca.pem \
+	  BOOELUO_NATS_URL=tls://nats.internal:4222 BOOELUO_NATS_TLS_CA_FILE=/run/tls/nats-ca.pem \
+	  BOOELUO_BOORU_ENDPOINT=https://booru.example.invalid BOOELUO_BOORU_TLS_CA_FILE=/run/tls/booru-ca.pem \
+	  $(COMPOSE) -f deploy/compose.tls.yaml config --quiet
+	COMPOSE_PROFILES=bundled-nats BOOELUO_TLS_DIR=/nonexistent/booeluo-tls \
+	  BOOELUO_POSTGRES_SSLMODE=verify-full BOOELUO_POSTGRES_SSLROOTCERT=/run/tls/pg-ca.pem \
+	  BOOELUO_NATS_URL=tls://nats.internal:4222 BOOELUO_NATS_TLS_CA_FILE=/run/tls/nats-ca.pem \
+	  BOOELUO_API_TLS_CERT_FILE=/run/tls/api.pem BOOELUO_API_TLS_KEY_FILE=/run/tls/api.key \
+	  $(COMPOSE) -f deploy/compose.tls.yaml config --quiet
+	COMPOSE_PROFILES=bundled,semantic BOOELUO_SECRETS_DIR=/nonexistent/booeluo-secrets \
+	  $(COMPOSE) -f deploy/compose.ai.yaml config --quiet
+	COMPOSE_PROFILES=bundled,booru,ingestion,metadata,semantic BOOELUO_SECRETS_DIR=/nonexistent/booeluo-secrets \
+	  BOOELUO_AI_CONFIG_FILE=/nonexistent/booeluo-providers.yaml BOOELUO_AI_SECRETS_DIR=/nonexistent/booeluo-ai-keys \
+	  $(COMPOSE) -f deploy/compose.ai.yaml -f deploy/compose.booru.yaml config --quiet
+	COMPOSE_PROFILES=bundled $(CONTAINER_ENGINE) compose --env-file deploy/.env.example -f deploy/compose.yaml \
+	  -f deploy/compose.override.example.yaml config --quiet
+	COMPOSE_PROFILES=bundled BOOELUO_ACC_SECRETS_DIR=/nonexistent/booeluo-acc BOOELUO_ACC_PG_PORT=55450 \
+	  BOOELUO_ACC_NATS_PORT=54240 BOOELUO_ACC_NATS_MON_PORT=54241 BOOELUO_ACC_API_PORT=18090 \
+	  $(COMPOSE) -f tests/acceptance/compose.acceptance.yaml -f tests/acceptance/compose.isolated.yaml config --quiet
+	@set -e; for pg in 0 1 2; do for n in 0 1; do \
+	  if [ $$pg = 0 ]; then ph="BOOELUO_POSTGRES_HOST=db.example.invalid"; else ph=; fi; \
+	  if [ $$n = 0 ]; then nh="BOOELUO_NATS_URL=nats://nats.example.invalid:4222"; else nh=; fi; \
+	  env -u BOOELUO_POSTGRES_HOST -u BOOELUO_NATS_URL -u BOOELUO_BOORU_POSTGRES_HOST -u BOOELUO_CONFIG_FILE \
+	    -u BOOELUO_API_POSTGRES_HOST -u BOOELUO_COORDINATOR_POSTGRES_HOST -u BOOELUO_OUTBOX_POSTGRES_HOST -u BOOELUO_EMBEDDING_POSTGRES_HOST \
+	    -u BOOELUO_INGESTION_POSTGRES_HOST -u BOOELUO_METADATA_POSTGRES_HOST \
+	    $$ph $$nh BOOELUO_SECRETS_DIR=/nonexistent/booeluo-secrets POSTGRES_INSTANCES=$$pg NATS_INSTANCES=$$n \
+	    $(BOOTSTRAP) render; \
+	done; done
+
+# Creates local secret files (database and broker passwords, API bearer
+# tokens) with random values if they do not exist yet.
+# Never overwrites existing secrets. The directory is private to the current
+# user; the files are world-readable so the container users (which differ from
+# the host user) can read the bind-mounted secrets. Values are alphanumeric
+# and start with a letter, as NATS config variable resolution requires.
+# It also creates the default provider key directory <secrets dir>/ai when it
+# is missing (mode 0755 inside the private secrets directory, so the
+# container user can list it once it is bind-mounted); it never creates,
+# changes or reads a key file there, and never touches an existing directory
+# or a directory selected with BOOELUO_AI_SECRETS_DIR.
+secrets-init:
+	@$(SECRET_FILES) init '$(SECRETS_DIR)' $(DEPLOY_BASE_SECRETS)
+	@d='$(SECRETS_DIR)/ai'; if [ -d "$$d" ]; then echo "$$d exists, keeping it"; \
+	  else mkdir "$$d" && chmod 755 "$$d" && echo "created $$d (provider API key files go here; none is created)"; fi
+
+# Recheck managed individual file-backed secrets after rotation or restore.
+# Does not read their contents or create missing files. SELinux relabeling
+# is restricted to these files; user-defined external mounts stay explicit.
+deployment-prepare:
+	@$(SECRET_FILES) prepare-existing '$(SECRETS_DIR)' $(DEPLOY_BASE_SECRETS) $(DEPLOY_EXTRA_SECRETS)
+
+# Builds the role images (explicit tags, never latest) and starts the stack:
+# bundled PostgreSQL and NATS (COMPOSE_PROFILES, default "bundled"), the
+# one-shot migrate (migrations, profile seeding, fixture registration,
+# JetStream provisioning), then the api, coordinator, outbox and
+# worker-embedding, which all depend on migrate with
+# service_completed_successfully. --wait accepts the exited migrate (exit 0)
+# and waits until postgres, nats and every role report healthy (role health
+# checks run `/app -healthcheck`; needs an engine that runs health checks,
+# e.g. Podman with a systemd user session). Docker Compose v2.20.2+ provider.
+#
+# When `make bootstrap` recorded a topology, its profiles are used (so a
+# second PostgreSQL server is started and stopped with the rest) and the
+# recorded topology is checked against the current environment first
+# (bootstrap-check; refuses e.g. an external-only topology whose roles still
+# point at the bundled service names).
+#
+# With BOOELUO_AI_ENABLED=true the AI overlay and the profile `semantic` are
+# added (worker-attributes and worker-vision start too) after ai-preflight
+# checked the provider file, the key directory and the Booru service key.
+# It does not start Moebooru, worker-ingestion or worker-metadata: the
+# semantic plans need them and they keep their own targets (see ai-up).
+compose-up: $(if $(BOOTSTRAP_RECORDED),bootstrap-check) secrets-init $(if $(AI_ON),ai-preflight)
+	@$(PREPARE_OPTIONAL_SECRETS)
+	COMPOSE_PROFILES=$(UP_PROFILES) $(COMPOSE) up -d --build --wait
+	$(if $(AI_ON),@$(AI_NOTE))
+
+# Stops containers but keeps volumes (durable data). Remove volumes manually
+# with `$(COMPOSE) down -v` only when intended. Uses the recorded bootstrap
+# profiles when present, so no bundled server is left running.
+compose-down:
+	COMPOSE_PROFILES=$(UP_PROFILES) $(COMPOSE) down
+
+# Optional AI (deploy/compose.ai.yaml; switch BOOELUO_AI_ENABLED, see the top
+# of this file and deploy/.env.example).
+#   make ai-check       build the current migrate image, validate the provider
+#                       file and print its non-secret summary (no database,
+#                       no key, no provider call). Works before AI is enabled.
+#   make ai-status      budget accounts: cap, settled, reserved, remaining
+#                       (migrate -budget-status; needs PostgreSQL)
+#   make ai-unresolved  reservations whose outcome is unknown
+#                       (migrate -budget-unresolved)
+#   make ai-up          start worker-attributes and worker-vision and recreate
+#                       api and worker-embedding so they read the current
+#                       provider file (migrate runs first and provisions the
+#                       AI state)
+#   make ai-down        stop and remove worker-attributes and worker-vision
+# ai-status, ai-unresolved, ai-up and ai-down need BOOELUO_AI_ENABLED=true;
+# otherwise they print how to enable AI and fail. Each one-shot runs the
+# migrate image with --no-deps: nothing else is started.
+#
+# ai-up is for an already deployed library; it does not start coordinator
+# or outbox. For first installation follow docs/installation.md.
+# Prerequisites of the semantic plans, which this Makefile never starts
+# implicitly: Moebooru (make booru-secrets-init booru-image booru-provision
+# booru-up; docs/booru.md), worker-ingestion (make ingestion-up) and, for the
+# optional metadata step, worker-metadata (make metadata-up).
+AI_COMPOSE = $(COMPOSE)$(if $(AI_ON),, -f deploy/compose.ai.yaml)
+AI_HOWTO = { echo "AI is not enabled (BOOELUO_AI_ENABLED=$(AI_ENABLED)). To enable it:"; \
+  echo "  1. cp deploy/config/providers.example.yaml deploy/config/providers.yaml   and edit it"; \
+  echo "  2. put the provider API key in a file under $(AI_SECRETS_HOST)/ (make secrets-init creates the directory;"; \
+  echo "     the file name is api_key_file of the provider file; mode 0644)"; \
+  echo "  3. set BOOELUO_AI_ENABLED=true in deploy/.env"; \
+  echo "  4. make ai-check, then follow docs/installation.md for a new library or docs/operations.md for an existing one"; }
+AI_NOTE = echo "ai: enabled (provider file $(AI_CONFIG_HOST), keys $(AI_SECRETS_HOST)); worker-attributes and worker-vision run with the profile semantic."; \
+  echo "ai: analysis requires a complete Processing and Booru deployment, including coordinator, outbox (make compose-up), Moebooru (make booru-up), worker-ingestion (make ingestion-up) and worker-metadata (make metadata-up). See docs/installation.md. Status: make ai-status"
+
+ai-require-enabled:
+	@if [ '$(AI_ENABLED)' != true ]; then $(AI_HOWTO) >&2; exit 1; fi
+
+ai-require-file:
+	@test -f '$(AI_CONFIG_HOST)' || { echo "ai: the provider file $(AI_CONFIG_HOST) does not exist: cp deploy/config/providers.example.yaml deploy/config/providers.yaml and edit it (or point BOOELUO_AI_CONFIG_FILE at your file)" >&2; exit 1; }
+
+# The one-shot migrate container mounts the stack secrets; a missing bind
+# source would be created as an empty directory by some engines, so the
+# one-shot AI commands refuse to run before the secrets exist.
+ai-require-secrets:
+	@for f in postgres_password postgres_migrator_password postgres_app_password nats_password api_admin_token api_client_token; do \
+	  test -f '$(SECRETS_DIR)'/$$f || { echo "ai: $(SECRETS_DIR)/$$f is missing: run make secrets-init first (it keeps existing files)" >&2; exit 1; }; \
+	done
+	@$(SECRET_FILES) prepare '$(SECRETS_DIR)' $(DEPLOY_BASE_SECRETS)
+
+# Everything the AI roles mount must exist before any container is created
+# (a missing bind source would otherwise be created as an empty directory by
+# some engines, or fail late). Key files that the container user cannot read
+# are reported by name; no file content is read.
+ai-preflight: secrets-init ai-require-file
+	@test -d '$(AI_SECRETS_HOST)' || { echo "ai: the provider key directory $(AI_SECRETS_HOST) does not exist: create it (mode 0755) and put the key files there, or unset BOOELUO_AI_SECRETS_DIR to use $(SECRETS_DIR)/ai (make secrets-init)" >&2; exit 1; }
+	@test -s '$(SECRETS_DIR)/moebooru_service_api_key' || { echo "ai: $(SECRETS_DIR)/moebooru_service_api_key is missing: worker-attributes (profile semantic) reads stored originals through Moebooru. Run make booru-secrets-init, then set up Moebooru (docs/booru.md)" >&2; exit 1; }
+	@$(PREPARE_SERVICE_KEY)
+	@for f in '$(AI_SECRETS_HOST)'/*; do \
+	  [ -f "$$f" ] || continue; case "$$f" in *.example) continue ;; esac; \
+	  [ -n "$$(find "$$f" -maxdepth 0 -perm -004)" ] || echo "ai: warning: $$f is not readable by the container user (UID 65532): chmod 644 '$$f'" >&2; \
+	done
+
+ai-check: ai-require-file ai-require-secrets
+	$(if $(AI_ON),,@echo "ai-check: BOOELUO_AI_ENABLED is not true: validating $(AI_CONFIG_HOST) only; nothing uses it until AI is enabled")
+	COMPOSE_PROFILES=$(UP_PROFILES) $(AI_COMPOSE) run --build --rm --no-deps migrate -ai-check
+
+ai-status: ai-require-enabled ai-require-file ai-require-secrets
+	COMPOSE_PROFILES=$(UP_PROFILES) $(COMPOSE) run --rm --no-deps migrate -budget-status
+
+ai-unresolved: ai-require-enabled ai-require-file ai-require-secrets
+	COMPOSE_PROFILES=$(UP_PROFILES) $(COMPOSE) run --rm --no-deps migrate -budget-unresolved
+
+ai-up: ai-require-enabled ai-preflight
+	COMPOSE_PROFILES=$(UP_PROFILES) $(COMPOSE) up -d --build --wait --force-recreate api worker-embedding worker-attributes worker-vision
+	@$(AI_NOTE)
+
+ai-down: ai-require-enabled
+	COMPOSE_PROFILES=$(UP_PROFILES) $(COMPOSE) rm -s -f worker-attributes worker-vision
+	@echo "ai: worker-attributes and worker-vision removed; api and worker-embedding keep the provider configuration. To turn AI off: set BOOELUO_AI_ENABLED=false in deploy/.env and run make compose-up."
+
+# Local infrastructure bootstrap (deploy/bootstrap.sh, docs/operations.md):
+#   make bootstrap-plan [POSTGRES_INSTANCES=0|1|2] [NATS_INSTANCES=0|1]
+#   make bootstrap      [POSTGRES_INSTANCES=0|1|2] [NATS_INSTANCES=0|1]
+# Counts are local servers (default 1/1): validated first, then a redacted
+# plan is printed; bootstrap creates missing secrets (never rotates them),
+# starts only the selected PostgreSQL/NATS servers, waits until healthy and
+# records the topology in $(BOOTSTRAP_STATE). Precedence: make command line >
+# environment > recorded state > default; deploy/.env is not read for counts.
+# A count change against the recorded state or existing volumes is refused
+# unless BOOTSTRAP_TRANSITION=1 (no data is migrated or deleted).
+bootstrap-plan:
+	@$(BOOTSTRAP) plan
+
+bootstrap:
+	@$(BOOTSTRAP) apply
+
+# Explicit recovery of a failed first bootstrap (no recorded state). The
+# operator authorizes recreation of the selected infrastructure containers
+# and idempotent local role provisioning, never volume removal or adoption.
+bootstrap-recover:
+	@BOOTSTRAP_RECOVER=1 $(BOOTSTRAP) apply
+
+bootstrap-check:
+	@$(BOOTSTRAP) check
+	@if [ '$(COMPOSE_PROFILES)' != '$(RECORDED_PROFILES)' ]; then echo "bootstrap: warning: explicit COMPOSE_PROFILES='$(COMPOSE_PROFILES)' differs from the recorded profiles '$(RECORDED_PROFILES)'"; fi
+
+# Storage ingestion worker (Compose profile `ingestion`, opt-in;
+# docs/operations.md#storage-ingestion). Starts worker-ingestion (and its
+# dependency migrate) next to the running stack, with the Booru overlay
+# deploy/compose.booru.yaml so the moebooru service and the
+# moebooru_service_api_key secret are defined: run `make booru-up` first
+# (docs/booru.md). Uses the recorded/explicit infrastructure profiles plus
+# booru,ingestion. ingestion-down stops and removes only worker-ingestion.
+ingestion-up:
+	@test -s '$(SECRETS_DIR)/moebooru_service_api_key' || { echo "ingestion: $(SECRETS_DIR)/moebooru_service_api_key is missing (make booru-secrets-init, docs/booru.md)"; exit 1; }
+	@$(PREPARE_SERVICE_KEY)
+	@$(PREPARE_OPTIONAL_SECRETS)
+	COMPOSE_PROFILES='$(call BOORU_PROFILES,booru$(comma)ingestion)' $(BOORU_COMPOSE) up -d --build --wait clamav worker-ingestion
+
+ingestion-down:
+	COMPOSE_PROFILES='$(call BOORU_PROFILES,booru$(comma)ingestion)' $(BOORU_COMPOSE) rm -s -f worker-ingestion clamav
+
+# Source metadata worker (Compose profile `metadata`, opt-in;
+# docs/operations.md#source-metadata). Starts worker-metadata (and its
+# dependency migrate) next to the running stack, with the Booru overlay like
+# ingestion-up (run `make booru-up` first). It reads the metadata of posts
+# that worker-ingestion stored (plan p1-storage-v2) and of explicit refreshes;
+# it never uploads. Uses the recorded/explicit infrastructure profiles plus
+# booru,metadata. metadata-down stops and removes only worker-metadata.
+metadata-up:
+	@test -s '$(SECRETS_DIR)/moebooru_service_api_key' || { echo "metadata: $(SECRETS_DIR)/moebooru_service_api_key is missing (make booru-secrets-init, docs/booru.md)"; exit 1; }
+	@$(PREPARE_SERVICE_KEY)
+	@$(PREPARE_OPTIONAL_SECRETS)
+	COMPOSE_PROFILES='$(call BOORU_PROFILES,booru$(comma)metadata)' $(BOORU_COMPOSE) up -d --build --wait worker-metadata
+
+metadata-down:
+	COMPOSE_PROFILES='$(call BOORU_PROFILES,booru$(comma)metadata)' $(BOORU_COMPOSE) rm -s -f worker-metadata
+
+# Semantic workers (Compose profile `semantic`, opt-in; plans
+# p2-semantic-v1/v2): worker-attributes (measurements, derivatives,
+# snapshot) and worker-vision (provider vision; refuses to start without the
+# AI overlay, i.e. BOOELUO_AI_ENABLED=true; prefer `make ai-up`, which also
+# checks the provider file and recreates api and worker-embedding). Needs
+# the Booru overlay like ingestion-up (run `make booru-up` first).
+semantic-up:
+	@test -s '$(SECRETS_DIR)/moebooru_service_api_key' || { echo "semantic: $(SECRETS_DIR)/moebooru_service_api_key is missing (make booru-secrets-init, docs/booru.md)"; exit 1; }
+	@$(PREPARE_SERVICE_KEY)
+	@$(PREPARE_OPTIONAL_SECRETS)
+	COMPOSE_PROFILES='$(call BOORU_PROFILES,booru$(comma)semantic)' $(BOORU_COMPOSE) up -d --build --wait worker-attributes worker-vision
+
+semantic-down:
+	COMPOSE_PROFILES='$(call BOORU_PROFILES,booru$(comma)semantic)' $(BOORU_COMPOSE) rm -s -f worker-attributes worker-vision
+
+# Acceptance tests (tests/acceptance, docs/acceptance.md). Every target
+# requires an explicit test project name, BOOELUO_ACC_PROJECT=booeluo-acc-<name>
+# (the scripts refuse anything else), and touches only that project's
+# containers and volumes.
+#
+# acceptance: Compose stack in the normal environment (service DNS, engine
+# health checks, `up --wait`): build, start, end-to-end check, restart,
+# check again, then remove the test project with its volumes.
+acceptance:
+	@test -n "$$BOOELUO_ACC_PROJECT" || { echo "BOOELUO_ACC_PROJECT=booeluo-acc-<name> is required"; exit 1; }
+	BOOELUO_ACC_MODE=normal BOOELUO_ACC_COMPOSE="$${BOOELUO_ACC_COMPOSE:-$(CONTAINER_ENGINE) compose}" tests/acceptance/stack.sh run
+
+# acceptance-isolated: the same in an environment without container DNS or
+# health check scheduling (host networking + loopback ports, health checks
+# run by the script; tests/acceptance/compose.isolated.yaml).
+acceptance-isolated:
+	@test -n "$$BOOELUO_ACC_PROJECT" || { echo "BOOELUO_ACC_PROJECT=booeluo-acc-<name> is required"; exit 1; }
+	BOOELUO_ACC_MODE=isolated BOOELUO_ACC_COMPOSE="$${BOOELUO_ACC_COMPOSE:-$(CONTAINER_ENGINE) compose}" tests/acceptance/stack.sh run
+
+# test-acceptance: process-level fault injection (built role binaries against
+# a dedicated PostgreSQL and NATS container pair named <project>-pg and
+# <project>-nats, removed afterwards). Never shares a broker with
+# test-integration or test-e2e. RUN=<regexp> selects scenarios.
+test-acceptance:
+	@test -n "$$BOOELUO_ACC_PROJECT" || { echo "BOOELUO_ACC_PROJECT=booeluo-acc-<name> is required"; exit 1; }
+	BOOELUO_ACC_ENGINE="$${BOOELUO_ACC_ENGINE:-$(CONTAINER_ENGINE)}" tests/acceptance/faults.sh '$(or $(RUN),^TestAcc)'
+
+# test-storage-acceptance: storage fault matrix (tests/acceptance/STORAGE.md):
+# role binaries incl. worker-ingestion and worker-metadata as processes
+# against a dedicated PostgreSQL/NATS pair and a disposable Moebooru (image
+# from booru-image, tag BOOELUO_ACC_MOEBOORU_IMAGE_TAG, default the booru.mk
+# tag), all removed afterwards. RUN=<regexp> selects scenarios.
+test-storage-acceptance:
+	@test -n "$$BOOELUO_ACC_PROJECT" || { echo "BOOELUO_ACC_PROJECT=booeluo-acc-<name> is required"; exit 1; }
+	BOOELUO_ACC_ENGINE="$${BOOELUO_ACC_ENGINE:-$(CONTAINER_ENGINE)}" \
+	BOOELUO_ACC_MOEBOORU_IMAGE_TAG="$${BOOELUO_ACC_MOEBOORU_IMAGE_TAG:-$(MOEBOORU_IMAGE_TAG)}" \
+	  tests/acceptance/storage.sh run '$(or $(RUN),^TestAccStorage)'
+
+# acceptance-topology: POSTGRES_INSTANCES x NATS_INSTANCES matrix in
+# disposable Compose projects (tests/topology/topology.sh); TOPO_PREFIX
+# (booeluo-[acc-]<name>) is required, TOPO_CASES selects cases.
+acceptance-topology:
+	@test -n "$$TOPO_PREFIX" || { echo "TOPO_PREFIX=booeluo-[acc-]<name> is required"; exit 1; }
+	CONTAINER_ENGINE=$(CONTAINER_ENGINE) TOPO_MOEBOORU_IMAGE_TAG="$${TOPO_MOEBOORU_IMAGE_TAG:-$(MOEBOORU_IMAGE_TAG)}" \
+	  tests/topology/topology.sh run
+
+# acceptance-tlsauth: PostgreSQL/NATS TLS and authentication failure paths
+# (tests/topology/tlsauth.sh): migrate and outbox against disposable TLS
+# servers with disposable certificates; CASES=<names> selects cases.
+acceptance-tlsauth:
+	@test -n "$$TLSAUTH_PREFIX" || { echo "TLSAUTH_PREFIX=booeluo-tlsauth-<name> is required"; exit 1; }
+	CONTAINER_ENGINE=$(CONTAINER_ENGINE) tests/topology/tlsauth.sh run $(CASES)
+
+# Processing PostgreSQL privilege model (db-provision, legacy overlay); it
+# extends COMPOSE and compose-up, so it is included last.
+include deploy/postgres/processing.mk
+
+# Booru (Moebooru) deployment targets (opt-in Compose overlay
+# deploy/compose.booru.yaml; docs/booru.md). Uses the variables above.
+include deploy/moebooru/booru.mk
+
+# Coordinated backup and restore into a new project (deploy/backup/README.md,
+# docs/operations.md#backup-and-restore).
+include deploy/backup/backup.mk
+compose-config: booru-compose-config
+
+# ---- Web UI (web/; React + TypeScript + Vite, pnpm). docs/ui-development.md.
+# web-e2e runs Playwright against a running API (default the local mock
+# stack on 127.0.0.1:55760); tokens are read at run time from the files named
+# by BOOELUO_E2E_CLIENT_TOKEN_FILE / BOOELUO_E2E_ADMIN_TOKEN_FILE.
+PNPM ?= pnpm
+.PHONY: web-install web-build web-test web-e2e
+web-install:
+	cd web && $(PNPM) install --frozen-lockfile
+web-build:
+	cd web && $(PNPM) run build
+web-test:
+	cd web && $(PNPM) run typecheck && $(PNPM) run lint && $(PNPM) run test
+web-e2e:
+	cd web && $(PNPM) run e2e

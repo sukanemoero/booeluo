@@ -1,0 +1,57 @@
+# AI provider file, version 2: one self-hosted endpoint, no key, no cost.
+#
+# A local Ollama server (OpenAI-compatible /v1 API) serves the three
+# capabilities that need a vision-language model: vision, regions, compare.
+# Embedding and rerank are not bound: an Ollama target declares no image
+# embeddings and no reranker, so the plans and searches that need them stay
+# unavailable. For vLLM set `target: vllm` and list `capabilities: [vision]`
+# (a vllm target declares nothing by default).
+#
+# Copy to providers.yaml and adjust the model names to models you have pulled.
+# The profile ids are new ids, not the reviewed OpenRouter ones; choose a new
+# id again whenever you change a model or a parameter.
+version: 2
+
+budget:
+  accounts:
+    # Every connection names a budget account. A `billing: free` connection
+    # reserves nothing from it.
+    local:
+      cap_usd: "1.00"
+
+connections:
+  local:
+    dialect: openai_compatible
+    target: ollama
+    # Plain http is accepted only for a loopback address, and only with
+    # allow_loopback_http. Any other host must use https.
+    base_url: http://127.0.0.1:11434/v1
+    allow_loopback_http: true
+    # Explicit: an unauthenticated connection is never inferred from a
+    # missing key.
+    auth: none
+    budget_account: local
+    billing: free
+    # Local models can be slow.
+    request_timeout: 5m
+
+profiles:
+  vision:
+    id: local-qwen25vl-vision-v1
+    connection: local
+    model: qwen2.5vl:7b
+    max_tokens: 768
+    temperature: 0.2
+
+  regions:
+    id: local-qwen25vl-detect-v1
+    connection: local
+    model: qwen2.5vl:7b
+    max_regions: 8
+    temperature: 0.2
+
+  compare:
+    id: local-qwen25vl-compare-v1
+    connection: local
+    model: qwen2.5vl:7b
+    temperature: 0.2

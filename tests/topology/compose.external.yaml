@@ -1,0 +1,35 @@
+# Topology-test overlay (tests/topology/topology.sh only; never for normal use).
+#
+# Attaches the Processing roles (and the one-shot db-provision) to a
+# pre-created network on which the runner starts the "external" PostgreSQL
+# and/or NATS servers (aliases ext-pg / ext-nats) and, optionally, a
+# separately deployed Moebooru (alias ext-moebooru). Nothing else changes:
+# the roles reach the external servers only because BOOELUO_POSTGRES_HOST /
+# BOOELUO_NATS_URL / BOOELUO_BOORU_ENDPOINT point there, exactly like a real
+# external deployment. The network must exist (TOPO_EXT_NETWORK).
+x-ext-nets: &ext-nets
+  backend: {}
+  ext: {}
+
+services:
+  db-provision:
+    networks: *ext-nets
+  migrate:
+    networks: *ext-nets
+  api:
+    networks: *ext-nets
+  coordinator:
+    networks: *ext-nets
+  outbox:
+    networks: *ext-nets
+  worker-embedding:
+    networks: *ext-nets
+  worker-ingestion:
+    networks: *ext-nets
+  worker-metadata:
+    networks: *ext-nets
+
+networks:
+  ext:
+    external: true
+    name: ${TOPO_EXT_NETWORK:?set by tests/topology/topology.sh}

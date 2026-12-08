@@ -1,0 +1,71 @@
+# Build output
+/bin/
+/dist/
+*.test
+*.out
+coverage.*
+# Binaries from `go build ./cmd/<role>` run at the repository root
+/api
+!/api/
+/booru-config
+/coordinator
+/migrate
+/outbox
+/provider-probe
+/worker-attributes
+/worker-embedding
+/worker-ingestion
+/worker-metadata
+/worker-vision
+/imagebox
+
+# Local secrets: only *.example templates are committed.
+/deploy/secrets/*
+!/deploy/secrets/*.example
+# Provider API keys of the optional AI overlay (deploy/compose.ai.yaml).
+!/deploy/secrets/ai/
+/deploy/secrets/ai/*
+!/deploy/secrets/ai/*.example
+# A provider key kept next to the checkout by mistake.
+*.secret
+
+# Private keys and certificates accidentally placed at the repository root
+# or under deploy/ (keep TLS material outside the repository and point
+# BOOELUO_TLS_DIR at it). Test certificates are generated at run time.
+/*.key
+/*.pem
+/*.crt
+/*.p12
+/*.pfx
+/deploy/**/*.key
+/deploy/**/*.pem
+/deploy/**/*.crt
+/deploy/**/*.p12
+/deploy/**/*.pfx
+
+# Local environment and configuration overrides (templates: *.example*)
+.env
+.env.*
+!.env.example
+/configs/*.local.yaml
+/deploy/config/*.local.yaml
+# AI provider file (template: deploy/config/providers.example.yaml).
+/deploy/config/providers.yaml
+/deploy/compose.override.yaml
+# Topology recorded by `make bootstrap` (deploy/bootstrap.sh).
+/deploy/.bootstrap-state
+/deploy/.bootstrap-state.tmp.*
+
+# Editors / OS
+.idea/
+.vscode/
+*.swp
+.DS_Store
+
+# Local tool state (e.g. Serena) is not project content.
+/.serena/
+
+# Local operator configuration and generated deployment state.
+/booeluo.yaml
+/.booeluo/
+/booeluoctl
