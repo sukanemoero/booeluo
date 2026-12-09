@@ -149,6 +149,10 @@ func (h *Handler) Handle(ctx context.Context, t worker.Task) (worker.Commit, err
 		return nil, providerstep.DerivativeFailure(ctx, err)
 	}
 
+	log := t.Logger
+	if log == nil {
+		log = h.o.Log
+	}
 	var res provider.VisionResult
 	settle, err := h.o.Guard.Run(ctx, providerstep.CallSpec{
 		Capability: jobs.CapabilityVision, RequestClass: "vision.image_json", Profile: p, Routing: h.o.Routing,
@@ -159,8 +163,12 @@ func (h *Handler) Handle(ctx context.Context, t worker.Task) (worker.Commit, err
 	}, func(ctx context.Context) (provider.CallInfo, json.RawMessage, error) {
 		r, err := h.o.Recognizer.Recognize(ctx, provider.VisionRequest{Image: img})
 		if err != nil {
+			if pe, ok := provider.AsError(err); ok {
+				logVisionResponse(log, p, pe.Info)
+			}
 			return provider.CallInfo{}, nil, err
 		}
+		logVisionResponse(log, p, r.Info)
 		res = r
 		normalized := []string{}
 		if r.Normalization != nil {
@@ -181,10 +189,6 @@ func (h *Handler) Handle(ctx context.Context, t worker.Task) (worker.Commit, err
 	obs, err := Observations(ref, d.Artifact.ID, p.ID, requestRef, res)
 	if err != nil {
 		return nil, providerstep.Classified(jobs.ClassInvalidInput, "invalid_provider_output", "vision output could not be bound as observations", err)
-	}
-	log := t.Logger
-	if log == nil {
-		log = h.o.Log
 	}
 	return func(ctx context.Context, l jobs.Lease) error {
 		if err := h.o.Commit.CompleteObservations(ctx, l, obs); err != nil {
@@ -220,9 +224,9 @@ func Observations(ref content.RevisionRef, artifactID, profileID, requestRef str
 	c := r.Classification
 	cv := map[string]any{"taxonomy": provider.TaxonomyVersion, "domain": c.Domain,
 		"medium": c.Medium, "subjects": c.Subjects, "composition": c.Composition}
-	var ratingTags []string
+	var ratingTags []contentrating.CategoryEvidence
 	if len(r.ContentRating) != 0 {
-		summary, tags := contentrating.NormalizeResult(r.ContentRating, r.ContentRatingTags)
+		summary, tags := contentrating.ResolveResult(r.ContentRating, r.ContentRatingTags, r.Tags)
 		cv["nsfw"] = summary
 		// The request reference binds category evidence to the same analysis
 		// as the classification. Do not emit unbound category tags.
@@ -276,8 +280,8 @@ func Observations(ref content.RevisionRef, artifactID, profileID, requestRef str
 	// Prefer category provenance for exact duplicates in the same result.
 	// Ordinary vision tags outside this validated category list are unchanged.
 	detail := make(map[string]bool, len(ratingTags))
-	for _, tag := range ratingTags {
-		detail[tag] = true
+	for _, category := range ratingTags {
+		detail[category.Tag] = true
 	}
 	for _, tag := range r.Tags {
 		if detail[tag] {
@@ -290,8 +294,13 @@ func Observations(ref content.RevisionRef, artifactID, profileID, requestRef str
 	}
 	// Reuse the existing unscored candidate and human correction policy.
 	// No guessed confidence and no direct Booru mutation.
-	for _, tag := range ratingTags {
-		if o, err = mk(evidence.KindTag, map[string]any{"tag": tag, "namespace": "general", "origin": "content_rating"}); err != nil {
+	for _, category := range ratingTags {
+		value := map[string]any{"tag": category.Tag, "namespace": "general", "origin": "content_rating", "category_source": "model_category"}
+		if category.FromTag != "" {
+			value["category_source"] = "normalized_vision_tag"
+			value["normalized_from"] = category.FromTag
+		}
+		if o, err = mk(evidence.KindTag, value); err != nil {
 			return nil, err
 		}
 		out = append(out, o)

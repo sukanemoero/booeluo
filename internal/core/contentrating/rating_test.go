@@ -16,6 +16,8 @@ func TestDecode(t *testing.T) {
 		{"general", `{"rating":"general","categories":[]}`, "general", "succeeded", "skipped", nil},
 		{"sensitive discards details", `{"rating":"sensitive","categories":["adult_content"]}`, "sensitive", "succeeded", "skipped", nil},
 		{"questionable", `{"rating":"questionable","categories":["sexualized_attire","nudity"]}`, "questionable", "succeeded", "succeeded", []string{"nudity", "sexualized_attire"}},
+		{"high empty detail", `{"rating":"questionable","categories":[]}`, "questionable", "succeeded", "failed", nil},
+		{"explicit empty detail", `{"rating":"explicit","categories":[]}`, "explicit", "succeeded", "failed", nil},
 		{"explicit invalid detail", `{"rating":"explicit","categories":["arbitrary_text"]}`, "explicit", "succeeded", "failed", nil},
 		{"explicit missing detail", `{"rating":"explicit"}`, "explicit", "succeeded", "failed", nil},
 		{"duplicate detail", `{"rating":"explicit","categories":["nudity","nudity"]}`, "explicit", "succeeded", "failed", nil},
@@ -75,7 +77,7 @@ func TestNormalizeResult(t *testing.T) {
 		detail string
 	}{
 		{"valid", tags, "succeeded"},
-		{"empty", []string{}, "succeeded"},
+		{"empty", []string{}, "failed"},
 		{"absent", nil, "failed"},
 		{"invalid", []string{"not_a_category"}, "failed"},
 		{"duplicate", []string{"nudity", "nudity"}, "failed"},

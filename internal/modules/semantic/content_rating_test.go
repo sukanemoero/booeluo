@@ -8,7 +8,7 @@ import (
 )
 
 func TestRatingCategoryEvidenceRequestAndProfileScope(t *testing.T) {
-	good, _ := contentrating.Decode([]byte(`{"rating":"explicit","categories":[]}`))
+	good, _ := contentrating.Decode([]byte(`{"rating":"explicit","categories":["adult_content"]}`))
 	low, _ := contentrating.Decode([]byte(`{"rating":"general","categories":[]}`))
 	classification := func(profile, req string, s contentrating.Summary) Obs {
 		o := ob(evidence.KindClassification, evidence.SourceModel, profile, map[string]any{"nsfw": s}, evidence.ScoreNone, nil)

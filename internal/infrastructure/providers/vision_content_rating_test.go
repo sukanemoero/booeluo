@@ -54,6 +54,7 @@ func TestVisionContentRatingContract(t *testing.T) {
 	}{
 		{"low", map[string]any{"rating": "sensitive", "categories": []string{"nudity"}}, "sensitive", "succeeded", "skipped", nil},
 		{"high", map[string]any{"rating": "explicit", "categories": []string{"nudity"}}, "explicit", "succeeded", "succeeded", []string{"nudity"}},
+		{"empty high detail", map[string]any{"rating": "questionable", "categories": []string{}}, "questionable", "succeeded", "failed", nil},
 		{"bad detail", map[string]any{"rating": "explicit", "categories": true}, "explicit", "succeeded", "failed", nil},
 		{"missing rating", nil, "general", "failed", "not_started", nil},
 	} {

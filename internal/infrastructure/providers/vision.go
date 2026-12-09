@@ -50,6 +50,9 @@ type VisionConfig struct {
 	Routing         Routing `yaml:"routing"`
 	// ContentRating requires v3 and a fresh immutable profile ID.
 	ContentRating bool `yaml:"content_rating,omitempty"`
+	// OutputPolicy is an opt-in, versioned prompt/schema budget policy.
+	// It requires a fresh profile ID and leaves the default contract intact.
+	OutputPolicy string `yaml:"output_policy,omitempty"`
 	// ValidationPolicy is opt-in and result-affecting; the empty value
 	// preserves the strict contract and existing profile fingerprints.
 	ValidationPolicy string `yaml:"validation_policy,omitempty"`
@@ -128,6 +131,9 @@ func NewVision(c *Client, cfg VisionConfig) (*Vision, error) {
 	if cfg.ContentRating && cfg.AnalysisVersion != VisionAnalysisV3 {
 		return nil, errors.New("vision: content_rating requires analysis_version v3 and a new profile id")
 	}
+	if cfg.OutputPolicy != "" && (cfg.OutputPolicy != VisionCompactV1 || cfg.AnalysisVersion != VisionAnalysisV3) {
+		return nil, errors.New("vision: output_policy must be empty or compact-v1 with analysis_version v3 and a new profile id")
+	}
 	if !c.conn.Supports(CapVision) {
 		return nil, fmt.Errorf("provider connection %q does not declare capability %s", c.conn.Name, CapVision)
 	}
@@ -170,6 +176,9 @@ func (v *Vision) Params() map[string]any {
 	}
 	if v.cfg.ContentRating {
 		p["content_rating"] = true
+	}
+	if v.cfg.OutputPolicy != "" {
+		p["output_policy"] = v.cfg.OutputPolicy
 	}
 	return p
 }

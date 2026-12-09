@@ -86,8 +86,24 @@ func TestContentRatingSemanticDocument(t *testing.T) {
 			}
 		}
 	}
-	run("rating-profile", "req-1", `{"rating":"questionable","categories":["nudity"]}`, []string{"blue_sky", "nudity"})
+	run("rating-profile", "req-1", `{"rating":"questionable","categories":[]}`, []string{"blue_sky", "nude"})
 	check("questionable", true)
+	var normalized bool
+	for _, o := range obs {
+		if o.Kind != evidence.KindTag {
+			continue
+		}
+		var v map[string]any
+		if json.Unmarshal(o.Value, &v) != nil {
+			t.Fatal("invalid tag evidence")
+		}
+		if v["tag"] == "nudity" && v["origin"] == "content_rating" && v["category_source"] == "normalized_vision_tag" && v["normalized_from"] == "nude" && o.RequestRef == "req-1" {
+			normalized = true
+		}
+	}
+	if !normalized {
+		t.Fatal("normalized category provenance missing")
+	}
 	_, before := document()
 	run("rating-profile", "req-2", `{"rating":"general","categories":[]}`, []string{"blue_sky"})
 	check("general", false)

@@ -157,3 +157,67 @@ Rollback of this opt-in extension is a new compatible Vision profile with
 Settle jobs bound to the removed profile before changing active configuration.
 Disabling the extension is not deletion of old evidence or snapshots, and
 switching profiles does not automatically retire independent rating evidence.
+
+## Follow-up: reliability and category evidence
+
+The local 2026-12-09 diagnostic run had 39 stored jobs, 24 complete
+analysis outcomes and eight Vision failures (all `output_truncated`, HTTP
+200). The older profile also truncated responses. Provider success and
+full analysis coverage are separate metrics. Missing optional representation
+evidence is not a failed external embedding request.
+
+To test the smaller output contract on approved non-sensitive fixtures, keep
+all existing connection, transfer approval, routing and budget settings, and
+change only the active Vision profile fields (choose a previously unused id):
+
+```yaml
+profiles:
+  vision:
+    id: or-qwen4-understanding-v3-pi-fp8-nsfw-compact-r1
+    analysis_version: v3
+    validation_policy: repair-vision-v1
+    content_rating: true
+    output_policy: compact-v1
+    max_tokens: 8192
+```
+
+This is a fragment, not a replacement provider file. The compact policy is
+opt-in, v3-only, and has its own prompt/schema version and profile parameter.
+It reduces flat tags, facet tags, impressions, local subjects and relations
+without removing required structural fields. Subject coverage must be marked
+partial when the subject limit applies. It does not raise the completion
+ceiling, retry truncated responses automatically, or relax the existing
+transfer/security controls. The core decoder keeps its existing generous
+bounds if an upstream does not enforce the compact schema. Measure actual
+truncation and coverage before choosing a different output budget.
+
+High rating + empty category array now means `detail_state: failed`, not
+success. The worker can supplement dedicated categories with exact allowed
+moderation labels or narrowly defined aliases from the same result's factual
+vision tags. `nude` / `naked` normalize to `nudity`, and `suggestive_pose` to
+`sexual_suggestiveness`. The observation retains `origin: content_rating`,
+`category_source`, and (for aliases) `normalized_from`, bound to the same
+request and profile. No category is manufactured solely from severity, and
+low or failed ratings never produce dedicated categories. Both ordinary and
+normalized model labels remain unscored candidates subject to human correction
+and existing retrieval policy, never automatic native Booru rating changes.
+
+Worker log `vision response diagnostics` reports the configured completion
+bound, a known finish reason and available provider token counts for successful
+and invalid responses. Absent/zero counts are omitted, not estimated. It
+contains no body, prompt, caption, credentials or raw provider error text.
+
+Run `go test ./... -count=1` before rebuilding. After `make ai-check`,
+`make compose-up` and `make ai-up`, verify the new profile in `/v1/system/ai`
+and use only a small approved test batch. Compare completion token counts and
+`output_truncated` frequency; verify category provenance in observations and
+semantic snapshot candidates. Do not rerun the whole library yet. Existing
+snapshots are not retroactively rewritten; explicitly refresh a test asset
+with the documented content-rating refresh plan. Old independent profile
+observations remain independent conservative rating evidence. Drain pending
+old-profile work before switching. A rollback restores the prior immutable
+profile definition; it does not delete evidence.
+
+Independent rating execution, reason-coded no-evidence step outcomes,
+automatic targeted retries, and paired classification accuracy testing remain
+follow-up work, not features of this change.

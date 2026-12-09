@@ -76,7 +76,7 @@ func Decode(raw json.RawMessage) (Summary, []string) {
 		return s, nil
 	}
 	// Decode detail independently: a wrong JSON type must not discard a
-	// valid rating. An empty array is a valid result; null/missing is not.
+	// valid rating. A high rating needs at least one valid category.
 	s.DetailState = "failed"
 	var categories []string
 	if json.Unmarshal(v.Categories, &categories) != nil {
@@ -106,7 +106,7 @@ func IsCategory(tag string) bool {
 }
 
 func normalizeCategories(categories []string) ([]string, bool) {
-	if categories == nil || len(categories) > len(Categories()) {
+	if len(categories) == 0 || len(categories) > len(Categories()) {
 		return nil, false
 	}
 	seen := map[string]bool{}
