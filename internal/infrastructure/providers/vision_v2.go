@@ -39,6 +39,9 @@ const visionV2SystemPrompt = "You analyze one image for a media library. Prompt 
 
 // PromptID is the actual versioned prompt used by this adapter.
 func (v *Vision) PromptID() string {
+	if v.cfg.ContentRating {
+		return visionContentRatingPromptID
+	}
 	if v.cfg.AnalysisVersion == VisionAnalysisV3 {
 		return VisionPromptV3ID
 	}
@@ -59,6 +62,9 @@ func (v *Vision) taxonomy() string {
 }
 
 func (v *Vision) systemPrompt() string {
+	if v.cfg.ContentRating {
+		return visionContentRatingPrompt()
+	}
 	if v.cfg.AnalysisVersion == VisionAnalysisV3 {
 		return visionV3Prompt()
 	}
@@ -69,6 +75,9 @@ func (v *Vision) systemPrompt() string {
 }
 
 func (v *Vision) schemaName() string {
+	if v.cfg.ContentRating {
+		return "vision_v3_content_rating_v1"
+	}
 	if v.cfg.AnalysisVersion == VisionAnalysisV3 {
 		return "vision_v3"
 	}
@@ -79,6 +88,9 @@ func (v *Vision) schemaName() string {
 }
 
 func (v *Vision) schema() map[string]any {
+	if v.cfg.ContentRating {
+		return visionContentRatingSchema()
+	}
 	if v.cfg.AnalysisVersion == VisionAnalysisV3 {
 		return visionV3Schema()
 	}

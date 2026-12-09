@@ -30,6 +30,7 @@ import (
 	"strings"
 
 	"github.com/sukanemoero/booeluo/internal/core/content"
+	"github.com/sukanemoero/booeluo/internal/core/contentrating"
 	"github.com/sukanemoero/booeluo/internal/core/evidence"
 	"github.com/sukanemoero/booeluo/internal/core/jobs"
 	"github.com/sukanemoero/booeluo/internal/core/knowledge"
@@ -493,6 +494,7 @@ type Content struct {
 	Entities        []Entity         `json:"entities"`
 	Judgments       []Judgment       `json:"entity_judgments"`
 	Classifications []Classification `json:"classifications"`
+	NSFW            *contentrating.Summary `json:"nsfw,omitempty"`
 }
 
 // BuildContent splits fused tags into adopted, candidate and suppressed
@@ -518,6 +520,12 @@ func BuildContent(f Fused, entities []Entity) Content {
 	}
 	if c.Classifications == nil {
 		c.Classifications = []Classification{}
+	}
+	for _, classification := range c.Classifications {
+		if classification.SourceKind != string(evidence.SourceModel) {
+			continue
+		}
+		c.NSFW = contentrating.Prefer(c.NSFW, contentrating.FromClassification(classification.Value))
 	}
 	return c
 }

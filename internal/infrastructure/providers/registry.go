@@ -484,6 +484,9 @@ func (r *Registry) resolveKey(name string, spec ConnectionSpec) (secrets.Secret,
 // only binds the original pinned vision profile.
 func (r *Registry) Validate() error {
 	if r.Legacy() {
+		if r.legacy.Vision.ContentRating {
+			return errors.New("vision: content_rating requires a versioned provider file and a new profile id")
+		}
 		if r.legacy.Vision.AnalysisVersion == VisionAnalysisV2 || r.legacy.Vision.AnalysisVersion == VisionAnalysisV3 {
 			return errors.New("vision: v2 requires a versioned provider file and a new profile id")
 		}

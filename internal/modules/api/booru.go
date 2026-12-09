@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/sukanemoero/booeluo/internal/core/booru"
+	"github.com/sukanemoero/booeluo/internal/core/contentrating"
 	"github.com/sukanemoero/booeluo/internal/core/knowledge"
 	"github.com/sukanemoero/booeluo/internal/core/views"
 )
@@ -248,11 +249,16 @@ type booruMediaView struct {
 	Preview  string `json:"preview,omitempty"`
 }
 
+type processingMetadataView struct {
+	NSFW         *contentrating.Summary `json:"nsfw,omitempty"`
+}
+
 type processingLinkView struct {
 	AssetID      string `json:"asset_id"`
 	Revision     int    `json:"revision"`
 	StorageState string `json:"storage_state,omitempty"`
 	AssetPath    string `json:"asset_path"`
+	Metadata     *processingMetadataView `json:"metadata,omitempty"`
 }
 
 type booruPostView struct {
@@ -327,6 +333,9 @@ func newBooruPostView(instance string, p booru.BrowsePost, link *PostLink) booru
 	if link != nil && link.Visible && !link.Quarantined {
 		v.Processing = &processingLinkView{AssetID: link.AssetID, Revision: link.Revision, StorageState: link.StorageState,
 			AssetPath: "/v1/assets/" + link.AssetID}
+		if p.Status != booru.PostDeleted && link.NSFW != nil && link.NSFW.Valid() {
+			v.Processing.Metadata = &processingMetadataView{NSFW: link.NSFW}
+		}
 	}
 	return v
 }

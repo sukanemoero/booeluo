@@ -9,6 +9,7 @@ import (
 	"math/big"
 	"slices"
 
+	"github.com/sukanemoero/booeluo/internal/core/contentrating"
 	"github.com/sukanemoero/booeluo/internal/core/provider"
 )
 
@@ -47,6 +48,8 @@ type VisionConfig struct {
 	AnalysisVersion string  `yaml:"analysis_version"`
 	Model           string  `yaml:"model"`
 	Routing         Routing `yaml:"routing"`
+	// ContentRating requires v3 and a fresh immutable profile ID.
+	ContentRating bool `yaml:"content_rating,omitempty"`
 	// ValidationPolicy is opt-in and result-affecting; the empty value
 	// preserves the strict contract and existing profile fingerprints.
 	ValidationPolicy string `yaml:"validation_policy,omitempty"`
@@ -122,6 +125,9 @@ func NewVision(c *Client, cfg VisionConfig) (*Vision, error) {
 	default:
 		return nil, errors.New("vision: validation_policy must be empty, repair-understanding-v1 or repair-vision-v1")
 	}
+	if cfg.ContentRating && cfg.AnalysisVersion != VisionAnalysisV3 {
+		return nil, errors.New("vision: content_rating requires analysis_version v3 and a new profile id")
+	}
 	if !c.conn.Supports(CapVision) {
 		return nil, fmt.Errorf("provider connection %q does not declare capability %s", c.conn.Name, CapVision)
 	}
@@ -162,6 +168,9 @@ func (v *Vision) Params() map[string]any {
 	if v.cfg.ValidationPolicy != "" {
 		p["validation_policy"] = v.cfg.ValidationPolicy
 	}
+	if v.cfg.ContentRating {
+		p["content_rating"] = true
+	}
 	return p
 }
 
@@ -179,6 +188,9 @@ func (v *Vision) Estimate(w, h int) string {
 		overhead = visionV2PromptOverheadTokens
 	case VisionAnalysisV3:
 		overhead = visionV3PromptOverheadTokens
+	}
+	if v.cfg.ContentRating {
+		overhead += 1000 // allowance for the additional rating prompt/schema
 	}
 	in := cost(img+overhead, v.cfg.Prices.PromptPerM)
 	out := cost(int64(v.cfg.MaxTokens), v.cfg.Prices.CompletionPerM)
@@ -247,6 +259,7 @@ type visionOutput struct {
 	Tags            *[]string       `json:"tags"`
 	Understanding   json.RawMessage `json:"understanding"`
 	SubjectAnalysis json.RawMessage `json:"subject_analysis"`
+	NSFW            json.RawMessage `json:"nsfw"`
 }
 
 // Recognize implements provider.Recognizer.
@@ -371,6 +384,13 @@ func (v *Vision) validate(cr chatResponse, info provider.CallInfo) (provider.Vis
 		tags = cls.Understanding.CandidateTags(tags)
 	}
 	res := provider.VisionResult{Classification: cls, Caption: caption, Tags: tags, Info: info}
+	if v.cfg.ContentRating {
+		summary, detailTags := contentrating.Decode(out.NSFW)
+		res.ContentRating, _ = json.Marshal(summary)
+		res.ContentRatingTags = detailTags
+	} else if len(out.NSFW) != 0 {
+		return provider.VisionResult{}, invalidOutput("output_schema_invalid", "nsfw requires the opt-in content_rating contract", info, nil)
+	}
 	if norm.Changed() {
 		res.Normalization = &norm
 	}

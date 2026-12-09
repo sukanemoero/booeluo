@@ -4343,6 +4343,19 @@ components:
         revision: {type: integer}
         storage_state: {type: string}
         asset_path: {type: string}
+        metadata:
+          type: object
+          description: Optional Processing metadata of a readable current stored revision. Not a native Booru field or an access decision.
+          properties:
+            nsfw: {$ref: '#/components/schemas/ContentRatingSummary'}
+    ContentRatingSummary:
+      type: object
+      required: [rating, analysis_state, detail_state, schema_version]
+      properties:
+        rating: {type: string, enum: [general, sensitive, questionable, explicit]}
+        analysis_state: {type: string, enum: [not_started, succeeded, failed], description: General is a display default unless analysis_state is succeeded.}
+        detail_state: {type: string, enum: [not_started, skipped, succeeded, failed]}
+        schema_version: {type: integer, enum: [1]}
     BooruPost:
       type: object
       required: [instance_id, id, tags, rating, status, change, width, height, media]

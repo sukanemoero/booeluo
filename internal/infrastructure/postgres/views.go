@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	corecontent "github.com/sukanemoero/booeluo/internal/core/content"
+	"github.com/sukanemoero/booeluo/internal/core/contentrating"
 	"github.com/sukanemoero/booeluo/internal/core/jobs"
 	"github.com/sukanemoero/booeluo/internal/core/knowledge"
 	"github.com/sukanemoero/booeluo/internal/core/views"
@@ -63,7 +64,14 @@ func (s *ViewStore) Links(ctx context.Context, v knowledge.Viewer, instance stri
 	rows, err := s.pool.Query(ctx, `
 		SELECT bp.external_post_id, s.asset_id::text, s.asset_revision, s.state,
 		       ($3::text IS NULL OR (a.owner_principal = $3::text AND s.provenance = 'created')) AS visible,
-		       EXISTS (SELECT 1 FROM asset_integrity qi WHERE qi.asset_id = a.id AND qi.quarantined) AS quarantined
+		       EXISTS (SELECT 1 FROM asset_integrity qi WHERE qi.asset_id = a.id AND qi.quarantined) AS quarantined,
+		       CASE WHEN s.asset_revision = a.current_revision AND s.state = 'stored'
+		             AND ($3::text IS NULL OR (a.owner_principal = $3::text AND s.provenance = 'created'))
+		             AND NOT EXISTS (SELECT 1 FROM asset_integrity qi WHERE qi.asset_id = a.id AND qi.quarantined)
+		            THEN COALESCE((SELECT ss.content->'nsfw' FROM semantic_snapshots ss
+		                 WHERE ss.asset_id = s.asset_id AND ss.asset_revision = s.asset_revision
+		                 ORDER BY ss.snapshot_version DESC LIMIT 1), '{}'::jsonb)
+		       END AS nsfw
 		FROM booru_posts bp
 		JOIN asset_storage s ON s.booru_post_id = bp.id
 		JOIN assets a ON a.id = s.asset_id AND a.lifecycle = 'active'
@@ -77,8 +85,13 @@ func (s *ViewStore) Links(ctx context.Context, v knowledge.Viewer, instance stri
 	for rows.Next() {
 		var id int64
 		var l views.PostLink
-		if err := rows.Scan(&id, &l.AssetID, &l.Revision, &l.StorageState, &l.Visible, &l.Quarantined); err != nil {
+		var rawNSFW []byte
+		if err := rows.Scan(&id, &l.AssetID, &l.Revision, &l.StorageState, &l.Visible, &l.Quarantined, &rawNSFW); err != nil {
 			return nil, mapErr(err)
+		}
+		if rawNSFW != nil && l.Visible && !l.Quarantined {
+			summary := contentrating.ReadSummary(rawNSFW)
+			l.NSFW = &summary
 		}
 		prev, seen := out[id]
 		switch {

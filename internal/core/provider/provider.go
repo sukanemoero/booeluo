@@ -225,6 +225,10 @@ type VisionResult struct {
 	Caption        string
 	// Tags are normalized general tag candidates (lowercase, underscores).
 	Tags []string
+	// ContentRating is the validated optional metadata JSON. It is never a
+	// native Booru rating. The vision worker binds it to evidence.
+	ContentRating     []byte
+	ContentRatingTags []string
 	// Normalization is set when the model output had to be normalized
 	// onto the vocabularies (provenance; nil when it matched exactly).
 	Normalization *Normalization

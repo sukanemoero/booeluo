@@ -219,6 +219,9 @@ func Observations(ref content.RevisionRef, artifactID, profileID, requestRef str
 	c := r.Classification
 	cv := map[string]any{"taxonomy": provider.TaxonomyVersion, "domain": c.Domain,
 		"medium": c.Medium, "subjects": c.Subjects, "composition": c.Composition}
+	if len(r.ContentRating) != 0 {
+		cv["nsfw"] = json.RawMessage(r.ContentRating)
+	}
 	if c.Understanding != nil {
 		u, err := provider.NormalizeUnderstanding(*c.Understanding)
 		if err != nil {
@@ -261,6 +264,22 @@ func Observations(ref content.RevisionRef, artifactID, profileID, requestRef str
 	out = append(out, o)
 	for _, tag := range r.Tags {
 		if o, err = mk(evidence.KindTag, map[string]any{"tag": tag, "namespace": "general", "origin": "vision"}); err != nil {
+			return nil, err
+		}
+		out = append(out, o)
+	}
+	// Reuse the existing unscored candidate and human correction policy.
+	// No guessed confidence and no direct Booru mutation.
+	seen := make(map[string]bool, len(r.Tags))
+	for _, tag := range r.Tags {
+		seen[tag] = true
+	}
+	for _, tag := range r.ContentRatingTags {
+		if seen[tag] {
+			continue
+		}
+		seen[tag] = true
+		if o, err = mk(evidence.KindTag, map[string]any{"tag": tag, "namespace": "general", "origin": "content_rating"}); err != nil {
 			return nil, err
 		}
 		out = append(out, o)
