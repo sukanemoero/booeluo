@@ -5,7 +5,7 @@ Install and configure booeluo with Docker or Podman. The current `main` baseline
 ## 1. Requirements
 
 - Linux x86_64, approximately 8 GB of RAM or more, and sufficient disk space for images and containers.
-- Podman or Docker with Docker Compose v2.20.2 or later as the Compose provider.
+- Docker with Docker Compose v2.20.2 or later and Buildx, or Podman with Docker Compose v2.20.2 or later as the Compose provider.
 - Git, GNU Make, Bash 4+, curl and vi. The API examples in [Getting Started](started.md) additionally use jq and file; use curl 7.76 or later for `--fail-with-body`.
 
 PostgreSQL, NATS JetStream and Moebooru are provided by the container stack. A separate database installation, Go, Python and frontend build tools are not required for this guide.
@@ -38,6 +38,8 @@ Run the remaining commands from the repository root. Preserve existing local con
 ```bash
 ${CONTAINER_ENGINE:-podman} info >/dev/null
 ${CONTAINER_ENGINE:-podman} compose version
+# Docker only: verify the builder used by make booru-image.
+if [ "${CONTAINER_ENGINE:-podman}" = docker ]; then docker buildx version; fi
 ```
 
 Do not switch an existing deployment from one engine to the other merely by changing this variable: their volumes and containers are separate. Use a verified backup/restore into a new project if migrating engines.
@@ -93,13 +95,13 @@ By default, credentials live in `deploy/secrets/`. To use another directory, exp
 # Optional: export BOOELUO_SECRETS_DIR=/path/to/secrets
 SECRETS_DIR="${BOOELUO_SECRETS_DIR:-deploy/secrets}"
 AI_SECRETS_DIR="$SECRETS_DIR/ai"
-make secrets-init
+make application-secrets-init
 make booru-secrets-init
 ```
 
 If you explicitly override `BOOELUO_AI_SECRETS_DIR`, create that directory with the required permissions and use its actual host path as `AI_SECRETS_DIR` in the examples below. Relative Compose paths are relative to `deploy/`.
 
-These commands create missing credentials in the selected private secrets directory, preserve existing values, validate file permissions and prepare shared SELinux labels where active. After restoring or replacing a managed file, use `make deployment-prepare`. For external services, supply the actual credentials before initialization. Do not commit secrets or put their values in YAML or `.env`.
+These commands create missing application and Moebooru credentials in the selected private secrets directory, preserve existing values, validate file permissions and prepare shared SELinux labels where active. `make bootstrap` creates local infrastructure passwords later; external database and broker credentials must be supplied explicitly. For an existing installation restore the original credentials (including Moebooru's service key and password salt) before running either initialization command. After restoring or replacing a managed file, use `make deployment-prepare`. Do not commit secrets or put their values in YAML or `.env`.
 
 ### PostgreSQL
 
@@ -537,7 +539,7 @@ make ingestion-up &&
 make metadata-up
 ```
 
-The first start downloads and builds images, applies database migrations, starts the required services and prepares the malware scanner. With AI enabled, `make compose-up` also starts the semantic workers. Check the database target from `make booru-plan` before provisioning, especially with external databases. `make ai-up` is not a first-install command: it does not start the entire Processing and storage stack. Check [Operations](operations.md) if a command fails.
+The first start downloads and builds images, applies database migrations, starts the required services and prepares the malware scanner. Do not skip bootstrap on a new local installation: `make compose-up` checks the infrastructure credentials and the Processing database roles before starting application services. If a recorded local database was stopped, it restarts that database before the read-only role check. Docker's `make booru-image` uses Buildx with `--load` because the Moebooru services require a local image; a missing image is reported before provisioning or startup. With AI enabled, `make compose-up` also starts the semantic workers. Check the database target from `make booru-plan` before provisioning, especially with external databases. `make ai-up` is not a first-install command: it does not start the entire Processing and storage stack. Check [Operations](operations.md) if a command fails.
 
 ### Standalone frontend (optional)
 

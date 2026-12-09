@@ -6,8 +6,8 @@ GO               ?= go
 CONTAINER_ENGINE ?= podman
 # deploy/compose.override.yaml (git-ignored; template
 # deploy/compose.override.example.yaml) is added when it exists. Compose
-# reads deploy/.env (template deploy/.env.example) itself: deploy/ is the
-# project directory.
+# explicitly reads deploy/.env (template deploy/.env.example); deploy/ is
+# the project directory. A repository-root .env must not steer this stack.
 COMPOSE_OVERRIDE := $(wildcard deploy/compose.override.yaml)
 # Optional AI (provider-backed steps; deploy/compose.ai.yaml). The switch and
 # its two paths are read from the environment (or the make command line),
@@ -18,7 +18,7 @@ COMPOSE_OVERRIDE := $(wildcard deploy/compose.override.yaml)
 # Relative paths are relative to deploy/, as in Compose. When true, the
 # overlay is added to $(COMPOSE) (before a local override, which therefore
 # wins) and the profile `semantic` to compose-up / compose-down.
-# DOTENV_FILE exists for tests only: Compose always reads deploy/.env.
+# DOTENV_FILE exists for tests only: Compose always uses deploy/.env, if present.
 DOTENV_FILE ?= deploy/.env
 hash := \#
 # $(call dotenv,NAME): the last NAME=value of $(DOTENV_FILE) without trailing
@@ -31,7 +31,8 @@ $(error BOOELUO_AI_ENABLED must be true or false, not '$(AI_ENABLED)' (environme
 endif
 endif
 AI_ON := $(filter true,$(AI_ENABLED))
-COMPOSE          ?= $(CONTAINER_ENGINE) compose -f deploy/compose.yaml $(if $(AI_ON),-f deploy/compose.ai.yaml )$(if $(COMPOSE_OVERRIDE),-f $(COMPOSE_OVERRIDE))
+COMPOSE_ENV_FILE := $(if $(wildcard deploy/.env),deploy/.env,/dev/null)
+COMPOSE          ?= $(CONTAINER_ENGINE) compose --env-file $(COMPOSE_ENV_FILE) -f deploy/compose.yaml $(if $(AI_ON),-f deploy/compose.ai.yaml )$(if $(COMPOSE_OVERRIDE),-f $(COMPOSE_OVERRIDE))
 # Secret files (git-ignored). BOOELUO_SECRETS_DIR (absolute) selects another
 # directory, e.g. for a disposable test project; Compose reads the same
 # variable (deploy/compose.yaml).
@@ -42,7 +43,9 @@ SECRETS_DIR := $(BOOELUO_SECRETS_DIR)
 ifeq ($(filter /%,$(SECRETS_DIR)),)
 $(error BOOELUO_SECRETS_DIR must be an absolute dedicated directory)
 endif
-DEPLOY_BASE_SECRETS := postgres_password postgres_migrator_password postgres_app_password nats_password api_admin_token api_client_token moebooru_service_api_key
+DEPLOY_INFRA_SECRETS := postgres_password postgres_migrator_password postgres_app_password nats_password
+DEPLOY_APP_SECRETS := api_admin_token api_client_token moebooru_service_api_key
+DEPLOY_BASE_SECRETS := $(DEPLOY_INFRA_SECRETS) $(DEPLOY_APP_SECRETS)
 DEPLOY_EXTRA_SECRETS := booru_postgres_password moebooru_secret_key_base moebooru_password_salt moebooru_owner_password moebooru_app_password moebooru_admin_password
 SECRET_FILES = bash deploy/secret-files.sh
 PREPARE_SERVICE_KEY = $(SECRET_FILES) prepare '$(SECRETS_DIR)' moebooru_service_api_key
@@ -69,6 +72,11 @@ else
 COMPOSE_PROFILES := bundled
 endif
 endif
+# Credentials required by the selected topology. External PostgreSQL does not
+# need an administrator credential in the runtime stack (except legacy mode).
+LOCAL_PG = $(filter bundled bundled-postgres,$(subst $(comma), ,$(COMPOSE_PROFILES)))
+LOCAL_BOORU_PG = $(filter bundled-postgres-booru,$(subst $(comma), ,$(COMPOSE_PROFILES)))
+CORE_REQUIRED_SECRETS = postgres_migrator_password postgres_app_password nats_password $(if $(or $(LOCAL_PG),$(filter 1,$(BOOELUO_LEGACY_SUPERUSER))),postgres_password) $(if $(LOCAL_BOORU_PG),booru_postgres_password)
 # Profiles of compose-up / compose-down: the ones above plus `semantic`
 # (worker-attributes, worker-vision) when AI is enabled.
 comma := ,
@@ -117,6 +125,7 @@ test:
 test-deployment:
 	$(CONTAINER_ENGINE) compose version
 	bash tests/deployment/secret-files.sh
+	bash tests/deployment/core-startup.sh
 	BOOELUO_BOOTSTRAP_TEST_ENGINE=$(CONTAINER_ENGINE) $(GO) test -count=1 ./tests/bootstrap/...
 	$(MAKE) compose-config
 
@@ -234,10 +243,23 @@ compose-config:
 # container user can list it once it is bind-mounted); it never creates,
 # changes or reads a key file there, and never touches an existing directory
 # or a directory selected with BOOELUO_AI_SECRETS_DIR.
+.PHONY: application-secrets-init compose-up-secrets
 secrets-init:
-	@$(SECRET_FILES) init '$(SECRETS_DIR)' $(DEPLOY_BASE_SECRETS)
+	@$(SECRET_FILES) init '$(SECRETS_DIR)' $(DEPLOY_INFRA_SECRETS)
+	@$(MAKE) application-secrets-init
+
+# Do not generate database/broker passwords here. Bootstrap owns local
+# infrastructure credentials; an external deployment must supply its own.
+application-secrets-init:
+	@$(SECRET_FILES) init '$(SECRETS_DIR)' $(DEPLOY_APP_SECRETS)
 	@d='$(SECRETS_DIR)/ai'; if [ -d "$$d" ]; then echo "$$d exists, keeping it"; \
 	  else mkdir "$$d" && chmod 755 "$$d" && echo "created $$d (provider API key files go here; none is created)"; fi
+
+# Check before application startup, including for a recorded external topology.
+# A missing live credential is an error, not a request to generate a new one.
+compose-up-secrets:
+	@$(SECRET_FILES) prepare '$(SECRETS_DIR)' $(CORE_REQUIRED_SECRETS) || { echo 'compose-up: run make bootstrap-plan and make bootstrap for new local infrastructure; restore existing or supply external credentials. Never regenerate a live password.' >&2; exit 1; }
+	@$(MAKE) application-secrets-init
 
 # Recheck managed individual file-backed secrets after rotation or restore.
 # Does not read their contents or create missing files. SELinux relabeling
@@ -266,7 +288,12 @@ deployment-prepare:
 # checked the provider file, the key directory and the Booru service key.
 # It does not start Moebooru, worker-ingestion or worker-metadata: the
 # semantic plans need them and they keep their own targets (see ai-up).
-compose-up: $(if $(BOOTSTRAP_RECORDED),bootstrap-check) secrets-init $(if $(AI_ON),ai-preflight)
+# Keep these stages sequential even with make -j: validate topology before
+# touching secrets, and check database roles before building/starting them.
+compose-up:
+	$(if $(BOOTSTRAP_RECORDED),@$(MAKE) bootstrap-check)
+	@$(MAKE) $(if $(AI_ON),ai-preflight,compose-up-secrets)
+	@$(MAKE) processing-db-preflight
 	@$(PREPARE_OPTIONAL_SECRETS)
 	COMPOSE_PROFILES=$(UP_PROFILES) $(COMPOSE) up -d --build --wait
 	$(if $(AI_ON),@$(AI_NOTE))
@@ -324,17 +351,19 @@ ai-require-file:
 # source would be created as an empty directory by some engines, so the
 # one-shot AI commands refuse to run before the secrets exist.
 ai-require-secrets:
-	@for f in postgres_password postgres_migrator_password postgres_app_password nats_password api_admin_token api_client_token moebooru_service_api_key; do \
-	  test -f '$(SECRETS_DIR)'/$$f || { echo "ai: $(SECRETS_DIR)/$$f is missing: run make secrets-init first (it keeps existing files)" >&2; exit 1; }; \
+	@for f in $(CORE_REQUIRED_SECRETS) $(DEPLOY_APP_SECRETS); do \
+	  test -f '$(SECRETS_DIR)'/$$f || { echo "ai: $(SECRETS_DIR)/$$f is missing: run make bootstrap and make application-secrets-init first (or make secrets-init only for a disposable local setup)" >&2; exit 1; }; \
 	done
-	@$(SECRET_FILES) prepare '$(SECRETS_DIR)' $(DEPLOY_BASE_SECRETS)
+	@$(SECRET_FILES) prepare '$(SECRETS_DIR)' $(CORE_REQUIRED_SECRETS) $(DEPLOY_APP_SECRETS)
 
 # Everything the AI roles mount must exist before any container is created
 # (a missing bind source would otherwise be created as an empty directory by
 # some engines, or fail late). Key files that the container user cannot read
 # are reported by name; no file content is read.
-ai-preflight: secrets-init ai-require-file
-	@test -d '$(AI_SECRETS_HOST)' || { echo "ai: the provider key directory $(AI_SECRETS_HOST) does not exist: create it (mode 0755) and put the key files there, or unset BOOELUO_AI_SECRETS_DIR to use $(SECRETS_DIR)/ai (make secrets-init)" >&2; exit 1; }
+ai-preflight:
+	@$(MAKE) compose-up-secrets
+	@$(MAKE) ai-require-file
+	@test -d '$(AI_SECRETS_HOST)' || { echo "ai: the provider key directory $(AI_SECRETS_HOST) does not exist: create it (mode 0755) and put the key files there, or unset BOOELUO_AI_SECRETS_DIR to use $(SECRETS_DIR)/ai (make application-secrets-init)" >&2; exit 1; }
 	@test -s '$(SECRETS_DIR)/moebooru_service_api_key' || { echo "ai: $(SECRETS_DIR)/moebooru_service_api_key is missing: worker-attributes (profile semantic) reads stored originals through Moebooru. Run make booru-secrets-init, then set up Moebooru (docs/booru.md)" >&2; exit 1; }
 	@$(PREPARE_SERVICE_KEY)
 	@for f in '$(AI_SECRETS_HOST)'/*; do \

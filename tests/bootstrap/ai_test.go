@@ -426,7 +426,7 @@ func TestMakeAITargets(t *testing.T) {
 		t.Fatal(err)
 	}
 	out, code = e.aiMake("", map[string]string{"BOOELUO_AI_ENABLED": "true", "BOOELUO_AI_CONFIG_FILE": file, "BOOELUO_SECRETS_DIR": empty}, "ai-check")
-	if code == 0 || !strings.Contains(out, "make secrets-init") {
+	if code == 0 || !strings.Contains(out, "make application-secrets-init") {
 		t.Errorf("ai-check without stack secrets: exit %d\n%s", code, out)
 	}
 	if log := e.engineLog(); log != "" {
@@ -466,6 +466,8 @@ func TestAIPreflight(t *testing.T) {
 	e := newEnv(t)
 	file := filepath.Join(e.dir, "providers.yaml")
 	base := map[string]string{"BOOELUO_AI_ENABLED": "true", "BOOELUO_AI_CONFIG_FILE": file, "PROCESSING_DB_PREFLIGHT": "0"}
+	// Infrastructure credentials are now an explicit bootstrap/restore input.
+	writeSecrets(t, e.secrets, "postgres_password", "postgres_migrator_password", "postgres_app_password", "nats_password")
 	with := func(kv ...string) map[string]string {
 		m := map[string]string{}
 		for k, v := range base {
@@ -492,7 +494,7 @@ func TestAIPreflight(t *testing.T) {
 	if exists(missingDir) {
 		t.Fatal("an explicitly selected key directory was created")
 	}
-	// The base API now mounts a read-only Booru service key. secrets-init
+	// The base API now mounts a read-only Booru service key. application-secrets-init
 	// must create it add-only even when the other preflight checks fail.
 	serviceKey := filepath.Join(e.secrets, "moebooru_service_api_key")
 	if st, err := os.Stat(serviceKey); err != nil || st.Size() == 0 {
