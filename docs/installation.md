@@ -541,6 +541,17 @@ make metadata-up
 
 The first start downloads and builds images, applies database migrations, starts the required services and prepares the malware scanner. Do not skip bootstrap on a new local installation: `make compose-up` checks the infrastructure credentials and the Processing database roles before starting application services. If a recorded local database was stopped, it restarts that database before the read-only role check. Docker's `make booru-image` uses Buildx with `--load` because the Moebooru services require a local image; a missing image is reported before provisioning or startup. With AI enabled, `make compose-up` also starts the semantic workers. Check the database target from `make booru-plan` before provisioning, especially with external databases. `make ai-up` is not a first-install command: it does not start the entire Processing and storage stack. Check [Operations](operations.md) if a command fails.
 
+If AI startup fails, `make compose-up` attempts to recover the base Processing stack without AI, but returns nonzero even if recovery succeeds. Correct the provider configuration before retrying `make ai-up` on a running core, or use `make core-up` explicitly and set `BOOELUO_AI_ENABLED=false` to keep AI disabled on subsequent starts. Start the Booru and storage chain separately as above. This does not rewrite pending jobs, change models or enable an unavailable AI plan.
+
+After the storage workers start, verify the feature dependencies separately:
+
+```bash
+make ingestion-check
+make metadata-check
+```
+
+These read-only checks report degraded dependencies even when the worker containers are healthy. If the scanner is initializing or its signatures are unavailable, retry after resolving that condition; do not disable the upload security gate. Startup readiness waits default to 300 seconds and can be adjusted with `DEPLOY_WAIT_TIMEOUT` on the Make command line.
+
 ### Standalone frontend (optional)
 
 The default Compose YAML and local example now enable the authenticated,

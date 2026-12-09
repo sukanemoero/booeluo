@@ -81,10 +81,25 @@ CORE_REQUIRED_SECRETS = postgres_migrator_password postgres_app_password nats_pa
 # (worker-attributes, worker-vision) when AI is enabled.
 comma := ,
 UP_PROFILES = $(COMPOSE_PROFILES)$(if $(AI_ON),$(if $(filter semantic,$(subst $(comma), ,$(COMPOSE_PROFILES))),,$(if $(COMPOSE_PROFILES),$(comma))semantic))
+# The storage/core paths deliberately exclude the optional AI overlay. Preserve
+# the caller's project, env-file, TLS/local overlays and recorded infrastructure.
+empty :=
+space := $(empty) $(empty)
+CORE_COMPOSE = $(strip $(subst -f deploy/compose.ai.yaml,,$(COMPOSE)))
+CORE_PROFILES = $(subst $(space),$(comma),$(filter-out semantic,$(subst $(comma), ,$(COMPOSE_PROFILES))))
+CORE_INFRA_PROFILES = $(subst $(space),$(comma),$(filter bundled bundled-postgres bundled-postgres-booru bundled-nats,$(subst $(comma), ,$(COMPOSE_PROFILES))))
+CORE_SEMANTIC_PROFILES = $(CORE_PROFILES)$(if $(CORE_PROFILES),$(comma))semantic
+# Bound restart loops and readiness waits (image build time is separate).
+DEPLOY_WAIT_TIMEOUT ?= 300
+DEPLOY_WAIT = --wait --wait-timeout $(DEPLOY_WAIT_TIMEOUT)
+# Recover a usable core, but never report a failed requested AI start as success.
+AI_RECOVER = echo "ai: requested startup failed; attempting core-only recovery (AI work stays pending)." >&2; \
+  if $(MAKE) core-up; then echo "ai: core recovered; AI remains disabled in the running core. Fix the error and retry make ai-up." >&2; \
+  else echo "ai: core recovery also failed; inspect the core service logs." >&2; fi; exit 1
 # Runs deploy/bootstrap.sh with this Makefile's compose command. The counts
 # POSTGRES_INSTANCES / NATS_INSTANCES reach it from the make command line or
 # the environment (make exports both); their origin is reported in the plan.
-BOOTSTRAP = COMPOSE='$(COMPOSE)' CONTAINER_ENGINE='$(CONTAINER_ENGINE)' \
+BOOTSTRAP = COMPOSE='$(CORE_COMPOSE)' CONTAINER_ENGINE='$(CONTAINER_ENGINE)' \
   POSTGRES_INSTANCES_ORIGIN='$(origin POSTGRES_INSTANCES)' NATS_INSTANCES_ORIGIN='$(origin NATS_INSTANCES)' \
   deploy/bootstrap.sh
 
@@ -126,6 +141,7 @@ test-deployment:
 	$(CONTAINER_ENGINE) compose version
 	bash tests/deployment/secret-files.sh
 	bash tests/deployment/core-startup.sh
+	bash tests/deployment/runtime-startup.sh
 	BOOELUO_BOOTSTRAP_TEST_ENGINE=$(CONTAINER_ENGINE) $(GO) test -count=1 ./tests/bootstrap/...
 	$(MAKE) compose-config
 
@@ -283,20 +299,36 @@ deployment-prepare:
 # (bootstrap-check; refuses e.g. an external-only topology whose roles still
 # point at the bundled service names).
 #
-# With BOOELUO_AI_ENABLED=true the AI overlay and the profile `semantic` are
-# added (worker-attributes and worker-vision start too) after ai-preflight
-# checked the provider file, the key directory and the Booru service key.
-# It does not start Moebooru, worker-ingestion or worker-metadata: the
-# semantic plans need them and they keep their own targets (see ai-up).
-# Keep these stages sequential even with make -j: validate topology before
-# touching secrets, and check database roles before building/starting them.
+# An enabled AI configuration is checked before recreating application roles.
+# If the optional start fails, restore core-only service and return nonzero.
+# Storage roles keep their own targets; never start a privileged provisioner here.
+.PHONY: core-up core-stop-semantic ai-start-configured ai-recreate
 compose-up:
 	$(if $(BOOTSTRAP_RECORDED),@$(MAKE) bootstrap-check)
-	@$(MAKE) $(if $(AI_ON),ai-preflight,compose-up-secrets)
+	@$(MAKE) compose-up-secrets
 	@$(MAKE) processing-db-preflight
 	@$(PREPARE_OPTIONAL_SECRETS)
-	COMPOSE_PROFILES=$(UP_PROFILES) $(COMPOSE) up -d --build --wait
-	$(if $(AI_ON),@$(AI_NOTE))
+ifeq ($(AI_ENABLED),true)
+	@if $(MAKE) ai-start-configured; then :; else $(AI_RECOVER); fi
+else
+	@$(MAKE) core-stop-semantic
+	COMPOSE_PROFILES=$(CORE_PROFILES) $(CORE_COMPOSE) up -d --build $(DEPLOY_WAIT)
+endif
+
+# Explicit recovery/maintenance path; command-line false overrides deploy/.env.
+# Stop previous semantic workers before recreating API/embedding without AI.
+# Do not delete jobs, containers' volumes, provider files or budget state.
+core-up:
+	@$(MAKE) BOOELUO_AI_ENABLED=false COMPOSE='$(CORE_COMPOSE)' COMPOSE_PROFILES='$(CORE_INFRA_PROFILES)' compose-up
+
+core-stop-semantic:
+	COMPOSE_PROFILES=$(CORE_SEMANTIC_PROFILES) $(CORE_COMPOSE) stop worker-attributes worker-vision
+
+ai-start-configured: ai-require-enabled
+	@$(MAKE) ai-preflight
+	@$(MAKE) ai-check
+	COMPOSE_PROFILES=$(UP_PROFILES) $(COMPOSE) up -d --build $(DEPLOY_WAIT)
+	@$(AI_NOTE)
 
 # Stops containers but keeps volumes (durable data). Remove volumes manually
 # with `$(COMPOSE) down -v` only when intended. Uses the recorded bootstrap
@@ -317,7 +349,7 @@ compose-down:
 #                       api and worker-embedding so they read the current
 #                       provider file (migrate runs first and provisions the
 #                       AI state)
-#   make ai-down        stop and remove worker-attributes and worker-vision
+#   make ai-down        stop semantic workers and restore core-only API/embedding
 # ai-status, ai-unresolved, ai-up and ai-down need BOOELUO_AI_ENABLED=true;
 # otherwise they print how to enable AI and fail. Each one-shot runs the
 # migrate image with --no-deps: nothing else is started.
@@ -381,13 +413,21 @@ ai-status: ai-require-enabled ai-require-file ai-require-secrets
 ai-unresolved: ai-require-enabled ai-require-file ai-require-secrets
 	COMPOSE_PROFILES=$(UP_PROFILES) $(COMPOSE) run --rm --no-deps migrate -budget-unresolved
 
-ai-up: ai-require-enabled ai-preflight
-	COMPOSE_PROFILES=$(UP_PROFILES) $(COMPOSE) up -d --build --wait --force-recreate api worker-embedding worker-attributes worker-vision
+ai-up: ai-require-enabled
+	$(if $(BOOTSTRAP_RECORDED),@$(MAKE) bootstrap-check)
+	@$(MAKE) ai-preflight
+	@$(MAKE) ai-check
+	# Apply AI state explicitly on the running infrastructure, before recreating roles.
+	COMPOSE_PROFILES=$(UP_PROFILES) $(COMPOSE) run --rm --no-deps -T migrate
+	@if $(MAKE) ai-recreate; then :; else $(AI_RECOVER); fi
+
+ai-recreate: ai-require-enabled
+	COMPOSE_PROFILES=$(UP_PROFILES) $(COMPOSE) up -d --build $(DEPLOY_WAIT) --no-deps --force-recreate api worker-embedding worker-attributes worker-vision
 	@$(AI_NOTE)
 
 ai-down: ai-require-enabled
-	COMPOSE_PROFILES=$(UP_PROFILES) $(COMPOSE) rm -s -f worker-attributes worker-vision
-	@echo "ai: worker-attributes and worker-vision removed; api and worker-embedding keep the provider configuration. To turn AI off: set BOOELUO_AI_ENABLED=false in deploy/.env and run make compose-up."
+	@$(MAKE) core-up
+	@echo "ai: running core is now AI-disabled. Set BOOELUO_AI_ENABLED=false in deploy/.env to keep it disabled on the next compose-up."
 
 # Local infrastructure bootstrap (deploy/bootstrap.sh, docs/operations.md):
 #   make bootstrap-plan [POSTGRES_INSTANCES=0|1|2] [NATS_INSTANCES=0|1]
@@ -426,7 +466,13 @@ ingestion-up:
 	@test -s '$(SECRETS_DIR)/moebooru_service_api_key' || { echo "ingestion: $(SECRETS_DIR)/moebooru_service_api_key is missing (make booru-secrets-init, docs/booru.md)"; exit 1; }
 	@$(PREPARE_SERVICE_KEY)
 	@$(PREPARE_OPTIONAL_SECRETS)
-	COMPOSE_PROFILES='$(call BOORU_PROFILES,booru$(comma)ingestion)' $(BOORU_COMPOSE) up -d --build --wait clamav worker-ingestion
+	COMPOSE_PROFILES='$(call BOORU_PROFILES,booru$(comma)ingestion)' $(BOORU_COMPOSE) up -d --build $(DEPLOY_WAIT) clamav worker-ingestion
+
+# Process readiness intentionally tolerates scanner/Booru outages. This
+# explicit read-only feature probe reports degraded dependencies separately.
+.PHONY: ingestion-check metadata-check
+ingestion-check:
+	COMPOSE_PROFILES='$(call BOORU_PROFILES,booru$(comma)ingestion)' $(BOORU_COMPOSE) exec -T worker-ingestion /app -feature-check
 
 ingestion-down:
 	COMPOSE_PROFILES='$(call BOORU_PROFILES,booru$(comma)ingestion)' $(BOORU_COMPOSE) rm -s -f worker-ingestion clamav
@@ -442,25 +488,20 @@ metadata-up:
 	@test -s '$(SECRETS_DIR)/moebooru_service_api_key' || { echo "metadata: $(SECRETS_DIR)/moebooru_service_api_key is missing (make booru-secrets-init, docs/booru.md)"; exit 1; }
 	@$(PREPARE_SERVICE_KEY)
 	@$(PREPARE_OPTIONAL_SECRETS)
-	COMPOSE_PROFILES='$(call BOORU_PROFILES,booru$(comma)metadata)' $(BOORU_COMPOSE) up -d --build --wait worker-metadata
+	COMPOSE_PROFILES='$(call BOORU_PROFILES,booru$(comma)metadata)' $(BOORU_COMPOSE) up -d --build $(DEPLOY_WAIT) worker-metadata
+
+metadata-check:
+	COMPOSE_PROFILES='$(call BOORU_PROFILES,booru$(comma)metadata)' $(BOORU_COMPOSE) exec -T worker-metadata /app -feature-check
 
 metadata-down:
 	COMPOSE_PROFILES='$(call BOORU_PROFILES,booru$(comma)metadata)' $(BOORU_COMPOSE) rm -s -f worker-metadata
 
-# Semantic workers (Compose profile `semantic`, opt-in; plans
-# p2-semantic-v1/v2): worker-attributes (measurements, derivatives,
-# snapshot) and worker-vision (provider vision; refuses to start without the
-# AI overlay, i.e. BOOELUO_AI_ENABLED=true; prefer `make ai-up`, which also
-# checks the provider file and recreates api and worker-embedding). Needs
-# the Booru overlay like ingestion-up (run `make booru-up` first).
-semantic-up:
-	@test -s '$(SECRETS_DIR)/moebooru_service_api_key' || { echo "semantic: $(SECRETS_DIR)/moebooru_service_api_key is missing (make booru-secrets-init, docs/booru.md)"; exit 1; }
-	@$(PREPARE_SERVICE_KEY)
-	@$(PREPARE_OPTIONAL_SECRETS)
-	COMPOSE_PROFILES='$(call BOORU_PROFILES,booru$(comma)semantic)' $(BOORU_COMPOSE) up -d --build --wait worker-attributes worker-vision
+# Keep the old target name, but use the same validated activation path.
+# Semantic workers alone are not enough: API and embedding must agree.
+semantic-up: ai-up
 
-semantic-down:
-	COMPOSE_PROFILES='$(call BOORU_PROFILES,booru$(comma)semantic)' $(BOORU_COMPOSE) rm -s -f worker-attributes worker-vision
+semantic-down: core-stop-semantic
+	@echo "ai: semantic workers stopped; use make core-up or make ai-down to disable provider calls in API/embedding too."
 
 # Acceptance tests (tests/acceptance, docs/acceptance.md). Every target
 # requires an explicit test project name, BOOELUO_ACC_PROJECT=booeluo-acc-<name>

@@ -37,7 +37,7 @@ BOORU_BUILD_FLAGS  ?=
 BOORU_BUILD = $(if $(filter docker,$(notdir $(CONTAINER_ENGINE))),buildx build --load,build)
 BOORU_OVERLAYS = -f deploy/compose.booru.yaml $(if $(MOEBOORU_HOST_PORT),-f deploy/moebooru/compose.publish.yaml)
 BOORU_COMPOSE = BOOELUO_MOEBOORU_IMAGE_TAG='$(MOEBOORU_IMAGE_TAG)' $(if $(MOEBOORU_HOST_PORT),BOOELUO_MOEBOORU_HOST_PORT='$(MOEBOORU_HOST_PORT)') $(BOORU_DB_ENV) \
-  $(if $(and $(COMPOSE_OVERRIDE),$(findstring -f $(COMPOSE_OVERRIDE),$(COMPOSE))),$(subst -f $(COMPOSE_OVERRIDE),$(BOORU_OVERLAYS) -f $(COMPOSE_OVERRIDE),$(COMPOSE)),$(COMPOSE) $(BOORU_OVERLAYS))
+  $(if $(and $(COMPOSE_OVERRIDE),$(findstring -f $(COMPOSE_OVERRIDE),$(CORE_COMPOSE))),$(subst -f $(COMPOSE_OVERRIDE),$(BOORU_OVERLAYS) -f $(COMPOSE_OVERRIDE),$(CORE_COMPOSE)),$(CORE_COMPOSE) $(BOORU_OVERLAYS))
 
 # Database server of the Moebooru database.
 BOORU_RECORDED_PG := $(if $(wildcard $(BOOTSTRAP_STATE)),$(shell sed -n 's/^postgres_instances=//p' '$(BOOTSTRAP_STATE)'))
@@ -105,7 +105,7 @@ booru-provision: booru-require-admin booru-image-check
 booru-up: booru-image-check
 	@$(SECRET_FILES) prepare '$(SECRETS_DIR)' $(BOORU_SECRETS)
 	@$(PREPARE_OPTIONAL_SECRETS)
-	COMPOSE_PROFILES='$(call BOORU_PROFILES,booru)' $(BOORU_COMPOSE) up -d --wait moebooru
+	COMPOSE_PROFILES='$(call BOORU_PROFILES,booru)' $(BOORU_COMPOSE) up -d $(DEPLOY_WAIT) moebooru
 
 booru-down:
 	COMPOSE_PROFILES='$(call BOORU_PROFILES,booru)' $(BOORU_COMPOSE) rm -s -f moebooru moebooru-setup

@@ -586,7 +586,7 @@ Verification status: this configuration path was verified with mock providers an
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `BOOELUO_AI_ENABLED` | `false` | `true` adds the overlay [deploy/compose.ai.yaml](../deploy/compose.ai.yaml) to every Makefile compose command and the Compose profile `semantic` (services `worker-attributes` and `worker-vision`) to `make compose-up` and `make compose-down`. Any value other than `true` or `false` stops `make` with `BOOELUO_AI_ENABLED must be true or false`. |
+| `BOOELUO_AI_ENABLED` | `false` | `true` adds [deploy/compose.ai.yaml](../deploy/compose.ai.yaml) for AI-enabled Processing commands and profile `semantic` for AI startup. Core recovery, bootstrap, database checks/provisioning and Booru/storage commands omit the AI overlay. Any value other than `true` or `false` stops `make` with `BOOELUO_AI_ENABLED must be true or false`. |
 | `BOOELUO_AI_CONFIG_FILE` | `./config/providers.yaml` | host path of the provider file; a relative path is relative to `deploy/` |
 | `BOOELUO_AI_SECRETS_DIR` | `<secrets directory>/ai`, normally `deploy/secrets/ai` | host directory of the provider key files |
 
@@ -1047,10 +1047,11 @@ The Makefile targets run the one-shot `migrate` image with the provider file mou
 | `make ai-check` | builds the current migrate image, validates the provider file and prints a non-secret JSON summary: format, connections (name, dialect, target, auth mode, billing, account), profiles with fingerprints, the vector space, budget accounts and whether the analysis plans can be bound. No database. Works before AI is enabled. |
 | `make ai-status` | prints every budget account: `cap_usd`, `settled_usd`, `in_flight_reserved_usd`, `unresolved_usd`, `committed_usd`, `remaining_total_usd`, `attempts`, `max_attempts`, `remaining_attempts`, and the ids in `open_paid_reservations` and `unknown_reservations` |
 | `make ai-unresolved` | lists reservations that hold money without a known outcome (`open`, or `settled_unknown` and not yet resolved) with capability, model, reserved amount, creation time and, when recorded, job and step |
-| `make ai-up` | re-runs `migrate` and recreates `api`, `worker-embedding`, `worker-attributes` and `worker-vision` so they read the current provider file and keys |
-| `make ai-down` | stops and removes `worker-attributes` and `worker-vision` |
+| `make ai-up` | validates the catalog, runs `migrate` on the running infrastructure and recreates `api`, `worker-embedding`, `worker-attributes` and `worker-vision` without recreating infrastructure dependencies |
+| `make ai-down` | restores the core without AI (including API/embedding); does not edit the persistent AI switch |
+| `make core-up` | starts the base Processing stack with AI disabled and stops existing semantic workers; retains all volumes and provider state |
 
-`ai-status`, `ai-unresolved`, `ai-up` and `ai-down` need `BOOELUO_AI_ENABLED=true` and otherwise print how to enable AI. `ai-up` is for a running complete deployment; it does not start coordinator, outbox or the storage services. For a new library follow [Installation](installation.md).
+`ai-status`, `ai-unresolved`, `ai-up` and `ai-down` need `BOOELUO_AI_ENABLED=true` and otherwise print how to enable AI. `ai-up` assumes a running complete deployment; normal activation does not restart coordinator, outbox or storage services. If activation fails, core-only recovery may start the base roles, and the command still fails. For a new library follow [Installation](installation.md).
 
 Resolving a reservation has no Makefile target. Look up what the provider really charged (its dashboard or invoice; `0` when the request never ran) and run the `migrate` flags directly:
 

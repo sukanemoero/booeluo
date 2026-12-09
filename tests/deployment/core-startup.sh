@@ -35,7 +35,7 @@ for arg in "$@"; do
       esac
       exit 0 ;;
     run) [[ "${FAKE_CHECK:-ok}" == ok ]] || { echo 'FAILED: fake role check' >&2; exit 3; }; exit 0 ;;
-    up) exit 0 ;;
+    up|stop) exit 0 ;;
   esac
 done
 exit 99
@@ -93,8 +93,8 @@ no_up
 expect_success -j4 compose-up
 contains 'run --rm --no-deps -T db-provision check' "$log"
 contains 'up -d --build --wait' "$log"
-[[ $(wc -l < "$log") == 3 ]] || fail 'expected ps, read-only role check, then up'
-[[ $(sed -n '1p' "$log") == *' ps --status running -q postgres' && $(sed -n '2p' "$log") == *'db-provision check' && $(sed -n '3p' "$log") == *'up -d --build --wait' ]] || fail 'incorrect running-stack start order'
+[[ $(wc -l < "$log") == 4 ]] || fail 'expected ps, read-only role check, semantic stop, then up'
+[[ $(sed -n '1p' "$log") == *' ps --status running -q postgres' && $(sed -n '2p' "$log") == *'db-provision check' && $(sed -n '3p' "$log") == *'stop worker-attributes worker-vision' && $(sed -n '4p' "$log") == *'up -d --build --wait --wait-timeout 300' ]] || fail 'incorrect running-stack start order'
 [[ $(sha256sum "$secrets"/*_password) == "$before" ]] || fail 'existing credential changed'
 
 # A recorded topology is checked before any new secret or container.
@@ -104,8 +104,8 @@ FAKE_BOOTSTRAP=bad expect_failure -j4 compose-up
 [[ $(cat "$log") == 'bootstrap check' ]] || fail 'refused topology contacted another service'
 : > "$log"
 FAKE_PG=stopped expect_success -j4 compose-up
-[[ $(wc -l < "$log") == 5 ]] || fail 'expected topology, ps, postgres up, check, app up'
-[[ $(sed -n '1p' "$log") == 'bootstrap check' && $(sed -n '2p' "$log") == *' ps --status running -q postgres' && $(sed -n '3p' "$log") == *'up -d --wait --wait-timeout 180 postgres' && $(sed -n '4p' "$log") == *'db-provision check' && $(sed -n '5p' "$log") == *'up -d --build --wait' ]] || fail 'incorrect recorded-stack restart order'
+[[ $(wc -l < "$log") == 6 ]] || fail 'expected topology, ps, postgres up, check, semantic stop, app up'
+[[ $(sed -n '1p' "$log") == 'bootstrap check' && $(sed -n '2p' "$log") == *' ps --status running -q postgres' && $(sed -n '3p' "$log") == *'up -d --wait --wait-timeout 180 postgres' && $(sed -n '4p' "$log") == *'db-provision check' && $(sed -n '5p' "$log") == *'stop worker-attributes worker-vision' && $(sed -n '6p' "$log") == *'up -d --build --wait --wait-timeout 300' ]] || fail 'incorrect recorded-stack restart order'
 [[ $(sha256sum "$secrets"/*_password) == "$before" ]] || fail 'restart changed a credential'
 
 # External PostgreSQL does not require or create an administrator password.
@@ -113,7 +113,7 @@ FAKE_PG=stopped expect_success -j4 compose-up
 rm -- "$state" "$secrets/postgres_password"
 : > "$log"
 expect_success compose-up COMPOSE_PROFILES=
-[[ ! -e "$secrets/postgres_password" && $(wc -l < "$log") == 1 ]] || fail 'external startup contacted local postgres or generated admin credentials'
+[[ ! -e "$secrets/postgres_password" && $(wc -l < "$log") == 2 ]] || fail 'external startup contacted local postgres or generated admin credentials'
 contains 'up -d --build --wait' "$log"
 
 # Docker and Podman builds must use the same configured tag as Compose.
