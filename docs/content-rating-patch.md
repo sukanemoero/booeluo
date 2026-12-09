@@ -56,3 +56,104 @@ The plan runs `verify_stored -> attributes -> vision -> snapshot`, followed by c
 Same-plan in-flight jobs coalesce; conflicting analysis refreshes and active semantic upload analyses are rejected while starting the new plan (409 `analysis_refresh_in_progress`). A new region/representation/fine-grained refresh is also rejected while the content rating refresh is active. This guard covers admission through the existing refresh store, not arbitrary manual rebuilds, resumed old jobs or external DB writers. Operators should not run those concurrently. The storage-row lock serializes refresh admission. Existing upload and response contracts remain unchanged; only the existing refresh query enum expands.
 
 Run `go test ./... -count=1`. For real database admission tests configure the disposable `BOOELUO_TEST_POSTGRES_DSN`, then run `go test -count=1 -v ./internal/infrastructure/postgres -run '^TestIntegrationContentRating(RefreshAdmission|PostLinks)$'`. Confirm PostgreSQL tests execute rather than skip. Use authorized benign synthetic fixtures or local mocks for end-to-end runtime tests; verify snapshot version, old vector invalidation and actual optional embedding outputs before deploying. Applying the patch does not trigger jobs, model calls, migrations or writes to the upstream Booru.
+
+## Follow-up patch 05: lifecycle and deployment acceptance
+
+Backend base: `775116446ce5183c4be549e8ab07e83e611c700c7a069469b5c50f18cbd121cf`.
+Frontend integration candidate: `23a5b3d81e9039b5a6dcbe4042bfaef847beebd21ae4ed8ee8c914773287aaf0`
+in `booeluo-frontend`.
+
+The new `TestIntegrationContentRatingRefreshLifecycle` uses a disposable real
+PostgreSQL schema. It exercises refresh admission, scheduler dependencies,
+fenced attribute/evidence/vector commits, real fusion and semantic document
+serialization, and the native post-link projection. It supplies synthetic
+measurements, model evidence and vectors, not a decoder or actual provider call.
+Two refreshes of the same stored revision with the same profile change the
+rating from Questionable to General. The earlier category remains in the
+observation history but leaves the current semantic document; the old semantic
+vector is invalidated, a stale vector commit is refused, and a new snapshot-bound
+vector is committed. The pure visual vector remains active. A third refresh
+simulates a required Vision failure and must preserve the last good snapshot
+and vector. This is store-level acceptance, not full NATS/worker/provider E2E.
+
+### Required pre-merge checks
+
+Run from a clean complete checkout using the Go version declared by `go.mod`.
+The DSN must refer to disposable PostgreSQL 18 with pgvector, never a production
+or private collection database. Check that all named integration cases execute.
+
+```sh
+go test ./... -count=1
+: "${BOOELUO_TEST_POSTGRES_DSN:?Set a disposable PostgreSQL test DSN}"
+go test -race -count=1 -v ./internal/infrastructure/postgres \
+  -run '^TestIntegrationContentRating(RefreshAdmission|PostLinks|RefreshLifecycle)$'
+```
+
+For frontend fixture checks use `docs/content-rating.md` in `booeluo-frontend`.
+Record actual results (including skips and failures), commit IDs and toolchain
+versions. A push, source inspection or a skipped integration test does not
+certify the feature. Actual container deployment, provider classification
+quality, derivative generation, NATS delivery and embedding quality remain
+separate acceptance gates.
+
+### Enable in an isolated development deployment
+
+1. Take a verified backup and settle jobs pinned to any Vision profile that
+   will no longer be served. Follow [Installation](installation.md#upgrades-and-backups).
+   Do not reuse an existing immutable profile ID.
+2. Edit the active version-2 provider file (normally `deploy/config/providers.yaml`)
+   with `vi`. Retain the existing model, connection, routing, prices and limits.
+   Set a fresh `profiles.vision.id`, `analysis_version: v3` and
+   `content_rating: true` as in the earlier configuration fragment. Leave
+   transfer policy, upload security, and other profile settings unchanged.
+3. Enable `BOOELUO_AI_ENABLED=true` in `deploy/.env` and run `make ai-check`.
+   For a code upgrade, rebuild the full stack using the installation upgrade
+   procedure (`make compose-up` plus the required storage/metadata services).
+   For a configuration-only change on the same compatible binaries, use
+   `make ai-up` to provision and recreate AI roles. Verify worker readiness and
+   the applicable upload plan from `/v1/system/ai`. A configuration check is not
+   a provider connectivity or capability test.
+4. Follow [Getting Started](started.md) with one authorized non-private benign
+   PNG/JPEG, a supported semantic upload plan and `writeback=false`. Keep
+   automatic writeback off in the isolated test environment. Inspect the
+   completed job and post; never infer success merely from storage or readiness.
+
+### Read and refresh one approved fixture
+
+Use the client credentials and `BASE_URL` from Getting Started, not a public
+endpoint. Set `POST_ID` to the known test post's numeric ID. The following
+reads project current metadata without starting inference:
+
+```sh
+POST=$(curl --fail-with-body -sS "$BASE_URL/v1/booru/posts/$POST_ID" \
+  -H "Authorization: Bearer $TOKEN")
+printf '%s\n' "$POST" | jq '{id,rating,revision:.processing.revision,nsfw:.processing.metadata.nsfw}'
+ASSET_ID=$(printf '%s\n' "$POST" | jq -er '.processing.asset_id')
+```
+
+Before submitting an explicit refresh, inspect the asset's current revision,
+active transfer approval and jobs. Approve only the named authorized fixture,
+not an entire collection. This operation may consume provider budget.
+
+```sh
+REQUEST_ID=$(uuidgen)
+curl --fail-with-body -sS -X POST \
+  "$BASE_URL/v1/assets/$ASSET_ID/analysis/refresh?plan=p2-content-rating-refresh-v1" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Idempotency-Key: $REQUEST_ID" | jq
+```
+
+Keep the accepted job ID and request key. Do not create another key after an
+uncertain outcome; reconcile against the asset's jobs and existing key first.
+Inspect the job until it reaches a terminal state; a successful job can still
+have optional representation failures or failed detail classification. Read
+post metadata and the current snapshot again. Confirm native rating and original
+content are unchanged, the observed rating state is correct, and only applicable
+semantic representations were rebuilt. In the frontend explicitly reload the
+post. Do not bulk reprocess or enable automatic tag adoption as part of this test.
+
+Rollback of this opt-in extension is a new compatible Vision profile with
+`content_rating` omitted/false, or the prior unchanged profile definition.
+Settle jobs bound to the removed profile before changing active configuration.
+Disabling the extension is not deletion of old evidence or snapshots, and
+switching profiles does not automatically retire independent rating evidence.
