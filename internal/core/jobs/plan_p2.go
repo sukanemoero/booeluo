@@ -131,7 +131,11 @@ func IsSemanticPlan(v string) bool {
 
 // MeasuresAttributes reports whether plan v has the attributes step
 // (measured by worker-attributes, internal/modules/attributes).
-func MeasuresAttributes(v string) bool { return IsSemanticPlan(v) }
+func MeasuresAttributes(v string) bool { return IsSemanticPlan(v) || v == P2ContentRatingRefreshPlanVersion }
+
+// BuildsSnapshot includes the explicit stored-image refresh, which is not
+// an upload plan and must not inherit ingestion or automatic writeback.
+func BuildsSnapshot(v string) bool { return IsSemanticPlan(v) || v == P2ContentRatingRefreshPlanVersion }
 
 // UploadPlanVersions lists the plans a client may select on POST
 // /v1/uploads (IsUploadPlan), for error messages.

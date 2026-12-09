@@ -309,6 +309,9 @@ func PlanAvailability(pc config.ProvidersConfig, cat *Runtime, problem string) f
 		if missing := cat.Bindings().Missing(version); len(missing) > 0 {
 			return false, fmt.Sprintf("no provider profile is configured for %v", missing)
 		}
+		if version == jobs.P2ContentRatingRefreshPlanVersion && (cat.Vision == nil || cat.Vision.Config.AnalysisVersion != providers.VisionAnalysisV3 || !cat.Vision.Config.ContentRating) {
+			return false, "content rating refresh requires vision analysis_version v3 and content_rating: true"
+		}
 		if version == jobs.P2FineGrainedPlanVersion && (cat.Vision == nil || cat.Vision.Config.AnalysisVersion != providers.VisionAnalysisV3) {
 			return false, "fine-grained upload requires vision analysis_version v3"
 		}

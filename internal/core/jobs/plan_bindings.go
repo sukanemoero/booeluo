@@ -55,6 +55,8 @@ func (b SemanticBindings) OrDefault() SemanticBindings {
 // version). It depends only on the version, not on the receiver's values.
 func (SemanticBindings) Requires(version string) []string {
 	switch version {
+	case P2ContentRatingRefreshPlanVersion:
+		return []string{BindingVision}
 	case P2SemanticV2PlanVersion:
 		return []string{BindingVision, BindingEmbedding}
 	case P2SemanticV3PlanVersion:
@@ -129,6 +131,8 @@ func PlanWithBindings(version string, b SemanticBindings) (Plan, error) {
 		}
 	}
 	switch version {
+	case P2ContentRatingRefreshPlanVersion:
+		return p2ContentRatingRefresh(b)
 	case P0PlanVersion:
 		return P0EmbeddingPlan(), nil
 	case P1StoragePlanVersion:

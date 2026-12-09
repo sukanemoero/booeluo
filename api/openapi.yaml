@@ -1898,6 +1898,14 @@ paths:
         With `plan=p2-semantic-v5-refresh`, also embeds the existing subject
         documents, detects and embeds genuine region crops, and embeds the
         whole derivative with semantic text. Does not rerun vision.
+        With `plan=p2-content-rating-refresh-v1`, verifies stored content,
+        prepares attributes and derivatives, reruns the configured v3 vision
+        profile with content_rating enabled, then rebuilds the snapshot.
+        Configured semantic, affective, subject and enriched representations
+        are optional downstream steps. No upload, region or pure visual
+        embedding is repeated. Ordinary provider failure fails this refresh
+        without replacing the prior snapshot. Transfer approval still applies.
+        A conflicting active analysis returns `409 analysis_refresh_in_progress`.
         No snapshot or no applicable evidence is reported as an optional step failure.
         Takes no body; `Idempotency-Key` is required. At most one refresh
         per revision and refresh plan is in progress (returned with `200`).
@@ -1906,7 +1914,7 @@ paths:
         - $ref: '#/components/parameters/IdempotencyKey'
         - name: plan
           in: query
-          schema: {type: string, enum: [p2-semantic-v3-refresh, p2-semantic-v4-refresh, p2-semantic-v5-refresh], default: p2-semantic-v3-refresh}
+          schema: {type: string, enum: [p2-semantic-v3-refresh, p2-semantic-v4-refresh, p2-semantic-v5-refresh, p2-content-rating-refresh-v1], default: p2-semantic-v3-refresh}
       responses:
         '202':
           description: Refresh job accepted.
