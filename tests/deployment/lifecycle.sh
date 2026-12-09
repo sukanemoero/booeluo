@@ -1,0 +1,107 @@
+#!/usr/bin/env bash
+# Exercise the public lifecycle commands and real guard without a daemon.
+set -euo pipefail
+root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
+work=$(mktemp -d "${TMPDIR:-/tmp}/booeluo-lifecycle-unit.XXXXXX")
+trap 'rm -rf -- "$work"' EXIT
+cd "$work"
+mkdir deploy secrets
+cp "$root/deploy/lifecycle.mk" "$root/deploy/lifecycle-guard.sh" "$root/deploy/secret-files.sh" deploy/
+chmod 700 secrets
+for n in postgres_password postgres_migrator_password postgres_app_password nats_password api_admin_token api_client_token moebooru_service_api_key moebooru_owner_password; do
+  printf 'test-%s\n' "$n" >"secrets/$n"; chmod 644 "secrets/$n"
+done
+export FAKE_LOG=$work/log FAKE_MODEL=$work/model.json
+cat > engine <<'FAKE'
+#!/usr/bin/env bash
+set -eu
+printf 'engine %s\n' "$*" >> "$FAKE_LOG"
+case "$*" in
+  'compose config --format json') cat "$FAKE_MODEL" ;;
+  'volume ls --format {{.Name}}') printf '%s' "${FAKE_VOLUME_NAMES:-}" ;;
+  'volume inspect '*) [[ "${FAKE_MISSING_VOLUME:-}" != "$3" ]] ;;
+  'ps -a -q --filter '*|'volume ls -q --filter '*|'network ls -q --filter '*) [[ "${FAKE_INSPECT_ERROR:-0}" == 0 ]] || exit 125; printf '%s' "${FAKE_RESOURCES:-}" ;;
+  'compose down --timeout 60'|'compose stop --timeout 60 '*|'compose ps -a'|'compose logs '*|'compose exec -T '*) ;;
+  *) exit 99 ;;
+esac
+FAKE
+chmod 700 engine
+cat > Makefile <<'MAKE'
+CONTAINER_ENGINE := $(CURDIR)/engine
+BOOTSTRAP_STATE := $(CURDIR)/state
+SECRETS_DIR := $(CURDIR)/secrets
+RECORDED_PROFILES := $(shell if test -f state; then sed -n 's/^profiles=//p' state; fi)
+COMPOSE_PROFILES := $(RECORDED_PROFILES)
+BOORU_DB_SERVER ?= postgres
+BOORU_COMPOSE = $(CONTAINER_ENGINE) compose
+SECRET_FILES = bash deploy/secret-files.sh
+CORE_REQUIRED_SECRETS = postgres_password postgres_migrator_password postgres_app_password nats_password
+DEPLOY_APP_SECRETS = api_admin_token api_client_token moebooru_service_api_key
+BOORU_SECRETS = moebooru_service_api_key moebooru_owner_password
+comma := ,
+.PHONY: bootstrap bootstrap-plan booru-plan application-secrets-init booru-secrets-init booru-image booru-provision core-up booru-up ingestion-up metadata-up ai-up bootstrap-check booru-image-check ingestion-check metadata-check
+bootstrap bootstrap-plan booru-plan application-secrets-init booru-secrets-init booru-image booru-provision core-up booru-up ingestion-up metadata-up ai-up bootstrap-check booru-image-check ingestion-check metadata-check:
+	@printf 'target %s\n' '$@' >> "$$FAKE_LOG"
+	@test "$${FAKE_FAIL_TARGET:-}" != '$@'
+include deploy/lifecycle.mk
+MAKE
+jq -n --arg root "$PWD" '{name:"booeluo-lifecycle-unit", services:{"moebooru-provision":{volumes:[{target:"/etc/booeluo/config.yaml",source:($root+"/deploy/moebooru/booeluo.booru.compose.yaml")}],environment:{MB_PROVISION_ADMIN_USER:"booeluo_processing"}},"db-provision":{environment:{PROVISION_HOST:"postgres",PROVISION_PORT:"5432",PROVISION_DATABASE:"booeluo_processing",PROVISION_ADMIN_USER:"booeluo_processing",PROVISION_ADOPT_OWNER:""}}},secrets:{booru_db_admin_password:{file:($root+"/secrets/postgres_password")}},volumes:{staging:{name:"booeluo-lifecycle-unit_staging"},"moebooru-data":{name:"booeluo-lifecycle-unit_moebooru-data"}}}' > "$FAKE_MODEL"
+cp "$FAKE_MODEL" good-model
+mk() { make -s --no-print-directory "$@"; }
+fail() { echo "lifecycle: $*" >&2; cat log output >&2; exit 1; }
+ok() { : >log; mk "$@" >output 2>&1 || fail "unexpected failure: $*"; }
+bad() { : >log; if mk "$@" >output 2>&1; then fail "unexpected success: $*"; fi; }
+no_targets() { if grep -q '^target ' log; then fail 'a mutating target was reached'; fi; }
+seq_targets() { local want=$1; [[ $(sed -n 's/^target //p' log | paste -sd ' ' -) == "$want" ]] || fail 'incorrect target order'; }
+bad install
+no_targets
+ok install-plan
+seq_targets 'bootstrap-plan booru-plan'
+FAKE_RESOURCES=occupied bad install INSTALL_CONFIRM=1
+no_targets
+FAKE_INSPECT_ERROR=1 bad install INSTALL_CONFIRM=1
+no_targets
+FAKE_VOLUME_NAMES=booeluo-lifecycle-unit_moebooru-data bad install INSTALL_CONFIRM=1
+no_targets
+bad install INSTALL_CONFIRM=1 POSTGRES_INSTANCES=0
+no_targets
+jq '.services["moebooru-provision"].environment.BOOELUO_BOORU_POSTGRES_HOST="external.example"' good-model > "$FAKE_MODEL"
+bad install INSTALL_CONFIRM=1
+no_targets
+jq '.volumes.staging.name="some-other-library"' good-model > "$FAKE_MODEL"
+bad install INSTALL_CONFIRM=1
+no_targets
+cp good-model "$FAKE_MODEL"
+ok -j4 install INSTALL_CONFIRM=1 AI_ON=true
+seq_targets 'bootstrap-plan booru-plan bootstrap application-secrets-init booru-secrets-init booru-image booru-provision core-up booru-up ingestion-up metadata-up ai-up'
+FAKE_FAIL_TARGET=booru-up bad install INSTALL_CONFIRM=1 AI_ON=true
+seq_targets 'bootstrap-plan booru-plan bootstrap application-secrets-init booru-secrets-init booru-image booru-provision core-up booru-up'
+bad up
+no_targets
+printf 'version=1\nproject=booeluo-lifecycle-unit\nsecrets_dir=%s/secrets\nprofiles=bundled-postgres,bundled-nats\n' "$PWD" > state
+bad install INSTALL_CONFIRM=1
+no_targets
+FAKE_MISSING_VOLUME=booeluo-lifecycle-unit_moebooru-data bad up
+no_targets
+rm secrets/moebooru_owner_password
+bad up
+[[ ! -e secrets/moebooru_owner_password ]] || fail 'regenerated a credential'
+printf 'restored\n' >secrets/moebooru_owner_password; chmod 644 secrets/moebooru_owner_password
+ok up AI_ON=true
+seq_targets 'bootstrap-check booru-image-check core-up booru-up ingestion-up metadata-up ai-up'
+ok down
+[[ $(tail -n1 log) == 'engine compose down --timeout 60' ]] || fail 'down was not volume-preserving'
+ok status
+ok logs SERVICE=api LOG_TAIL=20
+bad logs SERVICE=--follow
+ok verify AI_ON=true
+seq_targets 'ingestion-check metadata-check'
+bad upgrade
+no_targets
+ok upgrade UPGRADE_CONFIRM=1
+seq_targets 'bootstrap-check booru-image bootstrap-check booru-image-check core-up booru-up ingestion-up metadata-up'
+# Project mismatch cannot lead to a down/upgrade on another project.
+sed -i 's/project=booeluo-lifecycle-unit/project=other/' state
+bad down
+! grep -q 'compose down' log || fail 'stopped wrong project'
+printf '%s\n' 'lifecycle: guard and orchestration checks passed (no containers started)'

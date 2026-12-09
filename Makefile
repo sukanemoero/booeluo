@@ -134,16 +134,23 @@ vet:
 test:
 	BOOELUO_BOOTSTRAP_TEST_ENGINE=$${BOOELUO_BOOTSTRAP_TEST_ENGINE:-$(CONTAINER_ENGINE)} $(GO) test ./...
 
-# Both engines use the same deployment tests; an absent Compose provider is
-# a failure here rather than the optional skip used by the general Go suite.
-.PHONY: test-deployment test-deployment-live deployment-prepare bootstrap-recover
-test-deployment:
-	$(CONTAINER_ENGINE) compose version
+# Host-only orchestration tests can run without a container engine or Go.
+.PHONY: test-deployment-unit test-deployment test-deployment-live test-deployment-stack deployment-prepare bootstrap-recover
+test-deployment-unit:
 	bash tests/deployment/secret-files.sh
 	bash tests/deployment/core-startup.sh
 	bash tests/deployment/runtime-startup.sh
+	bash tests/deployment/lifecycle.sh
+
+# Both engines use the same Compose/model tests; a missing provider fails here.
+test-deployment: test-deployment-unit
+	$(CONTAINER_ENGINE) compose version
 	BOOELUO_BOOTSTRAP_TEST_ENGINE=$(CONTAINER_ENGINE) $(GO) test -count=1 ./tests/bootstrap/...
 	$(MAKE) compose-config
+
+# Full local-library lifecycle and verified upload; Docker gate for now.
+test-deployment-stack:
+	CONTAINER_ENGINE=$(CONTAINER_ENGINE) bash tests/deployment/live-stack.sh
 
 # Live infrastructure test: unique disposable project, never the real stack.
 test-deployment-live:
@@ -568,6 +575,9 @@ include deploy/moebooru/booru.mk
 # docs/operations.md#backup-and-restore).
 include deploy/backup/backup.mk
 compose-config: booru-compose-config
+
+# Operator lifecycle; reuse the above service and backup entry points.
+include deploy/lifecycle.mk
 
 # ---- Web UI (web/; React + TypeScript + Vite, pnpm). docs/ui-development.md.
 # web-e2e runs Playwright against a running API (default the local mock

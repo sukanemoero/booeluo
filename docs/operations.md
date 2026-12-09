@@ -82,6 +82,20 @@ The install sequence (`make application-secrets-init`, `make bootstrap`, `make c
 
 The `compose-*` targets use Podman by default (`podman compose`, which delegates to the installed compose provider). Set `CONTAINER_ENGINE=docker` to use Docker Compose. The compose provider must be Docker Compose v2.20.2 or later, because the Compose file uses `depends_on.required`.
 
+### Complete library lifecycle
+
+| Command | Scope / safety |
+|---|---|
+| `make doctor` | Engine, Compose, Buildx (Docker), redacted effective project/topology; no container starts or builds |
+| `make install-plan` / `make install INSTALL_CONFIRM=1` | New bundled topology only; refuses recorded state, pre-existing project resources, custom Compose files or external databases |
+| `make up` | Recorded installed library, checks existing volumes and credentials; core, Booru, ingestion, metadata, then optional AI |
+| `make down` / `make restart` | Stop API/schedulers and workers before removing the project containers; volumes kept; restart causes downtime |
+| `make status` / `make logs SERVICE=api LOG_TAIL=100` | All known profiles including stopped AI workers; logs may contain sensitive operational detail, redact before sharing |
+| `make verify` | Required role readiness, Booru HTTP and ingestion/metadata feature probes; AI role readiness if configured; no test upload or provider request |
+| `make upgrade UPGRADE_CONFIRM=1` | Rebuild Moebooru and role images from the checked-out revision after a verified backup; no Git operation, credential rotation or implicit DB role provisioning |
+
+Use the same engine, Compose project, state and secrets for every command. The convenience installer cannot safely resume a partially created library: inspect the failure and use bootstrap recovery or the explicit remaining setup/provisioning steps. The old granular commands are still supported for external or independently hosted components and recovery. If Compose cannot render, use the selected engine's project-filtered `ps -a` and logs to diagnose, rather than deleting resources. Keep `BOOTSTRAP_TRANSITION` and legacy settings out of ordinary lifecycle operations. A healthy core does not imply the scanner, Booru or paid AI providers work.
+
 [deploy/compose.yaml](../deploy/compose.yaml) defines:
 
 | Service | What it is |

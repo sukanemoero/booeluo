@@ -6,7 +6,7 @@ Install and configure booeluo with Docker or Podman. The current `main` baseline
 
 - Linux x86_64, approximately 8 GB of RAM or more, and sufficient disk space for images and containers.
 - Docker with Docker Compose v2.20.2 or later and Buildx, or Podman with Docker Compose v2.20.2 or later as the Compose provider.
-- Git, GNU Make, Bash 4+, curl and vi. The API examples in [Getting Started](started.md) additionally use jq and file; use curl 7.76 or later for `--fail-with-body`.
+- Git, GNU Make, Bash 4+, curl, jq and vi. The API examples in [Getting Started](started.md) additionally use file; use curl 7.76 or later for `--fail-with-body`. The lifecycle commands use jq to inspect the effective Compose model without printing it.
 
 PostgreSQL, NATS JetStream and Moebooru are provided by the container stack. A separate database installation, Go, Python and frontend build tools are not required for this guide.
 
@@ -485,6 +485,25 @@ make bootstrap-plan POSTGRES_INSTANCES=1 NATS_INSTANCES=1
 
 Choose the counts for your deployment. Before applying the plan, verify the project name, effective PostgreSQL and NATS endpoints, Booru database endpoint, selected secrets directory, state and existing volumes. For the default shared local deployment, Processing and Booru use `postgres:5432` (separate databases), and Processing uses `nats://nats:4222`. A plan can be valid while targeting an external Booru database; check that this is intentional. Shell variables override applicable file settings. If the plan is refused or shows unexpected resources, stop and see [Cleanup and reinstall](operations.md#cleanup). Never delete data just to pass a check.
 
+### Standard local installation (short path)
+
+For a **new** project using the bundled PostgreSQL and NATS servers, a local Moebooru and the standard Compose files, these commands replace the granular bootstrap and service start steps below:
+
+```bash
+export CONTAINER_ENGINE=docker
+make doctor
+make install-plan POSTGRES_INSTANCES=1 NATS_INSTANCES=1
+# Only after reviewing the plan (same environment, project and counts):
+make install INSTALL_CONFIRM=1 POSTGRES_INSTANCES=1 NATS_INSTANCES=1
+make verify
+```
+
+Use `POSTGRES_INSTANCES=2` in both commands for separate local database servers. The installer requires a new project, no recorded state or existing project resources, the standard local Booru database configuration and project-owned volumes. It explicitly provisions the two databases, creates missing credentials add-only, builds the images and starts the storage chain before optional AI. Keep AI disabled for the first core smoke test, unless you intentionally configured provider keys and authorized the pending work. A scanner with unavailable/stale signatures can make `make verify` fail while the worker process stays healthy; resolve it without weakening the upload gate.
+
+If any step fails, preserve the state, volumes and secrets and use the granular recovery procedure; do not rerun `install` over the resulting partial installation. For external services, custom Compose commands/overrides, legacy role adoption or other advanced topologies use the granular instructions. Never run multiple lifecycle mutations concurrently. Select a dedicated secrets directory for each project. `make up` is the subsequent startup command for a fully installed, recorded library; it never creates database roles.
+
+### Granular installation / advanced topology
+
 Continue only when the plan matches your intended deployment and has no `REFUSED` line:
 
 ```bash
@@ -604,23 +623,21 @@ Continue to [Getting Started](started.md) for upload, processing progress, AI re
 
 ## 6. Operations
 
-### Start
+### Start and stop
+
+For an installed local library with its recorded topology, original secrets and data volumes:
 
 ```bash
-make compose-up
-make booru-up
-make ingestion-up
-make metadata-up
+make up
+make status
+make verify
+make logs SERVICE=api LOG_TAIL=100
+make down
 ```
 
-### Stop
+`make restart` performs a full stop/start (service interruption). `make down` stops the API/schedulers, then workers, then removes the Compose containers/network while keeping every volume and image. `make up` checks the recorded topology, secrets and original/staging volumes, starts core and storage before optional AI, and never runs a privileged provisioner. If AI activation fails, the command is nonzero and the core-only recovery path remains available. `make verify` is a dependency probe, not end-to-end acceptance. Advanced/remote storage layouts retain the individual `compose-*`, `booru-*`, `ingestion-*` and `metadata-*` targets.
 
-```bash
-make metadata-down
-make ingestion-down
-make booru-down
-make compose-down
-```
+After a verified backup and review of release/migration notes, `make upgrade UPGRADE_CONFIRM=1` rebuilds the checked-out revision and runs the normal startup path. It does not fetch or merge Git commits, restore data, rotate credentials or bypass a failed migration.
 
 ### Apply a setting change
 
