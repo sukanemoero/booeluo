@@ -179,6 +179,7 @@ type tagValue struct {
 	Tag       string `json:"tag"`
 	Namespace string `json:"namespace"`
 	Action    string `json:"action"`
+	Origin    string `json:"origin"`
 }
 
 // captionValue is a caption observation's value. Human and API captions
@@ -253,11 +254,17 @@ func Fuse(obs []Obs, p Policy) Fused {
 	var caption, humanCaption *Caption
 	classifications := map[string]Classification{}
 
-	for _, o := range latestFirst(obs) {
+	ordered := latestFirst(obs)
+	ratingRequests := currentRatingRequests(ordered)
+	for _, o := range ordered {
 		switch o.Kind {
 		case evidence.KindTag, evidence.KindTechnicalTag:
 			var v tagValue
 			if json.Unmarshal(o.Value, &v) != nil || v.Tag == "" || len(v.Tag) > 256 {
+				continue
+			}
+			if v.Origin == "content_rating" && o.SourceKind == evidence.SourceModel &&
+				!currentRatingTag(o, v, ratingRequests) {
 				continue
 			}
 			if v.Namespace == "" {

@@ -64,8 +64,8 @@ func Decode(raw json.RawMessage) (Summary, []string) {
 	s := Default()
 	s.AnalysisState = "failed"
 	var v struct {
-		Rating     string    `json:"rating"`
-		Categories *[]string `json:"categories"`
+		Rating     string          `json:"rating"`
+		Categories json.RawMessage `json:"categories"`
 	}
 	if json.Unmarshal(raw, &v) != nil || rank(v.Rating) < 0 {
 		return s, nil
@@ -75,25 +75,71 @@ func Decode(raw json.RawMessage) (Summary, []string) {
 		s.DetailState = "skipped"
 		return s, nil
 	}
+	// Decode detail independently: a wrong JSON type must not discard a
+	// valid rating. An empty array is a valid result; null/missing is not.
 	s.DetailState = "failed"
-	if v.Categories == nil || len(*v.Categories) > len(Categories()) {
+	var categories []string
+	if json.Unmarshal(v.Categories, &categories) != nil {
 		return s, nil
 	}
-	allowed := map[string]bool{}
+	tags, ok := normalizeCategories(categories)
+	if !ok {
+		return s, nil
+	}
+	s.DetailState = "succeeded"
+	return s, tags
+}
+
+// HasDetails is true only for a valid, completed high-rating analysis.
+func (s Summary) HasDetails() bool {
+	return s.Valid() && s.AnalysisState == "succeeded" && s.DetailState == "succeeded" && rank(s.Rating) >= 2
+}
+
+// IsCategory checks the fixed non-graphic classification vocabulary.
+func IsCategory(tag string) bool {
 	for _, c := range Categories() {
-		allowed[c] = true
+		if c == tag {
+			return true
+		}
+	}
+	return false
+}
+
+func normalizeCategories(categories []string) ([]string, bool) {
+	if categories == nil || len(categories) > len(Categories()) {
+		return nil, false
 	}
 	seen := map[string]bool{}
-	tags := make([]string, 0, len(*v.Categories))
-	for _, c := range *v.Categories {
-		if !allowed[c] || seen[c] {
-			return s, nil
+	tags := make([]string, 0, len(categories))
+	for _, c := range categories {
+		if !IsCategory(c) || seen[c] {
+			return nil, false
 		}
 		seen[c] = true
 		tags = append(tags, c)
 	}
 	sort.Strings(tags)
-	s.DetailState = "succeeded"
+	return tags, true
+}
+
+// NormalizeResult revalidates the optional provider result at the evidence
+// boundary. Invalid extension data must not poison ordinary vision output.
+// A caller must omit the observation extension entirely when raw is absent.
+func NormalizeResult(raw []byte, categories []string) (Summary, []string) {
+	var s Summary
+	if json.Unmarshal(raw, &s) != nil || !s.Valid() {
+		s = Default()
+		s.AnalysisState = "failed"
+		return s, nil
+	}
+	if !s.HasDetails() {
+		return s, nil
+	}
+	tags, ok := normalizeCategories(categories)
+	if !ok {
+		s.DetailState = "failed"
+		return s, nil
+	}
 	return s, tags
 }
 

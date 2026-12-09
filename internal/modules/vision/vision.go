@@ -27,6 +27,7 @@ import (
 	"log/slog"
 
 	"github.com/sukanemoero/booeluo/internal/core/content"
+	"github.com/sukanemoero/booeluo/internal/core/contentrating"
 	"github.com/sukanemoero/booeluo/internal/core/evidence"
 	"github.com/sukanemoero/booeluo/internal/core/jobs"
 	"github.com/sukanemoero/booeluo/internal/core/provider"
@@ -219,8 +220,18 @@ func Observations(ref content.RevisionRef, artifactID, profileID, requestRef str
 	c := r.Classification
 	cv := map[string]any{"taxonomy": provider.TaxonomyVersion, "domain": c.Domain,
 		"medium": c.Medium, "subjects": c.Subjects, "composition": c.Composition}
+	var ratingTags []string
 	if len(r.ContentRating) != 0 {
-		cv["nsfw"] = json.RawMessage(r.ContentRating)
+		summary, tags := contentrating.NormalizeResult(r.ContentRating, r.ContentRatingTags)
+		cv["nsfw"] = summary
+		// The request reference binds category evidence to the same analysis
+		// as the classification. Do not emit unbound category tags.
+		if requestRef != "" {
+			ratingTags = tags
+		} else if summary.HasDetails() {
+			summary.DetailState = "failed"
+			cv["nsfw"] = summary
+		}
 	}
 	if c.Understanding != nil {
 		u, err := provider.NormalizeUnderstanding(*c.Understanding)
@@ -262,7 +273,16 @@ func Observations(ref content.RevisionRef, artifactID, profileID, requestRef str
 		return nil, err
 	}
 	out = append(out, o)
+	// Prefer category provenance for exact duplicates in the same result.
+	// Ordinary vision tags outside this validated category list are unchanged.
+	detail := make(map[string]bool, len(ratingTags))
+	for _, tag := range ratingTags {
+		detail[tag] = true
+	}
 	for _, tag := range r.Tags {
+		if detail[tag] {
+			continue
+		}
 		if o, err = mk(evidence.KindTag, map[string]any{"tag": tag, "namespace": "general", "origin": "vision"}); err != nil {
 			return nil, err
 		}
@@ -270,15 +290,7 @@ func Observations(ref content.RevisionRef, artifactID, profileID, requestRef str
 	}
 	// Reuse the existing unscored candidate and human correction policy.
 	// No guessed confidence and no direct Booru mutation.
-	seen := make(map[string]bool, len(r.Tags))
-	for _, tag := range r.Tags {
-		seen[tag] = true
-	}
-	for _, tag := range r.ContentRatingTags {
-		if seen[tag] {
-			continue
-		}
-		seen[tag] = true
+	for _, tag := range ratingTags {
 		if o, err = mk(evidence.KindTag, map[string]any{"tag": tag, "namespace": "general", "origin": "content_rating"}); err != nil {
 			return nil, err
 		}
