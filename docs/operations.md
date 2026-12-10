@@ -1018,6 +1018,11 @@ make restart SERVICE=api CHECK=1
 make down CHECK=1
 ```
 
+Bootstrap resolves and validates the requested PostgreSQL/NATS counts and
+profiles before running the common gate. `make bootstrap CHECK=1` and
+`make bootstrap-recover CHECK=1` validate that exact plan, including the
+recovery guard, without applying it.
+
 CHECK=1 must be used with an explicitly supported target. It cannot create
 containers, pull/build images, prepare credentials, run migrations or perform
 a live smoke test. An unsupported goal is rejected, including mixed goals.

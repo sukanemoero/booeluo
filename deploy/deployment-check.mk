@@ -24,7 +24,6 @@ define deploy-gate
 	@bash deploy/deployment-check.sh '$@' '$(CONTAINER_ENGINE)' '$(GO)' '$(3)' '$(4)' -- env COMPOSE_PROFILES='$(2)' $(1)
 endef
 GATE_CORE = $(call deploy-gate,$(CORE_COMPOSE),$(CORE_PROFILES),pin,wait)
-GATE_INFRA = $(call deploy-gate,$(CORE_COMPOSE),$(CORE_INFRA_PROFILES),none,wait)
 GATE_AI = $(call deploy-gate,$(COMPOSE),$(UP_PROFILES),pin,wait)
 GATE_BOORU = $(call deploy-gate,$(BOORU_COMPOSE),$(call BOORU_PROFILES,booru),none,wait)
 GATE_PROVISION = $(call deploy-gate,$(BOORU_PROVISION_ENV) $(BOORU_COMPOSE),$(call BOORU_PROFILES,booru-provision),none,wait)
@@ -68,8 +67,7 @@ help:
 ifeq ($(CHECK),1)
 .PHONY: $(DEPLOY_CHECK_GOALS)
 bootstrap bootstrap-recover:
-	$(GATE_INFRA)
-	@$(MAKE) CHECK=0 bootstrap-plan $(if $(filter bootstrap-recover,$@),BOOTSTRAP_RECOVER=1)
+	@$(if $(filter bootstrap-recover,$@),BOOTSTRAP_RECOVER=1 )$(BOOTSTRAP) validate
 	$(check-complete)
 
 compose-up core-up:
