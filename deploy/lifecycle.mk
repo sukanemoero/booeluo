@@ -11,7 +11,7 @@ LOG_TAIL ?= 100
 # The rendered model can contain private settings. Never print it or store it
 # in an artifact. mktemp creates a private file; cleanup also on failure.
 # The guard inspects the exact effective project and volume names.
-.PHONY: library-guard library-existing library-start library-fresh library-install-options
+.PHONY: library-guard library-existing library-existing-plan library-start library-fresh library-install-options library-destructive-plan
 library-guard:
 	@set -eu; umask 077; model=$$(mktemp); trap 'rm -f -- "$$model"' EXIT; \
 	  $(LIBRARY_COMPOSE) config --format json >"$$model"; \
@@ -31,13 +31,16 @@ library-fresh: library-install-options
 
 # No privileged provisioning or secret creation on an existing library.
 # Also fail before touching services if an original/staging volume is absent.
-library-existing:
+library-existing-plan:
 	@test -f '$(BOOTSTRAP_STATE)' || { echo 'up: no recorded topology; use install-plan for a new library or the documented recovery procedure' >&2; exit 1; }
 	@test '$(COMPOSE_PROFILES)' = '$(RECORDED_PROFILES)' || { echo 'up: use the recorded infrastructure profiles; unset a conflicting COMPOSE_PROFILES' >&2; exit 1; }
 	@test '$(BOOTSTRAP_TRANSITION)' != 1 && test '$(BOOTSTRAP_RECOVER)' != 1 && test '$(BOOELUO_LEGACY_SUPERUSER)' != 1 || { echo 'up: legacy/transition/recovery must be run explicitly' >&2; exit 1; }
 	@test '$(PROCESSING_DB_PREFLIGHT)' != 0 || { echo 'up: do not bypass the database preflight' >&2; exit 1; }
 	@$(MAKE) library-guard GUARD_MODE=existing
 	@$(MAKE) bootstrap-check
+	$(call require-secret-files,$(sort $(CORE_REQUIRED_SECRETS) $(DEPLOY_APP_SECRETS) $(BOORU_SECRETS)))
+
+library-existing: library-existing-plan
 	@$(SECRET_FILES) prepare '$(SECRETS_DIR)' $(sort $(CORE_REQUIRED_SECRETS) $(DEPLOY_APP_SECRETS) $(BOORU_SECRETS))
 
 # Run storage before enabling optional AI. A failed AI activation is an error,
@@ -49,16 +52,14 @@ library-start:
 	@$(MAKE) ingestion-up
 	@$(MAKE) metadata-up
 	$(if $(AI_ON),@$(MAKE) ai-up)
+	@$(MAKE) status
 	@echo 'library: startup complete; run make verify for feature dependencies and the separate upload acceptance test.'
 
 .PHONY: doctor install-plan install up down restart status logs verify upgrade
 # Read-only diagnostics: no builds, pulls, secrets initialization or provider calls.
 doctor:
+	$(GATE_LIBRARY)
 	@command -v jq >/dev/null || { echo 'doctor: jq is required for deployment diagnostics' >&2; exit 1; }
-	$(CONTAINER_ENGINE) version
-	$(CONTAINER_ENGINE) info >/dev/null
-	$(CONTAINER_ENGINE) compose version
-	$(if $(filter docker,$(notdir $(CONTAINER_ENGINE))),$(CONTAINER_ENGINE) buildx version)
 	@$(MAKE) library-guard GUARD_MODE=scope
 	@$(MAKE) bootstrap-plan
 	@$(MAKE) booru-plan
@@ -69,7 +70,9 @@ install-plan: library-fresh
 	@$(MAKE) booru-plan BOORU_DB_SERVER='$(INSTALL_SERVER)'
 	@echo 'install-plan: review the local database targets and project above; make install INSTALL_CONFIRM=1 applies this fresh-only plan.'
 
+ifneq ($(CHECK),1)
 install:
+	$(GATE_LIBRARY)
 	@test '$(INSTALL_CONFIRM)' = 1 || { echo 'install: review make install-plan, then run make install INSTALL_CONFIRM=1 (same topology/settings)' >&2; exit 1; }
 	@$(MAKE) install-plan
 	@$(MAKE) bootstrap BOOTSTRAP_FRESH_ONLY=1 POSTGRES_INSTANCES='$(INSTALL_PG)' NATS_INSTANCES='$(INSTALL_NATS)'
@@ -78,27 +81,51 @@ install:
 	@$(MAKE) booru-image
 	@$(MAKE) booru-provision BOORU_DB_SERVER='$(INSTALL_SERVER)'
 	@$(MAKE) library-start BOORU_DB_SERVER='$(INSTALL_SERVER)'
+endif
 
-up: library-existing
+ifneq ($(CHECK),1)
+up:
+	$(GATE_LIBRARY)
+	@$(MAKE) library-existing
 	@$(MAKE) booru-image-check
 	@$(MAKE) library-start
+endif
 
 # Include all known profiles so disabling AI does not leave old semantic
 # containers behind. Never remove volumes, images or unrelated orphans.
+ifneq ($(CHECK),1)
 down:
+	$(GATE_CONTROL)
 	@$(MAKE) library-guard GUARD_MODE=scope
 	$(LIBRARY_COMPOSE) stop --timeout 60 api coordinator outbox
 	$(LIBRARY_COMPOSE) stop --timeout 60 worker-ingestion worker-metadata worker-attributes worker-vision worker-embedding
 	$(LIBRARY_COMPOSE) down --timeout 60
+endif
 
-restart: library-existing
+ifneq ($(CHECK),1)
+restart:
+ifneq ($(strip $(SERVICE)),)
+	$(GATE_CONTROL)
+	@$(MAKE) library-guard GUARD_MODE=scope
+	@bash deploy/lifecycle-control.sh restart '$(SERVICE)' '$(AI_ENABLED)' -- env $(LIBRARY_COMPOSE)
+else
+	$(GATE_LIBRARY)
+	@$(MAKE) library-existing
 	@$(MAKE) booru-image-check
 	@$(MAKE) down
 	@$(MAKE) up
+endif
+endif
 
 status:
-	@$(MAKE) library-guard GUARD_MODE=scope
+	@$(MAKE) library-guard GUARD_MODE=scope >&2
+ifeq ($(FORMAT),json)
+	@set -e; umask 077; output=$(mktemp); trap 'rm -f -- "$output"' EXIT; \
+	  $(LIBRARY_COMPOSE) ps -a --format json >"$output"; \
+	  jq -es 'flatten | if all(.[]; type == "object" and (.Name | type == "string") and (.Service | type == "string")) then map({name:.Name,service:.Service,state:.State,health:.Health,exit_code:.ExitCode}) else error("unsupported Compose ps JSON format") end' "$output"
+else
 	$(LIBRARY_COMPOSE) ps -a
+endif
 
 logs:
 	@$(MAKE) library-guard GUARD_MODE=scope
@@ -121,8 +148,56 @@ verify:
 
 # Upgrade the checked-out revision only, after a verified backup. No git
 # pull, database-role provisioning, credential rotation or destructive cleanup.
+ifneq ($(CHECK),1)
 upgrade:
+	$(GATE_LIBRARY)
 	@test '$(UPGRADE_CONFIRM)' = 1 || { echo 'upgrade: take and verify a backup, review release notes, then set UPGRADE_CONFIRM=1' >&2; exit 1; }
 	@$(MAKE) library-existing
 	@$(MAKE) booru-image
 	@$(MAKE) up
+endif
+
+# Non-destructive lifecycle helpers; keep the original whole-library restart
+# semantics and use targeted restart for a single existing runtime service.
+.PHONY: start stop rebuild redeploy reset cleanup stats
+ifneq ($(CHECK),1)
+start stop:
+	$(GATE_CONTROL)
+	@$(MAKE) library-guard GUARD_MODE=scope
+	@bash deploy/lifecycle-control.sh '$@' '$(SERVICE)' '$(AI_ENABLED)' -- env $(LIBRARY_COMPOSE)
+
+rebuild:
+	$(require-library-scope)
+	$(GATE_LIBRARY)
+	@$(MAKE) library-guard GUARD_MODE=scope
+	@$(MAKE) booru-image
+	$(LIBRARY_COMPOSE) build migrate api coordinator outbox worker-embedding worker-ingestion worker-metadata $(if $(AI_ON),worker-attributes worker-vision)
+
+redeploy:
+	$(require-library-scope)
+	@$(MAKE) redeploy CHECK=1
+	@$(MAKE) library-existing
+	@$(MAKE) rebuild
+	@$(MAKE) down
+	@$(MAKE) up
+
+# Never ship a volume-deletion path without isolated live acceptance.
+reset cleanup:
+	@echo '$@: destructive apply is disabled. Review make $@ CHECK=1; preserve backups and volumes.' >&2
+	@exit 1
+endif
+
+# Display only safe resource names. No model/env dump and no volume deletion.
+library-destructive-plan:
+	@$(MAKE) library-guard GUARD_MODE=scope
+	@set -eu; umask 077; model=$$(mktemp); trap 'rm -f -- "$$model"' EXIT; \
+	  $(LIBRARY_COMPOSE) config --format json >"$$model"; \
+	  jq -r '. as $$m | "Project: " + .name, (.volumes // {} | to_entries[] | "Volume: " + (.value.name // ($$m.name + "_" + .key)) + (if .value.external == true then " (external; protected)" else " (review ownership; protected)" end))' "$$model"
+	$(LIBRARY_COMPOSE) ps -a
+	@echo 'All volumes, secrets, external services and backups remain untouched.'
+
+stats:
+	@$(MAKE) library-guard GUARD_MODE=scope
+	@case '$(SERVICE)' in -*|*[!a-zA-Z0-9_-]*) echo 'SERVICE must be a single Compose service name' >&2; exit 1;; esac
+	@set -eu; ids=$($(LIBRARY_COMPOSE) ps -q $(SERVICE)); \
+	  if [ -z "$$ids" ]; then echo 'No running project containers'; else $(CONTAINER_ENGINE) stats --no-stream $$ids; fi

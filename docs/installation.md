@@ -33,7 +33,7 @@ cp -n deploy/.env.example deploy/.env
 cp -n deploy/config/booeluo.compose.yaml deploy/config/booeluo.local.yaml
 ```
 
-Run the remaining commands from the repository root. Preserve existing local configuration. With rootless Podman, use a normal logged-in systemd user session rather than mixing rootless and sudo commands. Verify the selected engine before creating data:
+Run the remaining commands from the repository root. Preserve existing local configuration. With rootless Podman, use a normal logged-in systemd user session rather than mixing rootless and sudo commands. Verify the selected engine before creating data. Use `make doctor` for a read-only diagnostic, or `make install CHECK=1` after configuring the deployment to validate the fresh-install plan. Deployment targets also run the mandatory preflight automatically. See [Deployment validation and lifecycle](operations.md#deployment-validation-and-lifecycle).
 
 ```bash
 ${CONTAINER_ENGINE:-podman} info >/dev/null

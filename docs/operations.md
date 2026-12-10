@@ -996,3 +996,64 @@ an established deployment is required. If health still fails, inspect logs
 rather than repeatedly restarting without fixing the cause.
 
 References: [Compose bind syntax](https://docs.docker.com/reference/compose-file/services/#volumes), [Compose secrets](https://docs.docker.com/compose/how-tos/use-secrets/), [Podman volume labels](https://docs.podman.io/en/latest/markdown/podman-run.1.html).
+
+
+## Deployment validation and lifecycle
+
+The selected Docker/Podman engine and effective Compose provider/model are
+checked before deployment and container-management operations. The Go build
+image is pinned to the version in go.mod; a host Go installation is required
+for developer checks, not normal container deployments. The gate reports
+stable step IDs, failures and blocked dependencies without dumping secrets or
+the rendered Compose model. It is not evidence of real container readiness.
+
+Run the same static/engine checks without applying changes:
+
+```bash
+make compose-up CHECK=1
+make install CHECK=1
+make up CHECK=1
+make redeploy CHECK=1
+make restart SERVICE=api CHECK=1
+make down CHECK=1
+```
+
+CHECK=1 must be used with an explicitly supported target. It cannot create
+containers, pull/build images, prepare credentials, run migrations or perform
+a live smoke test. An unsupported goal is rejected, including mixed goals.
+Normal deployment still runs the existing database, credential, AI and
+health/readiness gates. Static checks cannot prove ports, external service
+connectivity, live DNS or mount permissions; use the isolated
+test-deployment-live / test-deployment-stack and make verify separately.
+
+```bash
+make help
+make doctor
+make status
+make status FORMAT=json
+make logs SERVICE=api
+make stats
+make stop SERVICE=worker-embedding
+make start SERVICE=worker-embedding
+make restart SERVICE=api
+make rebuild
+make redeploy
+```
+
+Start/stop and targeted restart select only existing long-running project
+services, never one-shot provisioning or migration services. Disabled semantic
+workers are excluded from start/restart; use up to apply configuration changes
+rather than restarting a container with old settings. Rebuild and redeploy
+are whole-library operations and reject SERVICE. The previous
+whole-library restart behavior is retained. Rebuild builds images without
+restarting containers; redeploy rebuilds then uses the guarded down/up path,
+preserving data. Never use a different engine/context to manage the same
+installation. A failed deployment is not automatically rolled back or
+cleaned up; inspect status/logs and recover according to the existing guide.
+
+Destructive reset/cleanup are deliberately plan-only pending dedicated
+backup/restore and deletion acceptance; make reset CHECK=1 and
+make cleanup CHECK=1 list configured volumes and project containers without
+deleting anything. The apply commands fail closed. Do not use a global prune
+or remove external/shared storage. Existing backup/restore procedures remain
+the authoritative data-protection paths.

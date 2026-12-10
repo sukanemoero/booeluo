@@ -21,6 +21,13 @@ before=$(digest)
 cat > "$engine" <<'FAKE'
 #!/usr/bin/env bash
 set -eu
+# Read-only diagnostics are covered by deployment-check.sh; preserve the
+# operation log below for the original mutation/order assertions.
+case "$1" in version|info) exit 0;; esac
+case " $* " in
+  *" version "*|*" config --quiet "*|*" ps -a "*) exit 0;;
+  *" up --help "*) printf '%s\n' '  --wait   Wait' '  --wait-timeout int'; exit 0;;
+esac
 printf '%s profiles=%s\n' "$*" "${COMPOSE_PROFILES:-}" >> "$FAKE_LOG"
 [[ "$1" == compose ]] || exit 99
 shift

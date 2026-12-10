@@ -43,11 +43,15 @@ processing-db-secrets:
 	@$(SECRET_FILES) init '$(SECRETS_DIR)' $(PROCESSING_DB_SECRETS)
 
 # --no-deps: never starts (or creates) a database server; -T: no TTY.
-processing-db-provision: processing-db-secrets
+ifneq ($(CHECK),1)
+processing-db-provision:
+	$(GATE_DB)
+	@$(MAKE) processing-db-secrets
 	@$(SECRET_FILES) prepare '$(SECRETS_DIR)' postgres_password $(PROCESSING_DB_SECRETS)
 	@test -e '$(SECRETS_DIR)/postgres_password' || { echo "$(SECRETS_DIR)/postgres_password (administrator) is missing"; exit 1; }
 	COMPOSE_PROFILES=$(COMPOSE_PROFILES) BOOELUO_PROVISION_ADOPT_OWNER='$(ADOPT_OWNER)' \
 	  $(CORE_COMPOSE) run --rm --no-deps -T db-provision apply
+endif
 
 processing-db-check:
 	@$(SECRET_FILES) prepare '$(SECRETS_DIR)' postgres_password $(PROCESSING_DB_SECRETS)

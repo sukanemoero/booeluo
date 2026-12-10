@@ -82,9 +82,12 @@ booru-plan:
 booru-secrets-init:
 	@$(SECRET_FILES) init '$(SECRETS_DIR)' $(BOORU_SECRETS)
 
+ifneq ($(CHECK),1)
 booru-image:
+	$(GATE_BOORU)
 	$(CONTAINER_ENGINE) $(BOORU_BUILD) --platform linux/amd64 $(BOORU_BUILD_FLAGS) \
 	  --build-context moebooru=deploy/moebooru -f deploy/moebooru/Containerfile -t '$(MOEBOORU_IMAGE)' .
+endif
 
 # Fail before trying to provision or start a local-only image that was not built.
 .PHONY: booru-image-check
@@ -97,18 +100,27 @@ booru-require-admin:
 
 # Explicit, one-shot, with the server's administrative credential. Starts
 # the selected bundled server if needed (its profile must be active).
+ifneq ($(CHECK),1)
 booru-provision: booru-require-admin booru-image-check
+	$(GATE_PROVISION)
 	@$(SECRET_FILES) prepare '$(SECRETS_DIR)' '$(BOORU_DB_ADMIN_SECRET)' moebooru_owner_password moebooru_app_password
 	@$(PREPARE_OPTIONAL_SECRETS)
 	COMPOSE_PROFILES='$(call BOORU_PROFILES,booru-provision)' $(BOORU_PROVISION_ENV) $(BOORU_COMPOSE) run --rm moebooru-provision
+endif
 
+ifneq ($(CHECK),1)
 booru-up: booru-image-check
+	$(GATE_BOORU)
 	@$(SECRET_FILES) prepare '$(SECRETS_DIR)' $(BOORU_SECRETS)
 	@$(PREPARE_OPTIONAL_SECRETS)
 	COMPOSE_PROFILES='$(call BOORU_PROFILES,booru)' $(BOORU_COMPOSE) up -d $(DEPLOY_WAIT) moebooru
+endif
 
+ifneq ($(CHECK),1)
 booru-down:
+	$(GATE_BOORU)
 	COMPOSE_PROFILES='$(call BOORU_PROFILES,booru)' $(BOORU_COMPOSE) rm -s -f moebooru moebooru-setup
+endif
 
 booru-check:
 	@$(SECRET_FILES) prepare '$(SECRETS_DIR)' $(BOORU_SECRETS)

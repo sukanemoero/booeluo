@@ -6,7 +6,8 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/booeluo-lifecycle-unit.XXXXXX")
 trap 'rm -rf -- "$work"' EXIT
 cd "$work"
 mkdir deploy secrets
-cp "$root/deploy/lifecycle.mk" "$root/deploy/lifecycle-guard.sh" "$root/deploy/secret-files.sh" deploy/
+cp "$root/deploy/lifecycle.mk" "$root/deploy/lifecycle-guard.sh" "$root/deploy/secret-files.sh" "$root/deploy/deployment-check.mk" "$root/deploy/deployment-check.sh" "$root/deploy/lifecycle-control.sh" deploy/
+cp "$root/go.mod" "$root/go.sum" "$root/Dockerfile" .
 chmod 700 secrets
 for n in postgres_password postgres_migrator_password postgres_app_password nats_password api_admin_token api_client_token moebooru_service_api_key moebooru_owner_password; do
   printf 'test-%s\n' "$n" >"secrets/$n"; chmod 644 "secrets/$n"
@@ -15,6 +16,11 @@ export FAKE_LOG=$work/log FAKE_MODEL=$work/model.json
 cat > engine <<'FAKE'
 #!/usr/bin/env bash
 set -eu
+case "$1" in version|info) exit 0;; esac
+case " $* " in
+  *" version "*|*" config --quiet "*) exit 0;;
+  *" up --help "*) printf '%s\n' '  --wait   Wait' '  --wait-timeout int'; exit 0;;
+esac
 printf 'engine %s\n' "$*" >> "$FAKE_LOG"
 case "$*" in
   'compose config --format json') cat "$FAKE_MODEL" ;;
@@ -44,6 +50,7 @@ bootstrap bootstrap-plan booru-plan application-secrets-init booru-secrets-init 
 	@printf 'target %s\n' '$@' >> "$$FAKE_LOG"
 	@test "$${FAKE_FAIL_TARGET:-}" != '$@'
 include deploy/lifecycle.mk
+include deploy/deployment-check.mk
 MAKE
 jq -n --arg root "$PWD" '{name:"booeluo-lifecycle-unit", services:{"moebooru-provision":{volumes:[{target:"/etc/booeluo/config.yaml",source:($root+"/deploy/moebooru/booeluo.booru.compose.yaml")}],environment:{MB_PROVISION_ADMIN_USER:"booeluo_processing"}},"db-provision":{environment:{PROVISION_HOST:"postgres",PROVISION_PORT:"5432",PROVISION_DATABASE:"booeluo_processing",PROVISION_ADMIN_USER:"booeluo_processing",PROVISION_ADOPT_OWNER:""}}},secrets:{booru_db_admin_password:{file:($root+"/secrets/postgres_password")}},volumes:{staging:{name:"booeluo-lifecycle-unit_staging"},"moebooru-data":{name:"booeluo-lifecycle-unit_moebooru-data"}}}' > "$FAKE_MODEL"
 cp "$FAKE_MODEL" good-model
@@ -92,6 +99,8 @@ seq_targets 'bootstrap-check booru-image-check core-up booru-up ingestion-up met
 ok down
 [[ $(tail -n1 log) == 'engine compose down --timeout 60' ]] || fail 'down was not volume-preserving'
 ok status
+ok down CHECK=1
+! grep -Eq 'compose (down|stop)' log || fail 'check-only down changed the project'
 ok logs SERVICE=api LOG_TAIL=20
 bad logs SERVICE=--follow
 ok verify AI_ON=true
