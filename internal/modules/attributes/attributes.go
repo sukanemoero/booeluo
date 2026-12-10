@@ -92,6 +92,8 @@ type Options struct {
 	Policy Policy
 	// Profiles are rendered when Artifacts is set (empty: none).
 	Profiles []content.PreprocessProfile
+	// SelectProfiles resolves the immutable job's image input recipe.
+	SelectProfiles func(context.Context, jobs.Job) ([]content.PreprocessProfile, error)
 	// Artifacts stores derivative bytes (nil: no derivatives).
 	Artifacts ArtifactWriter
 	// MaxInputBytes bounds the original read back.
@@ -124,7 +126,7 @@ func New(store Store, client Booru, dec Decoder, o Options) (*Handler, error) {
 			return nil, err
 		}
 	}
-	if len(o.Profiles) > 0 && o.Artifacts == nil {
+	if (len(o.Profiles) > 0 || o.SelectProfiles != nil) && o.Artifacts == nil {
 		return nil, errors.New("attributes: profiles need an artifact store")
 	}
 	if o.Logger == nil {
@@ -181,11 +183,21 @@ func (h *Handler) Handle(ctx context.Context, t worker.Task) (worker.Commit, err
 		return nil, failure(jobs.CategoryPermanent, jobs.ClassInvalidInput, CodeInvalidMeasure, "the measurement cannot be classified", err)
 	}
 	res := Result{Measurement: m, Classification: cls}
-	if h.opts.Artifacts != nil && len(h.opts.Profiles) > 0 {
-		if res.Artifacts, err = h.derive(ctx, tgt.Ref, data); err != nil {
+	profiles := h.opts.Profiles
+	if h.opts.SelectProfiles != nil {
+		profiles, err = h.opts.SelectProfiles(ctx, t.Job)
+		if err != nil {
+			if errors.Is(err, jobs.ErrInvalidArgument) {
+				return nil, worker.Permanent(CodePlanUnsupported, "invalid analysis preprocessing binding", err)
+			}
+			return nil, worker.Transient(CodeStoreUnavailable, "resolve analysis preprocessing binding", err)
+		}
+	}
+	if h.opts.Artifacts != nil && len(profiles) > 0 {
+		if res.Artifacts, err = h.derive(ctx, tgt.Ref, data, profiles); err != nil {
 			return nil, err
 		}
-		res.Profiles = h.opts.Profiles
+		res.Profiles = profiles
 	}
 	log.Info("attributes measured", "orientation", m.Orientation, "aspect", fmt.Sprintf("%d:%d", m.AspectNum, m.AspectDen),
 		"brightness", cls.Brightness, "tags", cls.TechnicalTags, "artifacts", len(res.Artifacts))
@@ -225,8 +237,8 @@ func (h *Handler) readStored(ctx context.Context, tgt Target) ([]byte, error) {
 	return data, nil
 }
 
-func (h *Handler) derive(ctx context.Context, ref content.RevisionRef, data []byte) ([]content.Artifact, error) {
-	resp, err := h.dec.Derive(ctx, data, h.opts.Profiles, nil)
+func (h *Handler) derive(ctx context.Context, ref content.RevisionRef, data []byte, profiles []content.PreprocessProfile) ([]content.Artifact, error) {
+	resp, err := h.dec.Derive(ctx, data, profiles, nil)
 	if err != nil {
 		return nil, decodeErr(ctx, err)
 	}

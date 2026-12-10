@@ -8,6 +8,7 @@ import (
 	"sort"
 
 	"github.com/sukanemoero/booeluo/internal/core/config"
+	"github.com/sukanemoero/booeluo/internal/core/content"
 	"github.com/sukanemoero/booeluo/internal/core/contentrating"
 	"github.com/sukanemoero/booeluo/internal/core/jobs"
 	"github.com/sukanemoero/booeluo/internal/core/vectors"
@@ -362,6 +363,11 @@ func bind(reg *providers.Registry, caps []string, open func(name string) (*Conn,
 		return c, nil
 	}
 	p := reg.Profiles
+	wholeFingerprint := "remote-whole-1536"
+	conditional := reg.AnalysisPreprocessing == content.AnalysisConditionalV2
+	if conditional {
+		wholeFingerprint = content.WholeConditionalProfile
+	}
 	if b := p.Vision; b != nil && wants(caps, providers.ProfileVision) {
 		c, err := conn(b.Connection)
 		if err != nil {
@@ -374,7 +380,7 @@ func bind(reg *providers.Registry, caps []string, open func(name string) (*Conn,
 		if ad.PromptID() != providers.VisionPromptID && b.ID == jobs.P2VisionProfileID {
 			return nil, errors.New("aiwire: vision v2 requires a new profile id")
 		}
-		pr, err := newProfile(b.ID, jobs.CapabilityVision, c.Spec, b.Model, 0, "remote-whole-1536", ad.PromptID(), ad.Params())
+		pr, err := newProfile(b.ID, jobs.CapabilityVision, c.Spec, b.Model, 0, wholeFingerprint, ad.PromptID(), ad.Params())
 		if err != nil {
 			return nil, err
 		}
@@ -389,7 +395,7 @@ func bind(reg *providers.Registry, caps []string, open func(name string) (*Conn,
 		if err != nil {
 			return nil, err
 		}
-		pr, err := newProfile(b.ID, jobs.CapabilityVision, c.Spec, b.Model, 0, "remote-whole-1536", contentrating.ContractVersion, ad.Params())
+		pr, err := newProfile(b.ID, jobs.CapabilityVision, c.Spec, b.Model, 0, wholeFingerprint, contentrating.ContractVersion, ad.Params())
 		if err != nil {
 			return nil, err
 		}
@@ -404,7 +410,7 @@ func bind(reg *providers.Registry, caps []string, open func(name string) (*Conn,
 		if err != nil {
 			return nil, err
 		}
-		pr, err := newProfile(b.ID, jobs.CapabilityEmbedding, c.Spec, b.Model, b.Dimensions, "remote-whole-1536",
+		pr, err := newProfile(b.ID, jobs.CapabilityEmbedding, c.Spec, b.Model, b.Dimensions, wholeFingerprint,
 			embeddingContract(c.Spec.Dialect), ad.Params())
 		if err != nil {
 			return nil, err
@@ -421,7 +427,7 @@ func bind(reg *providers.Registry, caps []string, open func(name string) (*Conn,
 			if err != nil {
 				return nil, err
 			}
-			rep, err := bindRepresentation(b, c)
+			rep, err := bindRepresentationWithPreprocessing(b, c, conditional)
 			if err != nil {
 				return nil, err
 			}
@@ -456,7 +462,7 @@ func bind(reg *providers.Registry, caps []string, open func(name string) (*Conn,
 		if err != nil {
 			return nil, err
 		}
-		pr, err := newProfile(b.ID, jobs.CapabilityDetection, c.Spec, b.Model, 0, "remote-whole-1536",
+		pr, err := newProfile(b.ID, jobs.CapabilityDetection, c.Spec, b.Model, 0, wholeFingerprint,
 			providers.RegionDetectPromptID, ad.Params())
 		if err != nil {
 			return nil, err
@@ -472,7 +478,7 @@ func bind(reg *providers.Registry, caps []string, open func(name string) (*Conn,
 		if err != nil {
 			return nil, err
 		}
-		pr, err := newProfile(b.ID, jobs.CapabilityComparison, c.Spec, b.Model, 0, "remote-whole-1536",
+		pr, err := newProfile(b.ID, jobs.CapabilityComparison, c.Spec, b.Model, 0, wholeFingerprint,
 			providers.ComparePromptID, ad.Params())
 		if err != nil {
 			return nil, err

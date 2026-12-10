@@ -46,14 +46,23 @@ func requireTools(t *testing.T) {
 	}
 }
 
-// fakeEngine simulates the container engine: `compose config` is delegated
-// to the real engine, every other compose call is only logged (`up`
-// "creates" the volumes of the started services), and `volume inspect`
-// answers from a volume list file. Nothing is created.
+// fakeEngine simulates the container engine. Compose configuration is
+// delegated to the real provider; version, readiness capabilities and ps are
+// read-only simulated probes, logged separately from the orchestration log.
+// Only actual simulated up calls add volume names; help never creates them.
 const fakeEngine = `#!/bin/sh
+probe() { printf '%s profiles=%s\n' "$*" "$COMPOSE_PROFILES" >>"$FAKE_LOG.preflight"; }
 case "$1" in
+version) probe "$@"; exit 0 ;;
+info) probe "$@"; [ -z "$FAKE_INFO_ERROR" ] || exit 125; exit 0 ;;
 compose)
   shift
+  case " $* " in
+    *" version "*) probe compose "$@"; exit 0 ;;
+    *" up --help "*) probe compose "$@"; printf '%s\n' '  --wait  Wait' '  --wait-timeout int'; exit 0 ;;
+    *" config --quiet "*) probe compose "$@"; exec "$FAKE_REAL" compose "$@" ;;
+    *" ps -a "*) probe compose "$@"; exit 0 ;;
+  esac
   for a in "$@"; do
     case "$a" in
     config) echo "compose config" >>"$FAKE_LOG"; exec "$FAKE_REAL" compose "$@" ;;
@@ -123,7 +132,7 @@ func baseEnv() []string {
 		k := kv[:strings.IndexByte(kv, '=')]
 		if strings.HasPrefix(k, "BOOELUO_") || strings.HasPrefix(k, "COMPOSE_") || strings.HasPrefix(k, "BOOTSTRAP_") ||
 			k == "POSTGRES_INSTANCES" || k == "NATS_INSTANCES" || k == "MAKEFLAGS" || k == "MFLAGS" ||
-			k == "MAKELEVEL" || k == "MAKEOVERRIDES" || k == "CONTAINER_ENGINE" || k == "COMPOSE" {
+			k == "MAKELEVEL" || k == "MAKEOVERRIDES" || k == "CONTAINER_ENGINE" || k == "COMPOSE" || k == "CHECK" {
 			continue
 		}
 		out = append(out, kv)
@@ -383,7 +392,7 @@ func TestInvalidCountsRejectedBeforeAnything(t *testing.T) {
 			if code == 0 || !strings.Contains(out, "is not supported") || !strings.Contains(out, "nothing was changed") {
 				t.Errorf("%s PG=%q NATS=%q: exit %d\n%s", target, c[0], c[1], code, out)
 			}
-			if exists(e.state) || exists(e.secrets) || e.engineLog() != "" {
+			if exists(e.state) || exists(e.secrets) || e.engineLog() != "" || exists(e.log+".preflight") {
 				t.Errorf("%s PG=%q NATS=%q touched something: state=%v secrets=%v engine=%q", target, c[0], c[1], exists(e.state), exists(e.secrets), e.engineLog())
 			}
 		}
@@ -393,7 +402,7 @@ func TestInvalidCountsRejectedBeforeAnything(t *testing.T) {
 	// (make strips surrounding blanks of command-line values; the script
 	// itself rejects them.)
 	for _, v := range []string{"5", " 1", "1 ", "1\n"} {
-		if out, code := e.script("apply", map[string]string{"POSTGRES_INSTANCES": v}); code != 2 || e.engineLog() != "" || exists(e.state) {
+		if out, code := e.script("apply", map[string]string{"POSTGRES_INSTANCES": v}); code != 2 || e.engineLog() != "" || exists(e.log+".preflight") || exists(e.state) {
 			t.Errorf("script POSTGRES_INSTANCES=%q: exit %d, want 2 without side effects\n%s", v, code, out)
 		}
 	}
@@ -1003,5 +1012,41 @@ func TestVolumeInspectFailureAborts(t *testing.T) {
 	out, code := e.make("bootstrap", map[string]string{"FAKE_VOLUME_ERROR": "Cannot connect to the engine"})
 	if code == 0 || !strings.Contains(out, "cannot inspect volume") || exists(e.state) || exists(e.secrets) || len(e.upCalls()) != 0 {
 		t.Fatalf("exit %d\n%s", code, out)
+	}
+}
+
+// The same topology-specific gate is mandatory in normal apply and in the
+// non-mutating CHECK=1 mode. The fake never delegates a mutating call.
+func TestBootstrapDeploymentValidation(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	out, code := e.make("bootstrap", nil, "CHECK=1", "POSTGRES_INSTANCES=2", "NATS_INSTANCES=1")
+	if code != 0 || !strings.Contains(out, "Validation PASS") || !strings.Contains(out, "CHECK ONLY") {
+		t.Fatalf("check-only bootstrap: exit %d\n%s", code, out)
+	}
+	if exists(e.state) || exists(e.secrets) || exists(e.volumes) || len(e.upCalls()) != 0 {
+		t.Fatalf("check-only bootstrap changed resources:\n%s", e.engineLog())
+	}
+	probes := readFile(t, e.log+".preflight")
+	if !strings.Contains(probes, "config --quiet profiles=bundled-postgres,bundled-postgres-booru,bundled-nats") {
+		t.Fatalf("gate did not use resolved topology:\n%s", probes)
+	}
+
+	e = newEnv(t)
+	out, code = e.make("bootstrap", map[string]string{"FAKE_INFO_ERROR": "1"})
+	if code == 0 || !strings.Contains(out, "[FAIL] ENG-003") || !strings.Contains(out, "nothing was changed") {
+		t.Fatalf("failed engine gate: exit %d\n%s", code, out)
+	}
+	if exists(e.state) || exists(e.secrets) || exists(e.volumes) || len(e.upCalls()) != 0 {
+		t.Fatalf("failed gate reached apply:\n%s", e.engineLog())
+	}
+
+	e = newEnv(t)
+	out, code = e.make("bootstrap-recover", nil, "CHECK=1")
+	if code != 0 || !strings.Contains(out, "explicit recovery") || !strings.Contains(out, "CHECK ONLY") {
+		t.Fatalf("check-only recovery: exit %d\n%s", code, out)
+	}
+	if exists(e.state) || exists(e.secrets) || exists(e.volumes) || len(e.upCalls()) != 0 {
+		t.Fatalf("check-only recovery changed resources:\n%s", e.engineLog())
 	}
 }

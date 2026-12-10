@@ -181,9 +181,9 @@ func (s *ViewStore) AssetMedia(ctx context.Context, v knowledge.Viewer, assetID 
 	err = s.pool.QueryRow(ctx, `
 		SELECT storage_ref, encode(sha256, 'hex'), media_type, size_bytes
 		FROM artifacts
-		WHERE asset_id = $1 AND asset_revision = $2 AND preprocess_profile_id = $3 AND region_key = ''
+		WHERE asset_id = $1 AND asset_revision = $2 AND preprocess_profile_id IN ($3, $5) AND region_key = ''
 		  AND NOT synthetic AND lifecycle = 'active' AND encode(source_sha256, 'hex') = $4
-		ORDER BY created_at DESC LIMIT 1`, m.AssetID, m.Revision, SampleProfile, m.StoredSHA256).
+		ORDER BY (preprocess_profile_id = $3) DESC, created_at DESC LIMIT 1`, m.AssetID, m.Revision, SampleProfile, m.StoredSHA256, corecontent.WholeConditionalProfile).
 		Scan(&a.StorageRef, &a.SHA256, &a.MediaType, &a.Size)
 	switch {
 	case err == nil:

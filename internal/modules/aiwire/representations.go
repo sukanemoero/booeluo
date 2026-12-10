@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 
+	"github.com/sukanemoero/booeluo/internal/core/content"
 	"github.com/sukanemoero/booeluo/internal/core/jobs"
 	"github.com/sukanemoero/booeluo/internal/core/vectors"
 	"github.com/sukanemoero/booeluo/internal/infrastructure/providers"
@@ -19,6 +20,10 @@ type RepresentationBinding struct {
 }
 
 func bindRepresentation(b providers.RepresentationProfile, c *Conn) (RepresentationBinding, error) {
+	return bindRepresentationWithPreprocessing(b, c, false)
+}
+
+func bindRepresentationWithPreprocessing(b providers.RepresentationProfile, c *Conn, conditional bool) (RepresentationBinding, error) {
 	version, err := embedding.RepresentationVersion(b.Name)
 	if err != nil {
 		return RepresentationBinding{}, err
@@ -50,7 +55,16 @@ func bindRepresentation(b providers.RepresentationProfile, c *Conn) (Representat
 		return RepresentationBinding{}, err
 	}
 	params["routing_policy"] = routing
-	pr, err := newProfile("rep-template", jobs.CapabilityEmbedding, c.Spec, b.Config.Model, b.Config.Dimensions, version, embeddingContract(c.Spec.Dialect), params)
+	preprocessing := version
+	if conditional {
+		switch b.Name {
+		case "region":
+			preprocessing += "+" + content.RegionConditionalProfile
+		case "enriched":
+			preprocessing += "+" + content.WholeConditionalProfile
+		}
+	}
+	pr, err := newProfile("rep-template", jobs.CapabilityEmbedding, c.Spec, b.Config.Model, b.Config.Dimensions, preprocessing, embeddingContract(c.Spec.Dialect), params)
 	if err != nil {
 		return RepresentationBinding{}, err
 	}

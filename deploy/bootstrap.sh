@@ -2,6 +2,8 @@
 # Local infrastructure bootstrap for deploy/compose.yaml (docs/operations.md#bootstrap).
 #
 #   deploy/bootstrap.sh plan     print the redacted proposed topology; changes nothing
+#   deploy/bootstrap.sh validate run the apply preflight with the resolved topology;
+#                                print the plan and exit without applying (CHECK=1)
 #   deploy/bootstrap.sh apply    validate, create missing secrets (add-only), start the
 #                                selected local servers, wait until healthy, provision the
 #                                Processing database roles on a NEW postgres volume only
@@ -51,8 +53,8 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
 ACTION="${1:-${BOOTSTRAP_ACTION:-plan}}"
-case "$ACTION" in plan | apply | check | render) ;; *)
-	echo "bootstrap: unknown action '$ACTION' (plan|apply|check|render)" >&2
+case "$ACTION" in plan | validate | apply | check | render) ;; *)
+	echo "bootstrap: unknown action '$ACTION' (plan|validate|apply|check|render)" >&2
 	exit 2
 	;;
 esac
@@ -365,7 +367,7 @@ for v in "$V_PG" "$V_BOORU" "$V_NATS"; do volume_exists "$v" && VOL[$v]=exists |
 FRESH_ONLY="${BOOTSTRAP_FRESH_ONLY:-0}"
 case "$FRESH_ONLY" in 0 | 1) ;; *) usage_error "BOOTSTRAP_FRESH_ONLY must be 0 or 1" ;; esac
 if [ "$FRESH_ONLY" = 1 ]; then
-    [ "$ACTION" = apply ] || usage_error "fresh-only mode is an apply operation"
+    { [ "$ACTION" = apply ] || [ "$ACTION" = validate ]; } || usage_error "fresh-only mode is an apply operation"
     [ "$HAVE_STATE" = 0 ] && [ ! -L "$STATE" ] || refuse "fresh install requires no recorded state"
     [ "$PG" -ge 1 ] && [ "$NATS" = 1 ] || refuse "fresh install requires local PostgreSQL and NATS"
     [ "${BOOTSTRAP_TRANSITION:-0}" = 0 ] && [ "${BOOTSTRAP_RECOVER:-0}" = 0 ] || refuse "fresh install cannot adopt, transition or recover an existing stack"
@@ -379,7 +381,7 @@ case "$TRANSITION" in 0 | 1) ;; *) usage_error "BOOTSTRAP_TRANSITION must be 0 o
 RECOVER="${BOOTSTRAP_RECOVER:-0}"
 case "$RECOVER" in 0 | 1) ;; *) usage_error "BOOTSTRAP_RECOVER must be 0 or 1" ;; esac
 if [ "$RECOVER" = 1 ]; then
-    [ "$ACTION" = apply ] || usage_error "recovery is an explicit apply operation"
+    { [ "$ACTION" = apply ] || [ "$ACTION" = validate ]; } || usage_error "recovery is an explicit apply operation"
     [ "$HAVE_STATE" = 0 ] || refuse "bootstrap-recover is only for an interrupted first bootstrap; recorded topology already exists"
     [ "$TRANSITION" = 0 ] || refuse "bootstrap-recover cannot be combined with BOOTSTRAP_TRANSITION"
     [ "${#SERVICES[@]}" -gt 0 ] || refuse "bootstrap-recover requires local infrastructure"
@@ -512,11 +514,21 @@ if [ "$ACTION" = plan ]; then
 	exit 0
 fi
 
-# ------------------------------------------------------------------------ apply
-print_plan "booeluo bootstrap apply"
+# ----------------------------------------------------------- validate and apply
+# The requested counts and recorded topology, not the previous Makefile
+# profiles, determine the effective infrastructure. Preserve the early input
+# and topology refusals, then run the common gate before any mutation.
+print_plan "booeluo bootstrap $ACTION"
 if [ "${#REFUSALS[@]}" -gt 0 ]; then
 	echo "bootstrap: refused; nothing was changed" >&2
 	exit 3
+fi
+
+COMPOSE_PROFILES="$PROFILES" bash deploy/deployment-check.sh "bootstrap-$ACTION" "${ENGINE_CMD[0]}" go none wait -- "${COMPOSE_CMD[@]}" ||
+    die "pre-deployment validation failed; nothing was changed"
+if [ "$ACTION" = validate ]; then
+    echo "bootstrap: validation complete (no containers, volumes or secrets changed)"
+    exit 0
 fi
 
 # Secrets: shared add-only generator and SELinux/DAC preflight. Missing

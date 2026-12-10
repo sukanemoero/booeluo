@@ -482,7 +482,6 @@ bootstrap-plan:
 
 ifneq ($(CHECK),1)
 bootstrap:
-	$(GATE_INFRA)
 	@$(BOOTSTRAP) apply
 endif
 
@@ -491,7 +490,6 @@ endif
 # and idempotent local role provisioning, never volume removal or adoption.
 ifneq ($(CHECK),1)
 bootstrap-recover:
-	$(GATE_INFRA)
 	@BOOTSTRAP_RECOVER=1 $(BOOTSTRAP) apply
 endif
 
