@@ -460,7 +460,7 @@ func TestApplyIsIdempotent(t *testing.T) {
 		t.Fatal("booru secret equals the processing secret")
 	}
 	ups := e.upCalls()
-	if len(ups) != 1 || !strings.Contains(ups[0], "up -d --wait") || !strings.HasSuffix(ups[0], "postgres postgres-booru nats profiles=bundled-postgres,bundled-postgres-booru,bundled-nats") {
+	if len(ups) != 1 || !strings.Contains(ups[0], "up -d --wait") || !strings.Contains(ups[0], "--no-recreate") || !strings.HasSuffix(ups[0], "postgres postgres-booru nats profiles=bundled-postgres,bundled-postgres-booru,bundled-nats") {
 		t.Fatalf("up calls = %q", ups)
 	}
 
@@ -480,6 +480,11 @@ func TestApplyIsIdempotent(t *testing.T) {
 		}
 		if got := readFile(t, e.state); got != state {
 			t.Fatalf("state rewritten:\n%s", got)
+		}
+	}
+	for _, call := range e.upCalls() {
+		if !strings.Contains(call, "--no-recreate") || strings.Contains(call, "--force-recreate") {
+			t.Fatalf("normal bootstrap may recreate infrastructure: %s", call)
 		}
 	}
 	if l := e.engineLog(); strings.Contains(l, " down") || strings.Contains(l, " rm") || strings.Contains(l, "volume rm") {

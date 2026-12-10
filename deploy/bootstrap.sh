@@ -536,7 +536,11 @@ bash deploy/secret-files.sh prepare-existing "$SECRETS_DIR" "${SECRET_NAMES[@]}"
 
 if [ "${#SERVICES[@]}" -gt 0 ]; then
 	echo "starting ${SERVICES[*]} (profiles $PROFILES) and waiting until healthy"
-    RECREATE=()
+    # A normal bootstrap is add-only. Some Compose providers consider an
+    # unchanged Podman service config different and would recreate it on up.
+    # Explicit recovery may recreate selected containers; upgrades use the
+    # separate lifecycle upgrade path.
+    RECREATE=(--no-recreate)
     [ "$RECOVER" != 1 ] || RECREATE=(--force-recreate --no-deps)
     COMPOSE_PROFILES="$PROFILES" "${COMPOSE_CMD[@]}" up -d --wait --wait-timeout "${BOOTSTRAP_WAIT_TIMEOUT:-180}" "${RECREATE[@]}" "${SERVICES[@]}" ||
         die "starting ${SERVICES[*]} failed; state not recorded. Inspect the selected engine's service logs (and SELinux AVCs); after fixing, use make bootstrap-recover for interrupted first bootstrap. Existing volumes and secrets are kept. See docs/operations.md#interrupted-first-bootstrap"
