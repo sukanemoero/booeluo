@@ -25,11 +25,15 @@ func (s *Source) RegionImage(ctx context.Context, ref content.RevisionRef, id st
 	if max <= 0 {
 		max = DefaultMaxBytes
 	}
+	profile := "region-jpeg-1024.v1"
+	if s.Conditional {
+		profile = content.RegionConditionalProfile
+	}
 	for _, a := range arts {
 		if a.ID != id {
 			continue
 		}
-		if a.Source != ref || a.PreprocessProfile != "region-jpeg-1024.v1" || a.Synthetic || a.RegionKey == "" || a.Transform.Crop == nil {
+		if a.Source != ref || a.PreprocessProfile != profile || a.Synthetic || a.RegionKey == "" || a.Transform.Crop == nil {
 			return providerstep.Derivative{}, jobs.ErrInputInvalidated
 		}
 		if a.Size > max {

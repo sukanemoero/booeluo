@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sukanemoero/booeluo/internal/core/config"
+	"github.com/sukanemoero/booeluo/internal/core/content"
 	"github.com/sukanemoero/booeluo/internal/core/jobs"
 	"github.com/sukanemoero/booeluo/internal/infrastructure/artifactfs"
 	"github.com/sukanemoero/booeluo/internal/infrastructure/budget"
@@ -104,7 +105,7 @@ func startP2(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool, conn *
 	ec := emb.Config
 	eh, err := embedding.NewVectorHandler(embedding.VectorOptions{
 		StepName: jobs.P2EmbedImageStep, Profile: profile, Space: sp, Revisions: attrs,
-		Derivatives: &derivatives.Source{Artifacts: attrs, Files: arts}, Profiles: profiles,
+		Derivatives: &derivatives.Source{Artifacts: attrs, Files: arts, Conditional: prov.Registry.AnalysisPreprocessing == content.AnalysisConditionalV2}, Profiles: profiles,
 		Embedder: emb.Adapter, Guard: emb.Conn.Guard(), Commit: vs, Transfer: postgres.NewTransferStore(pool),
 		Routing: ec.Routing, Upstream: ec.Routing.Upstream(), Price: ec.Prices.Snapshot,
 		Bounds: budget.FormatBounds("dimensions", ec.Dimensions), Log: log,
@@ -128,7 +129,7 @@ func startP2(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool, conn *
 	if out.index, err = worker.New(isrc, steps, postgres.NewJobStore(pool), ih, opts); err != nil {
 		return fail(err)
 	}
-	if out.representations, err = startRepresentations(ctx, pool, conn, profiles, prov, &derivatives.Source{Artifacts: attrs, Files: arts}, opts, log); err != nil {
+	if out.representations, err = startRepresentations(ctx, pool, conn, profiles, prov, &derivatives.Source{Artifacts: attrs, Files: arts, Conditional: prov.Registry.AnalysisPreprocessing == content.AnalysisConditionalV2}, opts, log); err != nil {
 		return fail(err)
 	}
 	log.Info("p2 embed_image and index steps enabled", "profile_id", profile.ID, "space_id", sp.ID,

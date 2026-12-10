@@ -165,12 +165,15 @@ func EncodePNG(m *image.NRGBA64) ([]byte, error) {
 // DeriveVersion names the derivative algorithm (preprocess profiles below).
 const DeriveVersion = "preprocess.v1+" + ResizeVersion
 
+// ConditionalDeriveVersion is a distinct, immutable analysis recipe.
+const ConditionalDeriveVersion = "preprocess.conditional.v2+" + ResizeVersion
+
 // ProfileParams are the canonical parameters of a preprocessing profile
 // (content.PreprocessProfile.Params). Unused fields are omitted.
 type ProfileParams struct {
 	// MaxLongSide bounds the output's long side (downscale only).
 	MaxLongSide int `json:"max_long_side"`
-	// Encoding is "jpeg" or "png".
+	// Encoding is "jpeg", "png", or "auto" (conditional v2 only).
 	Encoding string `json:"encoding"`
 	// Quality is the JPEG quality.
 	Quality int `json:"quality,omitempty"`
@@ -186,6 +189,11 @@ type ProfileParams struct {
 	MaxTiles    int `json:"max_tiles,omitempty"`
 	// MaxOutputBytes bounds every encoded output.
 	MaxOutputBytes int `json:"max_output_bytes"`
+	// The conditional recipe tries a lossless candidate first, then bounded
+	// quality/downscale attempts. TargetBytes is soft; MaxOutputBytes is hard.
+	TargetBytes int `json:"target_bytes,omitempty"`
+	MinQuality  int `json:"min_quality,omitempty"`
+	MinLongSide int `json:"min_long_side,omitempty"`
 }
 
 // Built-in profiles (versioned; a parameter change is a new profile id).
@@ -202,7 +210,18 @@ func BuiltinProfiles() map[string]content.PreprocessProfile {
 		raw, _ := json.Marshal(p)
 		return content.PreprocessProfile{ID: id, Kind: kind, AlgorithmVersion: DeriveVersion, Params: raw}
 	}
+	conditional := func(id string, kind content.PreprocessKind, p ProfileParams) content.PreprocessProfile {
+		profile := mk(id, kind, p)
+		profile.AlgorithmVersion = ConditionalDeriveVersion
+		return profile
+	}
 	return map[string]content.PreprocessProfile{
+		content.WholeConditionalProfile: conditional(content.WholeConditionalProfile, content.KindWhole,
+			ProfileParams{MaxLongSide: 1536, Encoding: "auto", Quality: 90, Background: "#ffffff", MaxOutputBytes: 1 << 20,
+				TargetBytes: 400 << 10, MinQuality: 75, MinLongSide: 768}),
+		content.RegionConditionalProfile: conditional(content.RegionConditionalProfile, content.KindRegionCrop,
+			ProfileParams{MaxLongSide: 1024, Encoding: "auto", Quality: 95, Background: "#ffffff", PaddingRatio: 0.1, MaxOutputBytes: 512 << 10,
+				TargetBytes: 200 << 10, MinQuality: 85, MinLongSide: 512}),
 		ProfileWholeJPEG1536: mk(ProfileWholeJPEG1536, content.KindWhole,
 			ProfileParams{MaxLongSide: 1536, Encoding: "jpeg", Quality: 90, Background: "#ffffff", MaxOutputBytes: 4 << 20}),
 		ProfileRegionJPEG1024: mk(ProfileRegionJPEG1024, content.KindRegionCrop,
@@ -224,9 +243,9 @@ func ParseProfileParams(raw json.RawMessage) (ProfileParams, error) {
 	switch {
 	case p.MaxLongSide < 16 || p.MaxLongSide > 8192:
 		return p, errors.New("imaging: max_long_side must be 16..8192")
-	case p.Encoding != "jpeg" && p.Encoding != "png":
-		return p, errors.New("imaging: encoding must be jpeg or png")
-	case p.Encoding == "jpeg" && (p.Quality < 50 || p.Quality > 100):
+	case p.Encoding != "jpeg" && p.Encoding != "png" && p.Encoding != "auto":
+		return p, errors.New("imaging: encoding must be jpeg, png or auto")
+	case p.Encoding != "png" && (p.Quality < 50 || p.Quality > 100):
 		return p, errors.New("imaging: jpeg quality must be 50..100")
 	case p.MaxOutputBytes < 1024 || p.MaxOutputBytes > 32<<20:
 		return p, errors.New("imaging: max_output_bytes must be 1 KiB..32 MiB")
@@ -235,7 +254,14 @@ func ParseProfileParams(raw json.RawMessage) (ProfileParams, error) {
 	case p.TileSize != 0 && (p.TileSize < 64 || p.TileOverlap < 0 || p.TileOverlap >= p.TileSize || p.MaxTiles < 1 || p.MaxTiles > 64):
 		return p, errors.New("imaging: tile_size >= 64, 0 <= overlap < size, max_tiles 1..64")
 	}
-	if _, err := parseHexColor(p.Background); p.Encoding == "jpeg" && err != nil {
+	if p.Encoding == "auto" {
+		if p.TargetBytes < 1024 || p.TargetBytes > p.MaxOutputBytes || p.MinQuality < 50 || p.MinQuality > p.Quality || p.MinLongSide < 16 || p.MinLongSide > p.MaxLongSide {
+			return p, errors.New("imaging: invalid conditional target, quality floor or dimension floor")
+		}
+	} else if p.TargetBytes != 0 || p.MinQuality != 0 || p.MinLongSide != 0 {
+		return p, errors.New("imaging: conditional parameters require auto encoding")
+	}
+	if _, err := parseHexColor(p.Background); p.Encoding != "png" && err != nil {
 		return p, err
 	}
 	return p, nil
@@ -269,6 +295,9 @@ type DeriveRequest struct {
 	// Regions are crop rectangles in display-oriented pixel coordinates
 	// (region_crop only), keyed by region key.
 	Regions map[string]content.Rect
+	// Source is optional and must be the exact bytes/structure successfully
+	// decoded to m by the isolated imagebox. Only whole-image v2 may reuse it.
+	Source *VerifiedImage
 }
 
 // Derive produces the derivatives of profile req.Profile from the oriented
@@ -284,12 +313,23 @@ func Derive(m *image.NRGBA64, o int, req DeriveRequest) ([]Derived, error) {
 	if err != nil {
 		return nil, err
 	}
+	conditional := req.Profile.AlgorithmVersion == ConditionalDeriveVersion
+	if conditional != (p.Encoding == "auto") {
+		return nil, errors.New("imaging: auto encoding requires the conditional v2 algorithm")
+	}
 	sw, sh := m.Rect.Dx(), m.Rect.Dy()
 	if sw > content.MaxImageDimension || sh > content.MaxImageDimension {
 		return nil, problem(KindLimit, "dimension_limit", "source exceeds %d", content.MaxImageDimension)
 	}
 	o = max(1, min(8, o))
 	encode := func(key string, img *image.NRGBA64, t content.Transform) (Derived, error) {
+		if conditional {
+			var src *VerifiedImage
+			if req.Profile.Kind == content.KindWhole && t.Crop == nil {
+				src = req.Source
+			}
+			return deriveConditional(key, img, t, p, src)
+		}
 		dw, dh := FitLongSide(img.Rect.Dx(), img.Rect.Dy(), p.MaxLongSide)
 		r, err := Resize(img, dw, dh)
 		if err != nil {

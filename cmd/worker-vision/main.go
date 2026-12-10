@@ -31,6 +31,7 @@ import (
 	"time"
 
 	"github.com/sukanemoero/booeluo/internal/core/config"
+	"github.com/sukanemoero/booeluo/internal/core/content"
 	corehealth "github.com/sukanemoero/booeluo/internal/core/health"
 	coreheartbeat "github.com/sukanemoero/booeluo/internal/core/heartbeat"
 	"github.com/sukanemoero/booeluo/internal/core/jobs"
@@ -276,7 +277,7 @@ func serve(ctx context.Context, cfg *config.Config, log *slog.Logger) (err error
 		return err
 	}
 	vc := vis.Config
-	derivs := &derivatives.Source{Artifacts: attrs, Files: arts}
+	derivs := &derivatives.Source{Artifacts: attrs, Files: arts, Conditional: prov.Registry.AnalysisPreprocessing == content.AnalysisConditionalV2}
 	h, err := vision.New(vision.Options{
 		Profile: profile, Revisions: attrs, Profiles: profiles,
 		Derivatives: derivs,

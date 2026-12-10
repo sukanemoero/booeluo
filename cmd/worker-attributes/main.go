@@ -35,7 +35,6 @@ import (
 
 	"github.com/sukanemoero/booeluo/internal/core/booru"
 	"github.com/sukanemoero/booeluo/internal/core/config"
-	"github.com/sukanemoero/booeluo/internal/core/content"
 	corehealth "github.com/sukanemoero/booeluo/internal/core/health"
 	coreheartbeat "github.com/sukanemoero/booeluo/internal/core/heartbeat"
 	"github.com/sukanemoero/booeluo/internal/core/jobs"
@@ -47,6 +46,7 @@ import (
 	"github.com/sukanemoero/booeluo/internal/infrastructure/moebooru"
 	"github.com/sukanemoero/booeluo/internal/infrastructure/natsjs"
 	"github.com/sukanemoero/booeluo/internal/infrastructure/postgres"
+	"github.com/sukanemoero/booeluo/internal/modules/analysisprep"
 	"github.com/sukanemoero/booeluo/internal/modules/attributes"
 	"github.com/sukanemoero/booeluo/internal/modules/knowledgesvc"
 	"github.com/sukanemoero/booeluo/internal/modules/regions"
@@ -264,7 +264,8 @@ func serve(ctx context.Context, cfg *config.Config, log *slog.Logger) (err error
 		}
 		defer arts.Close()
 		ho.Artifacts = arts
-		ho.Profiles = []content.PreprocessProfile{imaging.BuiltinProfiles()[imaging.ProfileWholeJPEG1536]}
+		selector := analysisprep.Selector{Get: postgres.NewProfileStore(pool).Get}
+		ho.SelectProfiles = selector.Whole
 	}
 	h, err := attributes.New(store, client, box, ho)
 	if err != nil {
@@ -390,8 +391,9 @@ func regionAnalyzeRuntime(ctx context.Context, pool *pgxpool.Pool, conn *natsjs.
 	arts *artifactfs.Store, maxInput int64, opts worker.Options, log *slog.Logger) (*worker.Runtime, error) {
 	rs := postgres.NewRegionStore(pool)
 	h, err := regions.NewAnalyzeHandler(regions.AnalyzeOptions{
-		CropProfile: imaging.BuiltinProfiles()[imaging.ProfileRegionJPEG1024],
-		Revisions:   postgres.NewAttributesStore(pool), Store: rs, Profiles: postgres.NewProfileStore(pool),
+		CropProfile:       imaging.BuiltinProfiles()[imaging.ProfileRegionJPEG1024],
+		SelectCropProfile: (analysisprep.Selector{Get: postgres.NewProfileStore(pool).Get}).Region,
+		Revisions:         postgres.NewAttributesStore(pool), Store: rs, Profiles: postgres.NewProfileStore(pool),
 		Transfer: postgres.NewTransferStore(pool),
 		Cropper:  regions.StoredCropper{Posts: rs, Booru: client, Decoder: box, Artifacts: arts, MaxInputBytes: maxInput},
 		Log:      log,

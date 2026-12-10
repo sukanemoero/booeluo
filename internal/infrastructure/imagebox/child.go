@@ -203,7 +203,7 @@ func handle(req Request, data []byte, resp *Response) error {
 			if p.Kind == content.KindRegionCrop {
 				regions = req.Regions
 			}
-			ds, err := imaging.Derive(m, s.ExifOrientation, imaging.DeriveRequest{Profile: p, Regions: regions})
+			ds, err := imaging.Derive(m, s.ExifOrientation, imaging.DeriveRequest{Profile: p, Regions: regions, Source: &imaging.VerifiedImage{Bytes: data, Structure: s}})
 			if err != nil {
 				return err
 			}

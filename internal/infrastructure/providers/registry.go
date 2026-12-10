@@ -128,8 +128,8 @@ type CompareProfile struct {
 // ContentRatingProfile is a dedicated moderation profile over the vision
 // transport. The presence of this block opts into the independent step.
 type ContentRatingProfile struct {
-	ID         string `yaml:"id"`
-	Connection string `yaml:"connection"`
+	ID             string `yaml:"id"`
+	Connection     string `yaml:"connection"`
 	ChatJSONConfig `yaml:",inline"`
 }
 
@@ -146,11 +146,13 @@ type Profiles struct {
 // Registry is a loaded provider file of either format.
 type Registry struct {
 	// Version is RegistryVersion, or 0 for a legacy file.
-	Version         int
-	Budget          struct{ Accounts map[string]budget.AccountSpec }
-	Connections     map[string]ConnectionSpec
-	Profiles        Profiles
-	Representations []RepresentationProfile
+	Version int
+	// AnalysisPreprocessing is opt-in and only available in registry v2.
+	AnalysisPreprocessing string
+	Budget                struct{ Accounts map[string]budget.AccountSpec }
+	Connections           map[string]ConnectionSpec
+	Profiles              Profiles
+	Representations       []RepresentationProfile
 
 	legacy    Config
 	lookupEnv func(string) (string, bool)
@@ -168,8 +170,9 @@ type RegistryOptions struct {
 
 // registryFile is the YAML shape of a version-2 file.
 type registryFile struct {
-	Version int `yaml:"version"`
-	Budget  struct {
+	Version               int    `yaml:"version"`
+	AnalysisPreprocessing string `yaml:"analysis_preprocessing"`
+	Budget                struct {
 		Accounts map[string]budget.AccountSpec `yaml:"accounts"`
 	} `yaml:"budget"`
 	Connections     map[string]ConnectionSpec        `yaml:"connections"`
@@ -243,7 +246,7 @@ func LoadRegistry(path string, o RegistryOptions) (*Registry, error) {
 	if err != nil {
 		return nil, fmt.Errorf("provider config: %w", err)
 	}
-	r := &Registry{Version: f.Version, Connections: f.Connections, Profiles: f.Profiles, Representations: reps, lookupEnv: lookup}
+	r := &Registry{Version: f.Version, AnalysisPreprocessing: f.AnalysisPreprocessing, Connections: f.Connections, Profiles: f.Profiles, Representations: reps, lookupEnv: lookup}
 	r.Budget.Accounts = f.Budget.Accounts
 	dir := o.SecretsDir
 	if dir == "" {
@@ -514,6 +517,9 @@ func (r *Registry) Validate() error {
 func (r *Registry) problems() []error {
 	var errs []error
 	bad := func(format string, a ...any) { errs = append(errs, fmt.Errorf(format, a...)) }
+	if r.AnalysisPreprocessing != "" && r.AnalysisPreprocessing != content.AnalysisConditionalV2 {
+		bad("analysis_preprocessing must be omitted or %q", content.AnalysisConditionalV2)
+	}
 	if r.Version != RegistryVersion {
 		bad("version: must be %d", RegistryVersion)
 		return errs

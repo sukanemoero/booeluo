@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sukanemoero/booeluo/internal/core/config"
+	"github.com/sukanemoero/booeluo/internal/core/content"
 	"github.com/sukanemoero/booeluo/internal/core/jobs"
 	"github.com/sukanemoero/booeluo/internal/core/views"
 	"github.com/sukanemoero/booeluo/internal/infrastructure/budget"
@@ -65,6 +66,16 @@ func Provision(ctx context.Context, pool *pgxpool.Pool, reg *providers.Registry,
 			"connection", p.Connection, "fingerprint", fmt.Sprintf("%x", p.Fingerprint()), "created", created)
 	}
 	if e := cat.Embedding; e != nil {
+		// A same-dimension space is not sufficient proof of compatibility.
+		if reg.AnalysisPreprocessing == content.AnalysisConditionalV2 {
+			var other bool
+			if err := pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM vector_space_members WHERE space_id = $1 AND profile_id <> $2)`, e.Space.ID, e.Profile.ID).Scan(&other); err != nil {
+				return fmt.Errorf("check conditional embedding space: %w", err)
+			}
+			if other {
+				return fmt.Errorf("conditional preprocessing requires a new embedding space id, not %q: %w", e.Space.ID, jobs.ErrConflict)
+			}
+		}
 		vs := postgres.NewVectorStore(pool)
 		created, err := vs.CreateSpace(ctx, e.Space)
 		if errors.Is(err, jobs.ErrConflict) {
