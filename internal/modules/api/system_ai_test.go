@@ -173,9 +173,9 @@ func TestSystemAIDefaultPlan(t *testing.T) {
 		t.Errorf("everything available: %q", st.DefaultPlan)
 	}
 	for _, p := range st.Plans {
-		if p.Version == jobs.P2RepresentationPlanVersion || p.Version == jobs.P2FineGrainedPlanVersion {
+		if p.Version == jobs.P2RepresentationPlanVersion || p.Version == jobs.P2FineGrainedPlanVersion || p.Version == jobs.P2IndependentRatingPlanVersion {
 			if p.Available || p.Reason == "" {
-				t.Errorf("opt-in representation plan %+v", p)
+				t.Errorf("opt-in analysis plan %+v", p)
 			}
 			continue
 		}
@@ -207,6 +207,39 @@ func TestSystemAIDefaultPlan(t *testing.T) {
 		if p := planByVersion(t, st, v); p.Available || p.Reason == "" {
 			t.Errorf("no storage: plan %+v", p)
 		}
+	}
+}
+
+// V6 is an opt-in extension of v5, not an implicit default binding.
+func TestSystemAIIndependentRatingPlan(t *testing.T) {
+	b := jobs.DefaultSemanticBindings()
+	b.Semantic, b.Affective = "semantic-v1", "affective-v1"
+	b.Subject, b.RegionEmbedding, b.Enriched = "subject-v1", "region-v1", "enriched-v1"
+	for _, tc := range []struct {
+		name, ratingProfile string
+		wantAvailable       bool
+	}{
+		{name: "missing-rating-profile"},
+		{name: "bound-rating-profile", ratingProfile: "rating-v1", wantAvailable: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bindings := b
+			bindings.ContentRating = tc.ratingProfile
+			h, _, _ := metadataHarness(t, func(o *Options) {
+				o.SemanticBindings = bindings
+			})
+			st, _ := getAI(t, h, clientToken)
+			if p := planByVersion(t, st, jobs.P2FineGrainedPlanVersion); !p.Available || p.Reason != "" {
+				t.Fatalf("v5 must remain available: %+v", p)
+			}
+			p := planByVersion(t, st, jobs.P2IndependentRatingPlanVersion)
+			if !p.AI || p.Available != tc.wantAvailable {
+				t.Fatalf("v6 availability: %+v", p)
+			}
+			if tc.wantAvailable && p.Reason != "" || !tc.wantAvailable && !strings.Contains(p.Reason, "content_rating") {
+				t.Errorf("v6 availability reason: %+v", p)
+			}
+		})
 	}
 }
 

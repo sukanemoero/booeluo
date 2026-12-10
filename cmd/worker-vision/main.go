@@ -230,8 +230,11 @@ func serve(ctx context.Context, cfg *config.Config, log *slog.Logger) (err error
 		return fmt.Errorf("database schema not ready (run migrate): %w", err)
 	}
 	prov, err := aiwire.Open(startCtx, cfg.Providers, aiwire.PostgresDeps(pool, log),
-		providers.ProfileVision, providers.ProfileRegions, providers.ProfileCompare)
+		providers.ProfileVision, providers.ProfileRegions, providers.ProfileCompare, providers.ProfileContentRating)
 	if err != nil {
+		return err
+	}
+	if err := aiwire.ValidateContentRatingRoute(cfg, prov); err != nil {
 		return err
 	}
 	if prov.Vision == nil {
@@ -296,6 +299,14 @@ func serve(ctx context.Context, cfg *config.Config, log *slog.Logger) (err error
 		derivatives: derivs, opts: opts, log: log})
 	if err != nil {
 		return err
+	}
+	rating, err := startContentRating(startCtx, s4Deps{pool: pool, conn: conn, prov: prov, profiles: profiles,
+		derivatives: derivs, opts: opts, log: log})
+	if err != nil {
+		return err
+	}
+	if rating != nil {
+		s4 = append(s4, *rating)
 	}
 	for _, r := range s4 {
 		tasks = append(tasks, lifecycle.Task{Name: r.name, Run: r.rt.Run})

@@ -8,6 +8,7 @@ import (
 	"sort"
 
 	"github.com/sukanemoero/booeluo/internal/core/config"
+	"github.com/sukanemoero/booeluo/internal/core/contentrating"
 	"github.com/sukanemoero/booeluo/internal/core/jobs"
 	"github.com/sukanemoero/booeluo/internal/core/vectors"
 	"github.com/sukanemoero/booeluo/internal/infrastructure/budget"
@@ -60,6 +61,14 @@ type VisionBinding struct {
 	Config  providers.VisionConfig
 }
 
+// ContentRatingBinding is the independent moderation contract using a
+// vision-capable connection and its own immutable profile.
+type ContentRatingBinding struct {
+	Binding
+	Adapter *providers.ContentRating
+	Config  providers.ChatJSONConfig
+}
+
 // EmbeddingBinding is the bound embedding capability with its vector
 // space: the profile is both the image document and the text query member.
 type EmbeddingBinding struct {
@@ -97,6 +106,7 @@ type CompareBinding struct {
 type Runtime struct {
 	Registry        *providers.Registry
 	Vision          *VisionBinding
+	ContentRating   *ContentRatingBinding
 	Embedding       *EmbeddingBinding
 	Representations []RepresentationBinding
 	Rerank          *RerankBinding
@@ -120,6 +130,9 @@ func (r *Runtime) Bindings() jobs.SemanticBindings {
 	var b jobs.SemanticBindings
 	if r.Vision != nil {
 		b.Vision = r.Vision.Profile.ID
+	}
+	if r.ContentRating != nil {
+		b.ContentRating = r.ContentRating.Profile.ID
 	}
 	if r.Embedding != nil {
 		b.Embedding = r.Embedding.Profile.ID
@@ -153,6 +166,9 @@ func (r *Runtime) Profiles() []jobs.Profile {
 	var out []jobs.Profile
 	if r.Vision != nil {
 		out = append(out, r.Vision.Profile)
+	}
+	if r.ContentRating != nil {
+		out = append(out, r.ContentRating.Profile)
 	}
 	if r.Embedding != nil {
 		out = append(out, r.Embedding.Profile)
@@ -363,6 +379,21 @@ func bind(reg *providers.Registry, caps []string, open func(name string) (*Conn,
 			return nil, err
 		}
 		rt.Vision = &VisionBinding{Binding{pr, c}, ad, ad.Config()}
+	}
+	if b := p.ContentRating; b != nil && wants(caps, providers.ProfileContentRating) {
+		c, err := conn(b.Connection)
+		if err != nil {
+			return nil, err
+		}
+		ad, err := providers.NewContentRating(c.Client, b.ChatJSONConfig)
+		if err != nil {
+			return nil, err
+		}
+		pr, err := newProfile(b.ID, jobs.CapabilityVision, c.Spec, b.Model, 0, "remote-whole-1536", contentrating.ContractVersion, ad.Params())
+		if err != nil {
+			return nil, err
+		}
+		rt.ContentRating = &ContentRatingBinding{Binding{pr, c}, ad, ad.Config()}
 	}
 	if b := p.Embedding; b != nil && wants(caps, providers.ProfileEmbedding) {
 		c, err := conn(b.Connection)

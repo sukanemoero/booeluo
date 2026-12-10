@@ -40,6 +40,14 @@ type FineGrainedRefreshService interface {
 	CreateFineGrainedRefresh(ctx context.Context, principal string, admin bool, assetID, key, traceID string, b jobs.SemanticBindings) (jobs.Job, bool, error)
 }
 
+type ContentRatingRefreshService interface {
+	CreateContentRatingRefresh(ctx context.Context, principal string, admin bool, assetID, key, traceID string, b jobs.SemanticBindings) (jobs.Job, bool, error)
+}
+
+type IndependentContentRatingRefreshService interface {
+	CreateIndependentContentRatingRefresh(ctx context.Context, principal string, admin bool, assetID, key, traceID string, b jobs.SemanticBindings) (jobs.Job, bool, error)
+}
+
 // MaxApprovalBatch bounds the admin bulk approval.
 const MaxApprovalBatch = 50
 
@@ -220,7 +228,7 @@ func (s *Server) refreshAnalysis(w http.ResponseWriter, r *http.Request, p *prin
 	q := r.URL.Query()
 	if r.URL.RawQuery != "" {
 		values := q["plan"]
-		if len(q) != 1 || len(values) != 1 || (values[0] != jobs.P2SemanticV3RefreshPlanVersion && values[0] != jobs.P2RepresentationRefreshPlanVersion && values[0] != jobs.P2FineGrainedRefreshPlanVersion) {
+		if len(q) != 1 || len(values) != 1 || (values[0] != jobs.P2SemanticV3RefreshPlanVersion && values[0] != jobs.P2RepresentationRefreshPlanVersion && values[0] != jobs.P2FineGrainedRefreshPlanVersion && values[0] != jobs.P2ContentRatingRefreshPlanVersion && values[0] != jobs.P2IndependentRatingRefreshVersion) {
 			s.writeError(w, r, newError(http.StatusBadRequest, "invalid_refresh_plan", "plan must select a supported refresh version"))
 			return
 		}
@@ -235,7 +243,21 @@ func (s *Server) refreshAnalysis(w http.ResponseWriter, r *http.Request, p *prin
 	var job jobs.Job
 	var created bool
 	var err error
-	if version == jobs.P2FineGrainedRefreshPlanVersion {
+	if version == jobs.P2IndependentRatingRefreshVersion {
+		reps, ok := s.st.Analysis.(IndependentContentRatingRefreshService)
+		if !ok {
+			s.writeError(w, r, errAnalysisNotEnabled)
+			return
+		}
+		job, created, err = reps.CreateIndependentContentRatingRefresh(r.Context(), p.name, p.admin, id, key, traceID, jobs.BindingsOf(plan))
+	} else if version == jobs.P2ContentRatingRefreshPlanVersion {
+		reps, ok := s.st.Analysis.(ContentRatingRefreshService)
+		if !ok {
+			s.writeError(w, r, errAnalysisNotEnabled)
+			return
+		}
+		job, created, err = reps.CreateContentRatingRefresh(r.Context(), p.name, p.admin, id, key, traceID, jobs.BindingsOf(plan))
+	} else if version == jobs.P2FineGrainedRefreshPlanVersion {
 		reps, ok := s.st.Analysis.(FineGrainedRefreshService)
 		if !ok {
 			s.writeError(w, r, errAnalysisNotEnabled)
@@ -255,6 +277,8 @@ func (s *Server) refreshAnalysis(w http.ResponseWriter, r *http.Request, p *prin
 	switch {
 	case errors.Is(err, jobs.ErrQuarantined):
 		s.writeError(w, r, errQuarantined)
+	case errors.Is(err, jobs.ErrContentRatingRefreshBusy):
+		s.writeError(w, r, newError(http.StatusConflict, "analysis_refresh_in_progress", "another analysis of this asset revision is in progress"))
 	case errors.Is(err, jobs.ErrConflict):
 		s.conflict(w, r)
 	case errors.Is(err, jobs.ErrNotFound):

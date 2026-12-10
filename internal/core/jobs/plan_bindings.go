@@ -7,6 +7,7 @@ import "fmt"
 // (profiles.vision, profiles.embedding, profiles.regions, profiles.compare).
 const (
 	BindingVision          = "vision"
+	BindingContentRating   = "content_rating"
 	BindingEmbedding       = "embedding"
 	BindingRegions         = "regions"
 	BindingCompare         = "compare"
@@ -26,7 +27,7 @@ const (
 // the plan document and of the request hash, and an accepted job keeps the
 // document persisted with it (BindingsOf, BoundPlan), whatever is
 // configured later.
-type SemanticBindings struct{ Vision, Embedding, Detect, Compare, Semantic, Affective, Subject, RegionEmbedding, Enriched string }
+type SemanticBindings struct{ Vision, Embedding, Detect, Compare, Semantic, Affective, Subject, RegionEmbedding, Enriched, ContentRating string }
 
 // DefaultSemanticBindings returns the pinned profile ids. Plans built with
 // them have the documents and request hashes the fixed plans always had.
@@ -55,6 +56,12 @@ func (b SemanticBindings) OrDefault() SemanticBindings {
 // version). It depends only on the version, not on the receiver's values.
 func (SemanticBindings) Requires(version string) []string {
 	switch version {
+	case P2ContentRatingRefreshPlanVersion:
+		return []string{BindingVision}
+	case P2IndependentRatingRefreshVersion:
+		return []string{BindingContentRating}
+	case P2IndependentRatingPlanVersion:
+		return append((SemanticBindings{}).Requires(P2FineGrainedPlanVersion), BindingContentRating)
 	case P2SemanticV2PlanVersion:
 		return []string{BindingVision, BindingEmbedding}
 	case P2SemanticV3PlanVersion:
@@ -78,6 +85,8 @@ func (b SemanticBindings) get(capability string) string {
 	switch capability {
 	case BindingVision:
 		return b.Vision
+	case BindingContentRating:
+		return b.ContentRating
 	case BindingEmbedding:
 		return b.Embedding
 	case BindingRegions:
@@ -129,6 +138,12 @@ func PlanWithBindings(version string, b SemanticBindings) (Plan, error) {
 		}
 	}
 	switch version {
+	case P2ContentRatingRefreshPlanVersion:
+		return p2ContentRatingRefresh(b)
+	case P2IndependentRatingPlanVersion:
+		return independentRatingUpload(b)
+	case P2IndependentRatingRefreshVersion:
+		return independentRatingRefresh(b)
 	case P0PlanVersion:
 		return P0EmbeddingPlan(), nil
 	case P1StoragePlanVersion:
@@ -184,6 +199,8 @@ func BindingsOf(p Plan) SemanticBindings {
 		switch s.Name {
 		case P2VisionStep:
 			b.Vision = s.ProfileID
+		case P2ContentRatingStep:
+			b.ContentRating = s.ProfileID
 		case P2EmbedImageStep:
 			b.Embedding = s.ProfileID
 		case P2EmbedSemanticStep:

@@ -61,6 +61,7 @@ func TestLoadMigrations(t *testing.T) {
 		"subject_vector_sources",
 		"adaptive_retrieval",
 		"provider_capacity_wait",
+		"content_rating_evidence",
 	}
 	if len(ms) != len(wantNames) {
 		t.Fatalf("embedded migration count = %d, want %d", len(ms), len(wantNames))

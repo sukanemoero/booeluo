@@ -56,6 +56,19 @@ func (s *JobStore) CreateFineGrainedRefresh(ctx context.Context, principal strin
 	return s.createAnalysisRefresh(ctx, principal, admin, assetID, key, traceID, b, jobs.P2FineGrainedRefreshPlanVersion, "POST/v1/assets/fine-grained/refresh")
 }
 
+// CreateContentRatingRefresh runs vision and rebuilds snapshot-bound
+// representations without a new upload. The caller supplies the current
+// content-rating-enabled vision binding; the persisted plan pins it.
+func (s *JobStore) CreateContentRatingRefresh(ctx context.Context, principal string, admin bool, assetID, key, traceID string, b jobs.SemanticBindings) (jobs.Job, bool, error) {
+	return s.createAnalysisRefresh(ctx, principal, admin, assetID, key, traceID, b, jobs.P2ContentRatingRefreshPlanVersion, "POST/v1/assets/content-rating/refresh")
+}
+
+// CreateIndependentContentRatingRefresh runs only the dedicated classifier
+// and rebuilds its dependent snapshot representations.
+func (s *JobStore) CreateIndependentContentRatingRefresh(ctx context.Context, principal string, admin bool, assetID, key, traceID string, b jobs.SemanticBindings) (jobs.Job, bool, error) {
+	return s.createAnalysisRefresh(ctx, principal, admin, assetID, key, traceID, b, jobs.P2IndependentRatingRefreshVersion, "POST/v1/assets/independent-content-rating/refresh")
+}
+
 func (s *JobStore) createAnalysisRefresh(ctx context.Context, principal string, admin bool, assetID, key, traceID string, b jobs.SemanticBindings, version, scope string) (jobs.Job, bool, error) {
 	var job jobs.Job
 	var created bool
@@ -119,6 +132,25 @@ func (s *JobStore) createAnalysisRefresh(ctx context.Context, principal string, 
 			return err
 		case !errors.Is(err, pgx.ErrNoRows):
 			return mapErr(err)
+		}
+		// The storage row is locked above, serializing admission of these
+		// refresh plans. A content-rating refresh changes the snapshot;
+		// do not start it while an upload analysis or another refresh is
+		// still producing evidence/vectors, or vice versa for refreshes.
+		conflictingPlans := []string{jobs.P2ContentRatingRefreshPlanVersion, jobs.P2IndependentRatingRefreshVersion}
+		if version == jobs.P2ContentRatingRefreshPlanVersion || version == jobs.P2IndependentRatingRefreshVersion {
+			conflictingPlans = append(conflictingPlans, jobs.P2SemanticPlanVersion, jobs.P2SemanticV2PlanVersion,
+				jobs.P2SemanticV3PlanVersion, jobs.P2RepresentationPlanVersion, jobs.P2FineGrainedPlanVersion, jobs.P2IndependentRatingPlanVersion,
+				jobs.P2SemanticV3RefreshPlanVersion, jobs.P2RepresentationRefreshPlanVersion, jobs.P2FineGrainedRefreshPlanVersion)
+		}
+		var busy bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM jobs
+			WHERE asset_id = $1 AND asset_revision = $2 AND plan_version = ANY($3::text[])
+			AND state NOT IN ('succeeded', 'failed', 'canceled', 'superseded'))`, assetID, revision, conflictingPlans).Scan(&busy); err != nil {
+			return mapErr(err)
+		}
+		if busy {
+			return jobs.ErrContentRatingRefreshBusy
 		}
 		job, created, err = insertJob(ctx, tx, nj, gen)
 		if err != nil || !created {
