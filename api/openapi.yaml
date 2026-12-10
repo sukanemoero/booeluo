@@ -325,8 +325,8 @@ paths:
         - name: plan
           in: query
           required: false
-          description: Execution plan of the job (default `api.uploads.default_plan`). Version 4 additionally embeds semantic and affective snapshot documents when configured. Version 5 adds subject, region and enriched representations with vision v3.
-          schema: {type: string, enum: [p0-embedding-v1, p1-storage-v1, p1-storage-v2, p2-semantic-v1, p2-semantic-v2, p2-semantic-v3, p2-semantic-v4, p2-semantic-v5]}
+          description: Execution plan of the job (default `api.uploads.default_plan`). Version 4 additionally embeds semantic and affective snapshot documents when configured. Version 5 adds subject, region and enriched representations with vision v3. Version 6 adds an independent, optional content rating step.
+          schema: {type: string, enum: [p0-embedding-v1, p1-storage-v1, p1-storage-v2, p2-semantic-v1, p2-semantic-v2, p2-semantic-v3, p2-semantic-v4, p2-semantic-v5, p2-semantic-v6]}
         - name: batch
           in: query
           required: false
@@ -1905,6 +1905,11 @@ paths:
         are optional downstream steps. No upload, region or pure visual
         embedding is repeated. Ordinary provider failure fails this refresh
         without replacing the prior snapshot. Transfer approval still applies.
+        With `plan=p2-content-rating-refresh-v2`, runs the independent
+        content_rating profile instead of ordinary vision. Rebuilds the
+        snapshot and configured snapshot-bound representations after a
+        successful rating call; a provider failure preserves the old snapshot.
+        Transfer approval and the existing budget gate still apply.
         A conflicting active analysis returns `409 analysis_refresh_in_progress`.
         No snapshot or no applicable evidence is reported as an optional step failure.
         Takes no body; `Idempotency-Key` is required. At most one refresh
@@ -1914,7 +1919,7 @@ paths:
         - $ref: '#/components/parameters/IdempotencyKey'
         - name: plan
           in: query
-          schema: {type: string, enum: [p2-semantic-v3-refresh, p2-semantic-v4-refresh, p2-semantic-v5-refresh, p2-content-rating-refresh-v1], default: p2-semantic-v3-refresh}
+          schema: {type: string, enum: [p2-semantic-v3-refresh, p2-semantic-v4-refresh, p2-semantic-v5-refresh, p2-content-rating-refresh-v1, p2-content-rating-refresh-v2], default: p2-semantic-v3-refresh}
       responses:
         '202':
           description: Refresh job accepted.
@@ -4686,7 +4691,7 @@ components:
       type: object
       required: [capability, configured, ready, profile_id, model, connection, blocked_reason, blocked_code]
       properties:
-        capability: {type: string, enum: [vision, embedding, rerank, regions, compare]}
+        capability: {type: string, enum: [vision, embedding, rerank, regions, compare, content_rating]}
         configured: {type: boolean, description: The provider file binds a profile to this capability.}
         ready: {type: boolean, description: A request for this capability could be sent now.}
         profile_id: {type: string, description: Immutable provider profile ID; empty when not configured.}

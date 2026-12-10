@@ -49,7 +49,7 @@ func PlanAcceptsSource(planVersion string, t SourceType) bool {
 	switch planVersion {
 	case P1StoragePlanVersion, P1StorageMetadataPlanVersion, P1MetadataRefreshPlanVersion, P2SemanticPlanVersion, P2SemanticV2PlanVersion,
 		P2SemanticV3PlanVersion, P2SemanticV3RefreshPlanVersion, P2RepresentationPlanVersion, P2RepresentationRefreshPlanVersion, P2FineGrainedPlanVersion, P2FineGrainedRefreshPlanVersion,
-		P2ContentRatingRefreshPlanVersion:
+		P2ContentRatingRefreshPlanVersion, P2IndependentRatingPlanVersion, P2IndependentRatingRefreshVersion:
 		return t == SourceStagedUpload
 	}
 	return t == SourceFixture || t == SourceStagedMock
@@ -118,7 +118,7 @@ func AcquiresMetadata(v string) bool {
 func IsUploadPlan(v string) bool {
 	switch v {
 	case P0PlanVersion, P1StoragePlanVersion, P1StorageMetadataPlanVersion, P2SemanticPlanVersion, P2SemanticV2PlanVersion,
-		P2SemanticV3PlanVersion, P2RepresentationPlanVersion, P2FineGrainedPlanVersion:
+		P2SemanticV3PlanVersion, P2RepresentationPlanVersion, P2FineGrainedPlanVersion, P2IndependentRatingPlanVersion:
 		return true
 	}
 	return false

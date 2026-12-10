@@ -218,6 +218,67 @@ observations remain independent conservative rating evidence. Drain pending
 old-profile work before switching. A rollback restores the prior immutable
 profile definition; it does not delete evidence.
 
-Independent rating execution, reason-coded no-evidence step outcomes,
-automatic targeted retries, and paired classification accuracy testing remain
-follow-up work, not features of this change.
+## Independent content rating (patch 07)
+
+`profiles.content_rating` opts into a separate classifier, with its own
+immutable profile, output contract, budget record and `content_rating` step.
+The block is optional; omitting it preserves existing deployments. It uses
+the existing vision connection capability and shares worker-vision, not the
+ordinary vision prompt. There is no new worker container or secret.
+
+After draining work bound to the old profiles, preserve the rest of the
+provider file and use a fresh ordinary vision profile ID with
+`analysis_version: v3`, `output_policy: compact-v1`, `content_rating: false`.
+For example, add the following sibling block under `profiles` (use your
+actual configured connection, approved model, routing and price estimates):
+
+```yaml
+  content_rating:
+    id: or-qwen4-content-rating-v1
+    connection: openrouter
+    model: qwen/qwen4-35b-a3b
+    max_tokens: 512
+    temperature: 0.1
+    reasoning_effort: none
+    routing:
+      only: [primeintellect/fp8]
+      require_parameters: true
+      data_collection: deny
+      zdr: true
+    prices:
+      prompt_per_m: "0.06"
+      completion_per_m: "0.36"
+      snapshot: openrouter-2026-12-07
+```
+
+The presence of the profile block is the opt-in; there is no `enabled`
+field. Its shared structured-chat token bound is 16..768, default 512.
+Use a new ID whenever the immutable definition changes. Keep all existing
+external transfer approvals and privacy restrictions; the additional image
+request has its own reservation and settlement. With named NATS backends,
+route `content_rating` together with `vision` and update route_revision as
+required by the existing route contract. Back up the deployment, then run
+`go test ./... -count=1`, `make ai-check`, `make compose-up`, and `make ai-up`.
+The full upgrade must apply migration 0032 and provision the new NATS
+consumer. Check the new capability in `/v1/system/ai` before live tests.
+
+New uploads explicitly select `p2-semantic-v6` (the same requirements as
+v5 plus the independent rating profile). The ordinary vision and rating
+steps are separate optional branches; snapshot waits for both terminal
+outcomes. Older upload and refresh plans remain versioned and unchanged.
+For an existing stored revision use the existing analysis-refresh endpoint
+with `plan=p2-content-rating-refresh-v2`, a fresh `Idempotency-Key`, and no
+body. The rating step is required in that explicit refresh. It does not run
+ordinary vision, storage ingestion, pure visual embedding or region analysis.
+
+Dedicated observations use kind `content_rating`; current valid dedicated
+evidence supersedes legacy inline moderation, not ordinary vision data.
+Broad category observations retain request and profile provenance. Empty
+high-grade details are marked failed, not fabricated; provider failures
+leave the previous result intact. Transient errors use the existing bounded
+retry policy, not blind retries of permanent refusals or invalid output.
+The existing snapshot/API rating summary and candidate-tag policy remain.
+Test one approved non-private asset first, not an automatic library sweep.
+
+Richer category metadata and UI grouping, reason-coded no-evidence outcomes,
+and paired live classification accuracy testing remain follow-up work.

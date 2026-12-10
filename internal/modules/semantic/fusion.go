@@ -170,6 +170,7 @@ type Fused struct {
 	Mentions        []Mention
 	Judgments       []Judgment
 	Classifications []Classification
+	NSFW            *contentrating.Summary
 	// Adopted are the observation IDs the result is built from (never
 	// pipeline_readback).
 	Adopted []string
@@ -363,6 +364,10 @@ func Fuse(obs []Obs, p Policy) Fused {
 	}
 
 	adopted := map[string]bool{}
+	if s, o := latestIndependentRating(ordered); s != nil {
+		f.NSFW = s
+		adopted[o.ID] = true
+	}
 	for _, key := range tagOrder {
 		a := tags[key]
 		t := Tag{Namespace: a.ns, Tag: a.tag, Evidence: a.ev}
@@ -528,11 +533,15 @@ func BuildContent(f Fused, entities []Entity) Content {
 	if c.Classifications == nil {
 		c.Classifications = []Classification{}
 	}
-	for _, classification := range c.Classifications {
-		if classification.SourceKind != string(evidence.SourceModel) {
-			continue
+	c.NSFW = f.NSFW
+	if c.NSFW == nil {
+		// Keep the legacy projection until a dedicated rating is available.
+		for _, classification := range c.Classifications {
+			if classification.SourceKind != string(evidence.SourceModel) {
+				continue
+			}
+			c.NSFW = contentrating.Prefer(c.NSFW, contentrating.FromClassification(classification.Value))
 		}
-		c.NSFW = contentrating.Prefer(c.NSFW, contentrating.FromClassification(classification.Value))
 	}
 	return c
 }

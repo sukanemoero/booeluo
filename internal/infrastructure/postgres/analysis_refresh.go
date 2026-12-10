@@ -63,6 +63,12 @@ func (s *JobStore) CreateContentRatingRefresh(ctx context.Context, principal str
 	return s.createAnalysisRefresh(ctx, principal, admin, assetID, key, traceID, b, jobs.P2ContentRatingRefreshPlanVersion, "POST/v1/assets/content-rating/refresh")
 }
 
+// CreateIndependentContentRatingRefresh runs only the dedicated classifier
+// and rebuilds its dependent snapshot representations.
+func (s *JobStore) CreateIndependentContentRatingRefresh(ctx context.Context, principal string, admin bool, assetID, key, traceID string, b jobs.SemanticBindings) (jobs.Job, bool, error) {
+	return s.createAnalysisRefresh(ctx, principal, admin, assetID, key, traceID, b, jobs.P2IndependentRatingRefreshVersion, "POST/v1/assets/independent-content-rating/refresh")
+}
+
 func (s *JobStore) createAnalysisRefresh(ctx context.Context, principal string, admin bool, assetID, key, traceID string, b jobs.SemanticBindings, version, scope string) (jobs.Job, bool, error) {
 	var job jobs.Job
 	var created bool
@@ -131,10 +137,10 @@ func (s *JobStore) createAnalysisRefresh(ctx context.Context, principal string, 
 		// refresh plans. A content-rating refresh changes the snapshot;
 		// do not start it while an upload analysis or another refresh is
 		// still producing evidence/vectors, or vice versa for refreshes.
-		conflictingPlans := []string{jobs.P2ContentRatingRefreshPlanVersion}
-		if version == jobs.P2ContentRatingRefreshPlanVersion {
+		conflictingPlans := []string{jobs.P2ContentRatingRefreshPlanVersion, jobs.P2IndependentRatingRefreshVersion}
+		if version == jobs.P2ContentRatingRefreshPlanVersion || version == jobs.P2IndependentRatingRefreshVersion {
 			conflictingPlans = append(conflictingPlans, jobs.P2SemanticPlanVersion, jobs.P2SemanticV2PlanVersion,
-				jobs.P2SemanticV3PlanVersion, jobs.P2RepresentationPlanVersion, jobs.P2FineGrainedPlanVersion,
+				jobs.P2SemanticV3PlanVersion, jobs.P2RepresentationPlanVersion, jobs.P2FineGrainedPlanVersion, jobs.P2IndependentRatingPlanVersion,
 				jobs.P2SemanticV3RefreshPlanVersion, jobs.P2RepresentationRefreshPlanVersion, jobs.P2FineGrainedRefreshPlanVersion)
 		}
 		var busy bool

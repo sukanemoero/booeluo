@@ -181,6 +181,12 @@ func TestRegistryLegacyFileKeepsItsConfig(t *testing.T) {
 	ids := map[string]string{}
 	for _, cp := range ProfileCapabilities {
 		id, conn, ok := r.Binding(cp)
+		if cp == ProfileContentRating {
+			if ok {
+				t.Fatal("legacy registry unexpectedly enables independent content rating")
+			}
+			continue
+		}
 		if !ok || conn != "openrouter" {
 			t.Fatalf("%s: ok=%v conn=%q", cp, ok, conn)
 		}

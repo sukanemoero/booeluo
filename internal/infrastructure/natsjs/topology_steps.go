@@ -15,6 +15,7 @@ const (
 	VerifyStoredConsumer   = "worker-verify-stored"
 	AttributesConsumer     = "worker-attributes"
 	VisionConsumer         = "worker-vision"
+	ContentRatingConsumer  = "worker-content-rating"
 	EmbedImageConsumer     = "worker-embed-image"
 	EmbedSemanticConsumer  = "worker-embed-semantic"
 	EmbedAffectiveConsumer = "worker-embed-affective"
@@ -36,6 +37,7 @@ var p2StepConsumers = []struct{ step, durable, description string }{
 	{jobs.P2VerifyStoredStep, VerifyStoredConsumer, "verify_stored step dispatches"},
 	{jobs.P2AttributesStep, AttributesConsumer, "attributes step dispatches"},
 	{jobs.P2VisionStep, VisionConsumer, "vision step dispatches"},
+	{jobs.P2ContentRatingStep, ContentRatingConsumer, "content_rating step dispatches"},
 	{jobs.P2EmbedImageStep, EmbedImageConsumer, "embed_image step dispatches"},
 	{jobs.P2EmbedSemanticStep, EmbedSemanticConsumer, "embed_semantic step dispatches"},
 	{jobs.P2EmbedAffectiveStep, EmbedAffectiveConsumer, "embed_affective step dispatches"},

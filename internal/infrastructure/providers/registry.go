@@ -56,15 +56,16 @@ const (
 // Capability names of the profile blocks (Registry.UsedConnections,
 // Registry.Binding).
 const (
-	ProfileVision    = "vision"
-	ProfileEmbedding = "embedding"
-	ProfileRerank    = "rerank"
-	ProfileRegions   = "regions"
-	ProfileCompare   = "compare"
+	ProfileVision        = "vision"
+	ProfileContentRating = "content_rating"
+	ProfileEmbedding     = "embedding"
+	ProfileRerank        = "rerank"
+	ProfileRegions       = "regions"
+	ProfileCompare       = "compare"
 )
 
 // ProfileCapabilities lists the profile block names in file order.
-var ProfileCapabilities = []string{ProfileVision, ProfileEmbedding, ProfileRerank, ProfileRegions, ProfileCompare}
+var ProfileCapabilities = []string{ProfileVision, ProfileEmbedding, ProfileRerank, ProfileRegions, ProfileCompare, ProfileContentRating}
 
 // Reviewed identities a legacy file is bound to.
 const (
@@ -124,13 +125,22 @@ type CompareProfile struct {
 	CompareConfig `yaml:",inline"`
 }
 
+// ContentRatingProfile is a dedicated moderation profile over the vision
+// transport. The presence of this block opts into the independent step.
+type ContentRatingProfile struct {
+	ID         string `yaml:"id"`
+	Connection string `yaml:"connection"`
+	ChatJSONConfig `yaml:",inline"`
+}
+
 // Profiles are the capability bindings; every block is optional.
 type Profiles struct {
-	Vision    *VisionProfile    `yaml:"vision"`
-	Embedding *EmbeddingProfile `yaml:"embedding"`
-	Rerank    *RerankProfile    `yaml:"rerank"`
-	Regions   *RegionsProfile   `yaml:"regions"`
-	Compare   *CompareProfile   `yaml:"compare"`
+	Vision        *VisionProfile        `yaml:"vision"`
+	ContentRating *ContentRatingProfile `yaml:"content_rating"`
+	Embedding     *EmbeddingProfile     `yaml:"embedding"`
+	Rerank        *RerankProfile        `yaml:"rerank"`
+	Regions       *RegionsProfile       `yaml:"regions"`
+	Compare       *CompareProfile       `yaml:"compare"`
 }
 
 // Registry is a loaded provider file of either format.
@@ -366,6 +376,8 @@ func (r *Registry) Binding(capability string) (id, connection string, ok bool) {
 	switch {
 	case capability == ProfileVision && p.Vision != nil:
 		return p.Vision.ID, p.Vision.Connection, true
+	case capability == ProfileContentRating && p.ContentRating != nil:
+		return p.ContentRating.ID, p.ContentRating.Connection, true
 	case capability == ProfileEmbedding && p.Embedding != nil:
 		return p.Embedding.ID, p.Embedding.Connection, true
 	case capability == ProfileRerank && p.Rerank != nil:
@@ -609,16 +621,17 @@ func (r *Registry) connectionProblems(name string, spec ConnectionSpec) []error 
 // profileNeeds maps a profile block to the capabilities its connection
 // must declare.
 var profileNeeds = map[string][]Capability{
-	ProfileVision:    {CapVision},
-	ProfileRegions:   {CapVision},
-	ProfileCompare:   {CapVision},
-	ProfileEmbedding: {CapEmbeddingImage, CapEmbeddingText},
-	ProfileRerank:    {CapRerankText},
+	ProfileVision:        {CapVision},
+	ProfileContentRating: {CapVision},
+	ProfileRegions:       {CapVision},
+	ProfileCompare:       {CapVision},
+	ProfileEmbedding:     {CapEmbeddingImage, CapEmbeddingText},
+	ProfileRerank:        {CapRerankText},
 }
 
 // adapterPrefixes are the adapters' own error prefixes, dropped in favor
 // of the YAML path.
-var adapterPrefixes = []string{"vision: ", "embeddings: ", "rerank: ", "vlm detector: ", "compare: "}
+var adapterPrefixes = []string{"vision: ", "embeddings: ", "rerank: ", "vlm detector: ", "compare: ", "content rating: "}
 
 // profileProblems validates the profile blocks. connOK says which
 // connections are themselves valid (their adapters can be constructed).
@@ -722,6 +735,8 @@ func (r *Registry) priced(capability string) bool {
 	switch capability {
 	case ProfileVision:
 		p = r.Profiles.Vision.Prices
+	case ProfileContentRating:
+		p = r.Profiles.ContentRating.Prices
 	case ProfileEmbedding:
 		p = r.Profiles.Embedding.Prices
 	case ProfileRerank:
@@ -751,6 +766,12 @@ func (r *Registry) definition(capability string, conn Connection) (model, params
 	cl := validationClient(conn)
 	var p map[string]any
 	switch capability {
+	case ProfileContentRating:
+		a, err := NewContentRating(cl, r.Profiles.ContentRating.ChatJSONConfig)
+		if err != nil {
+			return "", "", err
+		}
+		model, p = a.cfg.Model, a.Params()
 	case ProfileVision:
 		a, err := NewVision(cl, r.Profiles.Vision.VisionConfig)
 		if err != nil {

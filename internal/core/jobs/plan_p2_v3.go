@@ -108,11 +108,11 @@ func p2SemanticV3Refresh(b SemanticBindings) Plan {
 // VerifiesStored reports whether plan v has the verify_stored step: every
 // semantic upload plan and stored-revision refresh plan.
 func VerifiesStored(v string) bool {
-	return StoresPermanently(v) || v == P2SemanticV3RefreshPlanVersion || v == P2RepresentationRefreshPlanVersion || v == P2FineGrainedRefreshPlanVersion || v == P2ContentRatingRefreshPlanVersion
+	return StoresPermanently(v) || v == P2SemanticV3RefreshPlanVersion || v == P2RepresentationRefreshPlanVersion || v == P2FineGrainedRefreshPlanVersion || v == P2ContentRatingRefreshPlanVersion || v == P2IndependentRatingRefreshVersion
 }
 
 // HasRegionBranches reports whether plan v has region or comparison
 // steps.
 func HasRegionBranches(v string) bool {
-	return v == P2SemanticV3PlanVersion || v == P2SemanticV3RefreshPlanVersion || v == P2RepresentationPlanVersion || v == P2FineGrainedPlanVersion || v == P2FineGrainedRefreshPlanVersion
+	return v == P2SemanticV3PlanVersion || v == P2SemanticV3RefreshPlanVersion || v == P2RepresentationPlanVersion || v == P2FineGrainedPlanVersion || v == P2FineGrainedRefreshPlanVersion || v == P2IndependentRatingPlanVersion
 }

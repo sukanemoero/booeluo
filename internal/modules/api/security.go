@@ -85,7 +85,7 @@ func semanticAI(d *dimensionsView, steps []jobs.Step, jobTerminal bool) {
 				caps[st.Name] = state
 			}
 		case jobs.P2RegionDetectStep, jobs.P2RegionAnalyzeStep, jobs.P2CompareSelectStep, jobs.P2ComparePairStep,
-			jobs.P2EmbedSemanticStep, jobs.P2EmbedAffectiveStep, jobs.P2EmbedSubjectStep, jobs.P2EmbedRegionStep, jobs.P2EmbedEnrichedStep:
+			jobs.P2EmbedSemanticStep, jobs.P2EmbedAffectiveStep, jobs.P2EmbedSubjectStep, jobs.P2EmbedRegionStep, jobs.P2EmbedEnrichedStep, jobs.P2ContentRatingStep:
 			caps[st.Name] = extendedAIState(caps[st.Name], state)
 		}
 	}

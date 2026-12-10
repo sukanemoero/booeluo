@@ -109,6 +109,9 @@ func checkedAICatalog(cfg *config.Config) (*aiwire.Runtime, error) {
 	if err := aiwire.ValidateRepresentationRoutes(cfg, cat); err != nil {
 		return nil, err
 	}
+	if err := aiwire.ValidateContentRatingRoute(cfg, cat); err != nil {
+		return nil, err
+	}
 	return cat, nil
 }
 

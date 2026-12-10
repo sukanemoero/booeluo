@@ -12,6 +12,14 @@ import (
 // The caller must pass latestFirst order, exactly as used by Fuse.
 func currentRatingRequests(ordered []Obs) map[string]string {
 	requests := make(map[string]string)
+	// Once dedicated evidence exists, inline legacy categories and older
+	// dedicated requests are historical, not active moderation evidence.
+	if s, o := latestIndependentRating(ordered); s != nil {
+		if s.HasDetails() {
+			requests[o.SourceRef] = o.RequestRef
+		}
+		return requests
+	}
 	for _, o := range ordered {
 		if o.Kind != evidence.KindClassification || o.SourceKind != evidence.SourceModel {
 			continue
