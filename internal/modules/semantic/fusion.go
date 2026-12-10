@@ -121,6 +121,11 @@ type Evidence struct {
 	RawScore      *float64 `json:"raw_score,omitempty"`
 	Independent   bool     `json:"independent"`
 	Passes        bool     `json:"passes"`
+	// These fields are populated only for active, validated moderation evidence.
+	Origin         string `json:"origin,omitempty"`
+	Category       string `json:"category,omitempty"`
+	CategorySource string `json:"category_source,omitempty"`
+	NormalizedFrom string `json:"normalized_from,omitempty"`
 }
 
 // Tag is a fused tag.
@@ -177,10 +182,12 @@ type Fused struct {
 }
 
 type tagValue struct {
-	Tag       string `json:"tag"`
-	Namespace string `json:"namespace"`
-	Action    string `json:"action"`
-	Origin    string `json:"origin"`
+	Tag            string `json:"tag"`
+	Namespace      string `json:"namespace"`
+	Action         string `json:"action"`
+	Origin         string `json:"origin"`
+	CategorySource string `json:"category_source"`
+	NormalizedFrom string `json:"normalized_from"`
 }
 
 // captionValue is a caption observation's value. Human and API captions
@@ -290,6 +297,10 @@ func Fuse(obs []Obs, p Policy) Fused {
 			}
 			e := Evidence{ObservationID: o.ID, SourceKind: string(o.SourceKind), SourceRef: o.SourceRef,
 				ScoreKind: string(o.ScoreKind), RawScore: o.RawScore, Independent: o.SourceKind != evidence.SourcePipelineReadback}
+			if v.Origin == "content_rating" && o.SourceKind == evidence.SourceModel {
+				// The active-request and category validation above has passed.
+				retainRatingProvenance(&e, v)
+			}
 			switch {
 			case !e.Independent:
 			case o.SourceKind == evidence.SourceBooru:
@@ -506,7 +517,7 @@ type Content struct {
 	Entities        []Entity         `json:"entities"`
 	Judgments       []Judgment       `json:"entity_judgments"`
 	Classifications []Classification `json:"classifications"`
-	NSFW            *contentrating.Summary `json:"nsfw,omitempty"`
+	NSFW            *contentrating.Metadata `json:"nsfw,omitempty"`
 }
 
 // BuildContent splits fused tags into adopted, candidate and suppressed
@@ -533,15 +544,19 @@ func BuildContent(f Fused, entities []Entity) Content {
 	if c.Classifications == nil {
 		c.Classifications = []Classification{}
 	}
-	c.NSFW = f.NSFW
-	if c.NSFW == nil {
+	rating := f.NSFW
+	if rating == nil {
 		// Keep the legacy projection until a dedicated rating is available.
 		for _, classification := range c.Classifications {
 			if classification.SourceKind != string(evidence.SourceModel) {
 				continue
 			}
-			c.NSFW = contentrating.Prefer(c.NSFW, contentrating.FromClassification(classification.Value))
+			rating = contentrating.Prefer(rating, contentrating.FromClassification(classification.Value))
 		}
+	}
+	if rating != nil {
+		metadata := contentrating.NewMetadata(*rating, projectedRatingCategories(c))
+		c.NSFW = &metadata
 	}
 	return c
 }

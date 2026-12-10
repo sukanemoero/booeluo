@@ -158,7 +158,9 @@ func TestIntegrationContentRatingRefreshLifecycle(t *testing.T) {
 			t.Fatalf("semantic document %s: %q %v", tc.key, doc, err)
 		}
 		links, err := NewViewStore(f.pool).Links(ctx, owner, string(testInstance), []int64{41})
-		if err != nil || links[41].NSFW == nil || *links[41].NSFW != *c.NSFW {
+		if err != nil || links[41].NSFW == nil || links[41].NSFW.Summary != c.NSFW.Summary ||
+			!slices.Equal(links[41].NSFW.Categories, c.NSFW.Categories) ||
+			slices.Contains(c.NSFW.Categories, "adult_content") != tc.category {
 			t.Fatalf("metadata projection %s: %+v %v", tc.key, links, err)
 		}
 		r.queueDue(t)

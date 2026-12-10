@@ -4369,6 +4369,12 @@ components:
         analysis_state: {type: string, enum: [not_started, succeeded, failed], description: General is a display default unless analysis_state is succeeded.}
         detail_state: {type: string, enum: [not_started, skipped, succeeded, failed]}
         schema_version: {type: integer, enum: [1]}
+        categories:
+          type: array
+          maxItems: 5
+          uniqueItems: true
+          description: Active, non-suppressed broad moderation category candidates from validated rating evidence. Omitted when none are projected (including older snapshots). Not native Booru tags or verified facts.
+          items: {type: string, enum: [adult_content, nudity, sexual_activity, sexualized_attire, sexual_suggestiveness]}
     BooruPost:
       type: object
       required: [instance_id, id, tags, rating, status, change, width, height, media]

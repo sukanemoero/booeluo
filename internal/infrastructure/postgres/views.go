@@ -90,8 +90,8 @@ func (s *ViewStore) Links(ctx context.Context, v knowledge.Viewer, instance stri
 			return nil, mapErr(err)
 		}
 		if rawNSFW != nil && l.Visible && !l.Quarantined {
-			summary := contentrating.ReadSummary(rawNSFW)
-			l.NSFW = &summary
+			metadata := contentrating.ReadMetadata(rawNSFW)
+			l.NSFW = &metadata
 		}
 		prev, seen := out[id]
 		switch {

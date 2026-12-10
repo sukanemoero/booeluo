@@ -24,14 +24,8 @@ func ResolveResult(raw []byte, categories, ordinary []string) (Summary, []Catego
 		byTag[tag] = CategoryEvidence{Tag: tag}
 	}
 	for _, tag := range ordinary {
-		category := tag
-		switch tag {
-		case "nude", "naked":
-			category = "nudity"
-		case "suggestive_pose":
-			category = "sexual_suggestiveness"
-		}
-		if !IsCategory(category) {
+		category := CategoryForTag(tag)
+		if category == "" {
 			continue
 		}
 		previous, ok := byTag[category]

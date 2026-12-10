@@ -1,6 +1,7 @@
 package api
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -10,7 +11,8 @@ import (
 
 func TestBooruContentRatingMetadataProjection(t *testing.T) {
 	h := newS7a(t, nil, nil)
-	s, _ := contentrating.Decode([]byte(`{"rating":"explicit","categories":[]}`))
+	summary, categories := contentrating.Decode([]byte(`{"rating":"explicit","categories":["adult_content"]}`))
+	s := contentrating.NewMetadata(summary, categories)
 	h.links.links[3] = PostLink{AssetID: assetA, Revision: 1, StorageState: "stored", Visible: true, NSFW: &s}
 	h.links.links[2] = PostLink{AssetID: assetQ, Revision: 1, StorageState: "stored", Visible: true, Quarantined: true, NSFW: &s}
 	h.links.links[1] = PostLink{AssetID: assetID, Revision: 1, StorageState: "stored", NSFW: &s}
@@ -21,7 +23,9 @@ func TestBooruContentRatingMetadataProjection(t *testing.T) {
 		t.Fatalf("posts %d %s", rec.Code, rec.Body)
 	}
 	p := page.Posts[0]
-	if p.Rating != string(booru.RatingSafe) || p.Media.Original == "" || p.Processing == nil || p.Processing.Metadata == nil || p.Processing.Metadata.NSFW == nil || *p.Processing.Metadata.NSFW != s {
+	if p.Rating != string(booru.RatingSafe) || p.Media.Original == "" || p.Processing == nil || p.Processing.Metadata == nil || p.Processing.Metadata.NSFW == nil ||
+		p.Processing.Metadata.NSFW.Summary != s.Summary ||
+		!slices.Equal(p.Processing.Metadata.NSFW.Categories, s.Categories) {
 		t.Fatalf("metadata changed native post or media: %+v", p)
 	}
 	if page.Posts[1].Processing != nil || page.Posts[2].Processing != nil {
@@ -30,7 +34,9 @@ func TestBooruContentRatingMetadataProjection(t *testing.T) {
 	rec = h.do("GET", "/v1/booru/posts/3", clientToken, "", nil)
 	var detail booruPostDetailView
 	decode(t, rec, &detail)
-	if rec.Code != 200 || detail.Processing == nil || detail.Processing.Metadata == nil || detail.Processing.Metadata.NSFW == nil || *detail.Processing.Metadata.NSFW != s {
+	if rec.Code != 200 || detail.Processing == nil || detail.Processing.Metadata == nil || detail.Processing.Metadata.NSFW == nil ||
+		detail.Processing.Metadata.NSFW.Summary != s.Summary ||
+		!slices.Equal(detail.Processing.Metadata.NSFW.Categories, s.Categories) {
 		t.Fatalf("detail %d %s", rec.Code, rec.Body)
 	}
 	for _, id := range []string{"1", "2"} {

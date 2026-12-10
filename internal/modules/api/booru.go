@@ -250,7 +250,7 @@ type booruMediaView struct {
 }
 
 type processingMetadataView struct {
-	NSFW         *contentrating.Summary `json:"nsfw,omitempty"`
+	NSFW *contentrating.Metadata `json:"nsfw,omitempty"`
 }
 
 type processingLinkView struct {

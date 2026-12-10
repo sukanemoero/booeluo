@@ -19,7 +19,7 @@ type PostLink struct {
 	AssetID      string
 	Revision     int
 	StorageState string
-	NSFW         *contentrating.Summary
+	NSFW         *contentrating.Metadata
 	// Visible: the viewer may read the asset (owner or administrator).
 	Visible bool
 	// Quarantined: refused to everyone.

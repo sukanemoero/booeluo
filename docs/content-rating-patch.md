@@ -277,8 +277,46 @@ Broad category observations retain request and profile provenance. Empty
 high-grade details are marked failed, not fabricated; provider failures
 leave the previous result intact. Transient errors use the existing bounded
 retry policy, not blind retries of permanent refusals or invalid output.
-The existing snapshot/API rating summary and candidate-tag policy remain.
+The existing candidate-tag adoption policy remains.
 Test one approved non-private asset first, not an automatic library sweep.
 
-Richer category metadata and UI grouping, reason-coded no-evidence outcomes,
-and paired live classification accuracy testing remain follow-up work.
+## Category metadata and provenance (patch 08)
+
+Snapshots and the existing owner/admin Post metadata now expose optional
+`nsfw.categories`, a bounded, sorted list of active broad categories:
+
+```json
+{"rating":"questionable","analysis_state":"succeeded","detail_state":"succeeded","schema_version":1,"categories":["sexual_suggestiveness"]}
+```
+
+The grade and detail state still describe the classifier outcome, not the
+number of visible tags. Categories are omitted for older snapshots without
+this projection, incomplete or lower grades, and when all category evidence
+has been suppressed. No label is synthesized merely from the grade. The five
+controlled categories and existing exact alias rules are unchanged; ordinary
+model tags such as `ecchi` do not automatically become moderation categories.
+
+Fused tag evidence now preserves `origin: content_rating`, `category`, and
+known `category_source` / `normalized_from` values when present in the active
+request. Existing `observation_id`, `source_ref` and score fields remain.
+Matching ordinary tags can coexist but do not acquire moderation provenance.
+Dedicated classification supersedes older inline category requests. Human
+rejection suppresses the fused tag from both metadata and retrieval. The
+projection never promotes an unscored candidate into a Booru writeback tag.
+
+Semantic and Enriched continue to use the existing retrieval-eligible tag
+text contract. There is no new representation version, model setting,
+provider profile, database migration, route, or worker. New snapshots include
+the projection; old immutable snapshots are not rewritten automatically.
+Use the existing `p2-content-rating-refresh-v2` endpoint for an approved
+stored asset so snapshot-bound vectors are also regenerated. A bare manual
+snapshot rebuild may invalidate old snapshot-bound vectors without rebuilding
+them. No re-upload or image deletion is required.
+
+Run `go test ./... -count=1` before deployment. PostgreSQL integration tests
+must use a disposable integration database; normal unit tests alone do not
+verify the live migration or the database projection. Verify the new field
+on the asset snapshot and on an authorized Booru post list/detail response.
+The UI grouping remains a separate frontend change. Model category coverage,
+reason-coded no-evidence outcomes, and paired live accuracy testing remain
+follow-up work.

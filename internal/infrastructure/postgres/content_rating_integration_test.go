@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"encoding/json"
+	"slices"
 	"testing"
 
 	"github.com/sukanemoero/booeluo/internal/core/contentrating"
@@ -20,41 +21,42 @@ func TestIntegrationContentRatingPostLinks(t *testing.T) {
 	admin := knowledge.Viewer{Principal: "admin", Admin: true}
 	views := NewViewStore(f.pool)
 	sem := NewSemanticStore(f.pool)
-	assert := func(viewer knowledge.Viewer, want *contentrating.Summary) {
+	assert := func(viewer knowledge.Viewer, want *contentrating.Metadata) {
 		t.Helper()
 		links, err := views.Links(ctx, viewer, string(testInstance), []int64{41, 42})
 		if err != nil || len(links) != 1 {
 			t.Fatalf("links=%+v err=%v", links, err)
 		}
 		got := links[41].NSFW
-		if want == nil && got != nil || want != nil && (got == nil || *want != *got) {
+		if want == nil && got != nil || want != nil && (got == nil || want.Summary != got.Summary || !slices.Equal(want.Categories, got.Categories)) {
 			t.Fatalf("metadata=%+v want=%+v", got, want)
 		}
 	}
-	initial := contentrating.Default()
+	initial := contentrating.NewMetadata(contentrating.Default(), nil)
 	assert(owner, &initial)
 	assert(other, nil)
 	ref, err := sem.StoredRevision(ctx, owner, asset, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
-	commit := func(rating string) contentrating.Summary {
+	commit := func(input string) contentrating.Metadata {
 		t.Helper()
-		s, _ := contentrating.Decode([]byte(`{"rating":"` + rating + `","categories":[]}`))
-		raw, err := json.Marshal(map[string]any{"nsfw": s})
+		s, categories := contentrating.Decode([]byte(input))
+		m := contentrating.NewMetadata(s, categories)
+		raw, err := json.Marshal(map[string]any{"nsfw": m})
 		if err != nil {
 			t.Fatal(err)
 		}
 		if _, err := sem.CommitSnapshot(ctx, nil, knowledge.SnapshotCommit{Ref: ref, PolicyVersion: "fusion.v2", Content: raw}); err != nil {
 			t.Fatal(err)
 		}
-		return s
+		return m
 	}
-	first := commit("explicit")
+	first := commit(`{"rating":"explicit","categories":["adult_content"]}`)
 	assert(owner, &first)
 	assert(admin, &first)
 	assert(other, nil)
-	latest := commit("general")
+	latest := commit(`{"rating":"general","categories":[]}`)
 	assert(owner, &latest)
 	if _, err := f.pool.Exec(ctx, `UPDATE asset_storage SET provenance = 'duplicate_existing' WHERE asset_id = $1`, asset); err != nil {
 		t.Fatal(err)
