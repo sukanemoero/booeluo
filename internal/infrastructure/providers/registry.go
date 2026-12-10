@@ -235,6 +235,12 @@ func LoadRegistry(path string, o RegistryOptions) (*Registry, error) {
 	if len(mixed) > 0 {
 		return nil, fmt.Errorf("provider config: %w", errors.Join(mixed...))
 	}
+	// Resolve the auto syntax before strict decoding, but do not contact a
+	// provider here: migration, dry-run and every role must agree offline.
+	raw, explicitAuto, err := normalizeVisionAuto(raw)
+	if err != nil {
+		return nil, fmt.Errorf("provider config: %w", err)
+	}
 	var f registryFile
 	dec := yaml.NewDecoder(bytes.NewReader(raw))
 	dec.KnownFields(true)
@@ -242,6 +248,9 @@ func LoadRegistry(path string, o RegistryOptions) (*Registry, error) {
 		return nil, fmt.Errorf("provider config: %w", sanitizeYAMLError(err))
 	}
 	applyProviderDefaults(&f.Profiles, f.Defaults)
+	if explicitAuto && (f.Profiles.Vision == nil || f.Profiles.Vision.ProviderMaxTokens < 16) {
+		return nil, errors.New("provider config: profiles.vision.max_tokens: auto requires a reviewed provider_max_tokens >= 16")
+	}
 	reps, err := resolveRepresentations(f.Profiles, f.Representations)
 	if err != nil {
 		return nil, fmt.Errorf("provider config: %w", err)
