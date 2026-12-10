@@ -56,9 +56,15 @@ type VisionConfig struct {
 	// ValidationPolicy is opt-in and result-affecting; the empty value
 	// preserves the strict contract and existing profile fingerprints.
 	ValidationPolicy string `yaml:"validation_policy,omitempty"`
-	// MaxTokens bounds the completion (v1: 768; v2: 4096; v3: 8192 by default).
-	MaxTokens   int     `yaml:"max_tokens"`
-	Temperature float64 `yaml:"temperature"`
+	// MaxTokens bounds the completion. Zero selects the pinned provider
+	// limit when available; otherwise it preserves the legacy default.
+	// Registry v2 also accepts the literal auto (normalized before decoding).
+	MaxTokens int `yaml:"max_tokens"`
+	// ProviderMaxTokens and ProviderContextTokens are reviewed capability
+	// snapshots for this model and its approved routes. Zero means unknown.
+	ProviderMaxTokens     int     `yaml:"provider_max_tokens,omitempty"`
+	ProviderContextTokens int     `yaml:"provider_context_tokens,omitempty"`
+	Temperature           float64 `yaml:"temperature"`
 	// ReasoningEffort is sent by the openrouter dialect (default "none").
 	ReasoningEffort string `yaml:"reasoning_effort"`
 	MaxLongSide     int    `yaml:"max_long_side"`
@@ -75,7 +81,11 @@ const MaxVisionTokens = 768
 // (see ChatJSONConfig.estimate), so the higher bound is reserved per call.
 const MaxCompareTokens = 1536
 
-func (c VisionConfig) tokenLimit() int {
+// MaxVisionCompletionTokens is a finite application resource guard, not
+// a claim about any model. Endpoint/context limits can be much smaller.
+const MaxVisionCompletionTokens = 65536
+
+func (c VisionConfig) legacyTokenDefault() int {
 	if c.AnalysisVersion == VisionAnalysisV3 {
 		return MaxVisionV3Tokens
 	}
@@ -85,9 +95,39 @@ func (c VisionConfig) tokenLimit() int {
 	return MaxVisionTokens
 }
 
+// tokenLimit is the maximum permitted effective completion. Keep the old
+// v1/v2 guard when there is no capability snapshot, but do not hard-code
+// the v3 legacy default as a model limit.
+func (c VisionConfig) tokenLimit() int {
+	limit := c.legacyTokenDefault()
+	if c.AnalysisVersion == VisionAnalysisV3 || c.ProviderMaxTokens > 0 {
+		limit = MaxVisionCompletionTokens
+	}
+	if c.ProviderMaxTokens > 0 {
+		limit = min(limit, c.ProviderMaxTokens)
+	}
+	if c.ProviderContextTokens > 0 {
+		// Use the largest permitted image, not one particular request, so
+		// every worker computes the same immutable completion limit.
+		side := provider.DefaultMaxLongSide
+		if c.MaxLongSide >= 64 && c.MaxLongSide < side {
+			side = c.MaxLongSide
+		}
+		available := int64(c.ProviderContextTokens) - c.promptTokenEstimate(side, side)
+		if available < 16 {
+			return 0
+		}
+		limit = min(limit, int(available))
+	}
+	return limit
+}
+
 func (c VisionConfig) withDefaults() VisionConfig {
 	if c.MaxTokens == 0 {
 		c.MaxTokens = c.tokenLimit()
+		if c.ProviderMaxTokens == 0 {
+			c.MaxTokens = min(c.MaxTokens, c.legacyTokenDefault())
+		}
 	}
 	if c.ReasoningEffort == "" {
 		c.ReasoningEffort = "none"
@@ -140,8 +180,16 @@ func NewVision(c *Client, cfg VisionConfig) (*Vision, error) {
 	if !safeIDRe.MatchString(cfg.Model) {
 		return nil, errors.New("vision: model is required")
 	}
-	if cfg.MaxTokens < 16 || cfg.MaxTokens > cfg.tokenLimit() {
-		return nil, fmt.Errorf("vision: max_tokens must be 16..%d", cfg.tokenLimit())
+	if (cfg.ProviderMaxTokens != 0 && cfg.ProviderMaxTokens < 16) ||
+		(cfg.ProviderContextTokens != 0 && cfg.ProviderContextTokens < 16) {
+		return nil, errors.New("vision: provider token capabilities must be zero (unknown) or at least 16")
+	}
+	limit := cfg.tokenLimit()
+	if limit < 16 {
+		return nil, errors.New("vision: provider context leaves insufficient completion headroom")
+	}
+	if cfg.MaxTokens < 16 || cfg.MaxTokens > limit {
+		return nil, fmt.Errorf("vision: max_tokens must be 16..%d", limit)
 	}
 	if cfg.Temperature < 0 || cfg.Temperature > 1 {
 		return nil, errors.New("vision: temperature must be 0..1")
@@ -186,22 +234,28 @@ func (v *Vision) Params() map[string]any {
 // visionPromptOverheadTokens approximates system prompt + schema tokens.
 const visionPromptOverheadTokens = 900
 
-// Estimate returns a conservative USD estimate for one image:
-// about one token per 32x32 pixel patch plus prompt/schema overhead, and
-// the full completion bound. The larger v2 schema has a separate allowance.
-func (v *Vision) Estimate(w, h int) string {
+// promptTokenEstimate is the existing conservative prompt/image estimate,
+// also used to leave headroom inside a declared context window. It is not
+// a tokenizer and does not prove that a request fits a provider's context.
+func (c VisionConfig) promptTokenEstimate(w, h int) int64 {
 	img := int64((w+31)/32) * int64((h+31)/32)
 	overhead := int64(visionPromptOverheadTokens)
-	switch v.cfg.AnalysisVersion {
+	switch c.AnalysisVersion {
 	case VisionAnalysisV2:
 		overhead = visionV2PromptOverheadTokens
 	case VisionAnalysisV3:
 		overhead = visionV3PromptOverheadTokens
 	}
-	if v.cfg.ContentRating {
+	if c.ContentRating {
 		overhead += 1000 // allowance for the additional rating prompt/schema
 	}
-	in := cost(img+overhead, v.cfg.Prices.PromptPerM)
+	return img + overhead
+}
+
+// Estimate reserves the full effective completion bound and an estimated
+// prompt/image cost before the request is dispatched.
+func (v *Vision) Estimate(w, h int) string {
+	in := cost(v.cfg.promptTokenEstimate(w, h), v.cfg.Prices.PromptPerM)
 	out := cost(int64(v.cfg.MaxTokens), v.cfg.Prices.CompletionPerM)
 	return usd(new(big.Rat).Add(in, out))
 }

@@ -65,6 +65,7 @@ type aiProfile struct {
 	Connection  string `json:"connection"`
 	Model       string `json:"model"`
 	Dimension   int    `json:"dimension,omitempty"`
+	MaxTokens   int    `json:"max_tokens,omitempty"`
 	Fingerprint string `json:"fingerprint"`
 }
 
@@ -152,8 +153,12 @@ func aiCheck(cfg *config.Config, out io.Writer) error {
 				break
 			}
 		}
-		s.Profiles = append(s.Profiles, aiProfile{Capability: capName, ID: p.ID, Connection: p.Connection, Model: p.Model,
-			Dimension: p.Dimension, Fingerprint: fmt.Sprintf("%x", p.Fingerprint())})
+		effective := aiProfile{Capability: capName, ID: p.ID, Connection: p.Connection, Model: p.Model,
+			Dimension: p.Dimension, Fingerprint: fmt.Sprintf("%x", p.Fingerprint())}
+		if cat.Vision != nil && p.ID == cat.Vision.Profile.ID {
+			effective.MaxTokens = cat.Vision.Config.MaxTokens
+		}
+		s.Profiles = append(s.Profiles, effective)
 	}
 	if e := cat.Embedding; e != nil {
 		s.VectorSpace = &aiSpace{ID: e.Space.ID, Dimension: e.Space.Dimension, Metric: string(e.Space.Metric)}
