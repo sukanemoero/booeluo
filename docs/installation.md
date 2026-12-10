@@ -5,8 +5,8 @@ Install and configure booeluo with Docker or Podman. The current `main` baseline
 ## 1. Requirements
 
 - Linux x86_64, approximately 8 GB of RAM or more, and sufficient disk space for images and containers.
-- Podman or Docker with Docker Compose v2.20.2 or later as the Compose provider.
-- Git, GNU Make, Bash 4+, curl and vi. The API examples in [Getting Started](started.md) additionally use jq and file; use curl 7.76 or later for `--fail-with-body`.
+- Docker with Docker Compose v2.20.2 or later and Buildx, or Podman with Docker Compose v2.20.2 or later as the Compose provider.
+- Git, GNU Make, Bash 4+, curl, jq and vi. The API examples in [Getting Started](started.md) additionally use file; use curl 7.76 or later for `--fail-with-body`. The lifecycle commands use jq to inspect the effective Compose model without printing it.
 
 PostgreSQL, NATS JetStream and Moebooru are provided by the container stack. A separate database installation, Go, Python and frontend build tools are not required for this guide.
 
@@ -38,6 +38,8 @@ Run the remaining commands from the repository root. Preserve existing local con
 ```bash
 ${CONTAINER_ENGINE:-podman} info >/dev/null
 ${CONTAINER_ENGINE:-podman} compose version
+# Docker only: verify the builder used by make booru-image.
+if [ "${CONTAINER_ENGINE:-podman}" = docker ]; then docker buildx version; fi
 ```
 
 Do not switch an existing deployment from one engine to the other merely by changing this variable: their volumes and containers are separate. Use a verified backup/restore into a new project if migrating engines.
@@ -93,13 +95,13 @@ By default, credentials live in `deploy/secrets/`. To use another directory, exp
 # Optional: export BOOELUO_SECRETS_DIR=/path/to/secrets
 SECRETS_DIR="${BOOELUO_SECRETS_DIR:-deploy/secrets}"
 AI_SECRETS_DIR="$SECRETS_DIR/ai"
-make secrets-init
+make application-secrets-init
 make booru-secrets-init
 ```
 
 If you explicitly override `BOOELUO_AI_SECRETS_DIR`, create that directory with the required permissions and use its actual host path as `AI_SECRETS_DIR` in the examples below. Relative Compose paths are relative to `deploy/`.
 
-These commands create missing credentials in the selected private secrets directory, preserve existing values, validate file permissions and prepare shared SELinux labels where active. After restoring or replacing a managed file, use `make deployment-prepare`. For external services, supply the actual credentials before initialization. Do not commit secrets or put their values in YAML or `.env`.
+These commands create missing application and Moebooru credentials in the selected private secrets directory, preserve existing values, validate file permissions and prepare shared SELinux labels where active. `make bootstrap` creates local infrastructure passwords later; external database and broker credentials must be supplied explicitly. For an existing installation restore the original credentials (including Moebooru's service key and password salt) before running either initialization command. After restoring or replacing a managed file, use `make deployment-prepare`. Do not commit secrets or put their values in YAML or `.env`.
 
 ### PostgreSQL
 
@@ -483,6 +485,25 @@ make bootstrap-plan POSTGRES_INSTANCES=1 NATS_INSTANCES=1
 
 Choose the counts for your deployment. Before applying the plan, verify the project name, effective PostgreSQL and NATS endpoints, Booru database endpoint, selected secrets directory, state and existing volumes. For the default shared local deployment, Processing and Booru use `postgres:5432` (separate databases), and Processing uses `nats://nats:4222`. A plan can be valid while targeting an external Booru database; check that this is intentional. Shell variables override applicable file settings. If the plan is refused or shows unexpected resources, stop and see [Cleanup and reinstall](operations.md#cleanup). Never delete data just to pass a check.
 
+### Standard local installation (short path)
+
+For a **new** project using the bundled PostgreSQL and NATS servers, a local Moebooru and the standard Compose files, these commands replace the granular bootstrap and service start steps below:
+
+```bash
+export CONTAINER_ENGINE=docker
+make doctor
+make install-plan POSTGRES_INSTANCES=1 NATS_INSTANCES=1
+# Only after reviewing the plan (same environment, project and counts):
+make install INSTALL_CONFIRM=1 POSTGRES_INSTANCES=1 NATS_INSTANCES=1
+make verify
+```
+
+Use `POSTGRES_INSTANCES=2` in both commands for separate local database servers. The installer requires a new project, no recorded state or existing project resources, the standard local Booru database configuration and project-owned volumes. It explicitly provisions the two databases, creates missing credentials add-only, builds the images and starts the storage chain before optional AI. Keep AI disabled for the first core smoke test, unless you intentionally configured provider keys and authorized the pending work. A scanner with unavailable/stale signatures can make `make verify` fail while the worker process stays healthy; resolve it without weakening the upload gate.
+
+If any step fails, preserve the state, volumes and secrets and use the granular recovery procedure; do not rerun `install` over the resulting partial installation. For external services, custom Compose commands/overrides, legacy role adoption or other advanced topologies use the granular instructions. Never run multiple lifecycle mutations concurrently. Select a dedicated secrets directory for each project. `make up` is the subsequent startup command for a fully installed, recorded library; it never creates database roles.
+
+### Granular installation / advanced topology
+
 Continue only when the plan matches your intended deployment and has no `REFUSED` line:
 
 ```bash
@@ -537,7 +558,18 @@ make ingestion-up &&
 make metadata-up
 ```
 
-The first start downloads and builds images, applies database migrations, starts the required services and prepares the malware scanner. With AI enabled, `make compose-up` also starts the semantic workers. Check the database target from `make booru-plan` before provisioning, especially with external databases. `make ai-up` is not a first-install command: it does not start the entire Processing and storage stack. Check [Operations](operations.md) if a command fails.
+The first start downloads and builds images, applies database migrations, starts the required services and prepares the malware scanner. Do not skip bootstrap on a new local installation: `make compose-up` checks the infrastructure credentials and the Processing database roles before starting application services. If a recorded local database was stopped, it restarts that database before the read-only role check. Docker's `make booru-image` uses Buildx with `--load` because the Moebooru services require a local image; a missing image is reported before provisioning or startup. With AI enabled, `make compose-up` also starts the semantic workers. Check the database target from `make booru-plan` before provisioning, especially with external databases. `make ai-up` is not a first-install command: it does not start the entire Processing and storage stack. Check [Operations](operations.md) if a command fails.
+
+If AI startup fails, `make compose-up` attempts to recover the base Processing stack without AI, but returns nonzero even if recovery succeeds. Correct the provider configuration before retrying `make ai-up` on a running core, or use `make core-up` explicitly and set `BOOELUO_AI_ENABLED=false` to keep AI disabled on subsequent starts. Start the Booru and storage chain separately as above. This does not rewrite pending jobs, change models or enable an unavailable AI plan.
+
+After the storage workers start, verify the feature dependencies separately:
+
+```bash
+make ingestion-check
+make metadata-check
+```
+
+These read-only checks report degraded dependencies even when the worker containers are healthy. If the scanner is initializing or its signatures are unavailable, retry after resolving that condition; do not disable the upload security gate. Startup readiness waits default to 300 seconds and can be adjusted with `DEPLOY_WAIT_TIMEOUT` on the Make command line.
 
 ### Standalone frontend (optional)
 
@@ -591,23 +623,21 @@ Continue to [Getting Started](started.md) for upload, processing progress, AI re
 
 ## 6. Operations
 
-### Start
+### Start and stop
+
+For an installed local library with its recorded topology, original secrets and data volumes:
 
 ```bash
-make compose-up
-make booru-up
-make ingestion-up
-make metadata-up
+make up
+make status
+make verify
+make logs SERVICE=api LOG_TAIL=100
+make down
 ```
 
-### Stop
+`make restart` performs a full stop/start (service interruption). `make down` stops the API/schedulers, then workers, then removes the Compose containers/network while keeping every volume and image. `make up` checks the recorded topology, secrets and original/staging volumes, starts core and storage before optional AI, and never runs a privileged provisioner. If AI activation fails, the command is nonzero and the core-only recovery path remains available. `make verify` is a dependency probe, not end-to-end acceptance. Advanced/remote storage layouts retain the individual `compose-*`, `booru-*`, `ingestion-*` and `metadata-*` targets.
 
-```bash
-make metadata-down
-make ingestion-down
-make booru-down
-make compose-down
-```
+After a verified backup and review of release/migration notes, `make upgrade UPGRADE_CONFIRM=1` rebuilds the checked-out revision and runs the normal startup path. It does not fetch or merge Git commits, restore data, rotate credentials or bypass a failed migration.
 
 ### Apply a setting change
 

@@ -17,7 +17,8 @@
 //	GET /health/ready  200 when no required check fails, otherwise 503
 //
 // Bodies are {"status":"live"|"not_live"|"ready"|"not_ready",
-// "failing":["<check>",...]} with fixed check names only: no error text,
+// "failing":["<check>",...], "degraded":["<check>",...]} with fixed check
+// names only: no error text,
 // versions, hosts or latencies (those are logged on state transitions).
 package health
 
@@ -39,18 +40,27 @@ import (
 
 // Body is the JSON document of /health/live and /health/ready.
 type Body struct {
-	Status  string   `json:"status"`
-	Failing []string `json:"failing,omitempty"`
+	Status   string   `json:"status"`
+	Failing  []string `json:"failing,omitempty"`
+	Degraded []string `json:"degraded,omitempty"`
 }
 
 // ReadyBody maps a readiness report to the response status code and body.
 // failing lists every failing check, also optional ones that do not make
-// the role not ready.
+// the role not ready. Degraded lists dependency warnings separately; neither
+// list exposes adapter errors or credentials.
 func ReadyBody(r corehealth.Report) (int, Body) {
-	if r.Ready() {
-		return http.StatusOK, Body{Status: "ready", Failing: r.Failing()}
+	b := Body{Status: "ready", Failing: r.Failing()}
+	for _, c := range r.Checks {
+		if c.Result.Status == corehealth.StatusDegraded {
+			b.Degraded = append(b.Degraded, c.Name)
+		}
 	}
-	return http.StatusServiceUnavailable, Body{Status: "not_ready", Failing: r.Failing()}
+	if r.Ready() {
+		return http.StatusOK, b
+	}
+	b.Status = "not_ready"
+	return http.StatusServiceUnavailable, b
 }
 
 // Options configures a Server.
@@ -199,6 +209,13 @@ func ReadyURL(listenAddr string, https bool) (string, error) {
 // process's own listener on loopback, sends no credentials and reads no
 // data beyond the status.
 func Probe(ctx context.Context, url string, https bool) error {
+	return probe(ctx, url, https, false)
+}
+
+// probe keeps the container readiness contract unchanged. A feature check
+// additionally requires the readiness report to have no degraded or failing
+// checks, including optional checks. No image, key or provider is contacted.
+func probe(ctx context.Context, url string, https, full bool) error {
 	tr := &http.Transport{Proxy: nil, DisableKeepAlives: true}
 	if https {
 		tr.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12, InsecureSkipVerify: true} //nolint:gosec // loopback self-probe, see doc
@@ -213,9 +230,21 @@ func Probe(ctx context.Context, url string, https bool) error {
 		return fmt.Errorf("health: probe: %w", err)
 	}
 	defer resp.Body.Close()
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
 	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
 		return fmt.Errorf("health: %s returned %d: %s", url, resp.StatusCode, body)
+	}
+	if !full {
+		return nil
+	}
+	const maxBody = 4096
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxBody+1))
+	var b Body
+	if err != nil || len(raw) > maxBody || json.Unmarshal(raw, &b) != nil || b.Status != "ready" {
+		return errors.New("health: invalid feature readiness response")
+	}
+	if len(b.Failing) != 0 || len(b.Degraded) != 0 {
+		return fmt.Errorf("health: feature unavailable or degraded (failing=%v, degraded=%v)", b.Failing, b.Degraded)
 	}
 	return nil
 }
@@ -225,6 +254,16 @@ func Probe(ctx context.Context, url string, https bool) error {
 // one-line reason to w on failure and returns the process exit status (0
 // ready, 1 not ready).
 func CheckCommand(w io.Writer, listenAddr string, https bool, timeout time.Duration) int {
+	return checkCommand(w, listenAddr, https, timeout, false)
+}
+
+// CheckFeatureCommand is an explicit diagnostic, not a container health
+// check. Optional dependencies must pass too; a degraded worker stays alive.
+func CheckFeatureCommand(w io.Writer, listenAddr string, https bool, timeout time.Duration) int {
+	return checkCommand(w, listenAddr, https, timeout, true)
+}
+
+func checkCommand(w io.Writer, listenAddr string, https bool, timeout time.Duration, full bool) int {
 	if listenAddr == "" {
 		fmt.Fprintln(w, "healthcheck: no readiness listener configured (set health.listen_address or BOOELUO_HEALTH_LISTEN_ADDRESS)")
 		return 1
@@ -236,7 +275,7 @@ func CheckCommand(w io.Writer, listenAddr string, https bool, timeout time.Durat
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	if err := Probe(ctx, url, https); err != nil {
+	if err := probe(ctx, url, https, full); err != nil {
 		fmt.Fprintln(w, "healthcheck:", err)
 		return 1
 	}

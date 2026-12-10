@@ -92,8 +92,8 @@
 #
 # Optional AI (provider-backed vision, embeddings, rerank, regions, compare):
 # the overlay deploy/compose.ai.yaml. It is off by default and this file
-# alone carries no provider setting: no provider file, no provider key and
-# no BOOELUO_PROVIDERS_* variable in any service. With
+# explicitly disables providers for migrate, api and worker-embedding; no
+# provider file or provider key is mounted. With
 # BOOELUO_AI_ENABLED=true (deploy/.env or the environment) the Makefile adds
 # `-f deploy/compose.ai.yaml` and the profile `semantic`; the overlay then
 #   - mounts the provider file BOOELUO_AI_CONFIG_FILE (default
@@ -650,6 +650,7 @@ services:
       - nats_password
     environment:
       <<: *role-env
+      BOOELUO_PROVIDERS_ENABLED: "false"
       BOOELUO_POSTGRES_USER: ${BOOELUO_MIGRATE_POSTGRES_USER:-booeluo_migrator}
       BOOELUO_POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
       BOOELUO_NATS_PASSWORD_FILE: /run/secrets/nats_password
@@ -706,6 +707,7 @@ services:
       - moebooru_service_api_key
     environment:
       <<: [*role-env, *api-postgres-env, *booru-client-env]
+      BOOELUO_PROVIDERS_ENABLED: "false"
       BOOELUO_POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
       BOOELUO_API_LISTEN_ADDRESS: 0.0.0.0:8080
       BOOELUO_API_TLS_CERT_FILE:
@@ -874,6 +876,7 @@ services:
       - nats_password
     environment:
       <<: [*role-env, *embedding-postgres-env]
+      BOOELUO_PROVIDERS_ENABLED: "false"
       BOOELUO_POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
       BOOELUO_NATS_PASSWORD_FILE: /run/secrets/nats_password
       BOOELUO_WORKER_CONCURRENCY:
