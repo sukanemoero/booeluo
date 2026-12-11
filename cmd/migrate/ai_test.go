@@ -75,8 +75,8 @@ func TestAICheckTemplates(t *testing.T) {
 		"providers.legacy.example.yaml": {1, 5, "p2-visual-gemini2-1536-v1", "default", "5.00",
 			map[string]bool{"p2-semantic-v2": true, "p2-semantic-v3": true, "p2-semantic-v3-refresh": true, "p2-semantic-v4": false, "p2-semantic-v4-refresh": false, "p2-semantic-v5": false, "p2-semantic-v5-refresh": false}, 5,
 			[]string{"openrouter.ai", "openrouter_api_key"}},
-		"providers.example.yaml": {1, 10, "p2-visual-gemini2-1536-v1", "default", "5.00",
-			map[string]bool{"p2-semantic-v2": true, "p2-semantic-v3": true, "p2-semantic-v3-refresh": true, "p2-semantic-v4": true, "p2-semantic-v4-refresh": true, "p2-semantic-v5": true, "p2-semantic-v5-refresh": true}, 4,
+		"providers.example.yaml": {1, 11, "p2-visual-gemini2-1536-conditional-v2", "default", "5.00",
+			map[string]bool{"p2-semantic-v2": true, "p2-semantic-v3": true, "p2-semantic-v3-refresh": true, "p2-semantic-v4": true, "p2-semantic-v4-refresh": true, "p2-semantic-v5": true, "p2-semantic-v5-refresh": true}, 1,
 			[]string{"openrouter.ai", "openrouter_api_key"}},
 		"providers.mixed.example.yaml": {2, 10, "p2-visual-gemini2-1536-v1", "default", "5.00",
 			map[string]bool{"p2-semantic-v2": true, "p2-semantic-v3": true, "p2-semantic-v3-refresh": true, "p2-semantic-v4": true, "p2-semantic-v4-refresh": true, "p2-semantic-v5": true, "p2-semantic-v5-refresh": true}, 3,
@@ -132,6 +132,18 @@ func TestAICheckTemplates(t *testing.T) {
 			case tc.space != "" && (s.VectorSpace == nil || s.VectorSpace.ID != tc.space || s.VectorSpace.Dimension != 1536 || s.VectorSpace.Metric == ""):
 				t.Errorf("vector space %+v", s.VectorSpace)
 			}
+			if name == "providers.example.yaml" {
+				cat, err := aiCatalog(cfg)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if ok, reason := aiwire.PlanAvailability(cfg.Providers, cat, "")("p2-semantic-v6"); !ok {
+					t.Fatalf("v6 template unavailable: %s", reason)
+				}
+				if cat.ContentRating == nil || cat.Vision == nil || cat.Vision.Config.ContentRating || cat.Vision.Config.MaxTokens != 65536 {
+					t.Fatal("v6 template did not bind independent rating and the reviewed Vision limit")
+				}
+			}
 			if tc.plans["p2-semantic-v5"] {
 				if len(s.RepresentationSpaces) != 5 {
 					t.Fatalf("representation spaces: %+v", s.RepresentationSpaces)
@@ -181,7 +193,7 @@ func TestAICheckTemplates(t *testing.T) {
 	}
 }
 
-// Exercise partial opt-in against the legacy fixture, not the full v5
+// Exercise partial opt-in against the legacy fixture, not the full v6
 // template which already declares a representations block.
 func TestAICheckRepresentations(t *testing.T) {
 	raw, err := os.ReadFile(template(t, "providers.legacy.example.yaml"))
@@ -395,7 +407,7 @@ func TestRunAICommands(t *testing.T) {
 	// configured PostgreSQL endpoint is not reachable).
 	code, stdout, stderr := captureRun(t, []string{"-config", on, "-ai-check"})
 	var s aiSummary
-	if code != 0 || json.Unmarshal([]byte(stdout), &s) != nil || !s.OK || len(s.Profiles) != 10 || !s.Plans["p2-semantic-v5"].Available {
+	if code != 0 || json.Unmarshal([]byte(stdout), &s) != nil || !s.OK || len(s.Profiles) != 11 || !s.Plans["p2-semantic-v5"].Available {
 		t.Fatalf("-ai-check: exit %d, stdout %q, stderr %q", code, stdout, stderr)
 	}
 	// With AI disabled every AI command fails (1) with the disabled

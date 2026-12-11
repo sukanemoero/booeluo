@@ -1,6 +1,6 @@
 # Installation
 
-Install and configure booeluo with Docker or Podman. The current `main` baseline is an alpha preview (`v0.1.0-alpha.1`), not a production-stable release. This guide covers the API, permanent image storage and optional AI processing. For an existing installation, read [Upgrades and backups](#upgrades-and-backups) first.
+Install and configure booeluo with Docker or Podman. This `dev` guide covers the current alpha development preview, including permanent image storage and the AI-enabled v6 pipeline. The reviewed `main` baseline (`v0.1.0-alpha.1`) has its own installation guide. Neither is a production-stable release. For an existing installation, read [Upgrades and backups](#upgrades-and-backups) first.
 
 ## 1. Requirements
 
@@ -13,7 +13,7 @@ PostgreSQL, NATS JetStream and Moebooru are provided by the container stack. A s
 ## 2. Download
 
 ```bash
-git clone -b main https://github.com/sukanemoero/booeluo.git
+git clone -b dev https://github.com/sukanemoero/booeluo.git
 cd booeluo
 ```
 
@@ -81,8 +81,9 @@ BOOELUO_NATS_HOST_PORT=4222
 # For a separate bundled Moebooru PostgreSQL server
 #BOOELUO_BOORU_POSTGRES_HOST_PORT=5433
 
-# AI: uncomment to enable provider-backed processing
-#BOOELUO_AI_ENABLED=true
+# AI: recommended full v6 installation on dev
+BOOELUO_AI_ENABLED=true
+BOOELUO_API_UPLOADS_DEFAULT_PLAN=p2-semantic-v6
 ```
 
 Relative Compose paths are resolved against `deploy/`. See [the environment template](../deploy/.env.example) for additional options. The invoking environment can override supported values in this file.
@@ -197,7 +198,7 @@ Processing and Moebooru use separate databases and roles, even on a shared Postg
 
 ### AI providers
 
-Skip this section unless you enabled AI in `deploy/.env`. An exported `BOOELUO_AI_ENABLED` takes precedence over that file. AI stays optional: storage and native Booru search do not require a model.
+For the recommended full installation, keep `BOOELUO_AI_ENABLED=true` and `BOOELUO_API_UPLOADS_DEFAULT_PLAN=p2-semantic-v6` in `deploy/.env`. Exported variables override this file. For intentional storage-only operation, set AI to `false`, use `p1-storage-v2` as the upload default and skip this section. AI enablement does not approve transfers.
 
 #### OpenRouter (full development example)
 
@@ -218,15 +219,27 @@ vi "$AI_SECRETS_DIR/openrouter_api_key"
 chmod 644 deploy/config/providers.yaml "$AI_SECRETS_DIR/openrouter_api_key"
 ```
 
-Keep the parent secrets directory private. If the key file already exists, keep it and skip the creation command. No provider API key belongs in `.env` or in a tracked file. The default template uses a new v3 vision profile, the existing 1536-dimensional visual space, and all five derived representation bindings. This makes `p2-semantic-v5` eligible in the offline catalog; it is not a promise that every upstream call will succeed. Model prices are recorded estimates. Test the actual model/routing/structured output and each modality on approved non-private fixtures. The optional free reranker is not for private or confidential material; omit its profile or choose a verified suitable provider for those deployments.
+Keep the parent secrets directory private. If the key file already exists, keep it and skip the creation command. No provider API key belongs in `.env` or in a tracked file. The default template uses registry `version: 2`, Qwen4 35B A3B on the Venice FP8 route, ordinary v3 Vision with `repair-vision-v1`, independent content rating with `detail_contract: v2`, `conditional-v2` preprocessing, and a new 1536-dimensional visual space with all five derived representation bindings. These are the v6 configuration prerequisites, not a promise of upstream availability or quality. The Vision auto limit and prices are operator-supplied snapshots; verify them before use. Test each capability on approved non-private, non-adult fixtures. The optional free reranker is not for private or confidential material; omit its profile or choose a verified suitable provider for those deployments.
 
-For an existing deployment, **merge** the settings after draining or otherwise safely settling jobs that still bind old profile IDs; do not overwrite `providers.yaml`. The [version-2 compatibility example](../deploy/config/providers.legacy.example.yaml) preserves the old reviewed definitions. Never repurpose a profile ID, discard old vectors or reset the budget ledger. A config rollback is not a schema downgrade. See [upgrades](#upgrades-and-backups).
+For an existing deployment, **merge** the settings after draining or otherwise safely settling jobs that still bind old profile IDs; do not overwrite `providers.yaml`. The [version-2 compatibility example](../deploy/config/providers.legacy.example.yaml) preserves the old reviewed definitions. The previous full-v5 template remains available in the [pre-v6 revision](https://github.com/sukanemoero/booeluo/blob/a07af282c3c506bc057d996d467729a84076df69e8a32e8094d77ca1229e57c3/deploy/config/providers.example.yaml). Never repurpose a profile ID, discard old vectors or reset the budget ledger. A config rollback is not a schema downgrade. See [upgrades](#upgrades-and-backups).
+
+For this example's 5m connection timeout, merge longer worker deadlines into the active `deploy/config/booeluo.local.yaml` before starting the stack (do not duplicate sections):
+
+```yaml
+worker:
+  handler_timeout: 6m
+vision:
+  worker:
+    handler_timeout: 6m
+```
+
+These are initial evaluation settings, not latency guarantees. The handler must leave time for preparation and settlement beyond the provider deadline. The API search deadline is separately bounded. If changing provider limits or preprocessing, see [Vision completion limits](vision-auto-completion.md), [Conditional preprocessing](conditional-analysis-preprocessing.md) and [AI reliability](ai-reliability-patch-series.md); the example deliberately preserves the current effective Vision bound, with no `completion_cap` override.
 
 No Compose override is required for ordinary key-file authentication. With AI enabled the Makefile uses base Compose, the AI overlay, then a local override (if present). External PostgreSQL/TLS overrides are optional and must use separate runtime and migration credentials and cover every role; do not copy the placeholder override unchanged. See [provider examples](configuration.md#provider-examples) for mixed and partial self-hosted configurations.
 
 #### Alternative OpenAI-compatible endpoint
 
-The following is a complete full-v5 example for an endpoint that actually supports all declared capabilities, including image-plus-text and image batches. Replace the example endpoint, model aliases, embedding dimensions and estimated prices with your service's verified values. Remove unsupported optional profiles and disable dependent representations; `p2-semantic-v5` will then be unavailable rather than silently substituting another modality. Use one complete provider file, not both examples.
+The following is a complete full-v5 example for an endpoint that actually supports all declared capabilities, including image-plus-text and image batches. Replace the example endpoint, model aliases, embedding dimensions and estimated prices with your service's verified values. Remove unsupported optional profiles and disable dependent representations; `p2-semantic-v5` will then be unavailable rather than silently substituting another modality. Use one complete provider file, not both examples. This alternative remains v5; to use v6, add a distinct compatible `profiles.content_rating` profile, keep ordinary Vision content rating off, and verify v6 availability before selecting it as the upload default. Otherwise set `BOOELUO_API_UPLOADS_DEFAULT_PLAN=p2-semantic-v5` explicitly.
 
 ```yaml
 version: 2
@@ -386,8 +399,8 @@ vi deploy/config/booeluo.local.yaml
 ```yaml
 api:
   uploads:
-    # Permanent storage and source metadata
-    default_plan: p1-storage-v2
+    # Full AI pipeline (requires the v6 provider configuration)
+    default_plan: p2-semantic-v6
 
     # 16 MiB per image
     max_bytes: 16777216
@@ -498,7 +511,7 @@ make install INSTALL_CONFIRM=1 POSTGRES_INSTANCES=1 NATS_INSTANCES=1
 make verify
 ```
 
-Use `POSTGRES_INSTANCES=2` in both commands for separate local database servers. The installer requires a new project, no recorded state or existing project resources, the standard local Booru database configuration and project-owned volumes. It explicitly provisions the two databases, creates missing credentials add-only, builds the images and starts the storage chain before optional AI. Keep AI disabled for the first core smoke test, unless you intentionally configured provider keys and authorized the pending work. A scanner with unavailable/stale signatures can make `make verify` fail while the worker process stays healthy; resolve it without weakening the upload gate.
+Use `POSTGRES_INSTANCES=2` in both commands for separate local database servers. The installer requires a new project, no recorded state or existing project resources, the standard local Booru database configuration and project-owned volumes. It explicitly provisions the two databases, creates missing credentials add-only, builds the images and starts the storage chain before optional AI. For the recommended v6 setup, keep AI enabled after preparing the provider file and keys. The installer starts the core/storage chain before AI; an intentional storage-only smoke test must use the storage-only default and no transfer approval. A scanner with unavailable/stale signatures can make `make verify` fail while the worker process stays healthy; resolve it without weakening the upload gate.
 
 If any step fails, preserve the state, volumes and secrets and use the granular recovery procedure; do not rerun `install` over the resulting partial installation. For external services, custom Compose commands/overrides, legacy role adoption or other advanced topologies use the granular instructions. Never run multiple lifecycle mutations concurrently. Select a dedicated secrets directory for each project. `make up` is the subsequent startup command for a fully installed, recorded library; it never creates database roles.
 
@@ -522,7 +535,7 @@ If AI is enabled:
 make ai-check
 ```
 
-The target builds the current migrate image before checking the provider file, including on a fresh installation or after an update. `"ok": true` means the file can be loaded; for the full example also require `plans["p2-semantic-v5"].available == true`, `plans["p2-semantic-v5-refresh"].available == true` and five distinct `representation_spaces` (`semantic`, `affective`, `subject`, `region`, `enriched`) in addition to the visual space. The check validates enabled representation routes with the base embedding worker's routes; on a named backend, move the enabled steps together and increase the route revision when changing its meaning. This is an offline configuration check, not endpoint connectivity or a credential test, and sends no provider request.
+The target builds the current migrate image before checking the provider file, including on a fresh installation or after an update. `"ok": true` means the file can be loaded; for the full example also require `plans["p2-semantic-v5"].available == true`, `plans["p2-semantic-v5-refresh"].available == true` and five distinct `representation_spaces` (`semantic`, `affective`, `subject`, `region`, `enriched`) in addition to the visual space. The check validates enabled representation routes with the base embedding worker's routes; on a named backend, move the enabled steps together and increase the route revision when changing its meaning. For v6 also confirm the independent content-rating profile is listed. The offline summary currently enumerates plans only through v5, so verify v6 in authenticated `GET /v1/system/ai` after the full stack starts. This is an offline configuration check, not endpoint connectivity or a credential test, and sends no provider request.
 
 For isolated adaptive-search acceptance, merge the following settings into your existing local application YAML (do not duplicate its sections):
 
@@ -531,13 +544,13 @@ api:
   request_timeout: 120s
   write_timeout: 150s
 worker:
-  handler_timeout: 3m
+  handler_timeout: 6m
 vision:
   worker:
-    handler_timeout: 3m
+    handler_timeout: 6m
 ```
 
-The base API deadline is only 10s; up to six sequential query embeddings, exact distance completion and optional rerank share it. 120s is the current API request-timeout maximum and may still be insufficient for a slow provider. Measure latency; reduce roles/window or adjust verified provider timeouts before retrying. The ordinary defaults and resource limits are intentionally unchanged. Keep the paid-call budget and per-asset approval checks. For isolated uploads choose `?plan=p2-semantic-v5&external_transfer=approve&writeback=false` explicitly on an authorized fixture (see [Getting Started](started.md)). No AI default or transfer approval is implied by installing the file.
+The base API deadline is only 10s; up to six sequential query embeddings, exact distance completion and optional rerank share it. 120s is the current API request-timeout maximum and may still be insufficient for a slow provider. Measure latency; reduce roles/window or adjust verified provider timeouts before retrying. The ordinary defaults and resource limits are intentionally unchanged. Keep the paid-call budget and per-asset approval checks. For isolated uploads choose `?plan=p2-semantic-v6&external_transfer=approve&writeback=false` explicitly on an authorized non-private, non-adult fixture (see [Getting Started](started.md)). No transfer approval is implied by the configured v6 default or by installing the provider file.
 
 ### Start services
 
@@ -619,7 +632,7 @@ ENGINE=${CONTAINER_ENGINE:-podman}
 
 Use your actual Compose project name instead of `booeluo` if customized. The one-shot migration and setup containers can exit successfully; the long-running services must remain running. A role marked `ok` with zero ready instances is not proof that it is running. If any required service is missing, follow [Operations](operations.md#recovery) before uploading.
 
-Continue to [Getting Started](started.md) for upload, processing progress, AI results and search. A successful readiness check alone does not prove an end-to-end upload or provider request works.
+With AI enabled, query authenticated `GET /v1/system/ai` with the client token and confirm `enabled: true`, `default_plan: p2-semantic-v6` and `plans[]` containing the available v6 plan before submitting a v6 job. Continue to [Getting Started](started.md) for upload, processing progress, AI results and search. A successful readiness check alone does not prove an end-to-end upload or provider request works.
 
 ## 6. Operations
 
@@ -665,7 +678,7 @@ To enable AI on an existing installation or disable it cleanly, see [AI services
 
 Before upgrading, back up the databases, original images, local configuration and secrets. Provider configuration and provider key files need a separate protected backup. See [Backup and restore](operations.md#backup-and-restore). Do not use `down -v`, volume removal or secret regeneration to troubleshoot a failed start.
 
-For the multidimensional feature branch, verify migrations 0028 through 0030 on a disposable copy before upgrading any real library. Settle/drain incompatible in-flight jobs before changing their served profile definitions. Keep old local settings and secrets, merge the new example, run `make ai-check`, then perform the full installation/rebuild sequence above (`make compose-up`, verify/start Booru, `make ingestion-up`, `make metadata-up`). The new migrate binary must provision the profiles/spaces and JetStream consumers before API/worker admission. `make ai-up` is for a provider/key setting change on an already compatible running stack, not a replacement for a cross-version upgrade. Refresh v5 uses existing v3 vision evidence and derivatives; it does not rerun Vision or upgrade historical v1/v2 snapshots. Use a supported new analysis/recovery path after verifying its prerequisites, not blind duplicate uploads. See [Testing](testing.md) for the separate live acceptance gates.
+For the current dev revision, verify migrations 0028 through 0032 and the new JetStream consumer on a disposable copy before upgrading any real library. Stop/drain older Processing roles before migration 0031; mixed-version workers are unsupported. Settle/drain incompatible in-flight jobs before changing their served profile definitions. Keep old local settings and secrets, merge the new example, run `make ai-check`, then use `make upgrade UPGRADE_CONFIRM=1` for a compatible recorded local installation or the full granular rebuild sequence for custom topologies, followed by `make verify`. The new migrate binary must provision the profiles/spaces and JetStream consumers before API/worker admission. `make ai-up` is for a provider/key setting change on an already compatible running stack, not a replacement for a cross-version upgrade. Refresh v5 uses existing v3 vision evidence and derivatives; it does not rerun Vision or upgrade historical v1/v2 snapshots. Use a supported new analysis/recovery path after verifying its prerequisites, not blind duplicate uploads. See [Testing](testing.md) for the separate live acceptance gates.
 
 ## 7. Documentation
 

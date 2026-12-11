@@ -1,22 +1,20 @@
-# AI provider file, version 2: full OpenRouter v5 analysis and adaptive search.
-# For approved non-private development fixtures. Not a production privacy
-# approval or a guarantee of live upstream model support. For vision v1
-# compatibility see providers.legacy.example.yaml.
+# booeluo Provider Registry v2 - Qwen4 35B A3B
+# Venice FP8 evaluation profile.
+# Independent content rating enabled; full p2-semantic-v6 upload pipeline.
+# Approved non-private, non-adult test fixtures only.
 #
-# Copy this file to providers.yaml (same directory) and adjust it. Nothing in
-# it is a secret: keys live in separate files or environment variables.
-# The file alone does not enable AI; see docs/configuration.md for the
-# deployment switch (BOOELUO_AI_ENABLED) and the secrets directory.
-#
-# The visual, detector, comparison and reranker IDs retain reviewed
-# definitions. Vision v3 and generated representation IDs are new. Profile IDs are
-# immutable: to change a model, its routing or its request parameters, choose
-# a NEW id (and, for embeddings with another model or dimension, a new space).
-# Reusing one of these reviewed ids with a different definition is refused.
-# Prices are the recorded snapshot used for budget estimates, not a quote.
+# Copy to providers.yaml only for a new installation. Merge existing settings;
+# drain jobs bound to older profiles before changing IDs or vector spaces.
+# Profile IDs are immutable; conditional-v2 uses a new visual space.
+# Provider limits, routing, privacy and prices are operator-reviewed snapshots,
+# not live capability, billing or retention guarantees. Recheck before use.
+# Set BOOELUO_AI_ENABLED=true and
+# BOOELUO_API_UPLOADS_DEFAULT_PLAN=p2-semantic-v6 in deploy/.env.
+# Keep keys outside this file. AI does not approve external transfers.
+# The 5m connection timeout needs longer worker handler deadlines (see Installation).
 version: 2
+analysis_preprocessing: conditional-v2
 
-# These defaults fill omitted profile selections, not routing or prices.
 defaults:
   connection: openrouter
   vision:
@@ -30,10 +28,8 @@ defaults:
 budget:
   accounts:
     default:
-      # Total spending cap in USD (plain decimal string). Calls are refused
-      # once the cap would be exceeded.
       cap_usd: "5.00"
-      # Optional limits (defaults shown).
+      # Cumulative cap; default limits remain unchanged.
       # max_attempts: 10000
       # max_logical_attempts: 5
       # max_concurrent_paid: 1
@@ -43,13 +39,10 @@ connections:
     dialect: openrouter
     target: openrouter
     base_url: https://openrouter.ai/api/v1
+    request_timeout: 5m
     auth: api_key
-    # Relative paths are resolved against the provider secrets directory.
     api_key_file: openrouter_api_key
-    # Alternative to api_key_file (never set both):
-    # api_key_env: OPENROUTER_API_KEY
     budget_account: default
-    # OpenRouter reports the cost of every call.
     billing: reported
     capabilities:
       - vision
@@ -60,27 +53,49 @@ connections:
 
 profiles:
   vision:
-    # New immutable vision identity; the old profile is not modified.
-    id: or-qwen4-understanding-v3
+    id: or-qwen4-35b-a3b-venice-fp8-v3-auto-repair-conditional-v4
     analysis_version: v3
+    # Independent rating is configured below, not in ordinary Vision.
+    content_rating: false
+    validation_policy: repair-vision-v1
     routing:
-      only: [featherless]
+      only: [venice/fp8]
       require_parameters: true
       data_collection: deny
       zdr: true
-    max_tokens: 8192
+    max_tokens: auto
+    provider_max_tokens: 65536
+    provider_context_tokens: 500000
+    # completion_cap is intentionally omitted to preserve this profile.
+    # A changed effective token bound requires a new immutable profile ID.
     temperature: 0.2
     reasoning_effort: none
     prices:
-      prompt_per_m: "0.06"
-      completion_per_m: "0.36"
-      snapshot: openrouter-2026-12-07
+      prompt_per_m: "0.04"
+      completion_per_m: "0.30"
+      snapshot: openrouter-venice-fp8-2026-12-11
+
+  content_rating:
+    id: or-qwen4-35b-a3b-venice-fp8-rating-v2
+    detail_contract: v2
+    connection: openrouter
+    model: qwen/qwen4-35b-a3b
+    max_tokens: 512
+    temperature: 0.1
+    reasoning_effort: none
+    routing:
+      only: [venice/fp8]
+      require_parameters: true
+      data_collection: deny
+      zdr: true
+    prices:
+      prompt_per_m: "0.04"
+      completion_per_m: "0.30"
+      snapshot: openrouter-venice-fp8-2026-12-11
 
   embedding:
-    id: or-gemini-embed2-1536-v1
-    # Vector space the embeddings are written to; its dimension must equal
-    # `dimensions`.
-    space: p2-visual-gemini2-1536-v1
+    id: or-gemini-embed2-1536-conditional-v2
+    space: p2-visual-gemini2-1536-conditional-v2
     routing:
       only: [google-ai-studio]
       data_collection: deny
@@ -89,46 +104,42 @@ profiles:
       image_per_m: "0.45"
       snapshot: openrouter-2026-12-07
 
-  # Optional reviewed free reranker: approved non-private test data only.
-  # Do not request rerank for personal/confidential material. Check the
-  # provider terms and upstream retention before use.
+  # Optional free reranker; not for private or confidential material.
   rerank:
     id: or-nemotron-rerank-text-v1
     routing:
       only: [nvidia]
 
   regions:
-    id: or-qwen4-detect-v1
+    id: or-qwen4-35b-a3b-venice-fp8-detect-v1-conditional-v2
     max_regions: 8
     routing:
-      only: [featherless]
+      only: [venice/fp8]
       require_parameters: true
       data_collection: deny
       zdr: true
     temperature: 0.2
     reasoning_effort: none
     prices:
-      prompt_per_m: "0.06"
-      completion_per_m: "0.36"
-      snapshot: openrouter-2026-12-07
+      prompt_per_m: "0.04"
+      completion_per_m: "0.30"
+      snapshot: openrouter-venice-fp8-2026-12-11
 
   compare:
-    id: or-qwen4-compare-v2
+    id: or-qwen4-35b-a3b-venice-fp8-compare-v2-conditional-v2
     routing:
-      only: [featherless]
+      only: [venice/fp8]
       require_parameters: true
       data_collection: deny
       zdr: true
     temperature: 0.2
     reasoning_effort: none
     prices:
-      prompt_per_m: "0.06"
-      completion_per_m: "0.36"
-      snapshot: openrouter-2026-12-07
+      prompt_per_m: "0.04"
+      completion_per_m: "0.30"
+      snapshot: openrouter-venice-fp8-2026-12-11
 
-# Derived profiles/spaces inherit the effective visual embedding settings.
-# All five are needed for p2-semantic-v5; no provider call is made just by
-# enabling them. Keep AI opt-in and approve only authorized fixture transfers.
+# All five derived representations are required by the full v6 upload plan.
 representations:
   semantic: {enabled: true}
   affective: {enabled: true}

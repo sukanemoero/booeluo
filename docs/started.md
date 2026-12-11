@@ -30,7 +30,7 @@ AI_STATUS=$(curl --fail-with-body -sS "$BASE_URL/v1/system/ai" \
   -H "Authorization: Bearer $TOKEN") && printf '%s\n' "$AI_STATUS" | jq
 ```
 
-AI is optional. If enabled, check `enabled`, `capabilities[].ready`, `capabilities[].blocked_code` and `plans[].available`. A plan can be unavailable if a required capability or budget is missing; a ready capability does not prove endpoint credentials or model quality. Check `search.text_query` before text search. Use a storage-only plan if AI is disabled.
+For the recommended dev setup, AI must be enabled in `deploy/.env` and the v6 provider example configured. Check `enabled`, `default_plan` (expected `p2-semantic-v6`), `capabilities[].ready`, `capabilities[].blocked_code` and the v6 entry in `plans[].available`. A plan can be unavailable if a required capability or budget is missing; a ready capability does not prove endpoint credentials or model quality. Check `search.text_query` before text search. Use a storage-only plan if AI is disabled.
 
 ## Upload
 
@@ -44,6 +44,7 @@ Choose a PNG or JPEG you own or may store. The MIME type is detected from the fi
 | `p2-semantic-v3` | Semantic analysis with additional region and comparison branches |
 | `p2-semantic-v4` | v3 plus semantic and affective snapshot vectors |
 | `p2-semantic-v5` | v4 plus subject, region and enriched vectors; requires vision v3 and all five derived bindings |
+| `p2-semantic-v6` | v5 plus independent content rating; requires a separate rating profile and ordinary vision with inline rating disabled |
 
 ```bash
 IMAGE=/path/to/image.jpg
@@ -57,10 +58,10 @@ PLAN=p1-storage-v2
 QUERY="plan=$PLAN"
 ```
 
-Alternatively, for full AI acceptance, verify that `p2-semantic-v5` is available in `GET /v1/system/ai` and that all required workers are ready. Use a lower explicitly available plan for a partial/legacy provider setup. Approve transfer only for an authorized non-private fixture that may be sent to the configured providers (including self-hosted endpoints); calls may incur charges. Do not execute both plan blocks. Disable writeback for the test:
+Alternatively, for full AI acceptance, verify that `p2-semantic-v6` is available in `GET /v1/system/ai` and that all required workers are ready. Use a lower explicitly available plan for a partial/legacy provider setup. Approve transfer only for an authorized non-private, non-adult fixture that may be sent to the configured providers (including self-hosted endpoints); calls may incur charges. Do not execute both plan blocks. Disable writeback for the test:
 
 ```bash
-PLAN=p2-semantic-v5
+PLAN=p2-semantic-v6
 QUERY="plan=$PLAN&external_transfer=approve&writeback=false"
 ```
 

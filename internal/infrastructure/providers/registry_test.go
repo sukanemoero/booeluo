@@ -312,11 +312,29 @@ func TestRegistryTemplatesLoad(t *testing.T) {
 	t.Run("openrouter-full", func(t *testing.T) {
 		r := load("providers.example.yaml")
 		def := OpenRouterDefaults("")
-		if v := r.Profiles.Vision; v.ID != "or-qwen4-understanding-v3" || v.AnalysisVersion != VisionAnalysisV3 || v.MaxTokens != MaxVisionV3Tokens || v.Model != def.Vision.Model {
+		v := r.Profiles.Vision
+		if v == nil || v.ID != "or-qwen4-35b-a3b-venice-fp8-v3-auto-repair-conditional-v4" || v.AnalysisVersion != VisionAnalysisV3 || v.ContentRating || v.ValidationPolicy != "repair-vision-v1" || v.Model != def.Vision.Model || v.ProviderMaxTokens != 65536 || v.ProviderContextTokens != 500000 || v.CompletionCap != 0 {
 			t.Fatalf("vision = %+v", v)
 		}
-		if p := r.Profiles.Embedding; p.ID != jobs.P2EmbeddingProfileID || p.Space != jobs.P2VisualSpaceID || !reflect.DeepEqual(p.EmbeddingConfig, def.Embedding) {
-			t.Fatalf("visual identity changed: %+v", p)
+		client, err := r.NewPlanOnlyClient(v.Connection)
+		if err != nil {
+			t.Fatal(err)
+		}
+		vision, err := NewVision(client, v.VisionConfig)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if vision.Config().MaxTokens != 65536 {
+			t.Fatalf("effective Vision bound = %d", vision.Config().MaxTokens)
+		}
+		if r.AnalysisPreprocessing != "conditional-v2" {
+			t.Fatalf("preprocessing = %q", r.AnalysisPreprocessing)
+		}
+		if cr := r.Profiles.ContentRating; cr == nil || cr.ID != "or-qwen4-35b-a3b-venice-fp8-rating-v2" || cr.DetailContract != "v2" || cr.MaxTokens != 512 || cr.Model != def.Vision.Model {
+			t.Fatalf("independent rating = %+v", cr)
+		}
+		if p := r.Profiles.Embedding; p == nil || p.ID != "or-gemini-embed2-1536-conditional-v2" || p.Space != "p2-visual-gemini2-1536-conditional-v2" || !reflect.DeepEqual(p.EmbeddingConfig, def.Embedding) {
+			t.Fatalf("conditional visual identity = %+v", p)
 		}
 		if len(r.Representations) != 5 {
 			t.Fatalf("representations: %+v", r.Representations)
