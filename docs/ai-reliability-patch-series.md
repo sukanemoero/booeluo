@@ -126,3 +126,100 @@ baseline; there is no verified improvement in model accuracy yet.
   optimization with quality/recall baseline. Current patch does not claim
   these are fixed. Do not alter them without measurements and compatibility
   assessment.
+
+## Round 2: explicit detail outcome and efficiency measurements
+
+Reviewed base `2bebf06fdfc2cd628237510093b3f0c9df2b8ad2ad85629150d7cfc1797a8d38`.
+The recorded v6 example (2026-12-11) used one independent rating request:
+HTTP 200, finish `stop`, 18 completion tokens out of a 512 bound, valid grade,
+zero categories, and `categories_empty`. This is not a truncation or a
+frontend projection problem for that request. It is one sample, not an
+accuracy study. Raw provider bodies and image ground truth were not exported.
+
+### Patch 0005: opt-in `detail_contract: v2`
+
+An omitted or `v1` detail_contract preserves the previous independent adapter
+and immutable profile identity. `v2` changes the wire prompt/schema and the
+profile contract to `booeluo-content-rating-v2`. It does not change Summary
+schema_version, Plan v6, refresh v2, the five broad moderation labels, native
+Booru metadata, or snapshot fusion and human-suppression rules. The portable
+strict JSON object adds `detail_outcome` (complete / not_applicable /
+insufficient_evidence); cross-field constraints are checked locally rather
+than requiring an upstream to implement conditional JSON Schema keywords.
+
+- High grade + complete + valid nonempty categories: retain evidence.
+- High grade + complete + invalid or empty categories: retain the grade,
+  preserve the precise failure reason, emit no category evidence.
+- High grade + insufficient_evidence + actual empty array: retain the grade,
+  detail_state remains failed, request detail_reason is insufficient_evidence.
+- Other contradictory high-grade outcomes: detail_contract_mismatch; no tags.
+- Low grade + not_applicable + actual empty array: normal skipped detail.
+  A contradictory low-grade result is invalid output, not a safe default.
+- Refusal, truncated response, unknown fields or malformed JSON remain
+  failures, with no automatic retries, fallback or forced categories.
+
+The existing UI can still display failed detail; the finer distinction is
+available in provider request diagnostics. A newly completed high-grade
+abstention is not a category success. No automatic reclassification of
+historical snapshots, cross-request guessing, or new native tag adoption.
+
+Enable after full code verification, backup, and draining all old pinned
+work. Edit only the active `profiles.content_rating` block; keep existing
+connection, approved model, routing, privacy, prices and image bounds:
+
+```yaml
+profiles:
+  content_rating:
+    # Choose a new unused immutable profile ID; keep all other fields.
+    id: or-qwen4-35b-a3b-venice-fp8-rating-v2
+    detail_contract: v2
+```
+
+This is an incomplete fragment, not a standalone provider file. Keep ordinary
+`profiles.vision.content_rating: false`, and the explicit v6 upload default
+if desired. Use the documented upgrade procedure for new binaries; for an
+already compatible deployment, `make ai-up` validates, registers the new
+profile and recreates AI roles. Check API and worker readiness and actual
+job plan. Run unit/mocked/isolated DB/NATS tests first. Live validation uses
+only explicitly approved non-private non-adult fixtures within all applicable
+provider policies and transfer authorizations. Compare identical approved
+fixtures under controlled conditions, including synthetic response cases
+for high-grade detail, abstention, refusals and malformed outputs. Do not
+use repeated requests to overcome a refusal. Count real valid categories
+separately from abstentions; do not change success metrics to hide failures.
+
+### Patch 0006: bound telemetry and offline report
+
+The recorded v6 ordinary Vision profile reserved 0.020184 USD and actually
+spent 0.00044586 USD, with 1249 completion tokens and a configured effective
+bound of 65536. The sample also had capacity deferrals. Reservation is not
+spend, and elapsed step time is not provider latency or exact queue time.
+Two different images are not a controlled benchmark.
+
+Known structured image request classes now include a bounded numeric
+`profile_max_tokens` in input_summary when the pinned profile provides it.
+The v2 diagnostic export may omit input_summary; the offline report then
+uses the recorded immutable profile's max_tokens. No scheduler, ledger,
+billing, retry, privacy or transfer policy is changed by the telemetry.
+
+```bash
+python3 scripts/ai-efficiency-report.py /path/to/diagnostics-v6.json --candidate-cap 8192
+PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts -p 'test_ai_efficiency_report.py'
+```
+
+The report groups by request class and profile, computes token and duration
+percentiles, counts deferrals, and compares only paired reported actual costs
+with their reservations. Unknown/estimated billing is not treated as actual.
+It estimates historical outputs exceeding a proposed cap; this cannot
+predict quality, refusal rate, truncation or actual spend under that cap.
+
+Use the existing opt-in `completion_cap: 8192` with `max_tokens: auto` only
+after reviewing the endpoint capability and benchmark results. Keep the
+reviewed provider/context limits, choose a new immutable ordinary Vision
+profile ID, drain old work, and follow the deployment procedure. Change
+only one experimental variable at a time; compare the same approved fixtures.
+Do not reduce the reserved estimate independently of the sent token bound,
+raise paid concurrency, or release unresolved reservations to improve a chart.
+Actual capacity fairness/deadline/retry tuning remains deferred until a larger
+controlled sample identifies a specific scheduling problem. No live provider
+quality or production performance improvement is claimed by these patches.
