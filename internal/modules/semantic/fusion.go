@@ -30,6 +30,7 @@ import (
 	"strings"
 
 	"github.com/sukanemoero/booeluo/internal/core/content"
+	"github.com/sukanemoero/booeluo/internal/core/contentrating"
 	"github.com/sukanemoero/booeluo/internal/core/evidence"
 	"github.com/sukanemoero/booeluo/internal/core/jobs"
 	"github.com/sukanemoero/booeluo/internal/core/knowledge"
@@ -120,6 +121,11 @@ type Evidence struct {
 	RawScore      *float64 `json:"raw_score,omitempty"`
 	Independent   bool     `json:"independent"`
 	Passes        bool     `json:"passes"`
+	// These fields are populated only for active, validated moderation evidence.
+	Origin         string `json:"origin,omitempty"`
+	Category       string `json:"category,omitempty"`
+	CategorySource string `json:"category_source,omitempty"`
+	NormalizedFrom string `json:"normalized_from,omitempty"`
 }
 
 // Tag is a fused tag.
@@ -169,15 +175,19 @@ type Fused struct {
 	Mentions        []Mention
 	Judgments       []Judgment
 	Classifications []Classification
+	NSFW            *contentrating.Summary
 	// Adopted are the observation IDs the result is built from (never
 	// pipeline_readback).
 	Adopted []string
 }
 
 type tagValue struct {
-	Tag       string `json:"tag"`
-	Namespace string `json:"namespace"`
-	Action    string `json:"action"`
+	Tag            string `json:"tag"`
+	Namespace      string `json:"namespace"`
+	Action         string `json:"action"`
+	Origin         string `json:"origin"`
+	CategorySource string `json:"category_source"`
+	NormalizedFrom string `json:"normalized_from"`
 }
 
 // captionValue is a caption observation's value. Human and API captions
@@ -252,11 +262,17 @@ func Fuse(obs []Obs, p Policy) Fused {
 	var caption, humanCaption *Caption
 	classifications := map[string]Classification{}
 
-	for _, o := range latestFirst(obs) {
+	ordered := latestFirst(obs)
+	ratingRequests := currentRatingRequests(ordered)
+	for _, o := range ordered {
 		switch o.Kind {
 		case evidence.KindTag, evidence.KindTechnicalTag:
 			var v tagValue
 			if json.Unmarshal(o.Value, &v) != nil || v.Tag == "" || len(v.Tag) > 256 {
+				continue
+			}
+			if v.Origin == "content_rating" && o.SourceKind == evidence.SourceModel &&
+				!currentRatingTag(o, v, ratingRequests) {
 				continue
 			}
 			if v.Namespace == "" {
@@ -281,6 +297,10 @@ func Fuse(obs []Obs, p Policy) Fused {
 			}
 			e := Evidence{ObservationID: o.ID, SourceKind: string(o.SourceKind), SourceRef: o.SourceRef,
 				ScoreKind: string(o.ScoreKind), RawScore: o.RawScore, Independent: o.SourceKind != evidence.SourcePipelineReadback}
+			if v.Origin == "content_rating" && o.SourceKind == evidence.SourceModel {
+				// The active-request and category validation above has passed.
+				retainRatingProvenance(&e, v)
+			}
 			switch {
 			case !e.Independent:
 			case o.SourceKind == evidence.SourceBooru:
@@ -355,6 +375,10 @@ func Fuse(obs []Obs, p Policy) Fused {
 	}
 
 	adopted := map[string]bool{}
+	if s, o := latestIndependentRating(ordered); s != nil {
+		f.NSFW = s
+		adopted[o.ID] = true
+	}
 	for _, key := range tagOrder {
 		a := tags[key]
 		t := Tag{Namespace: a.ns, Tag: a.tag, Evidence: a.ev}
@@ -493,6 +517,7 @@ type Content struct {
 	Entities        []Entity         `json:"entities"`
 	Judgments       []Judgment       `json:"entity_judgments"`
 	Classifications []Classification `json:"classifications"`
+	NSFW            *contentrating.Metadata `json:"nsfw,omitempty"`
 }
 
 // BuildContent splits fused tags into adopted, candidate and suppressed
@@ -518,6 +543,20 @@ func BuildContent(f Fused, entities []Entity) Content {
 	}
 	if c.Classifications == nil {
 		c.Classifications = []Classification{}
+	}
+	rating := f.NSFW
+	if rating == nil {
+		// Keep the legacy projection until a dedicated rating is available.
+		for _, classification := range c.Classifications {
+			if classification.SourceKind != string(evidence.SourceModel) {
+				continue
+			}
+			rating = contentrating.Prefer(rating, contentrating.FromClassification(classification.Value))
+		}
+	}
+	if rating != nil {
+		metadata := contentrating.NewMetadata(*rating, projectedRatingCategories(c))
+		c.NSFW = &metadata
 	}
 	return c
 }

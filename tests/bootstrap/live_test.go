@@ -221,7 +221,9 @@ func TestBootstrapLive(t *testing.T) {
 				t.Fatalf("count change accepted: %v", err)
 			}
 			final := l.snapshot(secrets, volumes, containers)
-			for k, v := range before {
+			// Compare against the immediately preceding snapshot so a rerun
+			// failure cannot be misattributed to a refused count change.
+			for k, v := range after {
 				if final[k] != v {
 					t.Errorf("%s changed by the refused count change", k)
 				}

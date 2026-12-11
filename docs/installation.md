@@ -1,19 +1,19 @@
 # Installation
 
-Install and configure booeluo with Docker or Podman. The current `main` baseline is an alpha preview (`v0.1.0-alpha.1`), not a production-stable release. This guide covers the API, permanent image storage and optional AI processing. For an existing installation, read [Upgrades and backups](#upgrades-and-backups) first.
+Install and configure booeluo with Docker or Podman. This `dev` guide covers the current alpha development preview, including permanent image storage and the AI-enabled v6 pipeline. The reviewed `main` baseline (`v0.1.0-alpha.1`) has its own installation guide. Neither is a production-stable release. For an existing installation, read [Upgrades and backups](#upgrades-and-backups) first.
 
 ## 1. Requirements
 
 - Linux x86_64, approximately 8 GB of RAM or more, and sufficient disk space for images and containers.
-- Podman or Docker with Docker Compose v2.20.2 or later as the Compose provider.
-- Git, GNU Make, Bash 4+, curl and vi. The API examples in [Getting Started](started.md) additionally use jq and file; use curl 7.76 or later for `--fail-with-body`.
+- Docker with Docker Compose v2.20.2 or later and Buildx, or Podman with Docker Compose v2.20.2 or later as the Compose provider.
+- Git, GNU Make, Bash 4+, curl, jq and vi. The API examples in [Getting Started](started.md) additionally use file; use curl 7.76 or later for `--fail-with-body`. The lifecycle commands use jq to inspect the effective Compose model without printing it.
 
 PostgreSQL, NATS JetStream and Moebooru are provided by the container stack. A separate database installation, Go, Python and frontend build tools are not required for this guide.
 
 ## 2. Download
 
 ```bash
-git clone -b main https://github.com/sukanemoero/booeluo.git
+git clone -b dev https://github.com/sukanemoero/booeluo.git
 cd booeluo
 ```
 
@@ -33,11 +33,13 @@ cp -n deploy/.env.example deploy/.env
 cp -n deploy/config/booeluo.compose.yaml deploy/config/booeluo.local.yaml
 ```
 
-Run the remaining commands from the repository root. Preserve existing local configuration. With rootless Podman, use a normal logged-in systemd user session rather than mixing rootless and sudo commands. Verify the selected engine before creating data:
+Run the remaining commands from the repository root. Preserve existing local configuration. With rootless Podman, use a normal logged-in systemd user session rather than mixing rootless and sudo commands. Verify the selected engine before creating data. Use `make doctor` for a read-only diagnostic, or `make install CHECK=1` after configuring the deployment to validate the fresh-install plan. Deployment targets also run the mandatory preflight automatically. See [Deployment validation and lifecycle](operations.md#deployment-validation-and-lifecycle).
 
 ```bash
 ${CONTAINER_ENGINE:-podman} info >/dev/null
 ${CONTAINER_ENGINE:-podman} compose version
+# Docker only: verify the builder used by make booru-image.
+if [ "${CONTAINER_ENGINE:-podman}" = docker ]; then docker buildx version; fi
 ```
 
 Do not switch an existing deployment from one engine to the other merely by changing this variable: their volumes and containers are separate. Use a verified backup/restore into a new project if migrating engines.
@@ -79,8 +81,9 @@ BOOELUO_NATS_HOST_PORT=4222
 # For a separate bundled Moebooru PostgreSQL server
 #BOOELUO_BOORU_POSTGRES_HOST_PORT=5433
 
-# AI: uncomment to enable provider-backed processing
-#BOOELUO_AI_ENABLED=true
+# AI: recommended full v6 installation on dev
+BOOELUO_AI_ENABLED=true
+BOOELUO_API_UPLOADS_DEFAULT_PLAN=p2-semantic-v6
 ```
 
 Relative Compose paths are resolved against `deploy/`. See [the environment template](../deploy/.env.example) for additional options. The invoking environment can override supported values in this file.
@@ -93,13 +96,13 @@ By default, credentials live in `deploy/secrets/`. To use another directory, exp
 # Optional: export BOOELUO_SECRETS_DIR=/path/to/secrets
 SECRETS_DIR="${BOOELUO_SECRETS_DIR:-deploy/secrets}"
 AI_SECRETS_DIR="$SECRETS_DIR/ai"
-make secrets-init
+make application-secrets-init
 make booru-secrets-init
 ```
 
 If you explicitly override `BOOELUO_AI_SECRETS_DIR`, create that directory with the required permissions and use its actual host path as `AI_SECRETS_DIR` in the examples below. Relative Compose paths are relative to `deploy/`.
 
-These commands create missing credentials in the selected private secrets directory, preserve existing values, validate file permissions and prepare shared SELinux labels where active. After restoring or replacing a managed file, use `make deployment-prepare`. For external services, supply the actual credentials before initialization. Do not commit secrets or put their values in YAML or `.env`.
+These commands create missing application and Moebooru credentials in the selected private secrets directory, preserve existing values, validate file permissions and prepare shared SELinux labels where active. `make bootstrap` creates local infrastructure passwords later; external database and broker credentials must be supplied explicitly. For an existing installation restore the original credentials (including Moebooru's service key and password salt) before running either initialization command. After restoring or replacing a managed file, use `make deployment-prepare`. Do not commit secrets or put their values in YAML or `.env`.
 
 ### PostgreSQL
 
@@ -195,13 +198,48 @@ Processing and Moebooru use separate databases and roles, even on a shared Postg
 
 ### AI providers
 
-Skip this section unless you enabled AI in `deploy/.env`. An exported `BOOELUO_AI_ENABLED` takes precedence over that file.
+For the recommended full installation, keep `BOOELUO_AI_ENABLED=true` and `BOOELUO_API_UPLOADS_DEFAULT_PLAN=p2-semantic-v6` in `deploy/.env`. Exported variables override this file. For intentional storage-only operation, set AI to `false`, use `p1-storage-v2` as the upload default and skip this section. AI enablement does not approve transfers.
+
+#### OpenRouter (full development example)
+
+For a new isolated development library, use the complete shipped provider file:
 
 ```bash
+cp -n deploy/config/providers.example.yaml deploy/config/providers.yaml
 vi deploy/config/providers.yaml
+make secrets-init
+make booru-secrets-init
+AI_SECRETS_DIR="${BOOELUO_SECRETS_DIR:-deploy/secrets}/ai"
+# If BOOELUO_AI_SECRETS_DIR is overridden, use its actual host directory.
+# Create the key file only if it does not already exist; never overwrite a key.
+if [ ! -e "$AI_SECRETS_DIR/openrouter_api_key" ]; then
+  (umask 077; set -C; : > "$AI_SECRETS_DIR/openrouter_api_key")
+fi
+vi "$AI_SECRETS_DIR/openrouter_api_key"
+chmod 644 deploy/config/providers.yaml "$AI_SECRETS_DIR/openrouter_api_key"
 ```
 
-The following is one complete OpenAI-compatible provider configuration. Replace the example endpoint, model aliases, embedding dimensions and estimated prices with the values supported by your service. The example assumes the endpoint serves all five profiles; remove unsupported optional profiles and their unused capability declarations. Vision is required by the AI worker; image analysis also requires compatible image and text embeddings.
+Keep the parent secrets directory private. If the key file already exists, keep it and skip the creation command. No provider API key belongs in `.env` or in a tracked file. The default template uses registry `version: 2`, Qwen4 35B A3B on the Venice FP8 route, ordinary v3 Vision with `repair-vision-v1`, independent content rating with `detail_contract: v2`, `conditional-v2` preprocessing, and a new 1536-dimensional visual space with all five derived representation bindings. These are the v6 configuration prerequisites, not a promise of upstream availability or quality. The Vision auto limit and prices are operator-supplied snapshots; verify them before use. Test each capability on approved non-private, non-adult fixtures. The optional free reranker is not for private or confidential material; omit its profile or choose a verified suitable provider for those deployments.
+
+For an existing deployment, **merge** the settings after draining or otherwise safely settling jobs that still bind old profile IDs; do not overwrite `providers.yaml`. The [version-2 compatibility example](../deploy/config/providers.legacy.example.yaml) preserves the old reviewed definitions. The previous full-v5 template remains available in the [pre-v6 revision](https://github.com/sukanemoero/booeluo/blob/a07af282c3c506bc057d996d467729a84076df69e8a32e8094d77ca1229e57c3/deploy/config/providers.example.yaml). Never repurpose a profile ID, discard old vectors or reset the budget ledger. A config rollback is not a schema downgrade. See [upgrades](#upgrades-and-backups).
+
+For this example's 5m connection timeout, merge longer worker deadlines into the active `deploy/config/booeluo.local.yaml` before starting the stack (do not duplicate sections):
+
+```yaml
+worker:
+  handler_timeout: 6m
+vision:
+  worker:
+    handler_timeout: 6m
+```
+
+These are initial evaluation settings, not latency guarantees. The handler must leave time for preparation and settlement beyond the provider deadline. The API search deadline is separately bounded. If changing provider limits or preprocessing, see [Vision completion limits](vision-auto-completion.md), [Conditional preprocessing](conditional-analysis-preprocessing.md) and [AI reliability](ai-reliability-patch-series.md); the example deliberately preserves the current effective Vision bound, with no `completion_cap` override.
+
+No Compose override is required for ordinary key-file authentication. With AI enabled the Makefile uses base Compose, the AI overlay, then a local override (if present). External PostgreSQL/TLS overrides are optional and must use separate runtime and migration credentials and cover every role; do not copy the placeholder override unchanged. See [provider examples](configuration.md#provider-examples) for mixed and partial self-hosted configurations.
+
+#### Alternative OpenAI-compatible endpoint
+
+The following is a complete full-v5 example for an endpoint that actually supports all declared capabilities, including image-plus-text and image batches. Replace the example endpoint, model aliases, embedding dimensions and estimated prices with your service's verified values. Remove unsupported optional profiles and disable dependent representations; `p2-semantic-v5` will then be unavailable rather than silently substituting another modality. Use one complete provider file, not both examples. This alternative remains v5; to use v6, add a distinct compatible `profiles.content_rating` profile, keep ordinary Vision content rating off, and verify v6 availability before selecting it as the upload default. Otherwise set `BOOELUO_API_UPLOADS_DEFAULT_PLAN=p2-semantic-v5` explicitly.
 
 ```yaml
 version: 2
@@ -235,13 +273,16 @@ connections:
       - vision
       - embedding.text
       - embedding.image
+      - embedding.mixed
       - rerank.text
 
 profiles:
   vision:
-    id: vision-v1
+    id: vision-understanding-v3
     connection: primary
     model: vision-model
+    analysis_version: v3
+    max_tokens: 8192
 
     # USD per million tokens; replace these example estimates.
     prices:
@@ -285,6 +326,13 @@ profiles:
       prompt_per_m: "1.00"
       completion_per_m: "3.00"
       snapshot: operator-estimate
+
+representations:
+  semantic: {enabled: true}
+  affective: {enabled: true}
+  subject: {enabled: true}
+  region: {enabled: true}
+  enriched: {enabled: true}
 ```
 
 #### Authentication
@@ -351,8 +399,8 @@ vi deploy/config/booeluo.local.yaml
 ```yaml
 api:
   uploads:
-    # Permanent storage and source metadata
-    default_plan: p1-storage-v2
+    # Full AI pipeline (requires the v6 provider configuration)
+    default_plan: p2-semantic-v6
 
     # 16 MiB per image
     max_bytes: 16777216
@@ -450,6 +498,25 @@ make bootstrap-plan POSTGRES_INSTANCES=1 NATS_INSTANCES=1
 
 Choose the counts for your deployment. Before applying the plan, verify the project name, effective PostgreSQL and NATS endpoints, Booru database endpoint, selected secrets directory, state and existing volumes. For the default shared local deployment, Processing and Booru use `postgres:5432` (separate databases), and Processing uses `nats://nats:4222`. A plan can be valid while targeting an external Booru database; check that this is intentional. Shell variables override applicable file settings. If the plan is refused or shows unexpected resources, stop and see [Cleanup and reinstall](operations.md#cleanup). Never delete data just to pass a check.
 
+### Standard local installation (short path)
+
+For a **new** project using the bundled PostgreSQL and NATS servers, a local Moebooru and the standard Compose files, these commands replace the granular bootstrap and service start steps below:
+
+```bash
+export CONTAINER_ENGINE=docker
+make doctor
+make install-plan POSTGRES_INSTANCES=1 NATS_INSTANCES=1
+# Only after reviewing the plan (same environment, project and counts):
+make install INSTALL_CONFIRM=1 POSTGRES_INSTANCES=1 NATS_INSTANCES=1
+make verify
+```
+
+Use `POSTGRES_INSTANCES=2` in both commands for separate local database servers. The installer requires a new project, no recorded state or existing project resources, the standard local Booru database configuration and project-owned volumes. It explicitly provisions the two databases, creates missing credentials add-only, builds the images and starts the storage chain before optional AI. For the recommended v6 setup, keep AI enabled after preparing the provider file and keys. The installer starts the core/storage chain before AI; an intentional storage-only smoke test must use the storage-only default and no transfer approval. A scanner with unavailable/stale signatures can make `make verify` fail while the worker process stays healthy; resolve it without weakening the upload gate.
+
+If any step fails, preserve the state, volumes and secrets and use the granular recovery procedure; do not rerun `install` over the resulting partial installation. For external services, custom Compose commands/overrides, legacy role adoption or other advanced topologies use the granular instructions. Never run multiple lifecycle mutations concurrently. Select a dedicated secrets directory for each project. `make up` is the subsequent startup command for a fully installed, recorded library; it never creates database roles.
+
+### Granular installation / advanced topology
+
 Continue only when the plan matches your intended deployment and has no `REFUSED` line:
 
 ```bash
@@ -468,7 +535,22 @@ If AI is enabled:
 make ai-check
 ```
 
-The target builds the current migrate image before checking the provider file, including on a fresh installation or after an update. Continue when the result includes `"ok": true`. This is an offline configuration check, not endpoint connectivity or a credential test, and does not send a provider request.
+The target builds the current migrate image before checking the provider file, including on a fresh installation or after an update. `"ok": true` means the file can be loaded; for the full example also require `plans["p2-semantic-v5"].available == true`, `plans["p2-semantic-v5-refresh"].available == true` and five distinct `representation_spaces` (`semantic`, `affective`, `subject`, `region`, `enriched`) in addition to the visual space. The check validates enabled representation routes with the base embedding worker's routes; on a named backend, move the enabled steps together and increase the route revision when changing its meaning. For v6 also confirm the independent content-rating profile is listed. The offline summary currently enumerates plans only through v5, so verify v6 in authenticated `GET /v1/system/ai` after the full stack starts. This is an offline configuration check, not endpoint connectivity or a credential test, and sends no provider request.
+
+For isolated adaptive-search acceptance, merge the following settings into your existing local application YAML (do not duplicate its sections):
+
+```yaml
+api:
+  request_timeout: 120s
+  write_timeout: 150s
+worker:
+  handler_timeout: 6m
+vision:
+  worker:
+    handler_timeout: 6m
+```
+
+The base API deadline is only 10s; up to six sequential query embeddings, exact distance completion and optional rerank share it. 120s is the current API request-timeout maximum and may still be insufficient for a slow provider. Measure latency; reduce roles/window or adjust verified provider timeouts before retrying. The ordinary defaults and resource limits are intentionally unchanged. Keep the paid-call budget and per-asset approval checks. For isolated uploads choose `?plan=p2-semantic-v6&external_transfer=approve&writeback=false` explicitly on an authorized non-private, non-adult fixture (see [Getting Started](started.md)). No transfer approval is implied by the configured v6 default or by installing the provider file.
 
 ### Start services
 
@@ -489,13 +571,24 @@ make ingestion-up &&
 make metadata-up
 ```
 
-The first start downloads and builds images, applies database migrations, starts the required services and prepares the malware scanner. With AI enabled, `make compose-up` also starts the semantic workers. Check the database target from `make booru-plan` before provisioning, especially with external databases. `make ai-up` is not a first-install command: it does not start the entire Processing and storage stack. Check [Operations](operations.md) if a command fails.
+The first start downloads and builds images, applies database migrations, starts the required services and prepares the malware scanner. Do not skip bootstrap on a new local installation: `make compose-up` checks the infrastructure credentials and the Processing database roles before starting application services. If a recorded local database was stopped, it restarts that database before the read-only role check. Docker's `make booru-image` uses Buildx with `--load` because the Moebooru services require a local image; a missing image is reported before provisioning or startup. With AI enabled, `make compose-up` also starts the semantic workers. Check the database target from `make booru-plan` before provisioning, especially with external databases. `make ai-up` is not a first-install command: it does not start the entire Processing and storage stack. Check [Operations](operations.md) if a command fails.
+
+If AI startup fails, `make compose-up` attempts to recover the base Processing stack without AI, but returns nonzero even if recovery succeeds. Correct the provider configuration before retrying `make ai-up` on a running core, or use `make core-up` explicitly and set `BOOELUO_AI_ENABLED=false` to keep AI disabled on subsequent starts. Start the Booru and storage chain separately as above. This does not rewrite pending jobs, change models or enable an unavailable AI plan.
+
+After the storage workers start, verify the feature dependencies separately:
+
+```bash
+make ingestion-check
+make metadata-check
+```
+
+These read-only checks report degraded dependencies even when the worker containers are healthy. If the scanner is initializing or its signatures are unavailable, retry after resolving that condition; do not disable the upload security gate. Startup readiness waits default to 300 seconds and can be adjusted with `DEPLOY_WAIT_TIMEOUT` on the Make command line.
 
 ### Standalone frontend (optional)
 
-For the separate `booeluo-frontend` repository, the API must also expose the
-Booru BFF. In the selected local backend YAML, merge (do not replace) these
-keys into the existing `api` section:
+The default Compose YAML and local example now enable the authenticated,
+read-only Booru BFF. For an existing custom backend YAML, merge (do not
+replace) these keys into the existing `api` section if needed:
 
 ```yaml
 api:
@@ -504,19 +597,13 @@ api:
     edits: "off"
 ```
 
-The AI overlay mounts `moebooru_service_api_key` automatically. With AI off,
-create the optional Compose override if it does not yet exist:
-
-```bash
-cp -n deploy/compose.frontend.example.yaml deploy/compose.override.yaml
-```
-
-If the override already exists, merge the API's `secrets` entry from the
-example; preserve every existing mount and environment setting. Do not copy
-placeholder paths from other override examples. The service key is created
-by `make booru-secrets-init`; neither a database password nor a Booru admin
-credential is needed. From the repository root, `make -n compose-up` must show
-the selected override when present. Run `make compose-up` to apply the change.
+The base Compose file mounts `moebooru_service_api_key` with or without AI.
+No frontend-specific override is required. `make secrets-init` creates the
+service key add-only; supply/restore the matching key first for an existing
+or external Booru. No Booru administrator or database secret is mounted.
+Moebooru itself remains opt-in; until it is reachable the BFF may return
+`booru_unavailable`. Set `api.booru.enabled: false` in a custom YAML if the
+BFF is not wanted. Run `make compose-up` to apply the change.
 The standalone frontend uses a loopback bearer gateway: it does not require
 mkcert, TLS mounts, browser sessions, or the backend's embedded `web/` build.
 Follow that frontend repository's Live Mode instructions with the actual API
@@ -545,27 +632,25 @@ ENGINE=${CONTAINER_ENGINE:-podman}
 
 Use your actual Compose project name instead of `booeluo` if customized. The one-shot migration and setup containers can exit successfully; the long-running services must remain running. A role marked `ok` with zero ready instances is not proof that it is running. If any required service is missing, follow [Operations](operations.md#recovery) before uploading.
 
-Continue to [Getting Started](started.md) for upload, processing progress, AI results and search. A successful readiness check alone does not prove an end-to-end upload or provider request works.
+With AI enabled, query authenticated `GET /v1/system/ai` with the client token and confirm `enabled: true`, `default_plan: p2-semantic-v6` and `plans[]` containing the available v6 plan before submitting a v6 job. Continue to [Getting Started](started.md) for upload, processing progress, AI results and search. A successful readiness check alone does not prove an end-to-end upload or provider request works.
 
 ## 6. Operations
 
-### Start
+### Start and stop
+
+For an installed local library with its recorded topology, original secrets and data volumes:
 
 ```bash
-make compose-up
-make booru-up
-make ingestion-up
-make metadata-up
+make up
+make status
+make verify
+make logs SERVICE=api LOG_TAIL=100
+make down
 ```
 
-### Stop
+`make restart` performs a full stop/start (service interruption). `make down` stops the API/schedulers, then workers, then removes the Compose containers/network while keeping every volume and image. `make up` checks the recorded topology, secrets and original/staging volumes, starts core and storage before optional AI, and never runs a privileged provisioner. If AI activation fails, the command is nonzero and the core-only recovery path remains available. `make verify` is a dependency probe, not end-to-end acceptance. Advanced/remote storage layouts retain the individual `compose-*`, `booru-*`, `ingestion-*` and `metadata-*` targets.
 
-```bash
-make metadata-down
-make ingestion-down
-make booru-down
-make compose-down
-```
+After a verified backup and review of release/migration notes, `make upgrade UPGRADE_CONFIRM=1` rebuilds the checked-out revision and runs the normal startup path. It does not fetch or merge Git commits, restore data, rotate credentials or bypass a failed migration.
 
 ### Apply a setting change
 
@@ -592,6 +677,8 @@ To enable AI on an existing installation or disable it cleanly, see [AI services
 ### Upgrades and backups
 
 Before upgrading, back up the databases, original images, local configuration and secrets. Provider configuration and provider key files need a separate protected backup. See [Backup and restore](operations.md#backup-and-restore). Do not use `down -v`, volume removal or secret regeneration to troubleshoot a failed start.
+
+For the current dev revision, verify migrations 0028 through 0032 and the new JetStream consumer on a disposable copy before upgrading any real library. Stop/drain older Processing roles before migration 0031; mixed-version workers are unsupported. Settle/drain incompatible in-flight jobs before changing their served profile definitions. Keep old local settings and secrets, merge the new example, run `make ai-check`, then use `make upgrade UPGRADE_CONFIRM=1` for a compatible recorded local installation or the full granular rebuild sequence for custom topologies, followed by `make verify`. The new migrate binary must provision the profiles/spaces and JetStream consumers before API/worker admission. `make ai-up` is for a provider/key setting change on an already compatible running stack, not a replacement for a cross-version upgrade. Refresh v5 uses existing v3 vision evidence and derivatives; it does not rerun Vision or upgrade historical v1/v2 snapshots. Use a supported new analysis/recovery path after verifying its prerequisites, not blind duplicate uploads. See [Testing](testing.md) for the separate live acceptance gates.
 
 ## 7. Documentation
 

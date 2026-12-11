@@ -110,28 +110,29 @@ type regionView struct {
 }
 
 type regionSetView struct {
-	ID              string       `json:"id"`
-	AssetID         string       `json:"asset_id"`
-	Revision        int          `json:"revision"`
-	ContractVersion string       `json:"contract_version"`
-	DetectorID      string       `json:"detector_id"`
-	DetectorKind    string       `json:"detector_kind"`
-	DetectorVersion string       `json:"detector_version"`
-	DetectorRemote  bool         `json:"detector_remote"`
-	InputArtifactID string       `json:"input_artifact_id,omitempty"`
-	SourceWidth     int          `json:"source_width,omitempty"`
-	SourceHeight    int          `json:"source_height,omitempty"`
-	Outcome         string       `json:"outcome"`
-	Reason          string       `json:"reason"`
-	Synthetic       bool         `json:"synthetic"`
-	Detected        bool         `json:"detected"`
-	MaxRegions      int          `json:"max_regions"`
-	Rejected        int          `json:"rejected"`
-	Filtered        int          `json:"filtered"`
-	Truncated       int          `json:"truncated"`
-	JobID           string       `json:"job_id"`
-	CreatedAt       string       `json:"created_at"`
-	Regions         []regionView `json:"regions"`
+	ID              string                         `json:"id"`
+	AssetID         string                         `json:"asset_id"`
+	Revision        int                            `json:"revision"`
+	ContractVersion string                         `json:"contract_version"`
+	DetectorID      string                         `json:"detector_id"`
+	DetectorKind    string                         `json:"detector_kind"`
+	DetectorVersion string                         `json:"detector_version"`
+	DetectorRemote  bool                           `json:"detector_remote"`
+	InputArtifactID string                         `json:"input_artifact_id,omitempty"`
+	SourceWidth     int                            `json:"source_width,omitempty"`
+	SourceHeight    int                            `json:"source_height,omitempty"`
+	Outcome         string                         `json:"outcome"`
+	Reason          string                         `json:"reason"`
+	Synthetic       bool                           `json:"synthetic"`
+	Detected        bool                           `json:"detected"`
+	MaxRegions      int                            `json:"max_regions"`
+	Rejected        int                            `json:"rejected"`
+	Filtered        int                            `json:"filtered"`
+	Truncated       int                            `json:"truncated"`
+	JobID           string                         `json:"job_id"`
+	CreatedAt       string                         `json:"created_at"`
+	Regions         []regionView                   `json:"regions"`
+	SubjectBindings []regions.SubjectRegionBinding `json:"subject_bindings,omitempty"`
 }
 
 func viewRegionSet(set regions.Set) regionSetView {
@@ -140,7 +141,7 @@ func viewRegionSet(set regions.Set) regionSetView {
 		DetectorRemote: set.Detector.Remote, InputArtifactID: set.InputArtifactID, SourceWidth: set.InputTransform.SourceWidth,
 		SourceHeight: set.InputTransform.SourceHeight, Outcome: string(set.Outcome), Reason: set.Reason, Synthetic: set.Synthetic,
 		Detected: set.Detected, MaxRegions: set.Policy.MaxRegions, Rejected: set.Rejected, Filtered: set.Filtered,
-		Truncated: set.Truncated, JobID: set.JobID, CreatedAt: timestamp(set.CreatedAt), Regions: []regionView{}}
+		Truncated: set.Truncated, JobID: set.JobID, CreatedAt: timestamp(set.CreatedAt), Regions: []regionView{}, SubjectBindings: set.SubjectBindings}
 	for _, r := range set.Regions {
 		d := r.Detection
 		rv := regionView{ID: r.ID, SetID: r.SetID, Key: d.Key, Label: d.Label, Box: boxView{d.Box.X, d.Box.Y, d.Box.W, d.Box.H},

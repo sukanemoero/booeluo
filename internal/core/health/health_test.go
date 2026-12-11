@@ -216,6 +216,29 @@ func TestTransitionLogging(t *testing.T) {
 	}
 }
 
+// A dependency can remain degraded while its actionable reason changes.
+// Report that change once without logging on every readiness poll.
+func TestTransitionLoggingReasonChange(t *testing.T) {
+	var buf bytes.Buffer
+	log := slog.New(slog.NewTextHandler(&buf, nil))
+	f := newFake("malware_scanner", Degraded("scanner_unavailable", nil))
+	a := agg(t, AggregatorOptions{Logger: log, Kind: "readiness"}, Registration{Checker: f, Required: false})
+	a.Report(context.Background())
+	f.set(Degraded("signatures_stale", nil))
+	a.Report(context.Background())
+	a.Report(context.Background())
+	if n := strings.Count(buf.String(), "health check changed"); n != 2 ||
+		!strings.Contains(buf.String(), "code=signatures_stale") ||
+		!strings.Contains(buf.String(), "previous_code=scanner_unavailable") {
+		t.Fatalf("reason transitions: %s", buf.String())
+	}
+	f.set(OK())
+	a.Report(context.Background())
+	if n := strings.Count(buf.String(), "health check recovered"); n != 1 {
+		t.Fatalf("recovery: %s", buf.String())
+	}
+}
+
 func TestValidationAndSanitizing(t *testing.T) {
 	if _, err := NewAggregator(AggregatorOptions{}, Registration{}); err == nil {
 		t.Error("nil checker accepted")

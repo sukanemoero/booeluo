@@ -18,6 +18,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/sukanemoero/booeluo/internal/core/provider"
 )
 
 // Counts are the requests served per endpoint.
@@ -177,8 +179,38 @@ func (s *Server) chat(w http.ResponseWriter, body map[string]any) {
 	// The classification deviates from the schema enums the way real
 	// upstreams do (C1 live run 1: enums are not enforced), so the e2e
 	// smoke exercises the adapter's tolerant normalization.
-	out, _ := json.Marshal(map[string]any{"domain": "general", "medium": "Illustration", "subjects": []string{"object", "Object", "geometric shape"},
-		"composition": "single_scene", "caption": caption, "tags": tags})
+	result := map[string]any{"domain": "general", "medium": "Illustration", "subjects": []string{"object", "Object", "geometric shape"},
+		"composition": "single_scene", "caption": caption, "tags": tags}
+	if name == "vision_v2" || name == "vision_v3" {
+		// Deterministic fixture, not an actual visual classification.
+		u := provider.ImageUnderstanding{ContentKind: "abstract", RealPersonCount: provider.CountNone,
+			FictionalCharacterCount: provider.CountNone, Impressions: []provider.ImageImpression{}}
+		for _, dimension := range provider.UnderstandingDimensions {
+			f := provider.FeatureFacet{Dimension: dimension, State: "not_applicable", Tags: []string{}}
+			switch dimension {
+			case "objects":
+				f.State, f.Tags = "present", []string{"red_square"}
+			case "color_lighting":
+				f.State, f.Tags = "present", []string{"blue_background"}
+			case "text":
+				f.State = "absent"
+			}
+			u.Facets = append(u.Facets, f)
+		}
+		result["understanding"] = u
+	}
+	if name == "vision_v3" {
+		s := provider.LocalSubject{ID: "s1", Kind: "object", Box: []int{250, 250, 750, 750}}
+		for _, dim := range provider.SubjectDimensions {
+			f := provider.FeatureFacet{Dimension: dim, State: "not_applicable", Tags: []string{}}
+			if dim == "appearance" {
+				f.State, f.Tags = "present", []string{"red_square"}
+			}
+			s.Facets = append(s.Facets, f)
+		}
+		result["subject_analysis"] = provider.SubjectAnalysis{Coverage: "visible", Subjects: []provider.LocalSubject{s}, Relations: []provider.SubjectRelation{}}
+	}
+	out, _ := json.Marshal(result)
 	s.chatAnswer(w, body, "gen-mock-vision", string(out))
 }
 

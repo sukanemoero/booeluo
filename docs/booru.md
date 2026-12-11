@@ -66,6 +66,13 @@ make ingestion-up                       # optional: worker-ingestion (profile in
 `booru.mk` is a fragment included by the top-level Makefile (standalone:
 `make -f Makefile -f deploy/moebooru/booru.mk <target>`). The Compose
 commands are those of `make compose-*` plus `-f deploy/compose.booru.yaml`.
+The local override is applied after the Booru overlays. Make uses the same
+`BOOELUO_MOEBOORU_IMAGE_TAG` and optional `BOOELUO_MOEBOORU_HOST_PORT`
+from the invoking environment or `deploy/.env` for the plan and service
+commands. With `CONTAINER_ENGINE=docker`, `make booru-image` runs
+`docker buildx build --load` for the pinned linux/amd64 image; this works
+with builders that do not automatically load their output into the engine.
+`booru-provision` and `booru-up` check that the selected image exists locally.
 
 Topology selection (`BOORU_DB_SERVER`, default from the recorded bootstrap
 state):

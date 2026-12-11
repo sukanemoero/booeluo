@@ -12,12 +12,18 @@ import (
 // so independent workers (worker-attributes, worker-vision, the real
 // embedding worker, ...) plug in by fetching from their step's consumer.
 const (
-	VerifyStoredConsumer = "worker-verify-stored"
-	AttributesConsumer   = "worker-attributes"
-	VisionConsumer       = "worker-vision"
-	EmbedImageConsumer   = "worker-embed-image"
-	IndexConsumer        = "worker-index"
-	SnapshotConsumer     = "worker-snapshot"
+	VerifyStoredConsumer   = "worker-verify-stored"
+	AttributesConsumer     = "worker-attributes"
+	VisionConsumer         = "worker-vision"
+	ContentRatingConsumer  = "worker-content-rating"
+	EmbedImageConsumer     = "worker-embed-image"
+	EmbedSemanticConsumer  = "worker-embed-semantic"
+	EmbedAffectiveConsumer = "worker-embed-affective"
+	EmbedSubjectConsumer   = "worker-embed-subject"
+	EmbedRegionConsumer    = "worker-embed-region"
+	EmbedEnrichedConsumer  = "worker-embed-enriched"
+	IndexConsumer          = "worker-index"
+	SnapshotConsumer       = "worker-snapshot"
 	// p2-semantic-v3 region and comparison steps (S4); the children
 	// (region_analyze, compare_pair) are dispatched on their own subjects.
 	RegionDetectConsumer  = "worker-region-detect"
@@ -31,7 +37,13 @@ var p2StepConsumers = []struct{ step, durable, description string }{
 	{jobs.P2VerifyStoredStep, VerifyStoredConsumer, "verify_stored step dispatches"},
 	{jobs.P2AttributesStep, AttributesConsumer, "attributes step dispatches"},
 	{jobs.P2VisionStep, VisionConsumer, "vision step dispatches"},
+	{jobs.P2ContentRatingStep, ContentRatingConsumer, "content_rating step dispatches"},
 	{jobs.P2EmbedImageStep, EmbedImageConsumer, "embed_image step dispatches"},
+	{jobs.P2EmbedSemanticStep, EmbedSemanticConsumer, "embed_semantic step dispatches"},
+	{jobs.P2EmbedAffectiveStep, EmbedAffectiveConsumer, "embed_affective step dispatches"},
+	{jobs.P2EmbedSubjectStep, EmbedSubjectConsumer, "embed_subject step dispatches"},
+	{jobs.P2EmbedRegionStep, EmbedRegionConsumer, "embed_region step dispatches"},
+	{jobs.P2EmbedEnrichedStep, EmbedEnrichedConsumer, "embed_enriched step dispatches"},
 	{jobs.P2IndexStep, IndexConsumer, "index step dispatches"},
 	{jobs.P2SnapshotStep, SnapshotConsumer, "snapshot step dispatches"},
 	{jobs.P2RegionDetectStep, RegionDetectConsumer, "region_detect step dispatches"},

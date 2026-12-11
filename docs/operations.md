@@ -57,6 +57,8 @@ With AI enabled, `make compose-down` also stops `worker-attributes` and `worker-
 
 ### Apply a local setting change
 
+See [Processing execution observation](processing-observability.md) for per-attempt phases, provider HTTP diagnostics, failure history and partial outcomes.
+
 Back up local settings before editing them with `vi`. For changes to the provider file or a key, run `make ai-check` and then `make ai-up` ([AI services](#ai-services)). For published ports, run `make compose-up`. For settings read from mounted YAML or TLS files, recreate the affected roles; simply editing a file does not reload it.
 
 For an API-only change, use the same Compose overlays as the running stack:
@@ -76,9 +78,23 @@ Use the same project and topology as the original installation. For database cre
 
 ## Running with Compose
 
-The install sequence (`make secrets-init`, `make bootstrap`, `make compose-up`, checks, `make compose-down`) is in [installation.md](installation.md#4-installation). Without `make bootstrap`, `make compose-up` still creates missing secrets and starts everything, but on a new database `migrate` fails until the database roles exist: run `make processing-db-provision` once the `postgres` service is healthy and `make compose-up` again (see [Processing database roles](#processing-database-roles)).
+The install sequence (`make application-secrets-init`, `make bootstrap`, `make compose-up`, checks, `make compose-down`) is in [installation.md](installation.md#4-installation). Start new local infrastructure with `make bootstrap` first. `make compose-up` requires the selected infrastructure credentials; it does not generate database or broker passwords, and it refuses an unrecorded stopped local PostgreSQL rather than starting a migration against an unprovisioned server. For existing volumes, restore the original secrets and review the bootstrap plan, then provision missing roles explicitly if needed (see [Processing database roles](#processing-database-roles)).
 
 The `compose-*` targets use Podman by default (`podman compose`, which delegates to the installed compose provider). Set `CONTAINER_ENGINE=docker` to use Docker Compose. The compose provider must be Docker Compose v2.20.2 or later, because the Compose file uses `depends_on.required`.
+
+### Complete library lifecycle
+
+| Command | Scope / safety |
+|---|---|
+| `make doctor` | Engine, Compose, Buildx (Docker), redacted effective project/topology; no container starts or builds |
+| `make install-plan` / `make install INSTALL_CONFIRM=1` | New bundled topology only; refuses recorded state, pre-existing project resources, custom Compose files or external databases |
+| `make up` | Recorded installed library, checks existing volumes and credentials; core, Booru, ingestion, metadata, then optional AI |
+| `make down` / `make restart` | Stop API/schedulers and workers before removing the project containers; volumes kept; restart causes downtime |
+| `make status` / `make logs SERVICE=api LOG_TAIL=100` | All known profiles including stopped AI workers; logs may contain sensitive operational detail, redact before sharing |
+| `make verify` | Required role readiness, Booru HTTP and ingestion/metadata feature probes; AI role readiness if configured; no test upload or provider request |
+| `make upgrade UPGRADE_CONFIRM=1` | Rebuild Moebooru and role images from the checked-out revision after a verified backup; no Git operation, credential rotation or implicit DB role provisioning |
+
+Use the same engine, Compose project, state and secrets for every command. The convenience installer cannot safely resume a partially created library: inspect the failure and use bootstrap recovery or the explicit remaining setup/provisioning steps. The old granular commands are still supported for external or independently hosted components and recovery. If Compose cannot render, use the selected engine's project-filtered `ps -a` and logs to diagnose, rather than deleting resources. Keep `BOOTSTRAP_TRANSITION` and legacy settings out of ordinary lifecycle operations. A healthy core does not imply the scanner, Booru or paid AI providers work.
 
 [deploy/compose.yaml](../deploy/compose.yaml) defines:
 
@@ -102,6 +118,9 @@ The optional overlay [deploy/compose.ai.yaml](../deploy/compose.ai.yaml) adds th
 
 - `make compose-up` runs `up -d --build --wait` with the profiles recorded by `make bootstrap` (see [Bootstrap](#bootstrap)) or, when nothing is recorded, `COMPOSE_PROFILES=bundled` (override with `COMPOSE_PROFILES=`, `bundled-postgres` or `bundled-nats`). Start order: `migrate` waits until the bundled `postgres` and `nats` are healthy; `api`, `coordinator`, `outbox` and `worker-embedding` wait until `migrate` exited 0 (`service_completed_successfully`) and until the bundled services they use are healthy. All dependencies on `postgres` and `nats` are `required: false`, so a disabled profile does not block anything. `--wait` accepts the exited one-shot `migrate` and returns once every long-running service reports healthy; a failed `migrate` or a role that never becomes healthy makes it fail.
 - Every long-running role has a health check that runs the role binary itself, `/app -healthcheck`, because the scratch images contain no shell or HTTP client (see [Health and metrics](#health-and-metrics)). Interval 10s, timeout 8s, 3 retries, 60s start period.
+- The Processing, Booru and storage startup targets bound readiness waits to 300 seconds by default (`DEPLOY_WAIT_TIMEOUT=600 make compose-up` changes the bound, not image build time). A failed wait is a startup failure, not a successful deployment.
+- `make ingestion-check` and `make metadata-check` additionally require optional dependencies to be healthy. A running worker may report degraded scanner signatures or Booru connectivity; the feature check fails while the ordinary process readiness remains healthy. These checks do not upload anything or bypass the security gate.
+- `make core-up` restores the core without AI; bootstrap, database provisioning and storage startup use the base Compose model and do not require provider files.
 - Host ports are bound to `127.0.0.1` only. Do not publish PostgreSQL, NATS or the API on other interfaces without TLS and a reason.
 - `BOOELUO_FIXTURE_DIR` (default `testdata/fixtures`, a small generated synthetic image) is mounted read-only at `/var/lib/booeluo/fixtures` into `migrate`, which registers `BOOELUO_FIXTURE_REF` (default `images/gradient-4x4.ppm`), and into `worker-embedding`.
 - The named volume `staging` is mounted at `/var/lib/booeluo/staging`, read-write in `api` and read-only in `worker-embedding` and `worker-ingestion`. Uploads are enabled in [deploy/config/booeluo.compose.yaml](../deploy/config/booeluo.compose.yaml).
@@ -168,11 +187,11 @@ A deliberate topology change needs `BOOTSTRAP_TRANSITION=1` after you have made 
 
 ### Secrets
 
-For each selected local server, the secret file is created when missing with the same generator as `make secrets-init` (`postgres_password`, `nats_password`, and `booru_postgres_password` for `POSTGRES_INSTANCES=2`). With a local Processing server, the passwords of the migration and runtime roles (`postgres_migrator_password`, `postgres_app_password`) are created too, also next to an existing volume (a role that does not exist yet is created with them; an existing role is never given a new password, see [Processing database roles](#processing-database-roles)). For an external server bootstrap generates nothing and reports a missing file: put the external server's password there before `make compose-up` (note that `make secrets-init`, run by `compose-up`, still creates any missing file of its fixed list, as before). `BOOELUO_SECRETS_DIR` (absolute path; default `deploy/secrets`) moves the whole set; Compose, `make secrets-init` and `make bootstrap` all honor it. Export it in the shell rather than in `deploy/.env`, which `make` does not read.
+For each selected local server, the secret file is created when missing with the same generator as `make secrets-init` (`postgres_password`, `nats_password`, and `booru_postgres_password` for `POSTGRES_INSTANCES=2`). With a local Processing server, the passwords of the migration and runtime roles (`postgres_migrator_password`, `postgres_app_password`) are created too, also next to an existing volume (a role that does not exist yet is created with them; an existing role is never given a new password, see [Processing database roles](#processing-database-roles)). For an external server bootstrap generates nothing and reports a missing file: put the external server's password there before `make compose-up` (`make compose-up` now refuses missing required credentials instead of generating them). Use `make application-secrets-init` for API tokens, the service key and the provider key directory. `make secrets-init` remains an explicit add-only generator of the complete base set; do not use it to replace lost live or external credentials. `BOOELUO_SECRETS_DIR` (absolute path; default `deploy/secrets`) moves the whole set; Compose, `make secrets-init` and `make bootstrap` all honor it. Export it in the shell rather than in `deploy/.env`, which `make` does not read for this variable.
 
 ### Compose targets with a recorded topology
 
-When a state file exists, `make compose-up` first runs `make bootstrap-check` (the recorded topology is validated against the current environment exactly like a bootstrap rerun; e.g. an external-only topology whose roles still point at `postgres` is refused) and then uses the recorded profiles; `make compose-down` uses them too, so `postgres-booru` is stopped with the rest. An explicit `COMPOSE_PROFILES` still wins (with a warning when it differs). Without a state file every target behaves as before.
+When a state file exists, `make compose-up` first runs `make bootstrap-check` (the recorded topology is validated against the current environment exactly like a bootstrap rerun; e.g. an external-only topology whose roles still point at `postgres` is refused) and then uses the recorded profiles; `make compose-down` uses them too, so `postgres-booru` is stopped with the rest. An explicit `COMPOSE_PROFILES` still wins (with a warning when it differs). Without a state file `compose-up` retains its default profiles, but a stopped local PostgreSQL must be bootstrapped explicitly before the normal least-privilege startup.
 
 ### Per-module PostgreSQL variables
 
@@ -249,7 +268,7 @@ These targets come from the Make fragment [deploy/postgres/processing.mk](../dep
 - **Existing objects are never taken over implicitly.** When Processing objects belong to another role, provisioning refuses (exit status 3, nothing changed) and names the owner; see [Adopting an existing installation](#adopting-an-existing-installation).
 - **Verification.** Every expectation in the table above is checked and printed (`ok` / `FAILED`); `make processing-db-check` does only that.
 - **`make bootstrap`** runs the same provisioning automatically only when its apply initialized a **new** `postgres` volume (nothing to adopt, administrator secret just created). On an existing volume it never provisions implicitly and prints the explicit command instead; for `POSTGRES_INSTANCES=0` it prints the external variant.
-- **`make compose-up` preflight.** With the fragment included, `make compose-up` first runs `processing-db-preflight`: when the bundled `postgres` is already running, the read-only check must pass before any container is recreated; otherwise it stops with the next step and changes nothing. It is skipped in legacy mode, with `PROCESSING_DB_PREFLIGHT=0`, and when `postgres` is not running.
+- **`make compose-up` preflight.** Topology validation, credential checks and the read-only Processing role check run in order, even with parallel Make. If recorded local PostgreSQL is stopped, the preflight starts only that database before checking the roles. If an unrecorded local PostgreSQL is stopped, the command refuses and asks for bootstrap. An engine inspection error or a failed role check prevents application startup. The database role check is skipped for external PostgreSQL, legacy mode or the explicit diagnostic switch `PROCESSING_DB_PREFLIGHT=0`; credential checks still apply.
 - **External PostgreSQL.** Run `make processing-db-provision` with `BOOELUO_POSTGRES_HOST` (and `_PORT`, `_DATABASE`), `BOOELUO_POSTGRES_ADMIN_USER` and that server's administrator password in `postgres_password`, or run the script on a host with `psql` (`PROVISION_HOST=... PROVISION_ADMIN_PASSWORD_FILE=... deploy/postgres/provision.sh apply`; the variables are listed in its header), or have a DBA apply the equivalent of `provision.sql`. The administrator needs to create roles and the `vector` extension and to grant on the database (a superuser is simplest). Libpq TLS variables (`PGSSLMODE`, `PGSSLROOTCERT`, ...) apply.
 - The role names follow the configuration: `BOOELUO_MIGRATE_POSTGRES_USER` (migration role) and `BOOELUO_POSTGRES_USER` (runtime role, default `booeluo_app` from the mounted config); they must differ from each other and from the administrator. Provisioning creates one runtime role: a per-module user override (`<module>.postgres.user`) needs the same grants applied by hand.
 
@@ -370,14 +389,19 @@ The analysis plans store the image first, so they also need Moebooru, `worker-in
 | Validate the provider file | `make ai-check` | builds the current migrate image, then prints a non-secret summary or every problem; no database, no key, no provider call. Works with AI disabled too. |
 | Start with AI | `make compose-up` (with `BOOELUO_AI_ENABLED=true`) | preflight of the provider file, key directory and Moebooru service key; `migrate` provisions the AI state; `worker-attributes` and `worker-vision` start with the rest |
 | Apply a changed provider file or key | `make ai-check`, then `make ai-up` | `migrate` runs again, then `api`, `worker-embedding`, `worker-attributes` and `worker-vision` are recreated so they read the current file and keys |
-| Stop only the AI workers | `make ai-down` | removes `worker-attributes` and `worker-vision`; `api` and `worker-embedding` keep their provider configuration |
-| Disable AI cleanly | `make ai-down`, set `BOOELUO_AI_ENABLED=false`, `make compose-up` | `api`, `worker-embedding` and `migrate` are recreated without the overlay; nothing AI-related stays mounted |
+| Stop only the semantic workers | `make semantic-down` | stops `worker-attributes` and `worker-vision`; API and embedding keep their provider configuration |
+| Restore the core without AI | `make core-up` or `make ai-down` (when AI is enabled) | stops semantic workers and starts the base Processing model, without provider mounts or provider execution |
+| Disable AI persistently | set `BOOELUO_AI_ENABLED=false` in `deploy/.env`, then `make core-up` | keeps the base model on subsequent starts; preserves provider files, keys and database state |
 
-For a new deployment, complete [Installation](installation.md#4-installation). `make ai-up` is not a replacement for first installation: it does not start coordinator or outbox, Moebooru, ingestion or metadata. When enabling AI on an existing library, configure the provider file and keys, enable the switch, verify that the full library is running, then run `make ai-check` and `make ai-up`. Verify ready instances and plan availability afterwards using [Getting Started](started.md).
+For a new deployment, complete [Installation](installation.md#4-installation). `make ai-up` is not a replacement for first installation: it does not start coordinator or outbox, Moebooru, ingestion or metadata. When enabling AI on an existing compatible library, configure the provider file and keys, enable the switch, verify that the full library is running, then run `make ai-check` and `make ai-up`. Verify ready instances and plan availability afterwards using [Getting Started](started.md).
 
-The provider file and the keys are read when a service starts. Editing the file changes nothing in a running service, so always finish a change with `make ai-up`. `api` is restarted by `make ai-up`: browser sessions are kept in memory, and users sign in again.
+For the multidimensional branch upgrade, take a verified backup, drain or settle jobs that reference profiles no longer served by the new config, merge the full provider template (do not overwrite existing local files), and use the full rebuild/upgrade procedure in [Installation](installation.md#upgrades-and-backups). In particular, apply migrations 0028--0030 and provision all new consumers; do not rely on `ai-up` alone to rebuild coordinator/outbox/other roles. Offline catalog readiness must include v5/v5-refresh and all five derived spaces; this does not prove actual upstream access. Named backends must route the enabled representation steps with worker-embedding; do not move an existing route revision in place. Preserve old vectors, budget history and approval state. A provider rollback does not undo schema migrations. v5 refresh cannot create new v3 subjects from old v1/v2 evidence. The adaptive request deadline, worker/provider timeouts and resource limits need live measurement. Keep test writeback off and use approved fixtures only.
 
-When AI is enabled, an unusable provider file stops `migrate`, and the services that wait for it do not start. This includes `api`, so a broken AI configuration also takes the library offline until it is fixed or AI is disabled. Run `make ai-check` before every `make compose-up` or `make ai-up` after an edit. This is an offline configuration check, not a provider connectivity or credential test.
+The provider file and the keys are read when a service starts. Editing the file changes nothing in a running service, so finish an ordinary provider/key change on the same binary/schema with `make ai-up`. `api` is restarted by `make ai-up`: browser sessions are kept in memory, and users sign in again.
+
+With AI enabled, `make compose-up` checks the provider catalog before starting the AI-enabled stack. If the requested AI startup fails after core preflight, it attempts core-only recovery and still returns a nonzero exit status. `make ai-up` checks the catalog and applies migration/provider state before recreating the four affected roles with `--no-deps`; a failed precheck or provisioning step leaves running roles alone, and a failed role activation attempts core-only recovery. Inspect the reported error before retrying. The offline catalog check is not a provider connectivity or credential test.
+
+`make core-up` is also available explicitly. It overrides the AI switch for that invocation only. Do not re-enable provider variables or mounts in a custom base Compose override; such overrides must preserve the base/AI separation. Direct Compose invocations do not provide the Makefile's recovery sequence.
 
 After disabling AI, uploads that select an analysis plan are refused with `400 plan_unavailable` (`AI is disabled on this server`), and jobs already waiting at an AI step stay there until AI is enabled again or they are canceled. Stored results, vectors, the provider file, the keys and the budget history are kept.
 
@@ -972,3 +996,69 @@ an established deployment is required. If health still fails, inspect logs
 rather than repeatedly restarting without fixing the cause.
 
 References: [Compose bind syntax](https://docs.docker.com/reference/compose-file/services/#volumes), [Compose secrets](https://docs.docker.com/compose/how-tos/use-secrets/), [Podman volume labels](https://docs.podman.io/en/latest/markdown/podman-run.1.html).
+
+
+## Deployment validation and lifecycle
+
+The selected Docker/Podman engine and effective Compose provider/model are
+checked before deployment and container-management operations. The Go build
+image is pinned to the version in go.mod; a host Go installation is required
+for developer checks, not normal container deployments. The gate reports
+stable step IDs, failures and blocked dependencies without dumping secrets or
+the rendered Compose model. It is not evidence of real container readiness.
+
+Run the same static/engine checks without applying changes:
+
+```bash
+make compose-up CHECK=1
+make install CHECK=1
+make up CHECK=1
+make redeploy CHECK=1
+make restart SERVICE=api CHECK=1
+make down CHECK=1
+```
+
+Bootstrap resolves and validates the requested PostgreSQL/NATS counts and
+profiles before running the common gate. `make bootstrap CHECK=1` and
+`make bootstrap-recover CHECK=1` validate that exact plan, including the
+recovery guard, without applying it.
+
+CHECK=1 must be used with an explicitly supported target. It cannot create
+containers, pull/build images, prepare credentials, run migrations or perform
+a live smoke test. An unsupported goal is rejected, including mixed goals.
+Normal deployment still runs the existing database, credential, AI and
+health/readiness gates. Static checks cannot prove ports, external service
+connectivity, live DNS or mount permissions; use the isolated
+test-deployment-live / test-deployment-stack and make verify separately.
+
+```bash
+make help
+make doctor
+make status
+make status FORMAT=json
+make logs SERVICE=api
+make stats
+make stop SERVICE=worker-embedding
+make start SERVICE=worker-embedding
+make restart SERVICE=api
+make rebuild
+make redeploy
+```
+
+Start/stop and targeted restart select only existing long-running project
+services, never one-shot provisioning or migration services. Disabled semantic
+workers are excluded from start/restart; use up to apply configuration changes
+rather than restarting a container with old settings. Rebuild and redeploy
+are whole-library operations and reject SERVICE. The previous
+whole-library restart behavior is retained. Rebuild builds images without
+restarting containers; redeploy rebuilds then uses the guarded down/up path,
+preserving data. Never use a different engine/context to manage the same
+installation. A failed deployment is not automatically rolled back or
+cleaned up; inspect status/logs and recover according to the existing guide.
+
+Destructive reset/cleanup are deliberately plan-only pending dedicated
+backup/restore and deletion acceptance; make reset CHECK=1 and
+make cleanup CHECK=1 list configured volumes and project containers without
+deleting anything. The apply commands fail closed. Do not use a global prune
+or remove external/shared storage. Existing backup/restore procedures remain
+the authoritative data-protection paths.

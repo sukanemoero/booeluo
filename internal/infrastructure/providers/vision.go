@@ -9,6 +9,7 @@ import (
 	"math/big"
 	"slices"
 
+	"github.com/sukanemoero/booeluo/internal/core/contentrating"
 	"github.com/sukanemoero/booeluo/internal/core/provider"
 )
 
@@ -42,11 +43,32 @@ var visionSchema = map[string]any{
 
 // VisionConfig configures the vision adapter.
 type VisionConfig struct {
-	Model   string  `yaml:"model"`
-	Routing Routing `yaml:"routing"`
-	// MaxTokens bounds the completion (default and maximum 768).
-	MaxTokens   int     `yaml:"max_tokens"`
-	Temperature float64 `yaml:"temperature"`
+	// AnalysisVersion is empty/v1 for the existing contract, or v2/v3 for
+	// multi-dimensional understanding. v2/v3 require a fresh profile ID.
+	AnalysisVersion string  `yaml:"analysis_version"`
+	Model           string  `yaml:"model"`
+	Routing         Routing `yaml:"routing"`
+	// ContentRating requires v3 and a fresh immutable profile ID.
+	ContentRating bool `yaml:"content_rating,omitempty"`
+	// OutputPolicy is an opt-in, versioned prompt/schema budget policy.
+	// It requires a fresh profile ID and leaves the default contract intact.
+	OutputPolicy string `yaml:"output_policy,omitempty"`
+	// ValidationPolicy is opt-in and result-affecting; the empty value
+	// preserves the strict contract and existing profile fingerprints.
+	ValidationPolicy string `yaml:"validation_policy,omitempty"`
+	// MaxTokens bounds the completion. Zero selects the pinned provider
+	// limit when available; otherwise it preserves the legacy default.
+	// Registry v2 also accepts the literal auto (normalized before decoding).
+	MaxTokens int `yaml:"max_tokens"`
+	// CompletionCap is an optional local ceiling, not a provider capability.
+	// Auto resolves below it; an explicit larger max_tokens is rejected.
+	// Zero preserves the existing limit and immutable request contract.
+	CompletionCap int `yaml:"completion_cap,omitempty"`
+	// ProviderMaxTokens and ProviderContextTokens are reviewed capability
+	// snapshots for this model and its approved routes. Zero means unknown.
+	ProviderMaxTokens     int     `yaml:"provider_max_tokens,omitempty"`
+	ProviderContextTokens int     `yaml:"provider_context_tokens,omitempty"`
+	Temperature           float64 `yaml:"temperature"`
 	// ReasoningEffort is sent by the openrouter dialect (default "none").
 	ReasoningEffort string `yaml:"reasoning_effort"`
 	MaxLongSide     int    `yaml:"max_long_side"`
@@ -63,9 +85,56 @@ const MaxVisionTokens = 768
 // (see ChatJSONConfig.estimate), so the higher bound is reserved per call.
 const MaxCompareTokens = 1536
 
+// MaxVisionCompletionTokens is a finite application resource guard, not
+// a claim about any model. Endpoint/context limits can be much smaller.
+const MaxVisionCompletionTokens = 65536
+
+func (c VisionConfig) legacyTokenDefault() int {
+	if c.AnalysisVersion == VisionAnalysisV3 {
+		return MaxVisionV3Tokens
+	}
+	if c.AnalysisVersion == VisionAnalysisV2 {
+		return MaxVisionV2Tokens
+	}
+	return MaxVisionTokens
+}
+
+// tokenLimit is the maximum permitted effective completion. Keep the old
+// v1/v2 guard when there is no capability snapshot, but do not hard-code
+// the v3 legacy default as a model limit.
+func (c VisionConfig) tokenLimit() int {
+	limit := c.legacyTokenDefault()
+	if c.AnalysisVersion == VisionAnalysisV3 || c.ProviderMaxTokens > 0 {
+		limit = MaxVisionCompletionTokens
+	}
+	if c.ProviderMaxTokens > 0 {
+		limit = min(limit, c.ProviderMaxTokens)
+	}
+	if c.CompletionCap > 0 {
+		limit = min(limit, c.CompletionCap)
+	}
+	if c.ProviderContextTokens > 0 {
+		// Use the largest permitted image, not one particular request, so
+		// every worker computes the same immutable completion limit.
+		side := provider.DefaultMaxLongSide
+		if c.MaxLongSide >= 64 && c.MaxLongSide < side {
+			side = c.MaxLongSide
+		}
+		available := int64(c.ProviderContextTokens) - c.promptTokenEstimate(side, side)
+		if available < 16 {
+			return 0
+		}
+		limit = min(limit, int(available))
+	}
+	return limit
+}
+
 func (c VisionConfig) withDefaults() VisionConfig {
 	if c.MaxTokens == 0 {
-		c.MaxTokens = MaxVisionTokens
+		c.MaxTokens = c.tokenLimit()
+		if c.ProviderMaxTokens == 0 {
+			c.MaxTokens = min(c.MaxTokens, c.legacyTokenDefault())
+		}
 	}
 	if c.ReasoningEffort == "" {
 		c.ReasoningEffort = "none"
@@ -88,14 +157,49 @@ type Vision struct {
 // NewVision validates cfg against the client's connection.
 func NewVision(c *Client, cfg VisionConfig) (*Vision, error) {
 	cfg = cfg.withDefaults()
+	switch cfg.AnalysisVersion {
+	case "", "v1", VisionAnalysisV2, VisionAnalysisV3:
+	default:
+		return nil, errors.New("vision: analysis_version must be v1, v2 or v3")
+	}
+	switch cfg.ValidationPolicy {
+	case "":
+	case provider.UnderstandingRepairV1:
+		if cfg.AnalysisVersion != VisionAnalysisV2 && cfg.AnalysisVersion != VisionAnalysisV3 {
+			return nil, errors.New("vision: validation_policy requires analysis_version v2 or v3 and a new profile id")
+		}
+	case provider.VisionRepairV1:
+		if cfg.AnalysisVersion != VisionAnalysisV3 {
+			return nil, errors.New("vision: repair-vision-v1 requires analysis_version v3 and a new profile id")
+		}
+	default:
+		return nil, errors.New("vision: validation_policy must be empty, repair-understanding-v1 or repair-vision-v1")
+	}
+	if cfg.ContentRating && cfg.AnalysisVersion != VisionAnalysisV3 {
+		return nil, errors.New("vision: content_rating requires analysis_version v3 and a new profile id")
+	}
+	if cfg.OutputPolicy != "" && (cfg.OutputPolicy != VisionCompactV1 || cfg.AnalysisVersion != VisionAnalysisV3) {
+		return nil, errors.New("vision: output_policy must be empty or compact-v1 with analysis_version v3 and a new profile id")
+	}
 	if !c.conn.Supports(CapVision) {
 		return nil, fmt.Errorf("provider connection %q does not declare capability %s", c.conn.Name, CapVision)
 	}
 	if !safeIDRe.MatchString(cfg.Model) {
 		return nil, errors.New("vision: model is required")
 	}
-	if cfg.MaxTokens < 16 || cfg.MaxTokens > MaxVisionTokens {
-		return nil, fmt.Errorf("vision: max_tokens must be 16..%d", MaxVisionTokens)
+	if cfg.CompletionCap != 0 && (cfg.CompletionCap < 16 || cfg.CompletionCap > MaxVisionCompletionTokens) {
+		return nil, fmt.Errorf("vision: completion_cap must be zero or 16..%d", MaxVisionCompletionTokens)
+	}
+	if (cfg.ProviderMaxTokens != 0 && cfg.ProviderMaxTokens < 16) ||
+		(cfg.ProviderContextTokens != 0 && cfg.ProviderContextTokens < 16) {
+		return nil, errors.New("vision: provider token capabilities must be zero (unknown) or at least 16")
+	}
+	limit := cfg.tokenLimit()
+	if limit < 16 {
+		return nil, errors.New("vision: provider context leaves insufficient completion headroom")
+	}
+	if cfg.MaxTokens < 16 || cfg.MaxTokens > limit {
+		return nil, fmt.Errorf("vision: max_tokens must be 16..%d", limit)
 	}
 	if cfg.Temperature < 0 || cfg.Temperature > 1 {
 		return nil, errors.New("vision: temperature must be 0..1")
@@ -120,22 +224,48 @@ func NewVision(c *Client, cfg VisionConfig) (*Vision, error) {
 // Config returns the effective configuration.
 func (v *Vision) Config() VisionConfig { return v.cfg }
 
-// Params are the result-affecting request parameters (for the profile).
+// Params are the result-affecting request and validation parameters (for the profile).
 func (v *Vision) Params() map[string]any {
-	return map[string]any{"prompt_id": VisionPromptID, "max_tokens": v.cfg.MaxTokens, "temperature": v.cfg.Temperature,
-		"reasoning_effort": v.cfg.ReasoningEffort, "max_long_side": v.cfg.MaxLongSide, "taxonomy": provider.TaxonomyVersion,
+	p := map[string]any{"prompt_id": v.PromptID(), "max_tokens": v.cfg.MaxTokens, "temperature": v.cfg.Temperature,
+		"reasoning_effort": v.cfg.ReasoningEffort, "max_long_side": v.cfg.MaxLongSide, "taxonomy": v.taxonomy(),
 		"routing_only": v.cfg.Routing.Only}
+	if v.cfg.ValidationPolicy != "" {
+		p["validation_policy"] = v.cfg.ValidationPolicy
+	}
+	if v.cfg.ContentRating {
+		p["content_rating"] = true
+	}
+	if v.cfg.OutputPolicy != "" {
+		p["output_policy"] = v.cfg.OutputPolicy
+	}
+	return p
 }
 
 // visionPromptOverheadTokens approximates system prompt + schema tokens.
 const visionPromptOverheadTokens = 900
 
-// Estimate returns a conservative USD upper estimate for one image:
-// about one token per 32x32 pixel patch plus prompt overhead, and the
-// full completion bound.
-func (v *Vision) Estimate(w, h int) string {
+// promptTokenEstimate is the existing conservative prompt/image estimate,
+// also used to leave headroom inside a declared context window. It is not
+// a tokenizer and does not prove that a request fits a provider's context.
+func (c VisionConfig) promptTokenEstimate(w, h int) int64 {
 	img := int64((w+31)/32) * int64((h+31)/32)
-	in := cost(img+visionPromptOverheadTokens, v.cfg.Prices.PromptPerM)
+	overhead := int64(visionPromptOverheadTokens)
+	switch c.AnalysisVersion {
+	case VisionAnalysisV2:
+		overhead = visionV2PromptOverheadTokens
+	case VisionAnalysisV3:
+		overhead = visionV3PromptOverheadTokens
+	}
+	if c.ContentRating {
+		overhead += 1000 // allowance for the additional rating prompt/schema
+	}
+	return img + overhead
+}
+
+// Estimate reserves the full effective completion bound and an estimated
+// prompt/image cost before the request is dispatched.
+func (v *Vision) Estimate(w, h int) string {
+	in := cost(v.cfg.promptTokenEstimate(w, h), v.cfg.Prices.PromptPerM)
 	out := cost(int64(v.cfg.MaxTokens), v.cfg.Prices.CompletionPerM)
 	return usd(new(big.Rat).Add(in, out))
 }
@@ -144,14 +274,14 @@ func (v *Vision) body(im provider.Image) map[string]any {
 	b := map[string]any{
 		"model": v.cfg.Model,
 		"messages": []any{
-			map[string]any{"role": "system", "content": visionSystemPrompt},
+			map[string]any{"role": "system", "content": v.systemPrompt()},
 			map[string]any{"role": "user", "content": []any{
 				map[string]any{"type": "text", "text": visionUserText},
 				map[string]any{"type": "image_url", "image_url": map[string]any{"url": dataURL(im)}},
 			}},
 		},
 		"response_format": map[string]any{"type": "json_schema", "json_schema": map[string]any{
-			"name": "vision_v1", "strict": true, "schema": visionSchema}},
+			"name": v.schemaName(), "strict": true, "schema": v.schema()}},
 		"max_tokens":  v.cfg.MaxTokens,
 		"temperature": v.cfg.Temperature,
 		"stream":      false,
@@ -168,7 +298,7 @@ func (v *Vision) Plan(w, h int) map[string]any {
 	ep, _ := v.c.conn.endpoint(v.c.conn.Paths.Chat)
 	p := map[string]any{"capability": "vision", "endpoint": ep, "dialect": v.c.conn.Dialect, "model": v.cfg.Model,
 		"max_tokens": v.cfg.MaxTokens, "image": map[string]any{"width": w, "height": h, "transport": "data_url"},
-		"response_format": "json_schema(strict)", "prompt_id": VisionPromptID, "estimate_usd": v.Estimate(w, h),
+		"response_format": "json_schema(strict)", "prompt_id": v.PromptID(), "estimate_usd": v.Estimate(w, h),
 		"price_snapshot": v.cfg.Prices.Snapshot}
 	if v.c.conn.Dialect == DialectOpenRouter {
 		p["reasoning"] = map[string]any{"effort": v.cfg.ReasoningEffort}
@@ -191,14 +321,18 @@ type chatResponse struct {
 	Usage *usageJSON `json:"usage"`
 }
 
-// visionOutput is the strict model output.
+// visionOutput is the strict model output. The raw extension is decoded
+// separately so v1 cannot silently accept a v2 field (including null).
 type visionOutput struct {
-	Domain      *string   `json:"domain"`
-	Medium      *string   `json:"medium"`
-	Subjects    *[]string `json:"subjects"`
-	Composition *string   `json:"composition"`
-	Caption     *string   `json:"caption"`
-	Tags        *[]string `json:"tags"`
+	Domain          *string         `json:"domain"`
+	Medium          *string         `json:"medium"`
+	Subjects        *[]string       `json:"subjects"`
+	Composition     *string         `json:"composition"`
+	Caption         *string         `json:"caption"`
+	Tags            *[]string       `json:"tags"`
+	Understanding   json.RawMessage `json:"understanding"`
+	SubjectAnalysis json.RawMessage `json:"subject_analysis"`
+	NSFW            json.RawMessage `json:"nsfw"`
 }
 
 // Recognize implements provider.Recognizer.
@@ -253,11 +387,41 @@ func (v *Vision) validate(cr chatResponse, info provider.CallInfo) (provider.Vis
 	if out.Domain == nil || out.Medium == nil || out.Subjects == nil || out.Composition == nil || out.Caption == nil || out.Tags == nil {
 		return provider.VisionResult{}, invalidOutput("output_schema_invalid", "model output misses required fields", info, nil)
 	}
-	// Upstreams do not all enforce the schema enums: the classification
-	// is normalized onto the vocabularies (provenance kept), never failed
-	// for an out-of-vocabulary value.
+	// Upstreams do not all enforce the schema enums: the v1 classification
+	// is normalized onto the vocabularies (provenance kept). The v2 extension
+	// is checked separately; missing data is never treated as absence.
 	cls, norm := provider.NormalizeClassification(provider.Classification{Domain: *out.Domain, Medium: *out.Medium,
 		Subjects: *out.Subjects, Composition: *out.Composition})
+	if v.cfg.AnalysisVersion == VisionAnalysisV2 || v.cfg.AnalysisVersion == VisionAnalysisV3 {
+		u, repair, err := decodeUnderstandingWithPolicy(out.Understanding, v.cfg.ValidationPolicy)
+		if err != nil {
+			// The decoder and core validators return fixed messages without
+			// raw model text. Keep the stable failure code and surface the reason.
+			return provider.VisionResult{}, invalidOutput("output_schema_invalid", fmt.Sprintf("model image understanding is invalid: %v", err), info, err)
+		}
+		cls.Understanding = u
+		if repair.Changed() {
+			norm.Fields = append(norm.Fields, "understanding")
+			norm.Raw["understanding_repair"] = repair
+			slices.Sort(norm.Fields)
+		}
+	} else if len(out.Understanding) != 0 {
+		return provider.VisionResult{}, invalidOutput("output_schema_invalid", "v2 understanding is not allowed by v1", info, nil)
+	}
+	if v.cfg.AnalysisVersion == VisionAnalysisV3 {
+		a, repair, err := decodeSubjectAnalysisWithPolicy(out.SubjectAnalysis, v.cfg.ValidationPolicy)
+		if err != nil {
+			return provider.VisionResult{}, invalidOutput("output_schema_invalid", fmt.Sprintf("model subject analysis is invalid: %v", err), info, err)
+		}
+		cls.SubjectAnalysis = a
+		if repair.Changed() {
+			norm.Fields = append(norm.Fields, "subject_analysis")
+			norm.Raw["subject_analysis_repair"] = repair
+			slices.Sort(norm.Fields)
+		}
+	} else if len(out.SubjectAnalysis) != 0 {
+		return provider.VisionResult{}, invalidOutput("output_schema_invalid", "subject analysis requires v3", info, nil)
+	}
 	if err := provider.ValidateClassification(cls); err != nil {
 		// Unreachable by construction; the error names the field only.
 		return provider.VisionResult{}, invalidOutput("output_schema_invalid", "model classification could not be normalized", info, err)
@@ -289,7 +453,17 @@ func (v *Vision) validate(cr chatResponse, info provider.CallInfo) (provider.Vis
 			tags = append(tags, n)
 		}
 	}
+	if cls.Understanding != nil {
+		tags = cls.Understanding.CandidateTags(tags)
+	}
 	res := provider.VisionResult{Classification: cls, Caption: caption, Tags: tags, Info: info}
+	if v.cfg.ContentRating {
+		summary, detailTags := contentrating.Decode(out.NSFW)
+		res.ContentRating, _ = json.Marshal(summary)
+		res.ContentRatingTags = detailTags
+	} else if len(out.NSFW) != 0 {
+		return provider.VisionResult{}, invalidOutput("output_schema_invalid", "nsfw requires the opt-in content_rating contract", info, nil)
+	}
 	if norm.Changed() {
 		res.Normalization = &norm
 	}

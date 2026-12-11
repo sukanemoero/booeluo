@@ -39,6 +39,9 @@ type Source struct {
 	Artifacts Lister
 	Files     Reader
 	MaxBytes  int64
+	// Conditional selects only the versioned v2 artifact; never fall back
+	// to a legacy input for an incompatible model/vector profile.
+	Conditional bool
 }
 
 var _ providerstep.DerivativeSource = (*Source)(nil)
@@ -56,8 +59,12 @@ func (s *Source) WholeImage(ctx context.Context, ref content.RevisionRef) (provi
 	if max <= 0 {
 		max = DefaultMaxBytes
 	}
+	profile := WholeProfile
+	if s.Conditional {
+		profile = content.WholeConditionalProfile
+	}
 	for _, a := range arts {
-		if a.PreprocessProfile != WholeProfile || a.RegionKey != "" || a.Synthetic {
+		if a.PreprocessProfile != profile || a.RegionKey != "" || a.Synthetic {
 			continue
 		}
 		if a.Source.StoredSHA256 != ref.StoredSHA256 {
@@ -84,5 +91,5 @@ func (s *Source) WholeImage(ctx context.Context, ref content.RevisionRef) (provi
 		}
 		return d, nil
 	}
-	return providerstep.Derivative{}, fmt.Errorf("%w: no %s derivative for the stored revision", jobs.ErrNotFound, WholeProfile)
+	return providerstep.Derivative{}, fmt.Errorf("%w: no %s derivative for the stored revision", jobs.ErrNotFound, profile)
 }

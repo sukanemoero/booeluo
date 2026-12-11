@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -189,6 +190,51 @@ func TestReadyBody(t *testing.T) {
 		{Name: "schema", Required: true, Result: corehealth.Failing(corehealth.CodeSchemaNotReady, nil)}}})
 	if code != 503 || b.Status != "not_ready" || len(b.Failing) != 1 || b.Failing[0] != "schema" {
 		t.Fatalf("%d %+v", code, b)
+	}
+}
+
+func TestFeatureCheck(t *testing.T) {
+	for _, tc := range []struct {
+		name, body string
+		code       int
+		want       int
+	}{
+		{"ready", `{"status":"ready"}`, 200, 0},
+		{"degraded scanner", `{"status":"ready","degraded":["malware_scanner"]}`, 200, 1},
+		{"optional timeout", `{"status":"ready","failing":["booru"]}`, 200, 1},
+		{"not ready", `{"status":"not_ready","failing":["postgres"]}`, 503, 1},
+		{"bad JSON", `not-json`, 200, 1},
+		{"wrong status", `{"status":"live"}`, 200, 1},
+		{"trailing JSON", `{"status":"ready"}{}`, 200, 1},
+		{"oversized", strings.Repeat(" ", 4097) + `{"status":"ready"}`, 200, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(tc.code)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer s.Close()
+			addr := s.Listener.Addr().String()
+			var out bytes.Buffer
+			if rc := CheckFeatureCommand(&out, addr, false, time.Second); rc != tc.want {
+				t.Fatalf("feature check = %d, want %d: %s", rc, tc.want, out.String())
+			}
+			// A degraded or optional failing dependency must not turn the
+			// container healthcheck into a restart/availability gate.
+			if tc.code == 200 && CheckCommand(&out, addr, false, time.Second) != 0 {
+				t.Fatal("ordinary readiness changed")
+			}
+		})
+	}
+	code, b := ReadyBody(corehealth.Report{Status: corehealth.StatusDegraded, Checks: []corehealth.CheckReport{
+		{Name: "malware_scanner", Result: corehealth.Degraded("scanner_unavailable", errors.New("secret detail"))},
+	}})
+	if code != 200 || b.Status != "ready" || len(b.Degraded) != 1 || b.Degraded[0] != "malware_scanner" || len(b.Failing) != 0 {
+		t.Fatalf("degraded readiness: %d %+v", code, b)
+	}
+	raw, err := json.Marshal(b)
+	if err != nil || strings.Contains(string(raw), "secret detail") {
+		t.Fatalf("details leaked: %s (%v)", raw, err)
 	}
 }
 

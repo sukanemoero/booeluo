@@ -25,45 +25,39 @@
 #     removes it. Both need Docker Compose v2.24.4 or later as the compose
 #     provider (compose-go v2.0.0-rc.3, which added `!override`).
 #
-# The examples below mount directories with one file per key. The same
-# layout is what CloudNativePG / Kubernetes produce for mounted Secrets
-# (including the `..data` symlink indirection, which booeluo follows only
-# inside the directory), so a directory exported from such a Secret works
-# unchanged. Files must be readable by the container user (UID 65532).
-# The host paths are placeholders: change them.
+# This is an EXAMPLE for external PostgreSQL, not a required AI overlay.
+# Do not copy it unchanged for bundled PostgreSQL. For a normal AI setup,
+# compose.ai.yaml already supplies the provider file and keys. Merge only
+# the overrides you need; change all example host paths before startup.
+# Direct calls with AI enabled must order base, AI overlay, local override.
+# Mounted secret directories may use the CNPG/Kubernetes ..data layout.
+# Files must be readable by UID/GID 65532, under dedicated private paths.
+# Keep database migration and runtime credentials separate; never use a
+# superuser as a shortcut. Provision external roles before startup.
+#
+# Directory keys: username, password, host, port, dbname. Explicit YAML or
+# environment values win over directory fallbacks. Set the common host,
+# port, database, schema and SSL settings in local YAML, or remove the
+# host/port/database/user keys to use the corresponding directory values.
+# Clear conflicting per-role overrides. Migrate always has an explicit
+# BOOELUO_POSTGRES_USER from BOOELUO_MIGRATE_POSTGRES_USER (default
+# booeluo_migrator); it must match the migration directory's username.
+# Runtime uses its own user (default booeluo_app or directory username).
+# The *_PASSWORD_FILE overrides below replace the base login file paths.
 
 services:
-  # --- PostgreSQL credentials from a CloudNativePG-style app secret ------
-  # Directory with username, password, host, port, dbname (CNPG <cluster>-app
-  # keys; extra keys such as uri, pgpass, jdbc-uri are ignored). It fills
-  # host/port/database/user/password ONLY where they are not set explicitly,
-  # and explicit values always win. Two defaults of the stack are explicit:
-  #
-  #   1. deploy/config/booeluo.compose.yaml sets postgres.host, port,
-  #      database and user. Use a local configuration without these four
-  #      keys: copy deploy/config/booeluo.local.example.yaml to
-  #      deploy/config/booeluo.local.yaml, delete the host/port/database/user
-  #      lines of its postgres: section, and select it in deploy/.env with
-  #      BOOELUO_CONFIG_FILE=./config/booeluo.local.yaml. (Alternatively keep
-  #      them and set BOOELUO_POSTGRES_HOST/_PORT/_DATABASE/_USER below to
-  #      the directory's values; then only the password comes from it.)
-  #   2. deploy/compose.yaml sets BOOELUO_POSTGRES_PASSWORD_FILE to the
-  #      Compose secret; point it at the directory's password file (below).
-  #
-  # Also make sure no BOOELUO_POSTGRES_HOST/_PORT/_DATABASE/_USER is set in
-  # your shell or deploy/.env: they are passed through and win as well.
   migrate:
     volumes:
       - type: bind
-        source: /srv/booeluo/postgres-app
-        target: /run/secrets/postgres-app
+        source: /srv/booeluo/postgres-migrator
+        target: /run/secrets/postgres-migrator
         read_only: true
         bind:
           create_host_path: false
           selinux: z
     environment:
-      BOOELUO_POSTGRES_CNPG_SECRET_DIR: /run/secrets/postgres-app
-      BOOELUO_POSTGRES_PASSWORD_FILE: /run/secrets/postgres-app/password
+      BOOELUO_POSTGRES_CNPG_SECRET_DIR: /run/secrets/postgres-migrator
+      BOOELUO_POSTGRES_PASSWORD_FILE: /run/secrets/postgres-migrator/password
   api:
     volumes:
       - type: bind
@@ -73,19 +67,19 @@ services:
         bind:
           create_host_path: false
           selinux: z
-      # --- HTTPS for the API from a TLS directory (tls.crt, tls.key) ----
-      - type: bind
-        source: /srv/booeluo/api-tls
-        target: /run/secrets/api-tls
-        read_only: true
-        bind:
-          create_host_path: false
-          selinux: z
+      # Optional HTTPS for the API (uncomment together with env below).
+      # - type: bind
+      #   source: /srv/booeluo/api-tls
+      #   target: /run/secrets/api-tls
+      #   read_only: true
+      #   bind:
+      #     create_host_path: false
+      #     selinux: z
     environment:
       BOOELUO_POSTGRES_CNPG_SECRET_DIR: /run/secrets/postgres-app
       BOOELUO_POSTGRES_PASSWORD_FILE: /run/secrets/postgres-app/password
-      BOOELUO_API_TLS_DIR: /run/secrets/api-tls
-  coordinator:
+      # BOOELUO_API_TLS_DIR: /run/secrets/api-tls
+  coordinator: &runtime-postgres
     volumes:
       - type: bind
         source: /srv/booeluo/postgres-app
@@ -97,30 +91,12 @@ services:
     environment:
       BOOELUO_POSTGRES_CNPG_SECRET_DIR: /run/secrets/postgres-app
       BOOELUO_POSTGRES_PASSWORD_FILE: /run/secrets/postgres-app/password
-  outbox:
-    volumes:
-      - type: bind
-        source: /srv/booeluo/postgres-app
-        target: /run/secrets/postgres-app
-        read_only: true
-        bind:
-          create_host_path: false
-          selinux: z
-    environment:
-      BOOELUO_POSTGRES_CNPG_SECRET_DIR: /run/secrets/postgres-app
-      BOOELUO_POSTGRES_PASSWORD_FILE: /run/secrets/postgres-app/password
-  worker-embedding:
-    volumes:
-      - type: bind
-        source: /srv/booeluo/postgres-app
-        target: /run/secrets/postgres-app
-        read_only: true
-        bind:
-          create_host_path: false
-          selinux: z
-    environment:
-      BOOELUO_POSTGRES_CNPG_SECRET_DIR: /run/secrets/postgres-app
-      BOOELUO_POSTGRES_PASSWORD_FILE: /run/secrets/postgres-app/password
+  outbox: *runtime-postgres
+  worker-embedding: *runtime-postgres
+  worker-ingestion: *runtime-postgres
+  worker-metadata: *runtime-postgres
+  worker-attributes: *runtime-postgres
+  worker-vision: *runtime-postgres
 
   # A client certificate for PostgreSQL from a TLS directory (ca.crt,
   # tls.crt, tls.key) works the same way: mount it and set

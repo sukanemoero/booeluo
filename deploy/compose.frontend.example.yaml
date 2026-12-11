@@ -1,6 +1,6 @@
-# Standalone frontend: Booru BFF credentials only (no TLS or built UI).
-# Copy to deploy/compose.override.yaml only if absent; otherwise merge.
-# The AI overlay already mounts this key when AI is enabled.
+# Compatibility overlay for older deployments only. The current base Compose
+# mounts the service key and the default deployment YAML enables the read-only
+# Booru BFF. No additional overlay is needed.
 services:
   api:
     secrets:

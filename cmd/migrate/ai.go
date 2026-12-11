@@ -40,13 +40,14 @@ var errAIDisabled = errors.New("AI is disabled: set providers.enabled / provider
 // aiSummary is the non-secret description of the provider file printed by
 // -ai-check: no endpoint, key source, path or header.
 type aiSummary struct {
-	OK          bool               `json:"ok"`
-	Format      string             `json:"format"`
-	Connections []aiConnection     `json:"connections"`
-	Profiles    []aiProfile        `json:"profiles"`
-	VectorSpace *aiSpace           `json:"vector_space,omitempty"`
-	Budget      []aiBudgetAccount  `json:"budget_accounts"`
-	Plans       map[string]aiPlans `json:"plans"`
+	OK                   bool               `json:"ok"`
+	Format               string             `json:"format"`
+	Connections          []aiConnection     `json:"connections"`
+	Profiles             []aiProfile        `json:"profiles"`
+	VectorSpace          *aiSpace           `json:"vector_space,omitempty"`
+	RepresentationSpaces map[string]aiSpace `json:"representation_spaces,omitempty"`
+	Budget               []aiBudgetAccount  `json:"budget_accounts"`
+	Plans                map[string]aiPlans `json:"plans"`
 }
 
 type aiConnection struct {
@@ -64,6 +65,7 @@ type aiProfile struct {
 	Connection  string `json:"connection"`
 	Model       string `json:"model"`
 	Dimension   int    `json:"dimension,omitempty"`
+	MaxTokens   int    `json:"max_tokens,omitempty"`
 	Fingerprint string `json:"fingerprint"`
 }
 
@@ -98,9 +100,25 @@ func aiCatalog(cfg *config.Config) (*aiwire.Runtime, error) {
 	return aiwire.Catalog(reg)
 }
 
+// checkedAICatalog also validates worker routing. Keep the plain catalog
+// for budget status/recovery when an operator is repairing bad routes.
+func checkedAICatalog(cfg *config.Config) (*aiwire.Runtime, error) {
+	cat, err := aiCatalog(cfg)
+	if err != nil {
+		return nil, err
+	}
+	if err := aiwire.ValidateRepresentationRoutes(cfg, cat); err != nil {
+		return nil, err
+	}
+	if err := aiwire.ValidateContentRatingRoute(cfg, cat); err != nil {
+		return nil, err
+	}
+	return cat, nil
+}
+
 // aiCheck implements -ai-check.
 func aiCheck(cfg *config.Config, out io.Writer) error {
-	cat, err := aiCatalog(cfg)
+	cat, err := checkedAICatalog(cfg)
 	if err != nil {
 		return err
 	}
@@ -127,11 +145,29 @@ func aiCheck(cfg *config.Config, out io.Writer) error {
 				capName = c
 			}
 		}
-		s.Profiles = append(s.Profiles, aiProfile{Capability: capName, ID: p.ID, Connection: p.Connection, Model: p.Model,
-			Dimension: p.Dimension, Fingerprint: fmt.Sprintf("%x", p.Fingerprint())})
+		// Representation profiles are derived rather than listed in the
+		// static capability bindings, but still serve embedding requests.
+		for _, rep := range cat.Representations {
+			if rep.Profile.ID == p.ID {
+				capName = providers.ProfileEmbedding
+				break
+			}
+		}
+		effective := aiProfile{Capability: capName, ID: p.ID, Connection: p.Connection, Model: p.Model,
+			Dimension: p.Dimension, Fingerprint: fmt.Sprintf("%x", p.Fingerprint())}
+		if cat.Vision != nil && p.ID == cat.Vision.Profile.ID {
+			effective.MaxTokens = cat.Vision.Config.MaxTokens
+		}
+		s.Profiles = append(s.Profiles, effective)
 	}
 	if e := cat.Embedding; e != nil {
 		s.VectorSpace = &aiSpace{ID: e.Space.ID, Dimension: e.Space.Dimension, Metric: string(e.Space.Metric)}
+	}
+	if len(cat.Representations) > 0 {
+		s.RepresentationSpaces = make(map[string]aiSpace, len(cat.Representations))
+		for _, rep := range cat.Representations {
+			s.RepresentationSpaces[rep.Name] = aiSpace{ID: rep.Space.ID, Dimension: rep.Space.Dimension, Metric: string(rep.Space.Metric)}
+		}
 	}
 	ids := make([]string, 0, len(reg.Budget.Accounts))
 	for id := range reg.Budget.Accounts {
@@ -144,7 +180,7 @@ func aiCheck(cfg *config.Config, out io.Writer) error {
 			MaxLogicalAttempts: a.MaxLogicalAttempts, MaxConcurrentPaid: a.MaxConcurrentPaid})
 	}
 	avail := aiwire.PlanAvailability(cfg.Providers, cat, "")
-	for _, v := range []string{"p2-semantic-v2", "p2-semantic-v3", "p2-semantic-v3-refresh"} {
+	for _, v := range []string{"p2-semantic-v2", "p2-semantic-v3", "p2-semantic-v3-refresh", "p2-semantic-v4", "p2-semantic-v4-refresh", "p2-semantic-v5", "p2-semantic-v5-refresh"} {
 		ok, reason := avail(v)
 		s.Plans[v] = aiPlans{Available: ok, Reason: reason}
 	}

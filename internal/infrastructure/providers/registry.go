@@ -56,15 +56,16 @@ const (
 // Capability names of the profile blocks (Registry.UsedConnections,
 // Registry.Binding).
 const (
-	ProfileVision    = "vision"
-	ProfileEmbedding = "embedding"
-	ProfileRerank    = "rerank"
-	ProfileRegions   = "regions"
-	ProfileCompare   = "compare"
+	ProfileVision        = "vision"
+	ProfileContentRating = "content_rating"
+	ProfileEmbedding     = "embedding"
+	ProfileRerank        = "rerank"
+	ProfileRegions       = "regions"
+	ProfileCompare       = "compare"
 )
 
 // ProfileCapabilities lists the profile block names in file order.
-var ProfileCapabilities = []string{ProfileVision, ProfileEmbedding, ProfileRerank, ProfileRegions, ProfileCompare}
+var ProfileCapabilities = []string{ProfileVision, ProfileEmbedding, ProfileRerank, ProfileRegions, ProfileCompare, ProfileContentRating}
 
 // Reviewed identities a legacy file is bound to.
 const (
@@ -124,22 +125,35 @@ type CompareProfile struct {
 	CompareConfig `yaml:",inline"`
 }
 
+// ContentRatingProfile is a dedicated moderation profile over the vision
+// transport. The presence of this block opts into the independent step.
+type ContentRatingProfile struct {
+	ID             string `yaml:"id"`
+	Connection     string `yaml:"connection"`
+	DetailContract string `yaml:"detail_contract,omitempty"`
+	ChatJSONConfig `yaml:",inline"`
+}
+
 // Profiles are the capability bindings; every block is optional.
 type Profiles struct {
-	Vision    *VisionProfile    `yaml:"vision"`
-	Embedding *EmbeddingProfile `yaml:"embedding"`
-	Rerank    *RerankProfile    `yaml:"rerank"`
-	Regions   *RegionsProfile   `yaml:"regions"`
-	Compare   *CompareProfile   `yaml:"compare"`
+	Vision        *VisionProfile        `yaml:"vision"`
+	ContentRating *ContentRatingProfile `yaml:"content_rating"`
+	Embedding     *EmbeddingProfile     `yaml:"embedding"`
+	Rerank        *RerankProfile        `yaml:"rerank"`
+	Regions       *RegionsProfile       `yaml:"regions"`
+	Compare       *CompareProfile       `yaml:"compare"`
 }
 
 // Registry is a loaded provider file of either format.
 type Registry struct {
 	// Version is RegistryVersion, or 0 for a legacy file.
-	Version     int
-	Budget      struct{ Accounts map[string]budget.AccountSpec }
-	Connections map[string]ConnectionSpec
-	Profiles    Profiles
+	Version int
+	// AnalysisPreprocessing is opt-in and only available in registry v2.
+	AnalysisPreprocessing string
+	Budget                struct{ Accounts map[string]budget.AccountSpec }
+	Connections           map[string]ConnectionSpec
+	Profiles              Profiles
+	Representations       []RepresentationProfile
 
 	legacy    Config
 	lookupEnv func(string) (string, bool)
@@ -157,12 +171,15 @@ type RegistryOptions struct {
 
 // registryFile is the YAML shape of a version-2 file.
 type registryFile struct {
-	Version int `yaml:"version"`
-	Budget  struct {
+	Version               int    `yaml:"version"`
+	AnalysisPreprocessing string `yaml:"analysis_preprocessing"`
+	Budget                struct {
 		Accounts map[string]budget.AccountSpec `yaml:"accounts"`
 	} `yaml:"budget"`
-	Connections map[string]ConnectionSpec `yaml:"connections"`
-	Profiles    Profiles                  `yaml:"profiles"`
+	Connections     map[string]ConnectionSpec        `yaml:"connections"`
+	Profiles        Profiles                         `yaml:"profiles"`
+	Defaults        ProviderDefaults                 `yaml:"defaults"`
+	Representations map[string]RepresentationOptions `yaml:"representations"`
 }
 
 const maxProviderFileBytes = 64 << 10
@@ -219,13 +236,27 @@ func LoadRegistry(path string, o RegistryOptions) (*Registry, error) {
 	if len(mixed) > 0 {
 		return nil, fmt.Errorf("provider config: %w", errors.Join(mixed...))
 	}
+	// Resolve the auto syntax before strict decoding, but do not contact a
+	// provider here: migration, dry-run and every role must agree offline.
+	raw, explicitAuto, err := normalizeVisionAuto(raw)
+	if err != nil {
+		return nil, fmt.Errorf("provider config: %w", err)
+	}
 	var f registryFile
 	dec := yaml.NewDecoder(bytes.NewReader(raw))
 	dec.KnownFields(true)
 	if err := dec.Decode(&f); err != nil {
 		return nil, fmt.Errorf("provider config: %w", sanitizeYAMLError(err))
 	}
-	r := &Registry{Version: f.Version, Connections: f.Connections, Profiles: f.Profiles, lookupEnv: lookup}
+	applyProviderDefaults(&f.Profiles, f.Defaults)
+	if explicitAuto && (f.Profiles.Vision == nil || f.Profiles.Vision.ProviderMaxTokens < 16) {
+		return nil, errors.New("provider config: profiles.vision.max_tokens: auto requires a reviewed provider_max_tokens >= 16")
+	}
+	reps, err := resolveRepresentations(f.Profiles, f.Representations)
+	if err != nil {
+		return nil, fmt.Errorf("provider config: %w", err)
+	}
+	r := &Registry{Version: f.Version, AnalysisPreprocessing: f.AnalysisPreprocessing, Connections: f.Connections, Profiles: f.Profiles, Representations: reps, lookupEnv: lookup}
 	r.Budget.Accounts = f.Budget.Accounts
 	dir := o.SecretsDir
 	if dir == "" {
@@ -358,6 +389,8 @@ func (r *Registry) Binding(capability string) (id, connection string, ok bool) {
 	switch {
 	case capability == ProfileVision && p.Vision != nil:
 		return p.Vision.ID, p.Vision.Connection, true
+	case capability == ProfileContentRating && p.ContentRating != nil:
+		return p.ContentRating.ID, p.ContentRating.Connection, true
 	case capability == ProfileEmbedding && p.Embedding != nil:
 		return p.Embedding.ID, p.Embedding.Connection, true
 	case capability == ProfileRerank && p.Rerank != nil:
@@ -382,6 +415,11 @@ func (r *Registry) UsedConnections(caps ...string) []string {
 	for _, cp := range caps {
 		if _, conn, ok := r.Binding(cp); ok {
 			seen[conn] = true
+		}
+		if cp == ProfileEmbedding {
+			for _, rep := range r.Representations {
+				seen[rep.Connection] = true
+			}
 		}
 	}
 	return sortedKeys(seen)
@@ -468,9 +506,15 @@ func (r *Registry) resolveKey(name string, spec ConnectionSpec) (secrets.Secret,
 
 // Validate checks the registry and reports every problem, each prefixed
 // with its YAML path. It reads no key and no TLS file. A legacy registry
-// is checked exactly like BuildPlanOnly checks its Config.
+// only binds the original pinned vision profile.
 func (r *Registry) Validate() error {
 	if r.Legacy() {
+		if r.legacy.Vision.ContentRating {
+			return errors.New("vision: content_rating requires a versioned provider file and a new profile id")
+		}
+		if r.legacy.Vision.AnalysisVersion == VisionAnalysisV2 || r.legacy.Vision.AnalysisVersion == VisionAnalysisV3 {
+			return errors.New("vision: v2 requires a versioned provider file and a new profile id")
+		}
 		_, err := BuildPlanOnly(r.legacy)
 		return err
 	}
@@ -483,6 +527,9 @@ func (r *Registry) Validate() error {
 func (r *Registry) problems() []error {
 	var errs []error
 	bad := func(format string, a ...any) { errs = append(errs, fmt.Errorf(format, a...)) }
+	if r.AnalysisPreprocessing != "" && r.AnalysisPreprocessing != content.AnalysisConditionalV2 {
+		bad("analysis_preprocessing must be omitted or %q", content.AnalysisConditionalV2)
+	}
 	if r.Version != RegistryVersion {
 		bad("version: must be %d", RegistryVersion)
 		return errs
@@ -506,6 +553,7 @@ func (r *Registry) problems() []error {
 		errs = append(errs, ce...)
 	}
 	errs = append(errs, r.profileProblems(connOK)...)
+	errs = append(errs, r.representationProblems(connOK)...)
 	return errs
 }
 
@@ -589,16 +637,17 @@ func (r *Registry) connectionProblems(name string, spec ConnectionSpec) []error 
 // profileNeeds maps a profile block to the capabilities its connection
 // must declare.
 var profileNeeds = map[string][]Capability{
-	ProfileVision:    {CapVision},
-	ProfileRegions:   {CapVision},
-	ProfileCompare:   {CapVision},
-	ProfileEmbedding: {CapEmbeddingImage, CapEmbeddingText},
-	ProfileRerank:    {CapRerankText},
+	ProfileVision:        {CapVision},
+	ProfileContentRating: {CapVision},
+	ProfileRegions:       {CapVision},
+	ProfileCompare:       {CapVision},
+	ProfileEmbedding:     {CapEmbeddingImage, CapEmbeddingText},
+	ProfileRerank:        {CapRerankText},
 }
 
 // adapterPrefixes are the adapters' own error prefixes, dropped in favor
 // of the YAML path.
-var adapterPrefixes = []string{"vision: ", "embeddings: ", "rerank: ", "vlm detector: ", "compare: "}
+var adapterPrefixes = []string{"vision: ", "embeddings: ", "rerank: ", "vlm detector: ", "compare: ", "content rating: "}
 
 // profileProblems validates the profile blocks. connOK says which
 // connections are themselves valid (their adapters can be constructed).
@@ -702,6 +751,8 @@ func (r *Registry) priced(capability string) bool {
 	switch capability {
 	case ProfileVision:
 		p = r.Profiles.Vision.Prices
+	case ProfileContentRating:
+		p = r.Profiles.ContentRating.Prices
 	case ProfileEmbedding:
 		p = r.Profiles.Embedding.Prices
 	case ProfileRerank:
@@ -731,6 +782,12 @@ func (r *Registry) definition(capability string, conn Connection) (model, params
 	cl := validationClient(conn)
 	var p map[string]any
 	switch capability {
+	case ProfileContentRating:
+		a, err := NewContentRatingWithContract(cl, r.Profiles.ContentRating.ChatJSONConfig, r.Profiles.ContentRating.DetailContract)
+		if err != nil {
+			return "", "", err
+		}
+		model, p = a.cfg.Model, a.Params()
 	case ProfileVision:
 		a, err := NewVision(cl, r.Profiles.Vision.VisionConfig)
 		if err != nil {

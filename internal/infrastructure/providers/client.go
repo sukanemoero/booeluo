@@ -107,6 +107,7 @@ func (c *Client) postJSON(ctx context.Context, rel string, body any) (response, 
 		return response{}, provider.NewError(jobs.ClassBlockedAuthPaymentConfig, "plan_only_client",
 			"this provider client only plans requests and never sends", provider.OutcomeNotSent, nil)
 	}
+	jobs.ReportPhase(ctx, jobs.PhaseProviderEncoding)
 	start := c.now()
 	payload, err := json.Marshal(body)
 	if err != nil {
@@ -134,6 +135,7 @@ func (c *Client) postJSON(ctx context.Context, rel string, body any) (response, 
 	if !c.key.Empty() {
 		req.Header.Set("Authorization", "Bearer "+c.key.Reveal())
 	}
+	jobs.ReportPhase(ctx, jobs.PhaseProviderHTTP)
 	resp, err := c.http.Do(req)
 	if err != nil {
 		// Keep the elapsed time for failures without a response too
@@ -143,20 +145,24 @@ func (c *Client) postJSON(ctx context.Context, rel string, body any) (response, 
 		return response{}, e
 	}
 	defer resp.Body.Close()
+	jobs.ReportPhase(ctx, jobs.PhaseProviderRead)
 	data, readErr := io.ReadAll(io.LimitReader(resp.Body, c.conn.MaxResponseBytes+1))
 	dur := c.now().Sub(start)
 	if resp.StatusCode == http.StatusOK {
 		if readErr != nil {
 			e := provider.NewError(jobs.ClassTransient, "response_read_failed", "provider response could not be read", provider.OutcomeUnknown, c.redactErr(readErr))
 			e.HTTPStatus = resp.StatusCode
+			e.Info.Duration = dur
 			return response{}, e
 		}
 		if int64(len(data)) > c.conn.MaxResponseBytes {
 			e := provider.NewError(jobs.ClassInvalidInput, "response_too_large",
 				fmt.Sprintf("provider response exceeds %d bytes", c.conn.MaxResponseBytes), provider.OutcomeUnknown, nil)
 			e.HTTPStatus = resp.StatusCode
+			e.Info.Duration = dur
 			return response{}, e
 		}
+		jobs.ReportPhase(ctx, jobs.PhaseProviderValidation)
 		return response{Body: data, Status: resp.StatusCode, Duration: dur}, nil
 	}
 	e := c.statusError(resp, data)

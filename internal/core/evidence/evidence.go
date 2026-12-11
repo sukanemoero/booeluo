@@ -33,6 +33,7 @@ type Kind string
 // Observation kinds.
 const (
 	KindClassification  Kind = "classification"
+	KindContentRating   Kind = "content_rating"
 	KindCaption         Kind = "caption"
 	KindTag             Kind = "tag"
 	KindTechnicalTag    Kind = "technical_tag"
@@ -46,7 +47,7 @@ const (
 func (k Kind) Valid() bool {
 	switch k {
 	case KindClassification, KindCaption, KindTag, KindTechnicalTag, KindComparison, KindOCRText,
-		KindEntityCandidate, KindRegion:
+		KindEntityCandidate, KindRegion, KindContentRating:
 		return true
 	}
 	return false

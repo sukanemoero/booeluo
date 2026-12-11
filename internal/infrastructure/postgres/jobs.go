@@ -390,7 +390,7 @@ func resetSteps(ctx context.Context, tx pgx.Tx, j jobs.Job, reset []jobs.Step) e
 	}
 	if _, err := tx.Exec(ctx, `
 		UPDATE job_steps
-		SET state = 'pending', attempt = 0, redispatch_count = 0, lease_owner = NULL, lease_expires_at = NULL,
+		SET state = 'pending', attempt = 0, capacity_deferrals = 0, redispatch_count = 0, lease_owner = NULL, lease_expires_at = NULL,
 		    due_at = NULL, dispatched_at = NULL, dispatch_message_id = NULL,
 		    error_category = NULL, error_code = NULL, error_message = NULL, finished_at = NULL, updated_at = now()
 		WHERE id = ANY ($1)`, ids); err != nil {

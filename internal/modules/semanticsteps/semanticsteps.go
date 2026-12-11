@@ -125,7 +125,7 @@ func (h *SnapshotHandler) Step() string { return jobs.P2SnapshotStep }
 
 // Handle implements worker.Handler.
 func (h *SnapshotHandler) Handle(ctx context.Context, t worker.Task) (worker.Commit, error) {
-	if !jobs.IsSemanticPlan(t.Job.PlanVersion) || t.Step.Name != jobs.P2SnapshotStep {
+	if !jobs.BuildsSnapshot(t.Job.PlanVersion) || t.Step.Name != jobs.P2SnapshotStep {
 		return nil, worker.Permanent(CodePlanUnsupported, "step is not the snapshot step of a semantic plan", nil)
 	}
 	ref, err := h.Revisions.StoredRevision(ctx, t.Job.AssetID, t.Job.AssetRevision)

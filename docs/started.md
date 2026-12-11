@@ -30,7 +30,7 @@ AI_STATUS=$(curl --fail-with-body -sS "$BASE_URL/v1/system/ai" \
   -H "Authorization: Bearer $TOKEN") && printf '%s\n' "$AI_STATUS" | jq
 ```
 
-AI is optional. If enabled, check `enabled`, `capabilities[].ready`, `capabilities[].blocked_code` and `plans[].available`. A plan can be unavailable if a required capability or budget is missing; a ready capability does not prove endpoint credentials or model quality. Check `search.text_query` before text search. Use a storage-only plan if AI is disabled.
+For the recommended dev setup, AI must be enabled in `deploy/.env` and the v6 provider example configured. Check `enabled`, `default_plan` (expected `p2-semantic-v6`), `capabilities[].ready`, `capabilities[].blocked_code` and the v6 entry in `plans[].available`. A plan can be unavailable if a required capability or budget is missing; a ready capability does not prove endpoint credentials or model quality. Check `search.text_query` before text search. Use a storage-only plan if AI is disabled.
 
 ## Upload
 
@@ -42,6 +42,9 @@ Choose a PNG or JPEG you own or may store. The MIME type is detected from the fi
 | `p1-storage-v2` | Permanent storage and source metadata |
 | `p2-semantic-v2` | Storage and semantic analysis with vision and image embeddings |
 | `p2-semantic-v3` | Semantic analysis with additional region and comparison branches |
+| `p2-semantic-v4` | v3 plus semantic and affective snapshot vectors |
+| `p2-semantic-v5` | v4 plus subject, region and enriched vectors; requires vision v3 and all five derived bindings |
+| `p2-semantic-v6` | v5 plus independent content rating; requires a separate rating profile and ordinary vision with inline rating disabled |
 
 ```bash
 IMAGE=/path/to/image.jpg
@@ -55,11 +58,11 @@ PLAN=p1-storage-v2
 QUERY="plan=$PLAN"
 ```
 
-Alternatively, for AI analysis, select an available semantic plan (do not execute both plan blocks). Approve transfer only for an image that may be sent to the configured providers (including self-hosted endpoints); calls may incur charges.
+Alternatively, for full AI acceptance, verify that `p2-semantic-v6` is available in `GET /v1/system/ai` and that all required workers are ready. Use a lower explicitly available plan for a partial/legacy provider setup. Approve transfer only for an authorized non-private, non-adult fixture that may be sent to the configured providers (including self-hosted endpoints); calls may incur charges. Do not execute both plan blocks. Disable writeback for the test:
 
 ```bash
-PLAN=p2-semantic-v3
-QUERY="plan=$PLAN&external_transfer=approve"
+PLAN=p2-semantic-v6
+QUERY="plan=$PLAN&external_transfer=approve&writeback=false"
 ```
 
 To opt out of tag writeback for this upload while keeping AI analysis, append
@@ -213,6 +216,19 @@ curl --fail-with-body -sS -X POST "$BASE_URL/v1/search/text" \
 ```
 
 The query is embedded by the configured provider and may incur a charge. The response includes a candidate set.
+
+### Adaptive text search
+
+The full provider template configures six independent spaces. Discover the actual registered IDs with `GET /v1/search/spaces` and inspect `make ai-check`; the adaptive mode uses the configured served roles, so no IDs need to be guessed. After processing approved fixtures with the v5 plan, try a bounded text search without reranking:
+
+```bash
+curl --fail-with-body -sS -X POST "$BASE_URL/v1/search/text" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"text":"black hair, red eyes","top_k":10,"adaptive":{"intent":"appearance","strategy":"weighted_score","roles":["visual","semantic","subject"],"subject":{"kind":"character","features":[{"dimension":"appearance","tag":"black_hair"},{"dimension":"appearance","tag":"red_eyes"}]}}}' | jq
+```
+
+Use `intent: comprehensive` without explicit roles to include all configured vector roles, and inspect `assessment`, `coverage`, `upper_bound`, components and unavailable roles. The 0..1 adaptive score is not a probability. Necessary subject features must have evidence on the same subject; an absent result may reflect missing evidence. Unscored model tags are not verified identities. The full request deadline includes sequential provider calls; see the installation timeout guidance. Do not combine adaptive options with legacy `space_id`, `query_profile_id`, `scopes` or `targets`. Rerank is optional and requires active approval for each adaptive candidate material; no private data should be sent to the free model.
 
 ### Image search
 

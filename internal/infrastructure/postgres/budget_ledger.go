@@ -49,6 +49,10 @@ func NewBudgetLedger(pool *pgxpool.Pool, account string) (*BudgetLedger, error) 
 // Account returns the account id.
 func (l *BudgetLedger) Account() string { return l.account }
 
+// CapacityAccount opts the native ledger into durable capacity deferrals.
+// Legacy CLI ledgers do not expose this interface.
+func (l *BudgetLedger) CapacityAccount() string { return l.account }
+
 func ledgerErr(format string, a ...any) error {
 	return fmt.Errorf("%w: %s", budget.ErrLedger, fmt.Sprintf(format, a...))
 }

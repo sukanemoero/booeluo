@@ -46,14 +46,23 @@ func requireTools(t *testing.T) {
 	}
 }
 
-// fakeEngine simulates the container engine: `compose config` is delegated
-// to the real engine, every other compose call is only logged (`up`
-// "creates" the volumes of the started services), and `volume inspect`
-// answers from a volume list file. Nothing is created.
+// fakeEngine simulates the container engine. Compose configuration is
+// delegated to the real provider; version, readiness capabilities and ps are
+// read-only simulated probes, logged separately from the orchestration log.
+// Only actual simulated up calls add volume names; help never creates them.
 const fakeEngine = `#!/bin/sh
+probe() { printf '%s profiles=%s\n' "$*" "$COMPOSE_PROFILES" >>"$FAKE_LOG.preflight"; }
 case "$1" in
+version) probe "$@"; exit 0 ;;
+info) probe "$@"; [ -z "$FAKE_INFO_ERROR" ] || exit 125; exit 0 ;;
 compose)
   shift
+  case " $* " in
+    *" version "*) probe compose "$@"; exit 0 ;;
+    *" up --help "*) probe compose "$@"; printf '%s\n' '  --wait  Wait' '  --wait-timeout int'; exit 0 ;;
+    *" config --quiet "*) probe compose "$@"; exec "$FAKE_REAL" compose "$@" ;;
+    *" ps -a "*) probe compose "$@"; exit 0 ;;
+  esac
   for a in "$@"; do
     case "$a" in
     config) echo "compose config" >>"$FAKE_LOG"; exec "$FAKE_REAL" compose "$@" ;;
@@ -123,7 +132,7 @@ func baseEnv() []string {
 		k := kv[:strings.IndexByte(kv, '=')]
 		if strings.HasPrefix(k, "BOOELUO_") || strings.HasPrefix(k, "COMPOSE_") || strings.HasPrefix(k, "BOOTSTRAP_") ||
 			k == "POSTGRES_INSTANCES" || k == "NATS_INSTANCES" || k == "MAKEFLAGS" || k == "MFLAGS" ||
-			k == "MAKELEVEL" || k == "MAKEOVERRIDES" || k == "CONTAINER_ENGINE" || k == "COMPOSE" {
+			k == "MAKELEVEL" || k == "MAKEOVERRIDES" || k == "CONTAINER_ENGINE" || k == "COMPOSE" || k == "CHECK" {
 			continue
 		}
 		out = append(out, kv)
@@ -383,7 +392,7 @@ func TestInvalidCountsRejectedBeforeAnything(t *testing.T) {
 			if code == 0 || !strings.Contains(out, "is not supported") || !strings.Contains(out, "nothing was changed") {
 				t.Errorf("%s PG=%q NATS=%q: exit %d\n%s", target, c[0], c[1], code, out)
 			}
-			if exists(e.state) || exists(e.secrets) || e.engineLog() != "" {
+			if exists(e.state) || exists(e.secrets) || e.engineLog() != "" || exists(e.log+".preflight") {
 				t.Errorf("%s PG=%q NATS=%q touched something: state=%v secrets=%v engine=%q", target, c[0], c[1], exists(e.state), exists(e.secrets), e.engineLog())
 			}
 		}
@@ -393,7 +402,7 @@ func TestInvalidCountsRejectedBeforeAnything(t *testing.T) {
 	// (make strips surrounding blanks of command-line values; the script
 	// itself rejects them.)
 	for _, v := range []string{"5", " 1", "1 ", "1\n"} {
-		if out, code := e.script("apply", map[string]string{"POSTGRES_INSTANCES": v}); code != 2 || e.engineLog() != "" || exists(e.state) {
+		if out, code := e.script("apply", map[string]string{"POSTGRES_INSTANCES": v}); code != 2 || e.engineLog() != "" || exists(e.log+".preflight") || exists(e.state) {
 			t.Errorf("script POSTGRES_INSTANCES=%q: exit %d, want 2 without side effects\n%s", v, code, out)
 		}
 	}
@@ -460,7 +469,7 @@ func TestApplyIsIdempotent(t *testing.T) {
 		t.Fatal("booru secret equals the processing secret")
 	}
 	ups := e.upCalls()
-	if len(ups) != 1 || !strings.Contains(ups[0], "up -d --wait") || !strings.HasSuffix(ups[0], "postgres postgres-booru nats profiles=bundled-postgres,bundled-postgres-booru,bundled-nats") {
+	if len(ups) != 1 || !strings.Contains(ups[0], "up -d --wait") || !strings.Contains(ups[0], "--no-recreate") || !strings.HasSuffix(ups[0], "postgres postgres-booru nats profiles=bundled-postgres,bundled-postgres-booru,bundled-nats") {
 		t.Fatalf("up calls = %q", ups)
 	}
 
@@ -480,6 +489,11 @@ func TestApplyIsIdempotent(t *testing.T) {
 		}
 		if got := readFile(t, e.state); got != state {
 			t.Fatalf("state rewritten:\n%s", got)
+		}
+	}
+	for _, call := range e.upCalls() {
+		if !strings.Contains(call, "--no-recreate") || strings.Contains(call, "--force-recreate") {
+			t.Fatalf("normal bootstrap may recreate infrastructure: %s", call)
 		}
 	}
 	if l := e.engineLog(); strings.Contains(l, " down") || strings.Contains(l, " rm") || strings.Contains(l, "volume rm") {
@@ -678,8 +692,8 @@ func TestComposeTargetsUseRecordedProfiles(t *testing.T) {
 
 // Processing roles receive only their own BOOELUO_<MODULE>_POSTGRES_* and
 // never BOOELUO_BOORU_POSTGRES_* / BOOELUO_BOORU_MIGRATION_*; migrate gets no
-// module override. worker-ingestion and worker-metadata alone receive the
-// Booru HTTP client variables (never a direct API key).
+// module override. api (read-only BFF), worker-ingestion and worker-metadata
+// receive the Booru HTTP client variables (never a direct API key).
 func TestProcessingEnvPassThrough(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
@@ -688,7 +702,7 @@ func TestProcessingEnvPassThrough(t *testing.T) {
 	modules := map[string]string{"api": "API", "coordinator": "COORDINATOR", "outbox": "OUTBOX", "worker-embedding": "EMBEDDING",
 		"worker-ingestion": "INGESTION", "worker-metadata": "METADATA"}
 	all := []string{"API", "COORDINATOR", "OUTBOX", "EMBEDDING", "INGESTION", "METADATA"}
-	booruClients := []string{"worker-ingestion", "worker-metadata"}
+	booruClients := []string{"api", "worker-ingestion", "worker-metadata"}
 	extra := map[string]string{}
 	for _, m := range append(all, "BOORU", "BOORU_MIGRATION") {
 		for _, f := range fields {
@@ -771,9 +785,10 @@ func TestProcessingEnvPassThrough(t *testing.T) {
 
 // worker-ingestion: opt-in profile, one replica, the worker hardening and
 // limits, staging read-only, runtime login, loopback readiness, and the
-// service API key as its only Booru secret. Without the Booru overlay and
-// with it, no other service of deploy/compose.yaml mounts a Moebooru secret,
-// and the Moebooru services never receive the Processing secrets.
+// service API key as its only Booru secret. In both overlay combinations,
+// the API may mount only the service key for its read-only BFF; other
+// Processing roles get no Booru secrets. Moebooru services never receive
+// the Processing secrets.
 func TestIngestionWorkerService(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
@@ -822,11 +837,15 @@ func TestIngestionWorkerService(t *testing.T) {
 		if got := strings.Join(secretSources(doc, "worker-ingestion"), ","); got != "moebooru_service_api_key,nats_password,postgres_app_password" {
 			t.Errorf("%v: worker-ingestion mounts %s", files, got)
 		}
+		if got := secretAt(doc, "api", "moebooru_service_api_key"); got != "moebooru_service_api_key" {
+			t.Errorf("%v: api lacks the Booru service key: %q", files, got)
+		}
 		for name := range doc["services"].(map[string]any) {
 			for _, sec := range secretSources(doc, name) {
 				moebooru := strings.HasPrefix(name, "moebooru")
 				switch {
 				case name == "worker-ingestion":
+				case name == "api" && sec == "moebooru_service_api_key":
 				case !moebooru && (strings.HasPrefix(sec, "moebooru_") || strings.HasPrefix(sec, "booru_")) && !(name == "postgres-booru" && sec == "booru_postgres_password"):
 					t.Errorf("%v: %s mounts %s", files, name, sec)
 				case moebooru && (sec == "postgres_app_password" || sec == "postgres_migrator_password" || sec == "nats_password" || strings.HasPrefix(sec, "api_")):
@@ -904,11 +923,15 @@ func TestMetadataWorkerService(t *testing.T) {
 		if got := secretAt(doc, "worker-metadata", "postgres_password"); got != "postgres_app_password" {
 			t.Errorf("%v: /run/secrets/postgres_password comes from %q", files, got)
 		}
+		if got := secretAt(doc, "api", "moebooru_service_api_key"); got != "moebooru_service_api_key" {
+			t.Errorf("%v: api lacks the Booru service key: %q", files, got)
+		}
 		for name := range doc["services"].(map[string]any) {
 			for _, sec := range secretSources(doc, name) {
 				moebooru := strings.HasPrefix(name, "moebooru")
 				switch {
 				case name == "worker-ingestion" || name == "worker-metadata":
+				case name == "api" && sec == "moebooru_service_api_key":
 				case !moebooru && (strings.HasPrefix(sec, "moebooru_") || strings.HasPrefix(sec, "booru_")) && !(name == "postgres-booru" && sec == "booru_postgres_password"):
 					t.Errorf("%v: %s mounts %s", files, name, sec)
 				case moebooru && (sec == "postgres_app_password" || sec == "postgres_migrator_password" || sec == "nats_password" || strings.HasPrefix(sec, "api_")):
@@ -989,5 +1012,41 @@ func TestVolumeInspectFailureAborts(t *testing.T) {
 	out, code := e.make("bootstrap", map[string]string{"FAKE_VOLUME_ERROR": "Cannot connect to the engine"})
 	if code == 0 || !strings.Contains(out, "cannot inspect volume") || exists(e.state) || exists(e.secrets) || len(e.upCalls()) != 0 {
 		t.Fatalf("exit %d\n%s", code, out)
+	}
+}
+
+// The same topology-specific gate is mandatory in normal apply and in the
+// non-mutating CHECK=1 mode. The fake never delegates a mutating call.
+func TestBootstrapDeploymentValidation(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	out, code := e.make("bootstrap", nil, "CHECK=1", "POSTGRES_INSTANCES=2", "NATS_INSTANCES=1")
+	if code != 0 || !strings.Contains(out, "Validation PASS") || !strings.Contains(out, "CHECK ONLY") {
+		t.Fatalf("check-only bootstrap: exit %d\n%s", code, out)
+	}
+	if exists(e.state) || exists(e.secrets) || exists(e.volumes) || len(e.upCalls()) != 0 {
+		t.Fatalf("check-only bootstrap changed resources:\n%s", e.engineLog())
+	}
+	probes := readFile(t, e.log+".preflight")
+	if !strings.Contains(probes, "config --quiet profiles=bundled-postgres,bundled-postgres-booru,bundled-nats") {
+		t.Fatalf("gate did not use resolved topology:\n%s", probes)
+	}
+
+	e = newEnv(t)
+	out, code = e.make("bootstrap", map[string]string{"FAKE_INFO_ERROR": "1"})
+	if code == 0 || !strings.Contains(out, "[FAIL] ENG-003") || !strings.Contains(out, "nothing was changed") {
+		t.Fatalf("failed engine gate: exit %d\n%s", code, out)
+	}
+	if exists(e.state) || exists(e.secrets) || exists(e.volumes) || len(e.upCalls()) != 0 {
+		t.Fatalf("failed gate reached apply:\n%s", e.engineLog())
+	}
+
+	e = newEnv(t)
+	out, code = e.make("bootstrap-recover", nil, "CHECK=1")
+	if code != 0 || !strings.Contains(out, "explicit recovery") || !strings.Contains(out, "CHECK ONLY") {
+		t.Fatalf("check-only recovery: exit %d\n%s", code, out)
+	}
+	if exists(e.state) || exists(e.secrets) || exists(e.volumes) || len(e.upCalls()) != 0 {
+		t.Fatalf("check-only recovery changed resources:\n%s", e.engineLog())
 	}
 }

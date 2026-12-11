@@ -183,11 +183,19 @@ type Aggregator struct {
 	cached   Report
 	cachedAt time.Time
 	hasCache bool
-	last     map[string]Status
+	last     map[string]loggedState
 	// inflight marks, per registration, a check goroutine that has not
 	// returned yet (a checker that ignored its context): no second one is
 	// started for it until it does.
 	inflight []atomic.Bool
+}
+
+// loggedState tracks the safe reason as well as the overall status. A
+// degraded scanner can change from unreachable to stale signatures without
+// recovering yet; both transitions are useful diagnostics.
+type loggedState struct {
+	status Status
+	code   string
 }
 
 // NewAggregator validates the registrations (unique, well-formed names).
@@ -221,7 +229,7 @@ func NewAggregator(opts AggregatorOptions, regs ...Registration) (*Aggregator, e
 	if opts.Now == nil {
 		opts.Now = time.Now
 	}
-	return &Aggregator{regs: append([]Registration(nil), regs...), opts: opts, last: map[string]Status{},
+	return &Aggregator{regs: append([]Registration(nil), regs...), opts: opts, last: map[string]loggedState{},
 		inflight: make([]atomic.Bool, len(regs))}, nil
 }
 
@@ -330,14 +338,15 @@ func (a *Aggregator) run(ctx context.Context, i int, c Checker) Result {
 // evaluation (including the first non-ok result), never on every probe.
 func (a *Aggregator) logTransition(c CheckReport) {
 	prev, seen := a.last[c.Name]
-	a.last[c.Name] = c.Result.Status
-	if prev == c.Result.Status || (!seen && c.Result.Status == StatusOK) {
+	current := loggedState{status: c.Result.Status, code: c.Result.Code}
+	a.last[c.Name] = current
+	if (seen && prev == current) || (!seen && current.status == StatusOK) {
 		return
 	}
 	attrs := []any{"kind", a.opts.Kind, "check", c.Name, "required", c.Required, "status", string(c.Result.Status),
 		"code", c.Result.Code, "duration", c.Result.Duration}
 	if seen {
-		attrs = append(attrs, "previous", string(prev))
+		attrs = append(attrs, "previous", string(prev.status), "previous_code", prev.code)
 	}
 	if c.Result.Err != nil {
 		attrs = append(attrs, "error", c.Result.Err)

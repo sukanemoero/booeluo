@@ -27,12 +27,17 @@
 #                               (default deploy/moebooru/booeluo.booru.compose.yaml)
 #   BOOELUO_MOEBOORU_HOST_PORT  publish Moebooru on 127.0.0.1:<port> (default: not published)
 
-MOEBOORU_IMAGE_TAG := $(or $(BOOELUO_MOEBOORU_IMAGE_TAG),fc5b4e28-b2-wb2)
+# Use the same tag and optional loopback port in Make and Compose.
+MOEBOORU_IMAGE_TAG := $(or $(if $(filter undefined,$(origin BOOELUO_MOEBOORU_IMAGE_TAG)),$(call dotenv,BOOELUO_MOEBOORU_IMAGE_TAG),$(BOOELUO_MOEBOORU_IMAGE_TAG)),fc5b4e28-b2-wb2)
+MOEBOORU_HOST_PORT := $(if $(filter undefined,$(origin BOOELUO_MOEBOORU_HOST_PORT)),$(call dotenv,BOOELUO_MOEBOORU_HOST_PORT),$(BOOELUO_MOEBOORU_HOST_PORT))
 MOEBOORU_IMAGE     := localhost/booeluo/moebooru:$(MOEBOORU_IMAGE_TAG)
 BOORU_BUILD_FLAGS  ?=
-
-BOORU_COMPOSE = BOOELUO_MOEBOORU_IMAGE_TAG='$(MOEBOORU_IMAGE_TAG)' $(BOORU_DB_ENV) \
-  $(COMPOSE) -f deploy/compose.booru.yaml $(if $(BOOELUO_MOEBOORU_HOST_PORT),-f deploy/moebooru/compose.publish.yaml)
+# Non-default Docker Buildx drivers do not necessarily load the image.
+# Moebooru uses pull_policy: never, so explicitly load the single-platform build.
+BOORU_BUILD = $(if $(filter docker,$(notdir $(CONTAINER_ENGINE))),buildx build --load,build)
+BOORU_OVERLAYS = -f deploy/compose.booru.yaml $(if $(MOEBOORU_HOST_PORT),-f deploy/moebooru/compose.publish.yaml)
+BOORU_COMPOSE = BOOELUO_MOEBOORU_IMAGE_TAG='$(MOEBOORU_IMAGE_TAG)' $(if $(MOEBOORU_HOST_PORT),BOOELUO_MOEBOORU_HOST_PORT='$(MOEBOORU_HOST_PORT)') $(BOORU_DB_ENV) \
+  $(if $(and $(COMPOSE_OVERRIDE),$(findstring -f $(COMPOSE_OVERRIDE),$(CORE_COMPOSE))),$(subst -f $(COMPOSE_OVERRIDE),$(BOORU_OVERLAYS) -f $(COMPOSE_OVERRIDE),$(CORE_COMPOSE)),$(CORE_COMPOSE) $(BOORU_OVERLAYS))
 
 # Database server of the Moebooru database.
 BOORU_RECORDED_PG := $(if $(wildcard $(BOOTSTRAP_STATE)),$(shell sed -n 's/^postgres_instances=//p' '$(BOOTSTRAP_STATE)'))
@@ -68,7 +73,7 @@ booru-plan:
 	@echo "  admin role       $(or $(BOORU_DB_ADMIN_USER),<BOORU_DB_ADMIN_USER required>) (secret $(SECRETS_DIR)/$(or $(BOORU_DB_ADMIN_SECRET),<BOORU_DB_ADMIN_SECRET required>))"
 	@echo "  config           $(or $(BOOELUO_BOORU_CONFIG_FILE),deploy/moebooru/booeluo.booru.compose.yaml)$(if $(BOORU_DB_ENV), with $(BOORU_DB_ENV))"
 	@echo "  profiles         $(call BOORU_PROFILES,booru)"
-	@echo "  published        $(if $(BOOELUO_MOEBOORU_HOST_PORT),127.0.0.1:$(BOOELUO_MOEBOORU_HOST_PORT),no (backend network only))"
+	@echo "  published        $(if $(MOEBOORU_HOST_PORT),127.0.0.1:$(MOEBOORU_HOST_PORT),no (backend network only))"
 	@for f in $(BOORU_SECRETS); do if [ -e '$(SECRETS_DIR)'/$$f ]; then s=exists; else s=missing; fi; echo "  secret           $(SECRETS_DIR)/$$f ($$s)"; done
 
 # Add-only: an existing file is never overwritten (rotating the salt would
@@ -77,9 +82,17 @@ booru-plan:
 booru-secrets-init:
 	@$(SECRET_FILES) init '$(SECRETS_DIR)' $(BOORU_SECRETS)
 
+ifneq ($(CHECK),1)
 booru-image:
-	$(CONTAINER_ENGINE) build --platform linux/amd64 $(BOORU_BUILD_FLAGS) \
+	$(GATE_BOORU)
+	$(CONTAINER_ENGINE) $(BOORU_BUILD) --platform linux/amd64 $(BOORU_BUILD_FLAGS) \
 	  --build-context moebooru=deploy/moebooru -f deploy/moebooru/Containerfile -t '$(MOEBOORU_IMAGE)' .
+endif
+
+# Fail before trying to provision or start a local-only image that was not built.
+.PHONY: booru-image-check
+booru-image-check:
+	@$(CONTAINER_ENGINE) image inspect '$(MOEBOORU_IMAGE)' >/dev/null || { echo 'booru: required local image $(MOEBOORU_IMAGE) is unavailable; verify the engine and run make booru-image.' >&2; exit 1; }
 
 booru-require-admin:
 	@test -n '$(BOORU_DB_ADMIN_USER)' -a -n '$(BOORU_DB_ADMIN_SECRET)' || { echo "booru: BOORU_DB_SERVER=external needs BOORU_DB_ADMIN_USER and BOORU_DB_ADMIN_SECRET"; exit 1; }
@@ -87,18 +100,27 @@ booru-require-admin:
 
 # Explicit, one-shot, with the server's administrative credential. Starts
 # the selected bundled server if needed (its profile must be active).
-booru-provision: booru-require-admin
+ifneq ($(CHECK),1)
+booru-provision: booru-require-admin booru-image-check
+	$(GATE_PROVISION)
 	@$(SECRET_FILES) prepare '$(SECRETS_DIR)' '$(BOORU_DB_ADMIN_SECRET)' moebooru_owner_password moebooru_app_password
 	@$(PREPARE_OPTIONAL_SECRETS)
 	COMPOSE_PROFILES='$(call BOORU_PROFILES,booru-provision)' $(BOORU_PROVISION_ENV) $(BOORU_COMPOSE) run --rm moebooru-provision
+endif
 
-booru-up:
+ifneq ($(CHECK),1)
+booru-up: booru-image-check
+	$(GATE_BOORU)
 	@$(SECRET_FILES) prepare '$(SECRETS_DIR)' $(BOORU_SECRETS)
 	@$(PREPARE_OPTIONAL_SECRETS)
-	COMPOSE_PROFILES='$(call BOORU_PROFILES,booru)' $(BOORU_COMPOSE) up -d --wait moebooru
+	COMPOSE_PROFILES='$(call BOORU_PROFILES,booru)' $(BOORU_COMPOSE) up -d $(DEPLOY_WAIT) moebooru
+endif
 
+ifneq ($(CHECK),1)
 booru-down:
+	$(GATE_BOORU)
 	COMPOSE_PROFILES='$(call BOORU_PROFILES,booru)' $(BOORU_COMPOSE) rm -s -f moebooru moebooru-setup
+endif
 
 booru-check:
 	@$(SECRET_FILES) prepare '$(SECRETS_DIR)' $(BOORU_SECRETS)

@@ -8,6 +8,7 @@ import (
 	"sort"
 
 	"github.com/sukanemoero/booeluo/internal/core/config"
+	"github.com/sukanemoero/booeluo/internal/core/content"
 	"github.com/sukanemoero/booeluo/internal/core/jobs"
 	"github.com/sukanemoero/booeluo/internal/core/vectors"
 	"github.com/sukanemoero/booeluo/internal/infrastructure/budget"
@@ -60,6 +61,14 @@ type VisionBinding struct {
 	Config  providers.VisionConfig
 }
 
+// ContentRatingBinding is the independent moderation contract using a
+// vision-capable connection and its own immutable profile.
+type ContentRatingBinding struct {
+	Binding
+	Adapter *providers.ContentRating
+	Config  providers.ChatJSONConfig
+}
+
 // EmbeddingBinding is the bound embedding capability with its vector
 // space: the profile is both the image document and the text query member.
 type EmbeddingBinding struct {
@@ -95,12 +104,14 @@ type CompareBinding struct {
 // the capabilities bound from it. A capability the provider file does not
 // configure is nil.
 type Runtime struct {
-	Registry  *providers.Registry
-	Vision    *VisionBinding
-	Embedding *EmbeddingBinding
-	Rerank    *RerankBinding
-	Regions   *RegionsBinding
-	Compare   *CompareBinding
+	Registry        *providers.Registry
+	Vision          *VisionBinding
+	ContentRating   *ContentRatingBinding
+	Embedding       *EmbeddingBinding
+	Representations []RepresentationBinding
+	Rerank          *RerankBinding
+	Regions         *RegionsBinding
+	Compare         *CompareBinding
 	// Phase is the ledger phase of the gates (campaign for the native
 	// ledger).
 	Phase budget.Phase
@@ -120,6 +131,9 @@ func (r *Runtime) Bindings() jobs.SemanticBindings {
 	if r.Vision != nil {
 		b.Vision = r.Vision.Profile.ID
 	}
+	if r.ContentRating != nil {
+		b.ContentRating = r.ContentRating.Profile.ID
+	}
 	if r.Embedding != nil {
 		b.Embedding = r.Embedding.Profile.ID
 	}
@@ -128,6 +142,20 @@ func (r *Runtime) Bindings() jobs.SemanticBindings {
 	}
 	if r.Compare != nil {
 		b.Compare = r.Compare.Profile.ID
+	}
+	for _, rep := range r.Representations {
+		switch rep.Name {
+		case "semantic":
+			b.Semantic = rep.Profile.ID
+		case "affective":
+			b.Affective = rep.Profile.ID
+		case "subject":
+			b.Subject = rep.Profile.ID
+		case "region":
+			b.RegionEmbedding = rep.Profile.ID
+		case "enriched":
+			b.Enriched = rep.Profile.ID
+		}
 	}
 	return b
 }
@@ -138,6 +166,9 @@ func (r *Runtime) Profiles() []jobs.Profile {
 	var out []jobs.Profile
 	if r.Vision != nil {
 		out = append(out, r.Vision.Profile)
+	}
+	if r.ContentRating != nil {
+		out = append(out, r.ContentRating.Profile)
 	}
 	if r.Embedding != nil {
 		out = append(out, r.Embedding.Profile)
@@ -150,6 +181,9 @@ func (r *Runtime) Profiles() []jobs.Profile {
 	}
 	if r.Compare != nil {
 		out = append(out, r.Compare.Profile)
+	}
+	for _, rep := range r.Representations {
+		out = append(out, rep.Profile)
 	}
 	return out
 }
@@ -328,6 +362,11 @@ func bind(reg *providers.Registry, caps []string, open func(name string) (*Conn,
 		return c, nil
 	}
 	p := reg.Profiles
+	wholeFingerprint := "remote-whole-1536"
+	conditional := reg.AnalysisPreprocessing == content.AnalysisConditionalV2
+	if conditional {
+		wholeFingerprint = content.WholeConditionalProfile
+	}
 	if b := p.Vision; b != nil && wants(caps, providers.ProfileVision) {
 		c, err := conn(b.Connection)
 		if err != nil {
@@ -337,11 +376,29 @@ func bind(reg *providers.Registry, caps []string, open func(name string) (*Conn,
 		if err != nil {
 			return nil, err
 		}
-		pr, err := newProfile(b.ID, jobs.CapabilityVision, c.Spec, b.Model, 0, "remote-whole-1536", providers.VisionPromptID, ad.Params())
+		if ad.PromptID() != providers.VisionPromptID && b.ID == jobs.P2VisionProfileID {
+			return nil, errors.New("aiwire: vision v2 requires a new profile id")
+		}
+		pr, err := newProfile(b.ID, jobs.CapabilityVision, c.Spec, b.Model, 0, wholeFingerprint, ad.PromptID(), ad.Params())
 		if err != nil {
 			return nil, err
 		}
-		rt.Vision = &VisionBinding{Binding{pr, c}, ad, b.VisionConfig}
+		rt.Vision = &VisionBinding{Binding{pr, c}, ad, ad.Config()}
+	}
+	if b := p.ContentRating; b != nil && wants(caps, providers.ProfileContentRating) {
+		c, err := conn(b.Connection)
+		if err != nil {
+			return nil, err
+		}
+		ad, err := providers.NewContentRatingWithContract(c.Client, b.ChatJSONConfig, b.DetailContract)
+		if err != nil {
+			return nil, err
+		}
+		pr, err := newProfile(b.ID, jobs.CapabilityVision, c.Spec, b.Model, 0, wholeFingerprint, ad.ContractVersion(), ad.Params())
+		if err != nil {
+			return nil, err
+		}
+		rt.ContentRating = &ContentRatingBinding{Binding{pr, c}, ad, ad.Config()}
 	}
 	if b := p.Embedding; b != nil && wants(caps, providers.ProfileEmbedding) {
 		c, err := conn(b.Connection)
@@ -352,7 +409,7 @@ func bind(reg *providers.Registry, caps []string, open func(name string) (*Conn,
 		if err != nil {
 			return nil, err
 		}
-		pr, err := newProfile(b.ID, jobs.CapabilityEmbedding, c.Spec, b.Model, b.Dimensions, "remote-whole-1536",
+		pr, err := newProfile(b.ID, jobs.CapabilityEmbedding, c.Spec, b.Model, b.Dimensions, wholeFingerprint,
 			embeddingContract(c.Spec.Dialect), ad.Params())
 		if err != nil {
 			return nil, err
@@ -362,6 +419,19 @@ func bind(reg *providers.Registry, caps []string, open func(name string) (*Conn,
 			return nil, err
 		}
 		rt.Embedding = &EmbeddingBinding{Binding{pr, c}, ad, b.EmbeddingConfig, sp, m}
+	}
+	if wants(caps, providers.ProfileEmbedding) {
+		for _, b := range reg.Representations {
+			c, err := conn(b.Connection)
+			if err != nil {
+				return nil, err
+			}
+			rep, err := bindRepresentationWithPreprocessing(b, c, conditional)
+			if err != nil {
+				return nil, err
+			}
+			rt.Representations = append(rt.Representations, rep)
+		}
 	}
 	if b := p.Rerank; b != nil && wants(caps, providers.ProfileRerank) {
 		c, err := conn(b.Connection)
@@ -391,7 +461,7 @@ func bind(reg *providers.Registry, caps []string, open func(name string) (*Conn,
 		if err != nil {
 			return nil, err
 		}
-		pr, err := newProfile(b.ID, jobs.CapabilityDetection, c.Spec, b.Model, 0, "remote-whole-1536",
+		pr, err := newProfile(b.ID, jobs.CapabilityDetection, c.Spec, b.Model, 0, wholeFingerprint,
 			providers.RegionDetectPromptID, ad.Params())
 		if err != nil {
 			return nil, err
@@ -407,7 +477,7 @@ func bind(reg *providers.Registry, caps []string, open func(name string) (*Conn,
 		if err != nil {
 			return nil, err
 		}
-		pr, err := newProfile(b.ID, jobs.CapabilityComparison, c.Spec, b.Model, 0, "remote-whole-1536",
+		pr, err := newProfile(b.ID, jobs.CapabilityComparison, c.Spec, b.Model, 0, wholeFingerprint,
 			providers.ComparePromptID, ad.Params())
 		if err != nil {
 			return nil, err

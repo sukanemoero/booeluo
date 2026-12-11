@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sukanemoero/booeluo/internal/core/config"
+	"github.com/sukanemoero/booeluo/internal/core/content"
 	"github.com/sukanemoero/booeluo/internal/core/jobs"
 	"github.com/sukanemoero/booeluo/internal/core/views"
 	"github.com/sukanemoero/booeluo/internal/infrastructure/budget"
@@ -65,6 +66,16 @@ func Provision(ctx context.Context, pool *pgxpool.Pool, reg *providers.Registry,
 			"connection", p.Connection, "fingerprint", fmt.Sprintf("%x", p.Fingerprint()), "created", created)
 	}
 	if e := cat.Embedding; e != nil {
+		// A same-dimension space is not sufficient proof of compatibility.
+		if reg.AnalysisPreprocessing == content.AnalysisConditionalV2 {
+			var other bool
+			if err := pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM vector_space_members WHERE space_id = $1 AND profile_id <> $2)`, e.Space.ID, e.Profile.ID).Scan(&other); err != nil {
+				return fmt.Errorf("check conditional embedding space: %w", err)
+			}
+			if other {
+				return fmt.Errorf("conditional preprocessing requires a new embedding space id, not %q: %w", e.Space.ID, jobs.ErrConflict)
+			}
+		}
 		vs := postgres.NewVectorStore(pool)
 		created, err := vs.CreateSpace(ctx, e.Space)
 		if errors.Is(err, jobs.ErrConflict) {
@@ -80,6 +91,16 @@ func Provision(ctx context.Context, pool *pgxpool.Pool, reg *providers.Registry,
 		}
 		log.Info("vector space registered", "space_id", e.Space.ID, "dimension", e.Space.Dimension, "created", created,
 			"member_created", mcreated)
+	}
+	for _, rep := range cat.Representations {
+		vs := postgres.NewVectorStore(pool)
+		if _, err := vs.CreateSpace(ctx, rep.Space); err != nil {
+			return fmt.Errorf("register representation space %q: %w", rep.Space.ID, err)
+		}
+		if _, err := vs.AddMember(ctx, rep.Member); err != nil {
+			return fmt.Errorf("register representation member %q: %w", rep.Profile.ID, err)
+		}
+		log.Info("representation space registered", "representation", rep.Name, "space_id", rep.Space.ID, "profile_id", rep.Profile.ID)
 	}
 	for _, id := range sortedAccounts(reg) {
 		created, err := postgres.EnsureBudgetAccount(ctx, pool, id, reg.Budget.Accounts[id])
@@ -169,7 +190,12 @@ func (s *Status) AIStatus(ctx context.Context) (views.AIStatus, error) {
 	if rt.Compare != nil {
 		bound[providers.ProfileCompare] = &rt.Compare.Profile
 	}
-	for _, name := range views.AICapabilityNames {
+	names := append([]string(nil), views.AICapabilityNames...)
+	if rt.ContentRating != nil {
+		bound[providers.ProfileContentRating] = &rt.ContentRating.Profile
+		names = append(names, providers.ProfileContentRating)
+	}
+	for _, name := range names {
 		c := views.AICapability{Capability: name}
 		p := bound[name]
 		if p == nil {
@@ -247,10 +273,11 @@ func (s *Status) budget(ctx context.Context, id string, spec budget.AccountSpec)
 // capabilityRole names the worker role that executes a capability's job
 // steps. Reranking runs inside the api role and needs no worker.
 var capabilityRole = map[string]string{
-	providers.ProfileVision:    "worker-vision",
-	providers.ProfileRegions:   "worker-vision",
-	providers.ProfileCompare:   "worker-vision",
-	providers.ProfileEmbedding: "worker-embedding",
+	providers.ProfileVision:        "worker-vision",
+	providers.ProfileContentRating: "worker-vision",
+	providers.ProfileRegions:       "worker-vision",
+	providers.ProfileCompare:       "worker-vision",
+	providers.ProfileEmbedding:     "worker-embedding",
 }
 
 // liveRoles returns the roles with at least one ready, non-stale heartbeat.
@@ -298,6 +325,15 @@ func PlanAvailability(pc config.ProvidersConfig, cat *Runtime, problem string) f
 		}
 		if missing := cat.Bindings().Missing(version); len(missing) > 0 {
 			return false, fmt.Sprintf("no provider profile is configured for %v", missing)
+		}
+		if version == jobs.P2ContentRatingRefreshPlanVersion && (cat.Vision == nil || cat.Vision.Config.AnalysisVersion != providers.VisionAnalysisV3 || !cat.Vision.Config.ContentRating) {
+			return false, "content rating refresh requires vision analysis_version v3 and content_rating: true"
+		}
+		if version == jobs.P2IndependentRatingPlanVersion && (cat.Vision == nil || cat.Vision.Config.ContentRating) {
+			return false, "independent rating upload requires ordinary vision with content_rating omitted or false"
+		}
+		if (version == jobs.P2FineGrainedPlanVersion || version == jobs.P2IndependentRatingPlanVersion) && (cat.Vision == nil || cat.Vision.Config.AnalysisVersion != providers.VisionAnalysisV3) {
+			return false, "fine-grained upload requires vision analysis_version v3"
 		}
 		return true, ""
 	}

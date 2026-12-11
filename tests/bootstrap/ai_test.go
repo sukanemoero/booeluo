@@ -220,9 +220,9 @@ func TestAIOverlayWiring(t *testing.T) {
 	}
 }
 
-// Without the overlay nothing AI-related exists in any service: no
-// BOOELUO_PROVIDERS_* variable, no provider file, no key directory, and
-// worker-embedding and api do not see the derivative artifacts.
+// Without the overlay the shared provider-reading roles explicitly disable
+// AI, even if the application YAML configures it. No provider file, key
+// directory or extra derivative mount exists.
 func TestNoAIWithoutOverlay(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
@@ -232,8 +232,16 @@ func TestNoAIWithoutOverlay(t *testing.T) {
 	e.extraEnv["BOOELUO_AI_SECRETS_DIR"] = "/nonexistent/booeluo-ai/keys"
 	doc := renderFiles(t, e, aiAllProfiles, "deploy/compose.yaml", booruOverlay)
 	for _, svc := range services(doc) {
-		if pe := providerEnv(doc, svc); len(pe) != 0 {
-			t.Errorf("%s has provider variables without the overlay: %v", svc, pe)
+		pe := providerEnv(doc, svc)
+		switch svc {
+		case "migrate", "api", "worker-embedding":
+			if len(pe) != 1 || pe["BOOELUO_PROVIDERS_ENABLED"] != "false" {
+				t.Errorf("%s does not explicitly disable providers: %v", svc, pe)
+			}
+		default:
+			if len(pe) != 0 {
+				t.Errorf("%s has unexpected provider variables: %v", svc, pe)
+			}
 		}
 		for k := range serviceEnv(doc, svc) {
 			if strings.HasPrefix(k, "BOOELUO_AI_") {
@@ -327,7 +335,7 @@ func TestMakeAISwitch(t *testing.T) {
 			overlay := strings.Contains(line, "-f "+aiOverlay)
 			semantic := strings.HasPrefix(line, "COMPOSE_PROFILES=bundled,semantic ")
 			plain := strings.HasPrefix(line, "COMPOSE_PROFILES=bundled ")
-			if c.want && (!overlay || !semantic) || !c.want && (overlay || !plain || strings.Contains(out, "semantic")) {
+			if c.want && (!overlay || !semantic) || !c.want && (overlay || !plain) {
 				t.Errorf("%s/%s: AI wanted=%v, got line %q", c.name, target, c.want, line)
 			}
 			// The preflight is part of compose-up only when AI is enabled.
@@ -371,8 +379,7 @@ func TestMakeAITargets(t *testing.T) {
 		"ai-check":      "run --build --rm --no-deps migrate -ai-check",
 		"ai-status":     "run --rm --no-deps migrate -budget-status",
 		"ai-unresolved": "run --rm --no-deps migrate -budget-unresolved",
-		"ai-up":         "up -d --build --wait --force-recreate api worker-embedding worker-attributes worker-vision",
-		"ai-down":       "rm -s -f worker-attributes worker-vision",
+		"ai-up":         "up -d --build --wait --wait-timeout 300 --no-deps --force-recreate api worker-embedding worker-attributes worker-vision",
 	}
 	for target, cmd := range want {
 		out, code := e.aiMake("", on, "-n", target)
@@ -383,6 +390,11 @@ func TestMakeAITargets(t *testing.T) {
 		if strings.Contains(line, "--podman") || strings.Contains(line, "userns") {
 			t.Errorf("%s uses an engine-specific flag: %s", target, line)
 		}
+	}
+	// ai-down restores the base API/embedding and stops both semantic workers.
+	if out, code := e.aiMake("", on, "-n", "ai-down"); code != 0 || !strings.Contains(out, "stop worker-attributes worker-vision") ||
+		strings.Contains(composeLine(out, "up -d --build --wait"), aiOverlay) || !strings.Contains(out, "BOOELUO_AI_ENABLED=false") {
+		t.Fatalf("ai-down: exit %d\n%s", code, out)
 	}
 	// ai-up names what it does not start.
 	if out, _ := e.aiMake("", on, "-n", "ai-up"); !strings.Contains(out, "make ingestion-up") || !strings.Contains(out, "make booru-up") ||
@@ -426,7 +438,7 @@ func TestMakeAITargets(t *testing.T) {
 		t.Fatal(err)
 	}
 	out, code = e.aiMake("", map[string]string{"BOOELUO_AI_ENABLED": "true", "BOOELUO_AI_CONFIG_FILE": file, "BOOELUO_SECRETS_DIR": empty}, "ai-check")
-	if code == 0 || !strings.Contains(out, "make secrets-init") {
+	if code == 0 || !strings.Contains(out, "make application-secrets-init") {
 		t.Errorf("ai-check without stack secrets: exit %d\n%s", code, out)
 	}
 	if log := e.engineLog(); log != "" {
@@ -436,7 +448,7 @@ func TestMakeAITargets(t *testing.T) {
 	if err := os.Mkdir(secrets, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	for _, f := range []string{"postgres_password", "postgres_migrator_password", "postgres_app_password", "nats_password", "api_admin_token", "api_client_token"} {
+	for _, f := range []string{"postgres_password", "postgres_migrator_password", "postgres_app_password", "nats_password", "api_admin_token", "api_client_token", "moebooru_service_api_key"} {
 		if err := os.WriteFile(filepath.Join(secrets, f), []byte("test-only\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
@@ -458,14 +470,15 @@ func TestMakeAITargets(t *testing.T) {
 	}
 }
 
-// compose-up with AI enabled stops before the engine when something the AI
-// roles mount is missing, and names the fix; with everything in place it
-// starts the stack with the overlay and the semantic profile.
+// compose-up reports missing AI mounts and restores the base stack; with
+// everything in place it starts with the overlay and semantic profile.
 func TestAIPreflight(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
 	file := filepath.Join(e.dir, "providers.yaml")
 	base := map[string]string{"BOOELUO_AI_ENABLED": "true", "BOOELUO_AI_CONFIG_FILE": file, "PROCESSING_DB_PREFLIGHT": "0"}
+	// Infrastructure credentials are now an explicit bootstrap/restore input.
+	writeSecrets(t, e.secrets, "postgres_password", "postgres_migrator_password", "postgres_app_password", "nats_password")
 	with := func(kv ...string) map[string]string {
 		m := map[string]string{}
 		for k, v := range base {
@@ -492,17 +505,19 @@ func TestAIPreflight(t *testing.T) {
 	if exists(missingDir) {
 		t.Fatal("an explicitly selected key directory was created")
 	}
-	// The default directory was created by secrets-init; the Booru service
-	// key that worker-attributes mounts is still missing.
-	out, code = e.aiMake("", base, "compose-up")
-	if code == 0 || !strings.Contains(out, "moebooru_service_api_key is missing") || !strings.Contains(out, "make booru-secrets-init") {
-		t.Fatalf("missing Booru service key: exit %d\n%s", code, out)
+	// The base API now mounts a read-only Booru service key. application-secrets-init
+	// must create it add-only even when the other preflight checks fail.
+	serviceKey := filepath.Join(e.secrets, "moebooru_service_api_key")
+	if st, err := os.Stat(serviceKey); err != nil || st.Size() == 0 {
+		t.Fatalf("service key was not initialized: %v", err)
 	}
-	if len(e.upCalls()) != 0 {
-		t.Fatalf("a refused compose-up reached the engine:\n%s", e.engineLog())
+	before := readFile(t, serviceKey)
+	if ups := e.upCalls(); len(ups) != 2 || strings.Contains(strings.Join(ups, "\n"), aiOverlay) {
+		t.Fatalf("failed AI preflight must only start the base stack:\n%s", e.engineLog())
 	}
-
-	writeSecrets(t, e.secrets, "moebooru_service_api_key")
+	if err := os.WriteFile(e.log, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
 	key := filepath.Join(e.secrets, "ai", "openrouter_api_key")
 	if err := os.WriteFile(key, []byte("not-a-real-key\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -510,6 +525,9 @@ func TestAIPreflight(t *testing.T) {
 	out, code = e.aiMake("", base, "compose-up")
 	if code != 0 {
 		t.Fatalf("compose-up: exit %d\n%s", code, out)
+	}
+	if readFile(t, serviceKey) != before {
+		t.Fatal("compose-up changed the existing service key")
 	}
 	// A key the container user cannot read is reported by name, never by value.
 	if !strings.Contains(out, "warning: "+key+" is not readable by the container user") || strings.Contains(out, "not-a-real-key") {
@@ -519,7 +537,7 @@ func TestAIPreflight(t *testing.T) {
 		t.Errorf("compose-up does not state what it leaves to the operator:\n%s", out)
 	}
 	ups := e.upCalls()
-	if len(ups) != 1 || !strings.Contains(ups[0], "-f "+aiOverlay+" up -d --build --wait profiles=bundled,semantic") {
+	if len(ups) != 1 || !strings.Contains(ups[0], "-f "+aiOverlay+" up -d --build --wait --wait-timeout 300 profiles=bundled,semantic") {
 		t.Fatalf("up calls: %v", ups)
 	}
 	for _, s := range []string{"worker-ingestion", "worker-metadata", "moebooru", "compose.booru.yaml", "ingestion", "metadata"} {

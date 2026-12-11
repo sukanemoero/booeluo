@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/sukanemoero/booeluo/internal/core/jobs"
+	"github.com/sukanemoero/booeluo/internal/infrastructure/providers"
 	"github.com/sukanemoero/booeluo/internal/modules/aiwire"
 )
 
@@ -32,9 +33,57 @@ func copyTemplate(t *testing.T, name string) string {
 // key, the check reads only the key of the vision connection, and neither
 // prints a key, a key path or the endpoint.
 func TestToolingVersion2ProviderFile(t *testing.T) {
+	t.Run("default-v3", func(t *testing.T) {
+		checkOpenRouterTooling(t, "providers.example.yaml", "or-qwen4-understanding-v3")
+	})
+	t.Run("legacy-v1", func(t *testing.T) {
+		checkOpenRouterTooling(t, "providers.legacy.example.yaml", jobs.P2VisionProfileID)
+	})
+	t.Run("self-hosted", checkSelfHostedTooling)
+}
+
+func checkOpenRouterTooling(t *testing.T, template, wantID string) {
+	t.Helper()
 	const key = "test-key-not-a-secret"
-	p := copyTemplate(t, "providers.example.yaml")
+	p := copyTemplate(t, template)
 	dir := filepath.Dir(p)
+
+	// Resolve the actual profile without a key. The v3 template has a new
+	// immutable identity; the legacy template must retain the reviewed v1
+	// fingerprint rather than merely agree with its own catalog.
+	reg, err := providers.LoadRegistry(p, providers.RegistryOptions{SecretsDir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cat, err := aiwire.Catalog(reg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cat.Vision == nil || cat.Vision.Profile.ID != wantID {
+		t.Fatalf("%s: expected vision profile %q", template, wantID)
+	}
+	wantFingerprint := cat.Vision.Profile.Fingerprint()
+	if wantID == jobs.P2VisionProfileID {
+		pinned, err := aiwire.PinnedProfiles()
+		if err != nil {
+			t.Fatal(err)
+		}
+		found := false
+		for _, profile := range pinned {
+			if profile.ID == wantID {
+				found = true
+				if wantFingerprint != profile.Fingerprint() {
+					t.Fatal("legacy vision fingerprint changed")
+				}
+				break
+			}
+		}
+		if !found {
+			t.Fatal("reviewed legacy vision profile missing")
+		}
+	} else if cat.Vision.Config.AnalysisVersion != providers.VisionAnalysisV3 || cat.Vision.Config.MaxTokens != providers.MaxVisionV3Tokens {
+		t.Fatal("default template does not use the v3 vision contract")
+	}
 
 	var out, errb bytes.Buffer
 	if code := run([]string{"-provider-config", p, "-print-plan"}, &out, &errb); code != 0 {
@@ -66,12 +115,8 @@ func TestToolingVersion2ProviderFile(t *testing.T) {
 	if err := json.Unmarshal(out.Bytes(), &got); err != nil {
 		t.Fatal(err)
 	}
-	pinned, err := aiwire.PinnedProfiles()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got["ok"] != true || got["profile_id"] != jobs.P2VisionProfileID || got["connection"] != "openrouter" ||
-		got["profile_fingerprint"] != fmt.Sprintf("%x", pinned[0].Fingerprint()) {
+	if got["ok"] != true || got["profile_id"] != wantID || got["connection"] != "openrouter" ||
+		got["model"] != "qwen/qwen4-35b-a3b" || got["profile_fingerprint"] != fmt.Sprintf("%x", wantFingerprint) {
 		t.Errorf("-check output %v", got)
 	}
 	for _, leak := range []string{key, dir, "openrouter_api_key", "https://", "openrouter.ai"} {
@@ -79,15 +124,17 @@ func TestToolingVersion2ProviderFile(t *testing.T) {
 			t.Errorf("-check prints %q: %s %s", leak, out.String(), errb.String())
 		}
 	}
+}
 
-	// A self-hosted connection (auth: none) needs no key at all.
+// A self-hosted connection (auth: none) needs no key at all.
+func checkSelfHostedTooling(t *testing.T) {
+	t.Helper()
 	local := copyTemplate(t, "providers.selfhosted.example.yaml")
-	out.Reset()
-	errb.Reset()
+	var out, errb bytes.Buffer
 	if code := run([]string{"-provider-config", local, "-check"}, &out, &errb); code != 0 {
 		t.Fatalf("-check of the self-hosted template: exit %d: %s", code, errb.String())
 	}
-	got = map[string]any{}
+	var got map[string]any
 	if err := json.Unmarshal(out.Bytes(), &got); err != nil || got["profile_id"] != "local-qwen25vl-vision-v1" || got["connection"] != "local" {
 		t.Errorf("self-hosted -check output %v %v", got, err)
 	}

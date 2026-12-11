@@ -211,10 +211,12 @@ type VisionRequest struct {
 
 // Classification is the routing classification of an image.
 type Classification struct {
-	Domain      string   `json:"domain"`
-	Medium      string   `json:"medium"`
-	Subjects    []string `json:"subjects"`
-	Composition string   `json:"composition"`
+	Domain          string              `json:"domain"`
+	Medium          string              `json:"medium"`
+	Subjects        []string            `json:"subjects"`
+	Composition     string              `json:"composition"`
+	Understanding   *ImageUnderstanding `json:"understanding,omitempty"`
+	SubjectAnalysis *SubjectAnalysis    `json:"subject_analysis,omitempty"`
 }
 
 // VisionResult is a validated recognition result.
@@ -223,6 +225,10 @@ type VisionResult struct {
 	Caption        string
 	// Tags are normalized general tag candidates (lowercase, underscores).
 	Tags []string
+	// ContentRating is the validated optional metadata JSON. It is never a
+	// native Booru rating. The vision worker binds it to evidence.
+	ContentRating     []byte
+	ContentRatingTags []string
 	// Normalization is set when the model output had to be normalized
 	// onto the vocabularies (provenance; nil when it matched exactly).
 	Normalization *Normalization
@@ -254,6 +260,19 @@ func ValidateClassification(c Classification) error {
 			return fmt.Errorf("%w: classification field subjects is outside the vocabulary or duplicated", jobs.ErrInvalidArgument)
 		}
 		seen[s] = true
+	}
+	if c.Understanding != nil {
+		if _, err := NormalizeUnderstanding(*c.Understanding); err != nil {
+			return err
+		}
+	}
+	if c.SubjectAnalysis != nil {
+		if c.Understanding == nil {
+			return badSubject("requires image understanding")
+		}
+		if _, err := NormalizeSubjectAnalysis(*c.SubjectAnalysis); err != nil {
+			return err
+		}
 	}
 	return nil
 }

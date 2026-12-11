@@ -181,6 +181,12 @@ func TestRegistryLegacyFileKeepsItsConfig(t *testing.T) {
 	ids := map[string]string{}
 	for _, cp := range ProfileCapabilities {
 		id, conn, ok := r.Binding(cp)
+		if cp == ProfileContentRating {
+			if ok {
+				t.Fatal("legacy registry unexpectedly enables independent content rating")
+			}
+			continue
+		}
 		if !ok || conn != "openrouter" {
 			t.Fatalf("%s: ok=%v conn=%q", cp, ok, conn)
 		}
@@ -266,8 +272,8 @@ func TestRegistryTemplatesLoad(t *testing.T) {
 		return r
 	}
 
-	t.Run("openrouter", func(t *testing.T) {
-		r := load("providers.example.yaml")
+	t.Run("openrouter-legacy", func(t *testing.T) {
+		r := load("providers.legacy.example.yaml")
 		def := OpenRouterDefaults("")
 		spec, _ := r.Connection("openrouter")
 		if spec.Auth != AuthAPIKey || spec.Billing != BillingReported || spec.BudgetAccount != "default" ||
@@ -303,8 +309,48 @@ func TestRegistryTemplatesLoad(t *testing.T) {
 		}
 	})
 
+	t.Run("openrouter-full", func(t *testing.T) {
+		r := load("providers.example.yaml")
+		def := OpenRouterDefaults("")
+		v := r.Profiles.Vision
+		if v == nil || v.ID != "or-qwen4-35b-a3b-venice-fp8-v3-auto-repair-conditional-v4" || v.AnalysisVersion != VisionAnalysisV3 || v.ContentRating || v.ValidationPolicy != "repair-vision-v1" || v.Model != def.Vision.Model || v.ProviderMaxTokens != 65536 || v.ProviderContextTokens != 500000 || v.CompletionCap != 0 {
+			t.Fatalf("vision = %+v", v)
+		}
+		client, err := r.NewPlanOnlyClient(v.Connection)
+		if err != nil {
+			t.Fatal(err)
+		}
+		vision, err := NewVision(client, v.VisionConfig)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if vision.Config().MaxTokens != 65536 {
+			t.Fatalf("effective Vision bound = %d", vision.Config().MaxTokens)
+		}
+		if r.AnalysisPreprocessing != "conditional-v2" {
+			t.Fatalf("preprocessing = %q", r.AnalysisPreprocessing)
+		}
+		if cr := r.Profiles.ContentRating; cr == nil || cr.ID != "or-qwen4-35b-a3b-venice-fp8-rating-v2" || cr.DetailContract != "v2" || cr.MaxTokens != 512 || cr.Model != def.Vision.Model {
+			t.Fatalf("independent rating = %+v", cr)
+		}
+		if p := r.Profiles.Embedding; p == nil || p.ID != "or-gemini-embed2-1536-conditional-v2" || p.Space != "p2-visual-gemini2-1536-conditional-v2" || !reflect.DeepEqual(p.EmbeddingConfig, def.Embedding) {
+			t.Fatalf("conditional visual identity = %+v", p)
+		}
+		if len(r.Representations) != 5 {
+			t.Fatalf("representations: %+v", r.Representations)
+		}
+		for _, rep := range r.Representations {
+			if rep.Connection != "openrouter" || !reflect.DeepEqual(rep.Config, r.Profiles.Embedding.EmbeddingConfig) {
+				t.Fatalf("representation %s did not inherit the visual profile", rep.Name)
+			}
+		}
+	})
+
 	t.Run("mixed", func(t *testing.T) {
 		r := load("providers.mixed.example.yaml")
+		if len(r.Representations) != 5 || r.Profiles.Vision.AnalysisVersion != VisionAnalysisV3 {
+			t.Fatalf("mixed template lacks full v5 bindings")
+		}
 		if got := r.UsedConnections(); !reflect.DeepEqual(got, []string{"openrouter", "reranker"}) {
 			t.Fatalf("used = %v", got)
 		}

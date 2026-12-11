@@ -6,7 +6,11 @@
 // credential or raw provider content.
 package views
 
-import "time"
+import (
+	"time"
+
+	"github.com/sukanemoero/booeluo/internal/core/contentrating"
+)
 
 // ---- Booru links ----------------------------------------------------------------
 
@@ -15,6 +19,7 @@ type PostLink struct {
 	AssetID      string
 	Revision     int
 	StorageState string
+	NSFW         *contentrating.Metadata
 	// Visible: the viewer may read the asset (owner or administrator).
 	Visible bool
 	// Quarantined: refused to everyone.

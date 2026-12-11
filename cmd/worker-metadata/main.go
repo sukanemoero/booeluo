@@ -97,6 +97,7 @@ func run(args []string) int {
 	fs := flag.NewFlagSet(string(role), flag.ContinueOnError)
 	configPath := fs.String("config", os.Getenv("BOOELUO_CONFIG"), "configuration file (default $BOOELUO_CONFIG)")
 	healthcheck := fs.Bool("healthcheck", false, "probe this role's readiness endpoint on loopback and exit 0 when ready (container health check)")
+	featureCheck := fs.Bool("feature-check", false, "require readiness plus available Booru (diagnostic only)")
 	printConfig := fs.Bool("print-config", false, "print the redacted effective configuration with the source of each postgres setting and exit 0 (connects to nothing)")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -124,6 +125,9 @@ func run(args []string) int {
 			return 1
 		}
 		return 0
+	}
+	if *featureCheck {
+		return health.CheckFeatureCommand(os.Stderr, cfg.Health.ListenAddress, false, healthcheckTimeout)
 	}
 	if *healthcheck {
 		return health.CheckCommand(os.Stderr, cfg.Health.ListenAddress, false, healthcheckTimeout)

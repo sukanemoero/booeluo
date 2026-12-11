@@ -92,8 +92,8 @@
 #
 # Optional AI (provider-backed vision, embeddings, rerank, regions, compare):
 # the overlay deploy/compose.ai.yaml. It is off by default and this file
-# alone carries no provider setting: no provider file, no provider key and
-# no BOOELUO_PROVIDERS_* variable in any service. With
+# explicitly disables providers for migrate, api and worker-embedding; no
+# provider file or provider key is mounted. With
 # BOOELUO_AI_ENABLED=true (deploy/.env or the environment) the Makefile adds
 # `-f deploy/compose.ai.yaml` and the profile `semantic`; the overlay then
 #   - mounts the provider file BOOELUO_AI_CONFIG_FILE (default
@@ -173,8 +173,8 @@
 #   postgres_app_password       runtime role booeluo_app (DML only, no DDL, owns
 #                               nothing): api, coordinator, outbox, worker-embedding,
 #                               worker-ingestion, worker-metadata
-# Booru: only worker-ingestion and worker-metadata (read use) mount
-# moebooru_service_api_key (the Moebooru service account's API key); no
+# Booru: API (read-only BFF by default), ingestion and metadata, and the
+# optional semantic attributes worker mount the Moebooru service key; no
 # Processing role mounts a Booru database or
 # administrator secret or receives BOOELUO_BOORU_POSTGRES_*.
 # The roles are created by the explicit provisioning step (make bootstrap on a
@@ -650,6 +650,7 @@ services:
       - nats_password
     environment:
       <<: *role-env
+      BOOELUO_PROVIDERS_ENABLED: "false"
       BOOELUO_POSTGRES_USER: ${BOOELUO_MIGRATE_POSTGRES_USER:-booeluo_migrator}
       BOOELUO_POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
       BOOELUO_NATS_PASSWORD_FILE: /run/secrets/nats_password
@@ -703,8 +704,10 @@ services:
         target: postgres_password
       - api_admin_token
       - api_client_token
+      - moebooru_service_api_key
     environment:
-      <<: [*role-env, *api-postgres-env]
+      <<: [*role-env, *api-postgres-env, *booru-client-env]
+      BOOELUO_PROVIDERS_ENABLED: "false"
       BOOELUO_POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
       BOOELUO_API_LISTEN_ADDRESS: 0.0.0.0:8080
       BOOELUO_API_TLS_CERT_FILE:
@@ -726,6 +729,7 @@ services:
       BOOELUO_API_SSE_MAX_CONNECTIONS:
       BOOELUO_API_SSE_BATCH_SIZE:
       BOOELUO_API_UPLOADS_ENABLED:
+      BOOELUO_API_UPLOADS_DEFAULT_PLAN:
       BOOELUO_API_UPLOADS_MAX_BYTES:
       BOOELUO_API_UPLOADS_MAX_PIXELS:
       BOOELUO_API_UPLOADS_ALLOWED_FORMATS:
@@ -872,6 +876,7 @@ services:
       - nats_password
     environment:
       <<: [*role-env, *embedding-postgres-env]
+      BOOELUO_PROVIDERS_ENABLED: "false"
       BOOELUO_POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
       BOOELUO_NATS_PASSWORD_FILE: /run/secrets/nats_password
       BOOELUO_WORKER_CONCURRENCY:
@@ -1219,8 +1224,8 @@ secrets:
   booru_postgres_password:
     file: ${BOOELUO_SECRETS_DIR:-./secrets}/booru_postgres_password
   # API key of the Moebooru service account (created add-only by
-  # `make booru-secrets-init`; the same definition as in
-  # deploy/compose.booru.yaml, which hands it to moebooru-setup). Mounted only
-  # into worker-ingestion and worker-metadata (read use).
+  # `make secrets-init` or `make booru-secrets-init`; the same definition as
+  # in deploy/compose.booru.yaml, which hands it to moebooru-setup). Only
+  # roles that use the Booru HTTP API mount this service credential.
   moebooru_service_api_key:
     file: ${BOOELUO_SECRETS_DIR:-./secrets}/moebooru_service_api_key

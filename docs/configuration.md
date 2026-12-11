@@ -489,7 +489,7 @@ Browser login and UI hosting (S7a). Everything is off by default. The details ar
 
 | Key | Default | Allowed |
 |---|---|---|
-| `booru.enabled` | `false` | serves `/v1/booru/*` through the Moebooru adapter. The `booru` section becomes required for the api role |
+| `booru.enabled` | `false` in bare configuration; `true` in shipped Compose YAMLs | serves `/v1/booru/*` through the Moebooru adapter. The `booru` section becomes required for the api role |
 | `booru.edits` | `off` | `off`, `guarded` (needs the writeback guard patch on the Booru; edits send the `booeluo_expected_tags` precondition) or `unguarded` (best-effort `change` check; refused while `writeback.production` is true, so disposable Booru only). Deleting is administrator only, a soft delete, and refused for a post bound to an active asset without an open deletion intent |
 | `media.artifact_root` | empty | absolute directory of derivatives (the same as `attributes.artifact_root`); enables `media/sample` and region crops |
 | `media.max_bytes` | `67108864` | 1 MiB .. 1 GiB per artifact body |
@@ -557,7 +557,7 @@ When AI is enabled, a provider file that cannot be used stops `migrate`, and the
 
 | Key | Default | Allowed |
 |---|---|---|
-| `region_mode` | `characters` | when the region detection and comparison steps of `p2-semantic-v3` run: `always`, `characters` (only when the vision result reports an anime/comics/games or mixed domain, or a character subject) or `never` |
+| `region_mode` | `characters` | when region detection and comparison run: `always`, `characters`, or `never`. Legacy vision v1 keeps its ACG/mixed/character rule; vision v2 uses visible subject counts, and automatic comparison has a separate fictional-character origin gate even in `always` mode. |
 | `compare_candidates` | `8` | 1 .. 8 retrieval candidates that comparison pairs are planned from |
 | `worker.*` | `concurrency` 1, `lease_duration` 60s, `renew_interval` 20s, `handler_timeout` 4m, `retry_backoff_base` 30s, `retry_backoff_max` 10m, `max_input_bytes` 4 MiB; otherwise as [`worker`](#worker-worker-embedding-role-only) | the keys and bounds of `worker`, reported as `vision.worker.*`; `fixture_root` and `staging_root` are unused. `shutdown.timeout` must exceed `vision.worker.drain_deadline` + 2 x `vision.worker.store_timeout`. |
 
@@ -586,7 +586,7 @@ Verification status: this configuration path was verified with mock providers an
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `BOOELUO_AI_ENABLED` | `false` | `true` adds the overlay [deploy/compose.ai.yaml](../deploy/compose.ai.yaml) to every Makefile compose command and the Compose profile `semantic` (services `worker-attributes` and `worker-vision`) to `make compose-up` and `make compose-down`. Any value other than `true` or `false` stops `make` with `BOOELUO_AI_ENABLED must be true or false`. |
+| `BOOELUO_AI_ENABLED` | `false` | `true` adds [deploy/compose.ai.yaml](../deploy/compose.ai.yaml) for AI-enabled Processing commands and profile `semantic` for AI startup. Core recovery, bootstrap, database checks/provisioning and Booru/storage commands omit the AI overlay. Any value other than `true` or `false` stops `make` with `BOOELUO_AI_ENABLED must be true or false`. |
 | `BOOELUO_AI_CONFIG_FILE` | `./config/providers.yaml` | host path of the provider file; a relative path is relative to `deploy/` |
 | `BOOELUO_AI_SECRETS_DIR` | `<secrets directory>/ai`, normally `deploy/secrets/ai` | host directory of the provider key files |
 
@@ -611,9 +611,11 @@ Storage chain: the analysis plans store the image through Moebooru before analys
 
 ### Provider examples
 
-The [installation guide](installation.md#ai-providers) uses a generic OpenAI-compatible connection and explicit capability declarations. These additional templates are under `deploy/config/`. Use a new local `providers.yaml` or merge changes into an existing configuration; never overwrite an active provider file unintentionally.
+The [installation guide](installation.md#ai-providers) starts with the full OpenRouter example and also gives a generic OpenAI-compatible alternative. Templates are under `deploy/config/`. Use a new local `providers.yaml` or merge changes into an existing configuration; never overwrite an active provider file unintentionally.
 
 #### OpenRouter example
+
+`providers.example.yaml` now configures `p2-semantic-v6` using registry `version: 2`, Qwen4 35B A3B on Venice FP8, v3 ordinary Vision with `repair-vision-v1` and `max_tokens: auto`, an independent `profiles.content_rating` with `detail_contract: v2`, `analysis_preprocessing: conditional-v2`, and all five derived representations. The conditional recipe uses new immutable image-consuming profile IDs and a new 1536-dimensional visual space; the optional reviewed text reranker is unchanged. The provider and context limits and price snapshots are supplied by the operator, not discovered live. `providers.legacy.example.yaml` preserves the old version-2 provider format with the reviewed vision v1 profile and no derived representations; this is not the older unversioned ledger format. Drain/settle old work before changing served profiles. Use remote providers only on approved non-private fixtures, not as a privacy approval for a production collection. The free reranker is optional and unsuitable for confidential material.
 
 ```bash
 cp -n deploy/config/providers.example.yaml deploy/config/providers.yaml
@@ -626,7 +628,7 @@ chmod 644 deploy/config/providers.yaml "$AI_SECRETS_DIR/openrouter_api_key"
 make ai-check
 ```
 
-Review the budget, model availability, price snapshots, and routing restrictions before enabling the AI switch in `deploy/.env`. The template uses the reviewed OpenRouter profiles. No provider key is stored in the YAML. Follow [Installation](installation.md#4-installation) for a new stack or [AI services](operations.md#ai-services) for an existing one.
+Review the budget, model availability, price snapshots and routing restrictions before enabling `BOOELUO_AI_ENABLED=true` and setting `BOOELUO_API_UPLOADS_DEFAULT_PLAN=p2-semantic-v6` in `deploy/.env`. The offline check must report a valid registry, the independent rating profile, the visual space and all five derived spaces; its plan summary currently stops at v5. Confirm v6 availability and the default using authenticated `GET /v1/system/ai` after startup. Align worker deadlines with the example's 5m provider timeout. See [Content rating](content-rating-patch.md), [Vision completion limits](vision-auto-completion.md), [Conditional preprocessing](conditional-analysis-preprocessing.md) and [AI reliability](ai-reliability-patch-series.md) for the latest configuration contracts. Verify upstream capabilities separately. No provider key is stored in the YAML. Follow [Installation](installation.md#4-installation) for a new stack or [AI services](operations.md#ai-services) for an existing one.
 
 #### Mixed-provider example
 
@@ -787,7 +789,9 @@ Keys of individual blocks:
 
 | Block | Key | Default | Allowed |
 |---|---|---|---|
-| `vision` | `max_tokens` | `768` | 16 .. 768 |
+| `vision` | `analysis_version` | `v1` (also when omitted) | `v1`, `v2`, `v3`; v2/v3 require a new profile ID and a version-2 provider file. The full shipped example selects v3. |
+| `vision` | `validation_policy` | omitted (strict) | `repair-understanding-v1` for v2/v3; `repair-vision-v1` for v3 only (includes understanding repair, quarantines invalid subject facets as unknown and omits an irreparable subject extension with normalization provenance). Each policy requires a new immutable vision profile ID. The upstream prompt and schema are unchanged. |
+| `vision` | `max_tokens` | `768` (v1), `4096` (v2), `8192` (v3) | 16 .. the corresponding version maximum |
 | `vision`, `regions`, `compare` | `temperature` | `0` | 0 .. 1 |
 | `vision`, `regions`, `compare` | `reasoning_effort` | `none` | `none` or `low` (sent by the `openrouter` dialect) |
 | `vision`, `embedding`, `regions`, `compare` | `max_long_side` | `1536` | 64 .. 1536 pixels of the image sent |
@@ -800,6 +804,54 @@ Keys of individual blocks:
 | `compare` | `max_tokens` | `1536` | 16 .. 1536 |
 
 `rerank` has only the common keys. `embedding` uses `prices.prompt_per_m` for text tokens and `prices.image_per_m` for image tokens.
+
+#### Shared model defaults and snapshot representations (experimental)
+
+The version-2 provider file may add `defaults` and `representations`. Existing explicit profile fields take precedence. No capability is enabled merely by declaring a default. `defaults.connection` supplies a missing connection; `defaults.vision.model` also supplies missing region/compare models; `defaults.embedding.model`, `defaults.embedding.dimensions` and `defaults.rerank.model` supply missing selections. Keep explicit profile IDs, visual space, routing, budget and prices; changing a reviewed profile still requires a new ID.
+
+Merge these keys into the existing provider file (not a standalone file):
+
+```yaml
+defaults:
+  connection: openrouter
+  vision:
+    model: qwen/qwen4-35b-a3b
+  embedding:
+    model: google/gemini-embedding-2
+    dimensions: 1536
+representations:
+  semantic:
+    enabled: true
+  affective:
+    enabled: true
+```
+
+Both representations inherit the resolved `profiles.embedding` configuration. Optional `embedding` overrides accept `connection`, `model`, `dimensions`, `input_type`, `routing`, `prices`; a changed model or connection requires explicit routing and prices. A connection must declare `embedding.text`. The same-connection override cannot remove inherited `data_collection: deny` or `zdr: true`. Each derived builder has a deterministic versioned profile ID and separate cosine space, reported by `migrate -ai-check` (`representation_spaces`); changing the effective builder/model/role/routing creates new identities. They never mix with visual vectors. No changes to the old provider format or existing profile fingerprints are required when these keys are absent.
+
+`p2-semantic-v4` adds `embed_semantic` and `embed_affective` after the snapshot of the existing v3 upload DAG. Select it explicitly via `POST /v1/uploads?plan=p2-semantic-v4`; v4 requires both representation bindings and the v3 capabilities. Empty or inapplicable evidence does not send a provider request. The two steps are optional, so partial analysis remains visible. For existing snapshots use `POST /v1/assets/{id}/analysis/refresh?plan=p2-semantic-v4-refresh` (empty body, `Idempotency-Key`). No vision call or image resend occurs. Both text documents use the same external transfer approval and budget gate as other asset-derived data. Snapshot changes invalidate both spaces' old documents; refresh is explicit, not an automatic reindex service. Identical current documents reuse active vectors. Query a particular representation using `/v1/search/text` with its generated space and profile ID and the `text` scope. Multi-space fusion is not part of this change.
+
+Apply migration 0028 and provision the new NATS consumers before enabling v4. For a custom named NATS backend serving worker-embedding, explicitly add `embed_semantic` and `embed_affective` to the same backend and increment its immutable route revision. Old installations with representations disabled need no named-route change. Run `migrate -ai-check` and use only approved fixtures in an isolated test deployment before enabling provider sends.
+
+#### Experimental multi-dimensional vision (v2)
+
+Omitting `analysis_version` keeps the v1 contract for existing files; the current full example explicitly chooses v3. To test v2, copy your existing version-2 provider file and change the following entries in `profiles.vision`; retain its connection, model, routing, prices and privacy restrictions. Disable v5-dependent plans/expectations when using v2. Do not overwrite a reviewed profile definition.
+
+```yaml
+profiles:
+  vision:
+    id: or-qwen4-understanding-v2
+    analysis_version: v2
+    max_tokens: 4096
+    # Keep the existing connection, model, routing and price settings.
+```
+
+Register the new profile using the existing migration/provisioning procedure and restart the affected services with the same file. Drain or finish jobs bound to the previous vision profile before switching; an accepted job retains its profile binding. No SQL migration or re-upload is required for the new contract. Existing v1 observations and vectors stay valid. A larger completion bound and prompt allowance can increase budget reservations and actual cost; verify model limits and budget against authorized, non-private fixtures before use.
+
+The `booeluo-vision-v2` contract extends the classification observation with an `understanding` object: content kind, separate estimated photographic-person and fictional-character count bands (`none`, `one`, `few`, `many`, `unknown`), thirteen image-level facets, and optional subjective impressions. `present`, `absent`, `unknown` and `not_applicable` are distinct; missing or malformed required fields reject the optional vision output. Impressions are tentative descriptions supported by references to visible feature tags, not probabilities or facts about a person. All text is untrusted model output. Up to 48 distinct objective candidates (including the original flat tags) enter the existing unscored model-tag flow, with the full bounded facets retained in the classification. Impressions are not projected to Booru tags or automatically adopted as facts.
+
+For v2, `region_mode: characters` selects region detection only when a visible photographic person or fictional character is reported; unknown is not counted as absence. The automatic ACG comparison **origin** must have a positive fictional-character count, ACG/mixed domain and no reported photographic people (unknown does not pass). `always` can override region selection, not the v2 comparison origin gate. Existing v1 routing, bounded region fan-out, candidate-side comparison safeguards and external-transfer approval remain unchanged.
+
+The current snapshot exposes the extension through its classification observations; this is not a new endpoint. This patch does not add per-subject attribute binding, OCR, semantic/affective vector indexes, automatic re-analysis of existing images or new search modes. The existing reranker can consume projected unscored factual tags under the existing policy; it does not yet search subjective impressions. Mock results are fixed fixtures, not relevance or quality tests. Validate model coverage, subjective consistency and hard-negative retrieval on approved fixtures before treating v2 as production-ready.
 
 ### Authentication and secret references
 
@@ -832,8 +884,12 @@ Each of the five capabilities is assigned independently, so different providers 
 |---|---|
 | Upload plan `p2-semantic-v2` | `vision`, `embedding` |
 | Upload plan `p2-semantic-v3` | `vision`, `embedding`, `regions`, `compare` |
+| Upload plan `p2-semantic-v4` | v3 bindings plus `semantic`, `affective` representations |
+| Upload plan `p2-semantic-v5` | v4 bindings plus `subject`, `region`, `enriched` representations; vision contract v3 |
 | Analysis refresh (`p2-semantic-v3-refresh`) | `regions`, `compare` |
-| Text search | `embedding` |
+| Analysis refresh (`p2-semantic-v4-refresh`) | `semantic`, `affective` |
+| Analysis refresh (`p2-semantic-v5-refresh`) | `regions` and all five derived representations; existing snapshot/derivative evidence required |
+| Text search | appropriate configured query embedding profile (adaptive local-only modes require none) |
 | Reranked search | `rerank` (without it a rerank request falls back to the retrieval order, or fails with `reranker_not_configured` when the request requires reranking) |
 | Storage plans `p1-storage-v1`, `p1-storage-v2` | none |
 
@@ -841,7 +897,54 @@ A plan whose profiles are not all configured is refused at upload with `400 plan
 
 Requirements of the services in the Compose deployment: with AI enabled, `worker-vision` refuses to start without `profiles.vision`. `worker-embedding` starts without `profiles.embedding`, logs `embed_image and index steps are not served: ...` and keeps serving only its built-in mock plan. `providers.selfhosted.example.yaml` binds neither an embedding nor a rerank profile, so with it alone both analysis upload plans and text search are unavailable until an embedding profile is added ([Self-hosted example](#self-hosted-example)).
 
-**One vector space for images and text.** The embedding profile serves both the stored images and the text of a search query: a text query is embedded with the same model into the same vector space, and compared with the image vectors there. Vectors of different models are not comparable, so a separate text-only embedding provider cannot query image vectors and is not a supported assignment. The embedding model must accept images and text, and its connection must declare `embedding.image` and `embedding.text`.
+**One vector space for images and text.** The visual embedding profile serves both the stored images and the text of a search query: a text query is embedded with the same model into the same vector space, and compared with the image vectors there. Vectors of different models are not comparable, so a separate text-only embedding provider cannot query image vectors. The visual model must accept images and text, and its connection must declare `embedding.image` and `embedding.text`. The optional semantic and affective text representations have their own compatible text-only spaces.
+
+#### Experimental fine-grained representations (v5)
+
+The v3 vision analysis contract adds bounded observation-local subjects and relations to the v2 image-level understanding. Set a **new** `profiles.vision.id`, `analysis_version: v3`, and `max_tokens: 8192` (the v3 default). Never repurpose a v1/v2 profile ID. Boxes are unverified proposals in normalized whole-derivative coordinates, not detector results. The existing snapshot API carries `subject_analysis`, `subject_taxonomy`, and the input artifact identity. No subject tag is automatically promoted to a Booru tag.
+
+Enable the following opt-in representations alongside the existing semantic/affective settings (each inherits the effective embedding profile and accepts the existing explicit overrides):
+
+```yaml
+representations:
+  semantic: {enabled: true}
+  affective: {enabled: true}
+  subject: {enabled: true}
+  region: {enabled: true}
+  enriched: {enabled: true}
+```
+
+`subject` produces one bounded text document per visible subject, preserving the observation UUID/local ID in storage. An ambiguous source on refresh fails rather than merges subjects across analyses. `region` waits for the same job's region fan-out and embeds only genuine committed non-synthetic crops. `enriched` embeds the verified whole-image derivative together with the semantic document in one mixed input. Region requires `embedding.image` and `embedding.text`; enriched requires `embedding.mixed` and `embedding.text`. Image prices are explicit for paid connections. Declared capabilities are not proof that an upstream model supports mixed batches; verify approved fixtures first.
+
+Provision migration 0029, profiles/spaces and the three new consumers before admitting `p2-semantic-v5`. It requires the v3 vision contract and all five representation bindings, and extends v4 with three optional steps. `p2-semantic-v5-refresh` (existing analysis refresh API, empty body and idempotency key) uses the existing snapshot and whole derivative, reruns region detection/crops but does not rerun vision; a v2-only snapshot cannot produce subject documents. Missing evidence is an explicit optional failure, not a zero vector. No existing job plan is rewritten. Each enabled representation uses a separate immutable space; per-asset transfer approval and provider budgets still apply to text and images. Batch size is at most eight, with a combined sent image payload bound of 8 MiB before encoding. Region crop status remains the original crop-step status; the independent embedding job result records vector IDs. The snapshot/subject and exact derivative source are retained in vector records. Search `subject` with scope `text`, `region` with scope `region`, and `enriched` with scope `enriched` via single-space text search. Candidate components include subject and snapshot references when present. Region reads may include geometric `subject_bindings` only for the same input artifact, compatible labels, and mutually best IoU at least 0.5 with margin 0.1; these are not entity links. The adaptive mode below adds same-subject constraints, region-aware retrieval and configurable score transforms. Calibration fitting and quality validation remain outstanding.
+
+For named NATS backends, the worker-embedding base steps (`embedding`, `embed_image`, `index`) and every enabled representation step (`embed_semantic`, `embed_affective`, `embed_subject`, `embed_region`, `embed_enriched`) must share one backend. A partial provider file requires only its enabled steps; an older deployment with none enabled need not move routes. Update the named backend's `steps` list and increment its `route_revision` when the route changes; preserve/drain pending jobs and the old route definitions as described in Operations. `make ai-check` and normal migrate reject a split enabled route before provider sends or database migration. The worker repeats the same check at startup.
+
+#### Multi-space text retrieval
+
+The API may search 2..4 distinct registered spaces with the same text in `POST /v1/search/text`: supply `targets` with each `space_id`, `query_profile_id`, and explicit `scopes` (`full`, `text` or `enriched`), instead of the single-space fields. Obtain IDs from `GET /v1/search/spaces` and the effective `migrate -ai-check` catalog. A registered historical profile that is not served by the current API configuration is rejected before provider calls. This is opt-in per request; existing single-space requests and `/v1/search/hybrid` keep their meanings.
+
+Every target is validated before embedding. Each distinct query profile makes one bounded, budgeted request, sequentially (no cross-account fan-out); an empty ranking is valid, but a failed target is not dropped. The exact nearest-neighbour window remains at most four times `top_k` per space. RRF (`k=60`) fuses one nearest hit per asset revision per space; raw distances and metrics remain separate. The stored result keeps target scopes and immutable component embedding IDs. Obsolete component vectors hide the whole fused candidate on read; if one becomes obsolete during the search, the request reports `input_invalidated` rather than returning a silently changed score.
+
+Optional text-only reranking is a separate, explicit step; it may not improve subjective intent because its existing text document is caption/tag-based. Do not automatically send image bytes or assume that an RRF score is a confidence. Costs and latency increase with the number of distinct query profiles. This version does not auto-route a query, assign weights, fuse native Booru tags, or return region-level candidates. No new provider setting, vector space or schema migration is required for fusion itself.
+
+#### Adaptive text retrieval (opt-in, policy adaptive-retrieval.v1)
+
+Supply `adaptive` instead of `targets`, `space_id`, `query_profile_id` and `scopes` to `POST /v1/search/text`. The previous search modes and defaults are unchanged. Apply migration 0030 before deploying the new binary; it adds immutable candidate assessment/snapshot references and relaxes array bounds only for adaptive sets. No new provider configuration, service, worker, or mandatory math dependency. The existing enabled representations define the available roles. All query profiles are checked locally before paid calls. A requested explicit role that is not served fails; missing optional automatic roles are reported in `unavailable_roles`. No provider-based query classifier is used.
+
+```json
+{"text":"black hair, red eyes","top_k":20,"adaptive":{"intent":"appearance","strategy":"weighted_score","roles":["visual","semantic","subject"],"weights":{"visual":1,"semantic":3,"subject":5},"subject":{"kind":"character","features":[{"dimension":"appearance","tag":"black_hair"},{"dimension":"appearance","tag":"red_eyes"}]}}}
+```
+
+Intents: auto (bounded lexical hints only), general, appearance, mood, visual, relationship, comprehensive (all configured roles), tags (local source/human tags), structured (local same-subject/relationship evidence). No prose is silently converted to a required predicate. Local-only intents can omit text and require no embedding calls. Explicit `tag_hints` and `required_tags` are canonical general tag names (combined maximum eight). Tags come from the latest Processing snapshot's Booru-source/human-confirmed states, not a live Moebooru query; missing metadata may limit recall. Model-only tags are not promoted to source facts. A required subject matches all features on one local subject within one valid vision observation; a relation also checks its other endpoint in that observation. Conflicting or ambiguous analyses and missing support do not pass the filter. A profile may be selected to disambiguate. This is evidence matching, not proof of the physical world or real-person identity.
+
+Recall at most `candidate_window` (default min(max(2*top_k,40),128), at least top_k) image revisions per active vector space and per local tag/subject branch, max 1024 distinct revisions. Exact vector recall groups by image before limiting. The bounded union is filtered and then rescored in every selected space, including documents outside that space's recall window. Subject scores are restricted to matching local subject refs when a subject constraint applies. Other channels remain image/context evidence. Ranks are competition ranks in the eligible union; ties get the same rank. Raw distances and embedding IDs remain unchanged. No native tag API call, ANN index or collection-wide recall guarantee is added.
+
+Strategies: equal `rrf`, `weighted_rrf` (default for vector searches), `weighted_score` (default for local-only), `product_distance` (weighted Euclidean distance over normalized utility deficits, not concatenated embeddings). Weights are positive, normalized and persisted. Rank contribution is 61/(60+rank); recorded zero tag matches have no rank credit. Default metric transforms are cosine 1-d/2, L2 1/(1+d), negative inner product sigmoid(-d); these are monotone heuristics, not calibrated probabilities. For score strategies only, supply a `calibrations` map by role covering every selected vector role; each specifies exact `space_fingerprint`, `query_profile_id`, offline `sample_id`, positive `slope` and `midpoint`. Transform sigmoid(slope*(midpoint-distance)). The API validates identity and numeric bounds but does not certify the fit or invent coefficients. Fit on labeled train data and evaluate on held-out data before use. Do not compare scores across different plans as calibrated probabilities.
+
+The adaptive `fusion_score` equals `assessment.ranking_score` (lower bound 0..1). Missing signals have no numeric distance or normalized score; use [0,1] bounds and keep all selected weights in the denominator. `upper_bound` and measured-weight `coverage` reveal uncertainty; missing values cannot gain a higher score via renormalization. Optional `min_score` applies to the lower bound. Historical assessments store the plan, signal states, score components and matching observation/subject refs, not raw query/constraint text. A newer snapshot, retired vector/artifact, ownership change or quarantine hides the affected historical candidate; new searches recheck before returning. Reranking remains separate, may change presentation order, and never restores candidates rejected by constraints. Adaptive rerank adds bounded unverified subject/impression context and requires current external transfer approval for all candidate material; absent approval fails explicitly before reranker inference. Existing legacy rerank behavior is not changed by this mode.
+
+The pure `scoring`, `queryplan` and `constraints` packages are Fishbone branches. Replace implementations through their contracts; do not couple numerical methods to provider I/O. Use the offline evaluation utilities for Precision@K, Recall@K, MRR and nDCG; no learned model, verified relevance calibration, benchmark claim or production acceptance is implied. SNF/CCA/Gromov-Wasserstein and Gonum-based fitting remain optional research extensions, not requirements of online retrieval.
 
 ### Profile identity and immutability
 
@@ -944,10 +1047,11 @@ The Makefile targets run the one-shot `migrate` image with the provider file mou
 | `make ai-check` | builds the current migrate image, validates the provider file and prints a non-secret JSON summary: format, connections (name, dialect, target, auth mode, billing, account), profiles with fingerprints, the vector space, budget accounts and whether the analysis plans can be bound. No database. Works before AI is enabled. |
 | `make ai-status` | prints every budget account: `cap_usd`, `settled_usd`, `in_flight_reserved_usd`, `unresolved_usd`, `committed_usd`, `remaining_total_usd`, `attempts`, `max_attempts`, `remaining_attempts`, and the ids in `open_paid_reservations` and `unknown_reservations` |
 | `make ai-unresolved` | lists reservations that hold money without a known outcome (`open`, or `settled_unknown` and not yet resolved) with capability, model, reserved amount, creation time and, when recorded, job and step |
-| `make ai-up` | re-runs `migrate` and recreates `api`, `worker-embedding`, `worker-attributes` and `worker-vision` so they read the current provider file and keys |
-| `make ai-down` | stops and removes `worker-attributes` and `worker-vision` |
+| `make ai-up` | validates the catalog, runs `migrate` on the running infrastructure and recreates `api`, `worker-embedding`, `worker-attributes` and `worker-vision` without recreating infrastructure dependencies |
+| `make ai-down` | restores the core without AI (including API/embedding); does not edit the persistent AI switch |
+| `make core-up` | starts the base Processing stack with AI disabled and stops existing semantic workers; retains all volumes and provider state |
 
-`ai-status`, `ai-unresolved`, `ai-up` and `ai-down` need `BOOELUO_AI_ENABLED=true` and otherwise print how to enable AI. `ai-up` is for a running complete deployment; it does not start coordinator, outbox or the storage services. For a new library follow [Installation](installation.md).
+`ai-status`, `ai-unresolved`, `ai-up` and `ai-down` need `BOOELUO_AI_ENABLED=true` and otherwise print how to enable AI. `ai-up` assumes a running complete deployment; normal activation does not restart coordinator, outbox or storage services. If activation fails, core-only recovery may start the base roles, and the command still fails. For a new library follow [Installation](installation.md).
 
 Resolving a reservation has no Makefile target. Look up what the provider really charged (its dashboard or invoice; `0` when the request never ran) and run the `migrate` flags directly:
 

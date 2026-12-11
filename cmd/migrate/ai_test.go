@@ -72,14 +72,17 @@ func TestAICheckTemplates(t *testing.T) {
 		pinned      int // profiles that must carry a reviewed fingerprint
 		forbidden   []string
 	}{
-		"providers.example.yaml": {1, 5, "p2-visual-gemini2-1536-v1", "default", "5.00",
-			map[string]bool{"p2-semantic-v2": true, "p2-semantic-v3": true, "p2-semantic-v3-refresh": true}, 5,
+		"providers.legacy.example.yaml": {1, 5, "p2-visual-gemini2-1536-v1", "default", "5.00",
+			map[string]bool{"p2-semantic-v2": true, "p2-semantic-v3": true, "p2-semantic-v3-refresh": true, "p2-semantic-v4": false, "p2-semantic-v4-refresh": false, "p2-semantic-v5": false, "p2-semantic-v5-refresh": false}, 5,
 			[]string{"openrouter.ai", "openrouter_api_key"}},
-		"providers.mixed.example.yaml": {2, 5, "p2-visual-gemini2-1536-v1", "default", "5.00",
-			map[string]bool{"p2-semantic-v2": true, "p2-semantic-v3": true, "p2-semantic-v3-refresh": true}, 4,
+		"providers.example.yaml": {1, 11, "p2-visual-gemini2-1536-conditional-v2", "default", "5.00",
+			map[string]bool{"p2-semantic-v2": true, "p2-semantic-v3": true, "p2-semantic-v3-refresh": true, "p2-semantic-v4": true, "p2-semantic-v4-refresh": true, "p2-semantic-v5": true, "p2-semantic-v5-refresh": true}, 1,
+			[]string{"openrouter.ai", "openrouter_api_key"}},
+		"providers.mixed.example.yaml": {2, 10, "p2-visual-gemini2-1536-v1", "default", "5.00",
+			map[string]bool{"p2-semantic-v2": true, "p2-semantic-v3": true, "p2-semantic-v3-refresh": true, "p2-semantic-v4": true, "p2-semantic-v4-refresh": true, "p2-semantic-v5": true, "p2-semantic-v5-refresh": true}, 3,
 			[]string{"openrouter.ai", "openrouter_api_key", "reranker_api_key", "rerank.example.internal"}},
 		"providers.selfhosted.example.yaml": {1, 3, "", "local", "1.00",
-			map[string]bool{"p2-semantic-v2": false, "p2-semantic-v3": false, "p2-semantic-v3-refresh": true}, 0,
+			map[string]bool{"p2-semantic-v2": false, "p2-semantic-v3": false, "p2-semantic-v3-refresh": true, "p2-semantic-v4": false, "p2-semantic-v4-refresh": false, "p2-semantic-v5": false, "p2-semantic-v5-refresh": false}, 0,
 			[]string{"127.0.0.1", "11434"}},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -129,6 +132,42 @@ func TestAICheckTemplates(t *testing.T) {
 			case tc.space != "" && (s.VectorSpace == nil || s.VectorSpace.ID != tc.space || s.VectorSpace.Dimension != 1536 || s.VectorSpace.Metric == ""):
 				t.Errorf("vector space %+v", s.VectorSpace)
 			}
+			if name == "providers.example.yaml" {
+				cat, err := aiCatalog(cfg)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if ok, reason := aiwire.PlanAvailability(cfg.Providers, cat, "")("p2-semantic-v6"); !ok {
+					t.Fatalf("v6 template unavailable: %s", reason)
+				}
+				if cat.ContentRating == nil || cat.Vision == nil || cat.Vision.Config.ContentRating || cat.Vision.Config.MaxTokens != 65536 {
+					t.Fatal("v6 template did not bind independent rating and the reviewed Vision limit")
+				}
+			}
+			if tc.plans["p2-semantic-v5"] {
+				if len(s.RepresentationSpaces) != 5 {
+					t.Fatalf("representation spaces: %+v", s.RepresentationSpaces)
+				}
+				seen := map[string]bool{tc.space: true}
+				for _, name := range []string{"semantic", "affective", "subject", "region", "enriched"} {
+					sp, ok := s.RepresentationSpaces[name]
+					if !ok || !strings.HasPrefix(sp.ID, "rep-"+name+"-") || seen[sp.ID] || sp.Dimension != 1536 || sp.Metric != "cosine" {
+						t.Fatalf("representation %s: %+v", name, sp)
+					}
+					seen[sp.ID] = true
+					registered := false
+					for _, p := range s.Profiles {
+						if p.ID == sp.ID && p.Capability == "embedding" && p.Dimension == sp.Dimension {
+							registered = true
+						}
+					}
+					if !registered {
+						t.Fatalf("representation %s has no corresponding profile", name)
+					}
+				}
+			} else if len(s.RepresentationSpaces) != 0 {
+				t.Errorf("partial/legacy template unexpectedly enables representations: %+v", s.RepresentationSpaces)
+			}
 			if len(s.Budget) != 1 || s.Budget[0].Account != tc.account || s.Budget[0].CapUSD != tc.capUSD ||
 				s.Budget[0].MaxAttempts != 10000 || s.Budget[0].MaxLogicalAttempts != 5 || s.Budget[0].MaxConcurrentPaid != 1 {
 				t.Errorf("budget accounts %+v", s.Budget)
@@ -148,6 +187,88 @@ func TestAICheckTemplates(t *testing.T) {
 				strings.ToLower(secretsDir), strings.ToLower(filepath.Dir(file))}, tc.forbidden...) {
 				if strings.Contains(lower, f) {
 					t.Errorf("summary contains %q:\n%s", f, out.String())
+				}
+			}
+		})
+	}
+}
+
+// Exercise partial opt-in against the legacy fixture, not the full v6
+// template which already declares a representations block.
+func TestAICheckRepresentations(t *testing.T) {
+	raw, err := os.ReadFile(template(t, "providers.legacy.example.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name      string
+		affective bool
+	}{
+		{name: "both enabled", affective: true},
+		{name: "semantic only", affective: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			file := filepath.Join(dir, "providers.yaml")
+			y := fmt.Sprintf("%s\nrepresentations:\n  semantic:\n    enabled: true\n  affective:\n    enabled: %t\n", raw, tc.affective)
+			if err := os.WriteFile(file, []byte(y), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			cfg, _ := migrateConfig(t, providersSection(file, filepath.Join(dir, "empty-secrets")))
+			var out bytes.Buffer
+			if err := aiCheck(cfg, &out); err != nil {
+				t.Fatal(err)
+			}
+			var s aiSummary
+			dec := json.NewDecoder(bytes.NewReader(out.Bytes()))
+			dec.DisallowUnknownFields()
+			if err := dec.Decode(&s); err != nil {
+				t.Fatal(err)
+			}
+			want := []string{"semantic"}
+			if tc.affective {
+				want = append(want, "affective")
+			}
+			if !s.OK || s.VectorSpace == nil || s.VectorSpace.ID != "p2-visual-gemini2-1536-v1" {
+				t.Fatalf("visual space not preserved: %+v", s.VectorSpace)
+			}
+			if len(s.RepresentationSpaces) != len(want) || len(s.Profiles) != 5+len(want) {
+				t.Fatalf("spaces %+v; profiles %d", s.RepresentationSpaces, len(s.Profiles))
+			}
+			seen := map[string]bool{s.VectorSpace.ID: true}
+			for _, name := range want {
+				sp, ok := s.RepresentationSpaces[name]
+				if !ok || !strings.HasPrefix(sp.ID, "rep-"+name+"-") || seen[sp.ID] || sp.Dimension != s.VectorSpace.Dimension || sp.Metric != s.VectorSpace.Metric {
+					t.Fatalf("invalid representation space %s: %+v", name, sp)
+				}
+				seen[sp.ID] = true
+				found := false
+				for _, p := range s.Profiles {
+					if p.ID == sp.ID {
+						found = true
+						if p.Capability != "embedding" || p.Connection != "openrouter" || p.Model != "google/gemini-embedding-2" || p.Dimension != sp.Dimension || len(p.Fingerprint) != 64 {
+							t.Errorf("invalid representation profile: %+v", p)
+						}
+					}
+				}
+				if !found {
+					t.Errorf("representation %s lacks a registered profile in summary", name)
+				}
+			}
+			for _, v := range []string{"p2-semantic-v4", "p2-semantic-v4-refresh"} {
+				p, ok := s.Plans[v]
+				if !ok || p.Available != tc.affective || (p.Reason == "") != tc.affective {
+					t.Errorf("plan %s = %+v; want available %t", v, p, tc.affective)
+				}
+			}
+			for _, v := range []string{"p2-semantic-v2", "p2-semantic-v3", "p2-semantic-v3-refresh"} {
+				if p, ok := s.Plans[v]; !ok || !p.Available || p.Reason != "" {
+					t.Errorf("legacy plan %s = %+v", v, p)
+				}
+			}
+			for _, secret := range []string{"https://", "http://", "openrouter_api_key", "api_key_file", "base_url", dir} {
+				if strings.Contains(out.String(), secret) {
+					t.Errorf("summary contains private connection detail %q", secret)
 				}
 			}
 		})
@@ -286,7 +407,7 @@ func TestRunAICommands(t *testing.T) {
 	// configured PostgreSQL endpoint is not reachable).
 	code, stdout, stderr := captureRun(t, []string{"-config", on, "-ai-check"})
 	var s aiSummary
-	if code != 0 || json.Unmarshal([]byte(stdout), &s) != nil || !s.OK || len(s.Profiles) != 5 {
+	if code != 0 || json.Unmarshal([]byte(stdout), &s) != nil || !s.OK || len(s.Profiles) != 11 || !s.Plans["p2-semantic-v5"].Available {
 		t.Fatalf("-ai-check: exit %d, stdout %q, stderr %q", code, stdout, stderr)
 	}
 	// With AI disabled every AI command fails (1) with the disabled

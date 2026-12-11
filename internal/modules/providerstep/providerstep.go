@@ -90,7 +90,7 @@ type CallSpec struct {
 // per-logical-id cap bounds the attempts of one step across retries.
 func (g Guard) Run(ctx context.Context, s CallSpec, call budget.Call) (budget.Settlement, error) {
 	routing, _ := json.Marshal(s.Routing)
-	summary, _ := json.Marshal(s.InputSummary)
+	summary := inputSummaryWithCompletionLimit(s.InputSummary, s.Profile.Params, s.RequestClass)
 	t := s.Task
 	rec := budget.RequestRecord{
 		Capability: s.Capability, RequestClass: s.RequestClass, Connection: g.Connection, Dialect: g.Dialect,
@@ -109,6 +109,10 @@ func (g Guard) Run(ctx context.Context, s CallSpec, call budget.Call) (budget.Se
 func Failure(ctx context.Context, err error) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
+	}
+	var wait *jobs.CapacityWait
+	if errors.As(err, &wait) {
+		return wait
 	}
 	pe, ok := provider.AsError(err)
 	if !ok {
@@ -153,6 +157,7 @@ func Classified(c jobs.FailureClass, code, msg string, err error) error {
 // VerifyProfile checks that the registered profile has exactly the
 // pinned definition.
 func VerifyProfile(ctx context.Context, get func(context.Context, string) (jobs.Profile, error), want jobs.Profile) error {
+	jobs.ReportPhase(ctx, jobs.PhaseProfileValidation)
 	got, err := get(ctx, want.ID)
 	if errors.Is(err, jobs.ErrNotFound) {
 		return classified(jobs.ClassBlockedAuthPaymentConfig, "profile_not_found", "bound provider profile is not registered", err)
@@ -181,6 +186,7 @@ const CodeTransferNotApproved = "transfer_not_approved"
 // code transfer_not_approved: owner action needed) and nothing is sent;
 // a checker error is transient. A nil checker refuses.
 func RequireTransfer(ctx context.Context, c transfer.Checker, assetIDs ...string) error {
+	jobs.ReportPhase(ctx, jobs.PhaseTransferApproval)
 	err := transfer.Require(ctx, c, assetIDs...)
 	switch {
 	case err == nil:

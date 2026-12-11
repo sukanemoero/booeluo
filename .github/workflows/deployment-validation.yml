@@ -3,13 +3,17 @@ name: Deployment compatibility
 on:
   workflow_dispatch:
   push:
-    branches: [dev]
-    paths: ['Makefile', 'deploy/**', 'tests/bootstrap/**', 'tests/deployment/**', '.github/workflows/deployment-validation.yml']
+    branches: [dev, fix/deployment-stability]
+    paths: ['Makefile', 'Dockerfile', '.dockerignore', 'go.mod', 'go.sum', 'cmd/**', 'internal/**', 'deploy/**', 'tests/**', 'testdata/**', 'api/**', '.github/workflows/deployment-validation.yml']
   pull_request:
-    paths: ['Makefile', 'deploy/**', 'tests/bootstrap/**', 'tests/deployment/**', '.github/workflows/deployment-validation.yml']
+    paths: ['Makefile', 'Dockerfile', '.dockerignore', 'go.mod', 'go.sum', 'cmd/**', 'internal/**', 'deploy/**', 'tests/**', 'testdata/**', 'api/**', '.github/workflows/deployment-validation.yml']
 
 permissions:
   contents: read
+
+concurrency:
+  group: deployment-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   deployment:
@@ -58,7 +62,31 @@ jobs:
           "$CONTAINER_ENGINE" compose version
       - name: Host tests, Compose model and simulated bootstrap
         run: make test-deployment
+      - name: Compile and test role commands and runtime health
+        if: matrix.engine == 'docker'
+        run: go test -count=1 ./cmd/... ./internal/runtime/health/...
       - name: Disposable live PostgreSQL/NATS bootstrap and recovery
         run: make test-deployment-live
-      # Ubuntu hosted runners are not SELinux Enforcing evidence. Full
-      # Booru, storage, provider and writeback acceptance remains separate.
+      # Ubuntu hosted runners are not SELinux Enforcing evidence.
+
+  docker-stack:
+    name: Docker full library lifecycle
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      CONTAINER_ENGINE: docker
+      BOOELUO_AI_ENABLED: 'false'
+      GIT_DEFAULT_HASH: sha256
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify Docker Compose and Buildx
+        run: |
+          docker version
+          docker compose version
+          docker buildx version
+          command -v jq curl python3
+      - name: Build, install, scan/store fixture, verify metadata and restart
+        run: make test-deployment-stack CONTAINER_ENGINE=docker
+      # Paid providers, backup/restore and SELinux acceptance remain separate.

@@ -1,0 +1,163 @@
+#!/usr/bin/env bash
+# Exercise startup/recovery decisions without a daemon, network or provider.
+set -euo pipefail
+cd "$(dirname "${BASH_SOURCE[0]}")/../.."
+work=$(mktemp -d "${TMPDIR:-/tmp}/booeluo-runtime-startup.XXXXXX")
+trap 'rm -rf -- "$work"' EXIT
+secrets=$work/secrets
+log=$work/engine.log
+out=$work/output
+engine=$work/fake-engine
+provider=$work/providers.yaml
+mkdir -m 700 "$secrets"
+: > "$work/compose.env"
+: > "$log"
+for name in postgres_password postgres_migrator_password postgres_app_password nats_password api_admin_token api_client_token moebooru_service_api_key; do
+  printf 'fixture-%s\n' "$name" > "$secrets/$name"
+  chmod 644 "$secrets/$name"
+done
+digest() { find "$secrets" -maxdepth 1 -type f -print0 | sort -z | xargs -0 sha256sum; }
+before=$(digest)
+cat > "$engine" <<'FAKE'
+#!/usr/bin/env bash
+set -eu
+# Read-only diagnostics are covered by deployment-check.sh; preserve the
+# operation log below for the original mutation/order assertions.
+case "$1" in version|info) exit 0;; esac
+case " $* " in
+  *" version "*|*" config --quiet "*|*" ps -a "*) exit 0;;
+  *" up --help "*) printf '%s\n' '  --wait   Wait' '  --wait-timeout int'; exit 0;;
+esac
+printf '%s profiles=%s\n' "$*" "${COMPOSE_PROFILES:-}" >> "$FAKE_LOG"
+[[ "$1" == compose ]] || exit 99
+shift
+ai=false
+for arg in "$@"; do
+  [[ "$arg" != deploy/compose.ai.yaml ]] || ai=true
+done
+for arg in "$@"; do
+  case "$arg" in
+    ps) echo fake-postgres-id; exit 0 ;;
+    run)
+      if [[ "$*" == *'migrate -ai-check' ]]; then
+        [[ "$ai" == true ]] || exit 99
+        [[ "${FAKE_CATALOG:-ok}" == ok ]] || { echo 'fake invalid provider catalog' >&2; exit 3; }
+      elif [[ "$*" == *'-T migrate' ]]; then
+        [[ "$ai" == true ]] || exit 99
+        [[ "${FAKE_PROVISION:-ok}" == ok ]] || { echo 'fake AI provisioning failure' >&2; exit 3; }
+      elif [[ "$*" == *'db-provision check' ]]; then
+        [[ "$ai" == false ]] || exit 99
+      else
+        exit 99
+      fi
+      exit 0 ;;
+    stop) [[ "$ai" == false && "${FAKE_STOP:-ok}" == ok ]]; exit ;;
+    up)
+      if [[ "$ai" == true ]]; then
+        [[ "${FAKE_AI_UP:-ok}" == ok ]]
+      else
+        [[ "${FAKE_CORE_UP:-ok}" == ok ]]
+      fi
+      exit ;;
+    exec) [[ "$ai" == false && "${FAKE_FEATURE:-ok}" == ok ]]; exit ;;
+  esac
+done
+exit 99
+FAKE
+chmod 700 "$engine"
+mk() {
+  env -i PATH="$PATH" HOME="${HOME:-$work}" FAKE_LOG="$log" \
+    FAKE_CATALOG="${FAKE_CATALOG:-ok}" FAKE_PROVISION="${FAKE_PROVISION:-ok}" \
+    FAKE_AI_UP="${FAKE_AI_UP:-ok}" FAKE_CORE_UP="${FAKE_CORE_UP:-ok}" \
+    FAKE_STOP="${FAKE_STOP:-ok}" FAKE_FEATURE="${FAKE_FEATURE:-ok}" \
+    BOOELUO_SECRETS_DIR="$secrets" BOOELUO_BOOTSTRAP_STATE="$work/no-state" \
+    BOOELUO_AI_ENABLED=true BOOELUO_AI_CONFIG_FILE="$provider" \
+    COMPOSE_PROJECT_NAME=booeluo-runtime-unit \
+    make -s --no-print-directory "CONTAINER_ENGINE=$engine" \
+    COMPOSE_OVERRIDE= COMPOSE_ENV_FILE=/dev/null "DOTENV_FILE=$work/compose.env" "$@"
+}
+fail() { echo "runtime-startup: $*" >&2; cat "$out" "$log" >&2; exit 1; }
+expect_failure() { : > "$log"; if mk "$@" > "$out" 2>&1; then fail "unexpected success: $*"; fi; }
+expect_success() { : > "$log"; mk "$@" > "$out" 2>&1 || fail "unexpected failure: $*"; }
+contains() { grep -Fq -- "$1" "$2" || fail "missing '$1' in $2"; }
+absent() { if grep -Fq -- "$1" "$2"; then fail "unexpected '$1' in $2"; fi; }
+assert_core() {
+  contains 'stop worker-attributes worker-vision profiles=bundled,semantic' "$log"
+  contains 'up -d --build --wait --wait-timeout 300 profiles=bundled' "$log"
+  contains 'core recovered' "$out"
+  absent 'down -v' "$log"
+}
+
+# AI-off must also stop stale workers when an explicit semantic profile lingers.
+expect_success compose-up BOOELUO_AI_ENABLED=false COMPOSE_PROFILES=bundled,semantic
+contains 'stop worker-attributes worker-vision profiles=bundled,semantic' "$log"
+contains 'up -d --build --wait --wait-timeout 300 profiles=bundled' "$log"
+absent 'compose.ai.yaml' "$log"
+absent 'up -d --build --wait --wait-timeout 300 profiles=bundled,semantic' "$log"
+
+# The missing provider file and a bad catalog fail the requested AI start;
+# core recovery is attempted, but the original command remains nonzero.
+expect_failure compose-up
+contains 'does not exist' "$out"
+assert_core
+absent 'compose.ai.yaml' "$log"
+printf 'version: 2\n' > "$provider"
+FAKE_CATALOG=bad expect_failure compose-up
+contains 'fake invalid provider catalog' "$out"
+assert_core
+absent 'compose.ai.yaml up ' "$log"
+
+# Failed AI activation, including an unhealthy role, must be distinguishable
+# from a successful AI startup. Restore the base without removing data.
+FAKE_AI_UP=bad expect_failure compose-up
+contains 'compose.ai.yaml up -d --build --wait --wait-timeout 300' "$log"
+assert_core
+FAKE_AI_UP=bad FAKE_CORE_UP=bad expect_failure compose-up
+contains 'core recovery also failed' "$out"
+absent 'core recovered;' "$out"
+FAKE_STOP=bad expect_failure core-up
+absent 'up -d --build' "$log"
+
+# Ordinary success: catalog precheck, then the AI-enabled stack.
+expect_success compose-up
+contains 'migrate -ai-check' "$log"
+contains 'compose.ai.yaml up -d --build --wait --wait-timeout 300 profiles=bundled,semantic' "$log"
+absent 'stop worker-attributes' "$log"
+
+# An invalid edited provider file does not disrupt an already-running core.
+FAKE_CATALOG=bad expect_failure ai-up
+absent ' up ' "$log"
+absent ' stop ' "$log"
+FAKE_PROVISION=bad expect_failure ai-up
+contains 'fake AI provisioning failure' "$out"
+absent ' up ' "$log"
+# An explicit activation provisions first, then restarts only the four
+# affected roles, not PostgreSQL/NATS or the storage chain.
+expect_success ai-up
+[[ $(wc -l < "$log") == 3 ]] || fail 'expected offline check, provisioning and targeted up'
+[[ $(sed -n '1p' "$log") == *'migrate -ai-check'* && $(sed -n '2p' "$log") == *'run --rm --no-deps -T migrate'* && $(sed -n '3p' "$log") == *'--no-deps --force-recreate api worker-embedding worker-attributes worker-vision'* ]] || fail 'incorrect AI activation order'
+FAKE_AI_UP=bad expect_failure ai-up
+assert_core
+expect_failure semantic-up BOOELUO_AI_ENABLED=false
+[[ ! -s "$log" ]] || fail 'disabled semantic-up contacted engine'
+
+# Storage commands and diagnostics must not load the AI provider overlay.
+# A missing provider file must not prevent the storage chain from starting.
+rm -- "$provider"
+expect_success ai-down
+contains 'stop worker-attributes worker-vision' "$log"
+absent 'compose.ai.yaml' "$log"
+expect_success ingestion-up DEPLOY_WAIT_TIMEOUT=600
+contains 'up -d --build --wait --wait-timeout 600 clamav worker-ingestion' "$log"
+absent 'compose.ai.yaml' "$log"
+expect_success metadata-up
+contains 'up -d --build --wait --wait-timeout 300 worker-metadata' "$log"
+absent 'compose.ai.yaml' "$log"
+expect_success ingestion-check
+contains 'exec -T worker-ingestion /app -feature-check' "$log"
+absent 'compose.ai.yaml' "$log"
+FAKE_FEATURE=bad expect_failure metadata-check
+contains 'exec -T worker-metadata /app -feature-check' "$log"
+absent ' up ' "$log"
+[[ $(digest) == "$before" ]] || fail 'a credential changed'
+printf '%s\n' 'runtime-startup: all orchestration checks passed (fake engine; no containers started)'

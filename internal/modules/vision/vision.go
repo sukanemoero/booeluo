@@ -27,6 +27,7 @@ import (
 	"log/slog"
 
 	"github.com/sukanemoero/booeluo/internal/core/content"
+	"github.com/sukanemoero/booeluo/internal/core/contentrating"
 	"github.com/sukanemoero/booeluo/internal/core/evidence"
 	"github.com/sukanemoero/booeluo/internal/core/jobs"
 	"github.com/sukanemoero/booeluo/internal/core/provider"
@@ -122,6 +123,7 @@ func (h *Handler) Handle(ctx context.Context, t worker.Task) (worker.Commit, err
 	if err := providerstep.VerifyProfile(ctx, h.o.Profiles.Get, p); err != nil {
 		return nil, err
 	}
+	jobs.ReportPhase(ctx, jobs.PhaseInputPreparation)
 	ref, err := h.o.Revisions.StoredRevision(ctx, t.Job.AssetID, t.Job.AssetRevision)
 	if err != nil {
 		return nil, providerstep.DerivativeFailure(ctx, err)
@@ -134,6 +136,7 @@ func (h *Handler) Handle(ctx context.Context, t worker.Task) (worker.Commit, err
 	if err := providerstep.RequireTransfer(ctx, h.o.Transfer, ref.AssetID); err != nil {
 		return nil, err
 	}
+	jobs.ReportPhase(ctx, jobs.PhaseInputPreparation)
 	d, err := h.o.Derivatives.WholeImage(ctx, ref)
 	if err != nil {
 		return nil, providerstep.DerivativeFailure(ctx, err)
@@ -146,6 +149,10 @@ func (h *Handler) Handle(ctx context.Context, t worker.Task) (worker.Commit, err
 		return nil, providerstep.DerivativeFailure(ctx, err)
 	}
 
+	log := t.Logger
+	if log == nil {
+		log = h.o.Log
+	}
 	var res provider.VisionResult
 	settle, err := h.o.Guard.Run(ctx, providerstep.CallSpec{
 		Capability: jobs.CapabilityVision, RequestClass: "vision.image_json", Profile: p, Routing: h.o.Routing,
@@ -156,8 +163,12 @@ func (h *Handler) Handle(ctx context.Context, t worker.Task) (worker.Commit, err
 	}, func(ctx context.Context) (provider.CallInfo, json.RawMessage, error) {
 		r, err := h.o.Recognizer.Recognize(ctx, provider.VisionRequest{Image: img})
 		if err != nil {
+			if pe, ok := provider.AsError(err); ok {
+				logVisionResponse(log, p, pe.Info)
+			}
 			return provider.CallInfo{}, nil, err
 		}
+		logVisionResponse(log, p, r.Info)
 		res = r
 		normalized := []string{}
 		if r.Normalization != nil {
@@ -178,10 +189,6 @@ func (h *Handler) Handle(ctx context.Context, t worker.Task) (worker.Commit, err
 	obs, err := Observations(ref, d.Artifact.ID, p.ID, requestRef, res)
 	if err != nil {
 		return nil, providerstep.Classified(jobs.ClassInvalidInput, "invalid_provider_output", "vision output could not be bound as observations", err)
-	}
-	log := t.Logger
-	if log == nil {
-		log = h.o.Log
 	}
 	return func(ctx context.Context, l jobs.Lease) error {
 		if err := h.o.Commit.CompleteObservations(ctx, l, obs); err != nil {
@@ -217,6 +224,43 @@ func Observations(ref content.RevisionRef, artifactID, profileID, requestRef str
 	c := r.Classification
 	cv := map[string]any{"taxonomy": provider.TaxonomyVersion, "domain": c.Domain,
 		"medium": c.Medium, "subjects": c.Subjects, "composition": c.Composition}
+	var ratingTags []contentrating.CategoryEvidence
+	if len(r.ContentRating) != 0 {
+		summary, tags := contentrating.ResolveResult(r.ContentRating, r.ContentRatingTags, r.Tags)
+		cv["nsfw"] = summary
+		// The request reference binds category evidence to the same analysis
+		// as the classification. Do not emit unbound category tags.
+		if requestRef != "" {
+			ratingTags = tags
+		} else if summary.HasDetails() {
+			summary.DetailState = "failed"
+			cv["nsfw"] = summary
+		}
+	}
+	if c.Understanding != nil {
+		u, err := provider.NormalizeUnderstanding(*c.Understanding)
+		if err != nil {
+			return nil, err
+		}
+		// Classification observations already flow through the snapshot and
+		// API with source provenance. Do not promote interpretations to tags.
+		cv["taxonomy"] = provider.UnderstandingTaxonomyVersion
+		cv["understanding"] = u
+		cv["understanding_untrusted_text"] = true
+	}
+	if c.SubjectAnalysis != nil {
+		if c.Understanding == nil || !content.ValidUUID(artifactID) {
+			return nil, fmt.Errorf("%w: subject analysis requires a verified input artifact", jobs.ErrInvalidArgument)
+		}
+		a, err := provider.NormalizeSubjectAnalysis(*c.SubjectAnalysis)
+		if err != nil {
+			return nil, err
+		}
+		cv["subject_taxonomy"] = provider.SubjectTaxonomyVersion
+		cv["subject_analysis"] = a
+		cv["subject_input_artifact_id"] = artifactID
+		cv["subject_analysis_untrusted_text"] = true
+	}
 	if n := r.Normalization; n != nil && n.Changed() {
 		// Provenance of the tolerant normalization: which fields were
 		// mapped and the sanitized, bounded raw model values (untrusted
@@ -233,8 +277,30 @@ func Observations(ref content.RevisionRef, artifactID, profileID, requestRef str
 		return nil, err
 	}
 	out = append(out, o)
+	// Prefer category provenance for exact duplicates in the same result.
+	// Ordinary vision tags outside this validated category list are unchanged.
+	detail := make(map[string]bool, len(ratingTags))
+	for _, category := range ratingTags {
+		detail[category.Tag] = true
+	}
 	for _, tag := range r.Tags {
+		if detail[tag] {
+			continue
+		}
 		if o, err = mk(evidence.KindTag, map[string]any{"tag": tag, "namespace": "general", "origin": "vision"}); err != nil {
+			return nil, err
+		}
+		out = append(out, o)
+	}
+	// Reuse the existing unscored candidate and human correction policy.
+	// No guessed confidence and no direct Booru mutation.
+	for _, category := range ratingTags {
+		value := map[string]any{"tag": category.Tag, "namespace": "general", "origin": "content_rating", "category_source": "model_category"}
+		if category.FromTag != "" {
+			value["category_source"] = "normalized_vision_tag"
+			value["normalized_from"] = category.FromTag
+		}
+		if o, err = mk(evidence.KindTag, value); err != nil {
 			return nil, err
 		}
 		out = append(out, o)

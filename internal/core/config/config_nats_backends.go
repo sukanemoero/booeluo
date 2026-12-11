@@ -67,8 +67,10 @@ const MaxNATSBackends = 8
 
 var natsAccountRe = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 
-// roleSteps lists the step subjects each worker role consumes; it decides
-// the role's backend. worker-ingestion also hosts verify_stored.
+// roleSteps lists the unconditional step subjects of each worker role; it
+// decides the role's backend. Optional representation steps are validated
+// against that backend by aiwire after loading the effective provider file.
+// worker-ingestion also hosts verify_stored.
 // worker-attributes also hosts snapshot; worker-embedding also hosts
 // embed_image and index (integration C1). p2-semantic-v3 (S4):
 // worker-vision also hosts the provider-backed region_detect and

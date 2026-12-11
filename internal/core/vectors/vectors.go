@@ -168,8 +168,10 @@ type Input struct {
 	// ArtifactID is the derived input (required for region; optional for
 	// full when a whole-image preprocess artifact was embedded).
 	ArtifactID string
-	// SnapshotID is the semantic snapshot (enriched only).
+	// SnapshotID binds an enriched vector or a text snapshot document.
 	SnapshotID string
+	// SubjectRef is an observation UUID/local subject key within the snapshot.
+	SubjectRef string
 	// TextDigest and TextKind identify text input (text; optional for
 	// enriched).
 	TextDigest [32]byte
@@ -195,6 +197,12 @@ func (in Input) Validate() error {
 	if in.SnapshotID != "" && !content.ValidUUID(in.SnapshotID) {
 		return bad("snapshot id must be a lowercase UUID")
 	}
+	if in.SubjectRef != "" {
+		// Validate locally without introducing a dependency on a model adapter.
+		if len(in.SubjectRef) != 39 || !content.ValidUUID(in.SubjectRef[:36]) || in.SubjectRef[36:38] != "/s" || in.SubjectRef[38] < '1' || in.SubjectRef[38] > '8' || in.Scope != ScopeText || in.Source == nil || in.SnapshotID == "" || in.TextKind != TextSnapshot {
+			return bad("subject reference requires a snapshot-bound text document")
+		}
+	}
 	hasText := in.TextDigest != [32]byte{}
 	if hasText != (in.TextKind != "") {
 		return bad("text digest and text kind go together")
@@ -214,11 +222,14 @@ func (in Input) Validate() error {
 			return bad("needs a source revision and a region artifact")
 		}
 	case ScopeText:
-		if !hasText || in.ArtifactID != "" || in.SnapshotID != "" {
+		if !hasText || in.ArtifactID != "" {
 			return bad("needs a text digest and kind")
 		}
+		if in.SnapshotID != "" && (in.Source == nil || in.TextKind != TextSnapshot) {
+			return bad("snapshot text needs a source revision and snapshot text kind")
+		}
 	case ScopeEnriched:
-		if in.Source == nil || in.SnapshotID == "" || in.ArtifactID != "" {
+		if in.Source == nil || in.SnapshotID == "" || (in.ArtifactID != "" && (!hasText || in.TextKind != TextSnapshot)) {
 			return bad("needs a source revision and a semantic snapshot")
 		}
 	}
@@ -231,8 +242,12 @@ func (in Input) Key() [32]byte {
 	if in.Source != nil {
 		asset, rev, sum = in.Source.AssetID, strconv.Itoa(in.Source.Revision), string(in.Source.StoredSHA256[:])
 	}
-	return jobs.RequestHash("embedding_input.v1", string(in.Scope), asset, rev, sum, in.ArtifactID,
+	key := jobs.RequestHash("embedding_input.v1", string(in.Scope), asset, rev, sum, in.ArtifactID,
 		in.SnapshotID, string(in.TextDigest[:]), string(in.TextKind))
+	if in.SubjectRef != "" {
+		return jobs.RequestHash("embedding_subject_input.v1", string(key[:]), in.SubjectRef)
+	}
+	return key
 }
 
 // Embedding is a vector to commit into a space.
@@ -303,6 +318,8 @@ type Hit struct {
 	Revision    int
 	ArtifactID  string
 	Distance    float64
+	SubjectRef  string
+	SnapshotID  string
 }
 
 // Writer commits embeddings, fenced by the producing attempt, idempotent

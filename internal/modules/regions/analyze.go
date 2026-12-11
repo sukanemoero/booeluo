@@ -56,9 +56,11 @@ type RegionEmbedding struct {
 type AnalyzeOptions struct {
 	// CropProfile is the region_crop profile (imaging region-jpeg-1024.v1).
 	CropProfile content.PreprocessProfile
-	Revisions   content.RevisionReader
-	Store       regions.Store
-	Cropper     Cropper
+	// SelectCropProfile resolves the immutable job's crop recipe.
+	SelectCropProfile func(context.Context, jobs.Job) (content.PreprocessProfile, error)
+	Revisions         content.RevisionReader
+	Store             regions.Store
+	Cropper           Cropper
 	// Embedding is optional (nil: crops and observations only). The step
 	// must then be bound to no profile.
 	Embedding *RegionEmbedding
@@ -154,18 +156,31 @@ func (h *AnalyzeHandler) Handle(ctx context.Context, t worker.Task) (worker.Comm
 		}
 	}
 
+	profile := h.o.CropProfile
+	if h.o.SelectCropProfile != nil {
+		profile, err = h.o.SelectCropProfile(ctx, t.Job)
+		if err != nil {
+			if errors.Is(err, jobs.ErrInvalidArgument) {
+				return nil, providerstep.Classified(jobs.ClassInvalidInput, CodeProfileUnsupported, "invalid crop preprocessing binding", err)
+			}
+			return nil, worker.Transient(CodeStoreUnavailable, "resolve crop preprocessing binding", err)
+		}
+		if err := profile.Validate(); err != nil || profile.Kind != content.KindRegionCrop {
+			return nil, providerstep.Classified(jobs.ClassInvalidInput, CodeProfileUnsupported, "invalid crop preprocessing profile", err)
+		}
+	}
 	crop, err := h.o.Cropper.CropRegion(ctx, ref, regions.ArtifactRegionKey(set.ID, region.Detection.Key), region.Detection.Box,
-		h.o.CropProfile, region.Synthetic)
+		profile, region.Synthetic)
 	if err != nil {
 		return nil, err
 	}
 	a := crop.Artifact
-	if a.Source != ref || a.PreprocessProfile != h.o.CropProfile.ID || a.Transform.Crop == nil || *a.Transform.Crop != region.Detection.Box ||
+	if a.Source != ref || a.PreprocessProfile != profile.ID || a.Transform.Crop == nil || *a.Transform.Crop != region.Detection.Box ||
 		a.Synthetic != region.Synthetic {
 		return nil, providerstep.Classified(jobs.ClassDataIntegrity, "crop_mismatch", "the crop is not the planned region of the bound revision", nil)
 	}
 
-	commit := regions.OutputCommit{RegionID: region.ID, Ref: ref, Profile: h.o.CropProfile, Artifact: a,
+	commit := regions.OutputCommit{RegionID: region.ID, Ref: ref, Profile: profile, Artifact: a,
 		EmbeddingStatus: regions.EmbeddingDisabled}
 	if e := h.o.Embedding; e != nil {
 		vec, status, requestRef, err := h.embed(ctx, t, ref, crop)

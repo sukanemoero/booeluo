@@ -150,10 +150,20 @@ type queueResult struct {
 // time). An ineligible step returns jobs.ErrInvalidTransition. An eligible
 // step whose input is no longer active is superseded instead.
 func queueLocked(ctx context.Context, tx pgx.Tx, job jobs.Job, st jobs.Step, build func(jobs.Dispatch) (OutboxMessage, error)) (queueResult, error) {
+	// Serialize capacity-wait dispatch credits with other coordinators and
+	// the native ledger. The gate still performs the real reservation.
+	if st.State == jobs.StateRetryWait && st.CapacityAccount != "" {
+		var account string
+		if err := tx.QueryRow(ctx, `SELECT id FROM budget_accounts WHERE id = $1 FOR UPDATE SKIP LOCKED`, st.CapacityAccount).Scan(&account); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return queueResult{}, fmt.Errorf("%w: capacity account is busy", jobs.ErrInvalidTransition)
+			}
+			return queueResult{}, err
+		}
+	}
 	var eligible bool
 	err := tx.QueryRow(ctx, `
-		SELECT `+readyPredicate+`
-		    OR (s.state = 'retry_wait' AND s.due_at <= clock_timestamp())
+		SELECT `+readyPredicate+` OR `+retryReadyPredicate+`
 		FROM job_steps s WHERE s.id = $1`, st.ID).Scan(&eligible)
 	if err != nil {
 		return queueResult{}, err
@@ -407,9 +417,9 @@ func (s *StepStore) Claim(ctx context.Context, r ClaimRequest) (jobs.Lease, erro
 			SET state = 'running', lease_owner = $3, attempt = attempt + 1, fencing_token = fencing_token + 1,
 			    lease_expires_at = clock_timestamp() + $4::interval,
 			    started_at = coalesce(started_at, now()), updated_at = now()
-			WHERE id = $1 AND state = 'queued' AND dispatch_generation = $2 AND attempt < max_attempts
-			RETURNING name, attempt, fencing_token, lease_expires_at`,
-			r.StepID, r.DispatchGeneration, r.Owner, r.Lease).Scan(&name, &l.Attempt, &l.FencingToken, &l.ExpiresAt)
+			WHERE id = $1 AND state = 'queued' AND dispatch_generation = $2 AND attempt - capacity_deferrals < max_attempts
+			RETURNING name, attempt, fencing_token, lease_expires_at, attempt - capacity_deferrals`,
+			r.StepID, r.DispatchGeneration, r.Owner, r.Lease).Scan(&name, &l.Attempt, &l.FencingToken, &l.ExpiresAt, &l.RetryUsed)
 		if errors.Is(err, pgx.ErrNoRows) {
 			st, gerr := scanStep(tx.QueryRow(ctx, stepSelect+" WHERE id = $1", r.StepID))
 			if gerr != nil {
@@ -728,7 +738,7 @@ func (s *StepStore) ReclaimExpired(ctx context.Context, limit int, retryDelay fu
 			}
 			var delay time.Duration
 			if retryDelay != nil {
-				delay = min(max(retryDelay(st.Attempt), 0), jobs.MaxRetryDelay)
+				delay = min(max(retryDelay(st.RetryUsed()), 0), jobs.MaxRetryDelay)
 			}
 			rec.State, err = failStep(ctx, tx, job, st, jobs.Failure{
 				Category: jobs.CategoryTransient, Code: jobs.CodeLeaseExpired,
@@ -757,7 +767,7 @@ func (s *StepStore) ReclaimExpired(ctx context.Context, limit int, retryDelay fu
 // event (retry scheduled or failed).
 func failStep(ctx context.Context, tx pgx.Tx, job jobs.Job, st jobs.Step, f jobs.Failure, delay time.Duration, event string) (jobs.State, error) {
 	next := jobs.StateFailed
-	if jobs.ShouldRetry(f.Category, st.Attempt, st.MaxAttempts) {
+	if jobs.ShouldRetry(f.Category, st.RetryUsed(), st.MaxAttempts) {
 		next = jobs.StateRetryWait
 	}
 	if err := jobs.CheckTransition(st.State, next); err != nil {
@@ -864,7 +874,8 @@ const stepSelect = `
 	       due_at, error_category, error_code, error_message,
 	       created_at, updated_at, started_at, finished_at,
 	       optional, optional_depends_on, coalesce(fan_in_of, ''), coalesce(parent_step_id::text, ''),
-	       branch_key, branch_input_ref, coalesce(failure_class, '')
+	       branch_key, branch_input_ref, coalesce(failure_class, ''),
+	       capacity_deferrals, coalesce(capacity_wait_account, ''), capacity_wait_since
 	FROM job_steps`
 
 func scanStep(row pgx.Row) (jobs.Step, error) {
@@ -874,7 +885,8 @@ func scanStep(row pgx.Row) (jobs.Step, error) {
 		&owner, &s.LeaseExpiresAt, &s.FencingToken, &s.DispatchGeneration, &s.DispatchedAt, &msgID, &s.RedispatchCount,
 		&s.DueAt, &cat, &code, &msg,
 		&s.CreatedAt, &s.UpdatedAt, &s.StartedAt, &s.FinishedAt,
-		&s.Optional, &s.OptionalDependsOn, &s.FanInOf, &s.ParentStepID, &s.BranchKey, &s.BranchInputRef, &s.FailureClass)
+		&s.Optional, &s.OptionalDependsOn, &s.FanInOf, &s.ParentStepID, &s.BranchKey, &s.BranchInputRef, &s.FailureClass,
+		&s.CapacityDeferrals, &s.CapacityAccount, &s.CapacityWaitSince)
 	if err != nil {
 		return jobs.Step{}, wrapNotFound(err, "step")
 	}
