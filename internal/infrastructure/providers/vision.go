@@ -60,6 +60,10 @@ type VisionConfig struct {
 	// limit when available; otherwise it preserves the legacy default.
 	// Registry v2 also accepts the literal auto (normalized before decoding).
 	MaxTokens int `yaml:"max_tokens"`
+	// CompletionCap is an optional local ceiling, not a provider capability.
+	// Auto resolves below it; an explicit larger max_tokens is rejected.
+	// Zero preserves the existing limit and immutable request contract.
+	CompletionCap int `yaml:"completion_cap,omitempty"`
 	// ProviderMaxTokens and ProviderContextTokens are reviewed capability
 	// snapshots for this model and its approved routes. Zero means unknown.
 	ProviderMaxTokens     int     `yaml:"provider_max_tokens,omitempty"`
@@ -105,6 +109,9 @@ func (c VisionConfig) tokenLimit() int {
 	}
 	if c.ProviderMaxTokens > 0 {
 		limit = min(limit, c.ProviderMaxTokens)
+	}
+	if c.CompletionCap > 0 {
+		limit = min(limit, c.CompletionCap)
 	}
 	if c.ProviderContextTokens > 0 {
 		// Use the largest permitted image, not one particular request, so
@@ -179,6 +186,9 @@ func NewVision(c *Client, cfg VisionConfig) (*Vision, error) {
 	}
 	if !safeIDRe.MatchString(cfg.Model) {
 		return nil, errors.New("vision: model is required")
+	}
+	if cfg.CompletionCap != 0 && (cfg.CompletionCap < 16 || cfg.CompletionCap > MaxVisionCompletionTokens) {
+		return nil, fmt.Errorf("vision: completion_cap must be zero or 16..%d", MaxVisionCompletionTokens)
 	}
 	if (cfg.ProviderMaxTokens != 0 && cfg.ProviderMaxTokens < 16) ||
 		(cfg.ProviderContextTokens != 0 && cfg.ProviderContextTokens < 16) {
