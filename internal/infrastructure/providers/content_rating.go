@@ -56,7 +56,7 @@ func (r *ContentRating) Estimate(w, h int) string {
 func (r *ContentRating) Classify(ctx context.Context, im provider.Image) (contentrating.Result, error) {
 	var out struct {
 		Rating     string          `json:"rating"`
-		Categories json.RawMessage `json:"categories"`
+		Categories json.RawMessage `json:"categories,omitempty"`
 	}
 	info, err := r.cfg.send(ctx, r.c, chatJSONRequest{
 		System: contentRatingSystemPrompt, Text: "Classify this image.", Images: []provider.Image{im},
@@ -71,11 +71,11 @@ func (r *ContentRating) Classify(ctx context.Context, im provider.Image) (conten
 	if err != nil {
 		return contentrating.Result{Info: info}, invalidOutput("output_schema_invalid", "invalid content rating output", info, nil)
 	}
-	s, tags := contentrating.Decode(raw)
+	s, tags, reason := contentrating.DecodeWithDiagnostics(raw)
 	if s.AnalysisState != "succeeded" {
 		return contentrating.Result{Info: info}, invalidOutput("output_schema_invalid", "invalid content rating grade", info, nil)
 	}
-	return contentrating.Result{Summary: s, Categories: tags, Info: info}, nil
+	return contentrating.Result{Summary: s, Categories: tags, DetailReason: reason, Info: info}, nil
 }
 
 var _ contentrating.Recognizer = (*ContentRating)(nil)

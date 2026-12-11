@@ -123,10 +123,17 @@ func (h *Handler) Handle(ctx context.Context, t worker.Task) (worker.Commit, err
 			return r.Info, nil, err
 		}
 		res = r
-		sum, _ := json.Marshal(map[string]any{"rating": r.Summary.Rating, "detail_state": r.Summary.DetailState,
+		finishReason := r.Info.FinishReason
+		switch finishReason {
+		case "", "stop", "length", "content_filter", "tool_calls", "error":
+		default:
+			finishReason = "other"
+		}
+		sum, _ := json.Marshal(map[string]any{"rating": r.Summary.Rating, "analysis_state": r.Summary.AnalysisState, "detail_state": r.Summary.DetailState,
+			"detail_reason": core.SafeDetailReason(r.Summary, r.DetailReason),
 			"categories": len(r.Categories), "prompt_tokens": r.Info.Usage.PromptTokens,
 			"completion_tokens": r.Info.Usage.CompletionTokens, "reasoning_tokens": r.Info.Usage.ReasoningTokens,
-			"finish_reason": r.Info.FinishReason})
+			"finish_reason": finishReason})
 		return r.Info, sum, nil
 	})
 	if err != nil {
