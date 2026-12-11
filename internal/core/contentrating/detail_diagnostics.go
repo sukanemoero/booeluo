@@ -88,7 +88,7 @@ func SafeDetailReason(s Summary, reason DetailReason) DetailReason {
 		switch reason {
 		case DetailReasonMissing, DetailReasonNull, DetailReasonWrongType,
 			DetailReasonEmpty, DetailReasonTooMany, DetailReasonUnknownCategory,
-			DetailReasonDuplicate:
+			DetailReasonDuplicate, DetailReasonInsufficientEvidence, DetailReasonContractMismatch:
 			return reason
 		}
 	}

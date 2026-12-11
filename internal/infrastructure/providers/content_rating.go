@@ -13,8 +13,9 @@ import (
 // not call the Vision recognizer or produce its image-understanding fields.
 // The ChatJSONConfig bound is 768 tokens; the default is 512.
 type ContentRating struct {
-	c   *Client
-	cfg ChatJSONConfig
+	c        *Client
+	cfg      ChatJSONConfig
+	contract string
 }
 
 func NewContentRating(c *Client, cfg ChatJSONConfig) (*ContentRating, error) {
@@ -43,7 +44,7 @@ func independentRatingSchema() map[string]any {
 }
 
 func (r *ContentRating) Params() map[string]any {
-	return map[string]any{"prompt_id": contentrating.ContractVersion, "max_tokens": r.cfg.MaxTokens,
+	return map[string]any{"prompt_id": r.ContractVersion(), "max_tokens": r.cfg.MaxTokens,
 		"temperature": r.cfg.Temperature, "reasoning_effort": r.cfg.ReasoningEffort,
 		"max_long_side": r.cfg.MaxLongSide, "max_image_bytes": r.cfg.MaxImageBytes,
 		"routing_only": r.cfg.Routing.Only, "categories": contentrating.Categories()}
@@ -54,6 +55,9 @@ func (r *ContentRating) Estimate(w, h int) string {
 }
 
 func (r *ContentRating) Classify(ctx context.Context, im provider.Image) (contentrating.Result, error) {
+	if r.ContractVersion() == contentrating.ContractVersionV2 {
+		return r.classifyV2(ctx, im)
+	}
 	var out struct {
 		Rating     string          `json:"rating"`
 		Categories json.RawMessage `json:"categories,omitempty"`

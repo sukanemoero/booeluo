@@ -58,11 +58,14 @@ func New(o Options) (*Handler, error) {
 	if err := o.Profile.Validate(); err != nil {
 		return nil, err
 	}
-	if o.Profile.Capability != jobs.CapabilityVision || o.Profile.ContractVersion != core.ContractVersion {
+	if o.Profile.Capability != jobs.CapabilityVision || (o.Profile.ContractVersion != core.ContractVersion && o.Profile.ContractVersion != core.ContractVersionV2) {
 		return nil, errors.New("content rating: independent rating profile required")
 	}
 	if o.Profiles == nil || o.Revisions == nil || o.Derivatives == nil || o.Recognizer == nil || o.Transfer == nil || o.Commit == nil {
 		return nil, errors.New("content rating: all storage, classifier, transfer and commit ports are required")
+	}
+	if v, ok := o.Recognizer.(interface{ ContractVersion() string }); ok && v.ContractVersion() != o.Profile.ContractVersion {
+		return nil, errors.New("content rating: recognizer contract does not match pinned profile")
 	}
 	if err := o.Guard.Validate(); err != nil {
 		return nil, err
