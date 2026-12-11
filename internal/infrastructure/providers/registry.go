@@ -130,6 +130,7 @@ type CompareProfile struct {
 type ContentRatingProfile struct {
 	ID             string `yaml:"id"`
 	Connection     string `yaml:"connection"`
+	DetailContract string `yaml:"detail_contract,omitempty"`
 	ChatJSONConfig `yaml:",inline"`
 }
 
@@ -782,7 +783,7 @@ func (r *Registry) definition(capability string, conn Connection) (model, params
 	var p map[string]any
 	switch capability {
 	case ProfileContentRating:
-		a, err := NewContentRating(cl, r.Profiles.ContentRating.ChatJSONConfig)
+		a, err := NewContentRatingWithContract(cl, r.Profiles.ContentRating.ChatJSONConfig, r.Profiles.ContentRating.DetailContract)
 		if err != nil {
 			return "", "", err
 		}

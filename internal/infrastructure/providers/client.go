@@ -152,12 +152,14 @@ func (c *Client) postJSON(ctx context.Context, rel string, body any) (response, 
 		if readErr != nil {
 			e := provider.NewError(jobs.ClassTransient, "response_read_failed", "provider response could not be read", provider.OutcomeUnknown, c.redactErr(readErr))
 			e.HTTPStatus = resp.StatusCode
+			e.Info.Duration = dur
 			return response{}, e
 		}
 		if int64(len(data)) > c.conn.MaxResponseBytes {
 			e := provider.NewError(jobs.ClassInvalidInput, "response_too_large",
 				fmt.Sprintf("provider response exceeds %d bytes", c.conn.MaxResponseBytes), provider.OutcomeUnknown, nil)
 			e.HTTPStatus = resp.StatusCode
+			e.Info.Duration = dur
 			return response{}, e
 		}
 		jobs.ReportPhase(ctx, jobs.PhaseProviderValidation)

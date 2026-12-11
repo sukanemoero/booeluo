@@ -9,7 +9,6 @@ import (
 
 	"github.com/sukanemoero/booeluo/internal/core/config"
 	"github.com/sukanemoero/booeluo/internal/core/content"
-	"github.com/sukanemoero/booeluo/internal/core/contentrating"
 	"github.com/sukanemoero/booeluo/internal/core/jobs"
 	"github.com/sukanemoero/booeluo/internal/core/vectors"
 	"github.com/sukanemoero/booeluo/internal/infrastructure/budget"
@@ -391,11 +390,11 @@ func bind(reg *providers.Registry, caps []string, open func(name string) (*Conn,
 		if err != nil {
 			return nil, err
 		}
-		ad, err := providers.NewContentRating(c.Client, b.ChatJSONConfig)
+		ad, err := providers.NewContentRatingWithContract(c.Client, b.ChatJSONConfig, b.DetailContract)
 		if err != nil {
 			return nil, err
 		}
-		pr, err := newProfile(b.ID, jobs.CapabilityVision, c.Spec, b.Model, 0, wholeFingerprint, contentrating.ContractVersion, ad.Params())
+		pr, err := newProfile(b.ID, jobs.CapabilityVision, c.Spec, b.Model, 0, wholeFingerprint, ad.ContractVersion(), ad.Params())
 		if err != nil {
 			return nil, err
 		}

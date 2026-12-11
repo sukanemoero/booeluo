@@ -13,9 +13,10 @@ const ContractVersion = "booeluo-content-rating-v1"
 // Result contains only bounded moderation labels and safe call metadata.
 // No caption, ordinary image classification, or subject analysis is produced.
 type Result struct {
-	Summary    Summary
-	Categories []string
-	Info       provider.CallInfo
+	Summary      Summary
+	Categories   []string
+	DetailReason DetailReason
+	Info         provider.CallInfo
 }
 
 // Recognizer is the independent image content classification port.

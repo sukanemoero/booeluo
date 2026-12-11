@@ -52,7 +52,7 @@ func SubjectDocuments(raw []byte, visionProfile string) ([]SubjectDocument, erro
 		selected = &sources[i]
 	}
 	if selected == nil {
-		return nil, ErrNoRepresentationEvidence
+		return nil, noEvidence("no_matching_subject_source")
 	}
 	var c semantic.Content
 	if err := json.Unmarshal(raw, &c); err != nil {
@@ -89,7 +89,10 @@ func SubjectDocuments(raw []byte, visionProfile string) ([]SubjectDocument, erro
 		out = append(out, SubjectDocument{Ref: provider.SubjectRef(selected.ObservationID, s.ID), Text: text})
 	}
 	if len(out) == 0 {
-		return nil, ErrNoRepresentationEvidence
+		if len(selected.Analysis.Subjects) == 0 {
+			return nil, noEvidence("no_retained_subjects")
+		}
+		return nil, noEvidence("no_eligible_subject_facets")
 	}
 	return out, nil
 }
@@ -112,7 +115,7 @@ func readRepresentationSnapshot(ctx context.Context, reader SnapshotReader, ref 
 }
 func representationFailure(err error) error {
 	if errors.Is(err, ErrNoRepresentationEvidence) {
-		return worker.Permanent("representation_no_evidence", "no applicable representation evidence; nothing sent", err)
+		return worker.Permanent("representation_no_evidence", noEvidenceMessage(err), err)
 	}
 	return worker.Permanent("representation_invalid", "snapshot representation is invalid", err)
 }
@@ -193,7 +196,7 @@ func (b RegionBuilder) BuildBatch(ctx context.Context, ref content.RevisionRef, 
 		return nil, worker.Transient("store_unavailable", "read job region crops failed", err)
 	}
 	if len(ids) == 0 {
-		return nil, representationFailure(ErrNoRepresentationEvidence)
+		return nil, representationFailure(noEvidence("no_job_region_artifacts"))
 	}
 	if len(ids) > jobs.P2V3MaxRegions {
 		return nil, fmt.Errorf("%w: region batch exceeds plan bound", jobs.ErrInvalidArgument)

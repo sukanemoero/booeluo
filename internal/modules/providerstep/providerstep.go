@@ -90,7 +90,7 @@ type CallSpec struct {
 // per-logical-id cap bounds the attempts of one step across retries.
 func (g Guard) Run(ctx context.Context, s CallSpec, call budget.Call) (budget.Settlement, error) {
 	routing, _ := json.Marshal(s.Routing)
-	summary, _ := json.Marshal(s.InputSummary)
+	summary := inputSummaryWithCompletionLimit(s.InputSummary, s.Profile.Params, s.RequestClass)
 	t := s.Task
 	rec := budget.RequestRecord{
 		Capability: s.Capability, RequestClass: s.RequestClass, Connection: g.Connection, Dialect: g.Dialect,

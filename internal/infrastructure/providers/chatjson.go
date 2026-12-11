@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 
 	"github.com/sukanemoero/booeluo/internal/core/provider"
 )
@@ -142,7 +143,7 @@ func (c ChatJSONConfig) send(ctx context.Context, cl *Client, r chatJSONRequest,
 	var cr chatResponse
 	dec := json.NewDecoder(bytes.NewReader(resp.Body))
 	dec.UseNumber()
-	if err := dec.Decode(&cr); err != nil {
+	if err := dec.Decode(&cr); err != nil || dec.Decode(new(any)) != io.EOF {
 		return info, invalidOutput("invalid_response", "provider response is not valid JSON", info, nil)
 	}
 	info.RequestID, info.Model, info.Upstream = safeField(cr.ID), safeField(cr.Model), safeField(cr.Provider)
@@ -166,7 +167,7 @@ func (c ChatJSONConfig) send(ctx context.Context, cl *Client, r chatJSONRequest,
 	}
 	d := json.NewDecoder(bytes.NewReader([]byte(*ch.Message.Content)))
 	d.DisallowUnknownFields()
-	if err := d.Decode(out); err != nil || d.More() {
+	if err := d.Decode(out); err != nil || d.Decode(new(any)) != io.EOF {
 		return info, invalidOutput("output_schema_invalid", "model output does not match the schema", info, errors.New("schema"))
 	}
 	return info, nil

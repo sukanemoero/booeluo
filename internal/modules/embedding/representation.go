@@ -85,7 +85,7 @@ func (b SnapshotBuilder) Build(ctx context.Context, ref content.RevisionRef) (Bu
 	}
 	text, err := RepresentationText(b.Name, sn.Content)
 	if errors.Is(err, ErrNoRepresentationEvidence) {
-		return BuiltInput{}, worker.Permanent("representation_no_evidence", "no applicable representation evidence; nothing sent", err)
+		return BuiltInput{}, representationFailure(err)
 	}
 	if err != nil {
 		return BuiltInput{}, worker.Permanent("representation_invalid", "snapshot representation is invalid", err)
@@ -142,6 +142,7 @@ func RepresentationText(name string, raw []byte) (string, error) {
 		}
 	}
 	var lines []string
+	var validUnderstandings, retainedImpressions, eligibleImpressions int
 	appendLine := func(label, value string) {
 		if value = cleanText(value); value != "" {
 			lines = append(lines, label+": "+value)
@@ -169,6 +170,8 @@ func RepresentationText(name string, raw []byte) (string, error) {
 		if err != nil {
 			continue
 		}
+		validUnderstandings++
+		retainedImpressions += len(u.Impressions)
 		if name == "semantic" {
 			for _, f := range u.Facets {
 				if f.State != "present" {
@@ -200,6 +203,7 @@ func RepresentationText(name string, raw []byte) (string, error) {
 				if !allowed {
 					continue
 				}
+				eligibleImpressions++
 				appendLine("Subjective "+p.Kind, cleanText(p.Description)+"; concepts: "+joinUnique(p.Tags)+"; visible cues: "+joinUnique(p.EvidenceTags))
 			}
 		}
@@ -242,7 +246,17 @@ func RepresentationText(name string, raw []byte) (string, error) {
 		out.WriteString(line)
 	}
 	if out.Len() == 0 {
-		return "", ErrNoRepresentationEvidence
+		if name == "affective" {
+			switch {
+			case validUnderstandings == 0:
+				return "", noEvidence("no_valid_understanding")
+			case retainedImpressions == 0:
+				return "", noEvidence("no_retained_impressions")
+			case eligibleImpressions == 0:
+				return "", noEvidence("impressions_not_eligible")
+			}
+		}
+		return "", noEvidence("no_retrieval_text")
 	}
 	return out.String(), nil
 }
