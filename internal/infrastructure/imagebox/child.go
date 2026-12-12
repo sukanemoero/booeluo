@@ -14,6 +14,7 @@ import (
 	"syscall"
 
 	"github.com/sukanemoero/booeluo/internal/core/content"
+	"github.com/sukanemoero/booeluo/internal/core/relationships"
 	"github.com/sukanemoero/booeluo/internal/infrastructure/imaging"
 )
 
@@ -192,6 +193,8 @@ func handle(req Request, data []byte, resp *Response) error {
 			return err
 		}
 		resp.Measurement = &mm
+		fp:=relationships.Compute(m)
+		resp.Fingerprint=&fp
 		return nil
 	case OpDerive:
 		if len(req.Profiles) == 0 || len(req.Profiles) > 8 {

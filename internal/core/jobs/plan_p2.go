@@ -133,7 +133,7 @@ func IsSemanticPlan(v string) bool {
 // (measured by worker-attributes, internal/modules/attributes).
 func MeasuresAttributes(v string) bool {
 	if target, ok := ReprocessTarget(v); ok {
-		return target == P2VisionStep || target == P2ContentRatingStep || target == P2EmbedImageStep
+		return target == ImageRelationshipsCapability || target == P2VisionStep || target == P2ContentRatingStep || target == P2EmbedImageStep
 	}
 	return IsSemanticPlan(v) || v == P2ContentRatingRefreshPlanVersion || v == P2IndependentRatingRefreshVersion
 }

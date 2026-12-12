@@ -1890,6 +1890,50 @@ paths:
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '503': {$ref: '#/components/responses/Unavailable'}
+  /v1/assets/{id}/relationships:
+    get:
+      operationId: getAssetRelationships
+      tags: [assets]
+      summary: Current revision image relationship candidates and evidence
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+        - {name: after, in: query, schema: {type: string, format: uuid}}
+        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 100}}
+        - {name: type, in: query, schema: {type: string}}
+      responses:
+        '200':
+          description: Only authorized, current revision candidates; a candidate never causes deduplication.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [asset_id, asset_revision, analysis_state, relationships]
+                properties:
+                  asset_id: {type: string, format: uuid}
+                  asset_revision: {type: integer}
+                  analysis_state: {type: string, enum: [available, not_computed, unavailable]}
+                  next_cursor: {type: string}
+                  relationships:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, relation, direction, verdict, algorithm, related_asset_id, related_asset_revision, evidence, created_at]
+                      properties:
+                        id: {type: string, format: uuid}
+                        relation: {type: string}
+                        direction: {type: string, enum: [symmetric, outgoing, incoming]}
+                        verdict: {type: string}
+                        algorithm: {type: string}
+                        related_asset_id: {type: string, format: uuid}
+                        related_asset_revision: {type: integer}
+                        related_asset_link: {type: string}
+                        evidence: {type: object}
+                        created_at: {$ref: '#/components/schemas/Timestamp'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '503': {$ref: '#/components/responses/Unavailable'}
   /v1/assets/{id}/processing:
     get:
       operationId: getAssetProcessing
@@ -1946,7 +1990,7 @@ paths:
               additionalProperties: false
               required: [capability, expected_asset_revision, expected_generation]
               properties:
-                capability: {type: string, enum: [vision, content_rating, embed_image, embed_semantic, embed_affective, embed_subject, embed_enriched, region_detect, embed_region, compare_select, snapshot]}
+                capability: {type: string, enum: [vision, content_rating, embed_image, embed_semantic, embed_affective, embed_subject, embed_enriched, region_detect, embed_region, compare_select, snapshot, image_relationships]}
                 expected_asset_revision: {type: integer, minimum: 1, maximum: 2147483647}
                 expected_generation: {type: integer, minimum: 1}
       responses:

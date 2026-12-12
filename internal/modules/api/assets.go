@@ -50,7 +50,7 @@ func (s *Server) getAsset(w http.ResponseWriter, r *http.Request, p *principal) 
 	}
 	base := "/v1/assets/" + d.ID
 	links := map[string]string{"self": base, "regions": base + "/regions", "comparisons": base + "/comparisons",
-		"processing": base + "/processing",
+		"processing": base + "/processing", "relationships":base+"/relationships",
 		"snapshot": base + "/snapshot", "observations": base + "/observations", "transfer_approval": base + "/transfer-approval"}
 	if p.admin {
 		links["lifecycle"] = base + "/lifecycle"
@@ -85,6 +85,7 @@ func (s *Server) getAsset(w http.ResponseWriter, r *http.Request, p *principal) 
 }
 
 var assetRouteTable = []routeSpec{
+	{http.MethodGet, "/v1/assets/{id}/relationships",authClient,false,(*Server).getRelationships},
 	{http.MethodGet, "/v1/assets/{id}", authClient, false, (*Server).getAsset},
 }
 

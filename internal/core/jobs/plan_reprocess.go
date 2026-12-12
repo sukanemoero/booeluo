@@ -5,11 +5,13 @@ import (
 	"strings"
 )
 
+const ImageRelationshipsCapability = "image_relationships"
+
 // ReprocessVersion is an allowlist of immutable stored-revision plans.
 // A target is a capability, not an arbitrary caller-defined DAG.
 func ReprocessVersion(target string) (string, bool) {
 	switch target {
-	case P2VisionStep, P2ContentRatingStep, P2EmbedImageStep, P2EmbedSemanticStep,
+	case ImageRelationshipsCapability, P2VisionStep, P2ContentRatingStep, P2EmbedImageStep, P2EmbedSemanticStep,
 		P2EmbedAffectiveStep, P2EmbedSubjectStep, P2EmbedEnrichedStep,
 		P2RegionDetectStep, P2EmbedRegionStep, P2CompareSelectStep, P2SnapshotStep:
 		return "p2-reprocess-" + strings.ReplaceAll(target, "_", "-") + "-v1", true
@@ -28,6 +30,8 @@ func ReprocessTarget(version string) (string, bool) {
 // manifests are regenerated as a unit; callers cannot select a child DAG.
 func RepairTarget(name string) string {
 	switch name {
+	case P2AttributesStep:
+		return ImageRelationshipsCapability
 	case P2RegionAnalyzeStep:
 		return P2RegionDetectStep
 	case P2ComparePairStep:
@@ -89,6 +93,8 @@ func reprocessPlan(target string, b SemanticBindings) (Plan, error) {
 		}
 	}
 	switch target {
+	case ImageRelationshipsCapability:
+		add(P2AttributesStep,P2VerifyStoredStep,"",P2AttributesMaxAttempts,false)
 	case P2VisionStep, P2ContentRatingStep:
 		add(P2AttributesStep, P2VerifyStoredStep, "", P2AttributesMaxAttempts, false)
 		id := b.Vision

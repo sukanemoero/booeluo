@@ -56,6 +56,10 @@ func (s *ViewStore) Processing(ctx context.Context, v knowledge.Viewer, id strin
 			switch st.Capability{
 			case jobs.P1IngestionStep:
 				if d.StorageState=="stored"{st.ResultState="available"}
+			case jobs.P2AttributesStep:
+				var measured bool
+				err=tx.QueryRow(ctx,`SELECT EXISTS(SELECT 1 FROM image_fingerprints WHERE asset_id=$1 AND revision=$2 AND generation=$3)`,id,d.Revision,d.Generation).Scan(&measured)
+				if err!=nil{return err};if measured{st.ResultState="available"}else{st.ResultState="missing"}
 			case jobs.P2SnapshotStep:
 				if d.HasSnapshot{st.ResultState="available"}else{st.ResultState="missing"}
 			case jobs.P2EmbedImageStep,jobs.P2EmbedSemanticStep,jobs.P2EmbedAffectiveStep,jobs.P2EmbedEnrichedStep:

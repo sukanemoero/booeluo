@@ -182,7 +182,7 @@ func (h *Handler) Handle(ctx context.Context, t worker.Task) (worker.Commit, err
 	if err != nil {
 		return nil, failure(jobs.CategoryPermanent, jobs.ClassInvalidInput, CodeInvalidMeasure, "the measurement cannot be classified", err)
 	}
-	res := Result{Measurement: m, Classification: cls}
+	res := Result{Measurement: m, Classification: cls, Fingerprint:resp.Fingerprint}
 	profiles := h.opts.Profiles
 	if h.opts.SelectProfiles != nil {
 		profiles, err = h.opts.SelectProfiles(ctx, t.Job)

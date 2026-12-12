@@ -23,7 +23,8 @@ func(s *Server) getProcessing(w http.ResponseWriter,r *http.Request,p *principal
 	if err!=nil{s.storeError(w,r,"asset processing",err);return}
 	seen:=map[string]bool{}
 	for _,st:=range d.Stages{seen[st.Capability]=true}
-	for _,name:=range []string{jobs.P2VisionStep,jobs.P2ContentRatingStep,jobs.P2EmbedImageStep,jobs.P2EmbedSemanticStep,jobs.P2EmbedAffectiveStep,jobs.P2EmbedSubjectStep,jobs.P2EmbedEnrichedStep,jobs.P2RegionDetectStep,jobs.P2EmbedRegionStep,jobs.P2CompareSelectStep,jobs.P2SnapshotStep}{
+	for i:=range d.Stages{if d.Stages[i].Capability==jobs.P2AttributesStep{st:=d.Stages[i];st.Capability=jobs.ImageRelationshipsCapability;d.Stages=append(d.Stages,st);seen[st.Capability]=true;break}}
+	for _,name:=range []string{jobs.P2VisionStep,jobs.P2ContentRatingStep,jobs.P2EmbedImageStep,jobs.P2EmbedSemanticStep,jobs.P2EmbedAffectiveStep,jobs.P2EmbedSubjectStep,jobs.P2EmbedEnrichedStep,jobs.P2RegionDetectStep,jobs.P2EmbedRegionStep,jobs.P2CompareSelectStep,jobs.P2SnapshotStep,jobs.ImageRelationshipsCapability}{
 		if !seen[name]{d.Stages=append(d.Stages,views.ProcessingStage{Capability:name,ResultState:"unknown"})}
 	}
 	_,enabled:=s.st.Jobs.(ReprocessService)

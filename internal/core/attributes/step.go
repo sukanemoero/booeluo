@@ -8,6 +8,7 @@ import (
 
 	"github.com/sukanemoero/booeluo/internal/core/booru"
 	"github.com/sukanemoero/booeluo/internal/core/content"
+	"github.com/sukanemoero/booeluo/internal/core/relationships"
 	"github.com/sukanemoero/booeluo/internal/core/jobs"
 )
 
@@ -22,6 +23,7 @@ type Target struct {
 // Result is what one attributes attempt commits.
 type Result struct {
 	Measurement    Measurement
+	Fingerprint *relationships.Fingerprint
 	Classification Classification
 	Profiles       []content.PreprocessProfile
 	Artifacts      []content.Artifact
