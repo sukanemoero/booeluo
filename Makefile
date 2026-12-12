@@ -147,6 +147,7 @@ test-deployment-unit:
 	bash tests/deployment/core-startup.sh
 	bash tests/deployment/runtime-startup.sh
 	bash tests/deployment/lifecycle.sh
+	bash tests/deployment/clamav-reload.sh
 	bash tests/deployment/deployment-check.sh
 
 # Both engines use the same Compose/model tests; a missing provider fails here.

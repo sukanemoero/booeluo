@@ -146,14 +146,16 @@ verify:
 	$(if $(AI_ON),$(LIBRARY_COMPOSE) exec -T worker-vision /app -healthcheck)
 	@echo 'verify: selected role and feature probes passed; run end-to-end acceptance separately.'
 
-# Upgrade the checked-out revision only, after a verified backup. No git
-# pull, database-role provisioning, credential rotation or destructive cleanup.
+# Upgrade the checked-out revision only, after a verified backup. Build before
+# downtime, then stop ALL old roles before up can run the new migrate image.
+# No git pull, database-role provisioning, credential rotation or volume removal.
 ifneq ($(CHECK),1)
 upgrade:
 	$(GATE_LIBRARY)
 	@test '$(UPGRADE_CONFIRM)' = 1 || { echo 'upgrade: take and verify a backup, review release notes, then set UPGRADE_CONFIRM=1' >&2; exit 1; }
 	@$(MAKE) library-existing
-	@$(MAKE) booru-image
+	@$(MAKE) rebuild
+	@$(MAKE) down
 	@$(MAKE) up
 endif
 

@@ -33,8 +33,8 @@ func copyTemplate(t *testing.T, name string) string {
 // key, the check reads only the key of the vision connection, and neither
 // prints a key, a key path or the endpoint.
 func TestToolingVersion2ProviderFile(t *testing.T) {
-	t.Run("default-v3", func(t *testing.T) {
-		checkOpenRouterTooling(t, "providers.example.yaml", "or-qwen4-understanding-v3")
+	t.Run("default-v6", func(t *testing.T) {
+		checkOpenRouterTooling(t, "providers.example.yaml", "or-qwen4-35b-a3b-venice-fp8-v3-auto-repair-conditional-v4")
 	})
 	t.Run("legacy-v1", func(t *testing.T) {
 		checkOpenRouterTooling(t, "providers.legacy.example.yaml", jobs.P2VisionProfileID)
@@ -48,7 +48,7 @@ func checkOpenRouterTooling(t *testing.T, template, wantID string) {
 	p := copyTemplate(t, template)
 	dir := filepath.Dir(p)
 
-	// Resolve the actual profile without a key. The v3 template has a new
+	// Resolve the actual profile without a key. The v6 template has a new
 	// immutable identity; the legacy template must retain the reviewed v1
 	// fingerprint rather than merely agree with its own catalog.
 	reg, err := providers.LoadRegistry(p, providers.RegistryOptions{SecretsDir: dir})
@@ -81,8 +81,13 @@ func checkOpenRouterTooling(t *testing.T, template, wantID string) {
 		if !found {
 			t.Fatal("reviewed legacy vision profile missing")
 		}
-	} else if cat.Vision.Config.AnalysisVersion != providers.VisionAnalysisV3 || cat.Vision.Config.MaxTokens != providers.MaxVisionV3Tokens {
-		t.Fatal("default template does not use the v3 vision contract")
+	} else {
+		cfg := cat.Vision.Config
+		if cfg.AnalysisVersion != providers.VisionAnalysisV3 || cfg.MaxTokens != 65536 ||
+			cfg.ProviderMaxTokens != 65536 || cfg.ProviderContextTokens != 500000 ||
+			cfg.ValidationPolicy != "repair-vision-v1" || cfg.ContentRating {
+			t.Fatal("default template does not use the reviewed v6 vision contract")
+		}
 	}
 
 	var out, errb bytes.Buffer
