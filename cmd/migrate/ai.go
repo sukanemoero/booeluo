@@ -118,6 +118,15 @@ func checkedAICatalog(cfg *config.Config) (*aiwire.Runtime, error) {
 
 // aiCheck implements -ai-check.
 func aiCheck(cfg *config.Config, out io.Writer) error {
+	if cfg.Providers.Managed.Enabled {
+		if !cfg.ProvidersEnabled() { return errAIDisabled }
+		if _,err:=aiwire.ManagedPolicy(cfg.Providers.Managed.APIAIManagementConfig);err!=nil{return err}
+		if _,err:=aiwire.ManagedAccounts(cfg.Providers.Managed);err!=nil{return err}
+		if err:=aiwire.CheckManagedRoutes(cfg);err!=nil{return err}
+		if cfg.Providers.ConfigFile=="" {
+			return json.NewEncoder(out).Encode(map[string]any{"ok":true,"format":"managed registry","database_checked":false,"runtime_verified":false,"provider_requests":0})
+		}
+	}
 	cat, err := checkedAICatalog(cfg)
 	if err != nil {
 		return err
@@ -196,6 +205,16 @@ func aiCheck(cfg *config.Config, out io.Writer) error {
 func provisionAI(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool, log *slog.Logger) error {
 	if !cfg.ProvidersEnabled() {
 		return nil
+	}
+	if cfg.Providers.Managed.Enabled {
+		if _,err:=aiwire.ManagedPolicy(cfg.Providers.Managed.APIAIManagementConfig);err!=nil{return err}
+		if err:=aiwire.CheckManagedRoutes(cfg);err!=nil{return err}
+		accounts,err:=aiwire.ManagedAccounts(cfg.Providers.Managed)
+		if err!=nil{return err}
+		for id,spec:=range accounts{
+			if _,err:=postgres.EnsureBudgetAccount(ctx,pool,id,spec);err!=nil{return err}
+		}
+		if cfg.Providers.ConfigFile==""{return nil}
 	}
 	reg, err := aiwire.LoadRegistry(cfg.Providers)
 	if err != nil {

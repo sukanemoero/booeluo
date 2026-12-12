@@ -287,7 +287,9 @@ func serve(ctx context.Context, cfg *config.Config, log *slog.Logger) (err error
 		Streams:  postgres.NewStreamEventStore(pool),
 		Security: postgres.NewSecurityStore(pool),
 	}
-	drafts, credentials, aiTests, aiConfigurations, err := aiManagementServices(cfg.API.AIManagement, pool, cfg.ProvidersEnabled(), log)
+	management := cfg.API.AIManagement
+	if cfg.Providers.Managed.Enabled { management = cfg.Providers.Managed.APIAIManagementConfig }
+	drafts, credentials, aiTests, aiConfigurations, err := aiManagementServices(management, pool, cfg.ProvidersEnabled(), log)
 	stores.AIDrafts, stores.AICredentials = drafts, credentials
 	if aiConfigurations != nil { stores.AIConfigurations = aiConfigurations }
 	if aiTests != nil { stores.AITests = aiTests }

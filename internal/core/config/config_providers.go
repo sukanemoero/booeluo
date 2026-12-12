@@ -23,6 +23,10 @@ const RoleWorkerVision Role = "worker-vision"
 // embed_image and index steps of worker-embedding) and the API's query
 // embedder and text reranker.
 type ProvidersConfig struct {
+	// Managed enables database-owned configuration for new admissions and
+	// exact-version runtime dispatch. A legacy config_file is optional;
+	// when present it continues to serve existing legacy jobs.
+	Managed ManagedProvidersConfig `yaml:"managed"`
 	// Enabled is the global AI switch. Unset: AI is enabled exactly when
 	// config_file is set (the behavior before the switch existed). false
 	// disables every provider-backed feature even when a provider file is
@@ -107,7 +111,7 @@ func (p ProvidersConfig) IsEnabled() bool {
 	if p.Enabled != nil {
 		return *p.Enabled
 	}
-	return p.ConfigFile != ""
+	return p.ConfigFile != "" || p.Managed.Enabled
 }
 
 func (p ProvidersConfig) validate(required bool) []error {
@@ -119,9 +123,15 @@ func (p ProvidersConfig) validate(required bool) []error {
 		}
 		return errs
 	}
-	if p.ConfigFile == "" {
-		add("providers.enabled is true but providers.config_file is not set")
+	if p.ConfigFile == "" && !p.Managed.Enabled {
+		add("providers.enabled is true but neither config_file nor managed.enabled is set")
 		return errs
+	}
+	if p.Managed.Enabled && p.ConfigFile == "" && (p.Ledger.Script != "" || p.Ledger.Dir != "") {
+		add("managed AI uses the native PostgreSQL budget ledger")
+	}
+	if p.Managed.Enabled && p.Managed.CredentialKeyFile != "" && !filepath.IsAbs(p.Managed.CredentialKeyFile) {
+		add("providers.managed.credential_key_file must be absolute")
 	}
 	for k, v := range map[string]string{"providers.config_file": p.ConfigFile, "providers.secrets_dir": p.SecretsDir,
 		"providers.artifact_root": p.ArtifactRoot, "providers.ledger.script": p.Ledger.Script, "providers.ledger.dir": p.Ledger.Dir} {
