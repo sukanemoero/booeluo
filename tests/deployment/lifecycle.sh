@@ -27,7 +27,8 @@ case "$*" in
   'volume ls --format {{.Name}}') printf '%s' "${FAKE_VOLUME_NAMES:-}" ;;
   'volume inspect '*) [[ "${FAKE_MISSING_VOLUME:-}" != "$3" ]] ;;
   'ps -a -q --filter '*|'volume ls -q --filter '*|'network ls -q --filter '*) [[ "${FAKE_INSPECT_ERROR:-0}" == 0 ]] || exit 125; printf '%s' "${FAKE_RESOURCES:-}" ;;
-  'compose down --timeout 60'|'compose stop --timeout 60 '*|'compose ps -a'|'compose logs '*|'compose exec -T '*) ;;
+  'compose stop --timeout 60 '*) [[ "${FAKE_STOP_FAIL:-0}" == 0 ]] ;;
+  'compose down --timeout 60'|'compose build '*|'compose ps -a'|'compose logs '*|'compose exec -T '*) ;;
   *) exit 99 ;;
 esac
 FAKE
@@ -109,6 +110,31 @@ bad upgrade
 no_targets
 ok upgrade UPGRADE_CONFIRM=1
 seq_targets 'bootstrap-check booru-image bootstrap-check booru-image-check core-up booru-up ingestion-up metadata-up'
+# The new migrate image must not run until all old roles have stopped.
+build_line=$(grep -n '^engine compose build ' log | cut -d: -f1)
+stop_line=$(grep -n '^engine compose stop --timeout 60 worker-ingestion ' log | cut -d: -f1)
+down_line=$(grep -n '^engine compose down --timeout 60 cannot lead to a down/upgrade on another project.
+sed -i 's/project=booeluo-lifecycle-unit/project=other/' state
+bad down
+! grep -q 'compose down' log || fail 'stopped wrong project'
+printf '%s\n' 'lifecycle: guard and orchestration checks passed (no containers started)'
+ log | cut -d: -f1)
+start_line=$(grep -n '^target core-up cannot lead to a down/upgrade on another project.
+sed -i 's/project=booeluo-lifecycle-unit/project=other/' state
+bad down
+! grep -q 'compose down' log || fail 'stopped wrong project'
+printf '%s\n' 'lifecycle: guard and orchestration checks passed (no containers started)'
+ log | cut -d: -f1)
+[[ $build_line -lt $stop_line && $stop_line -lt $down_line && $down_line -lt $start_line ]] || fail 'upgrade did not quiesce old roles before startup'
+FAKE_STOP_FAIL=1 bad upgrade UPGRADE_CONFIRM=1
+! grep -q '^target core-up cannot lead to a down/upgrade on another project.
+sed -i 's/project=booeluo-lifecycle-unit/project=other/' state
+bad down
+! grep -q 'compose down' log || fail 'stopped wrong project'
+printf '%s\n' 'lifecycle: guard and orchestration checks passed (no containers started)'
+ log || fail 'upgrade started new roles after stop failure'
+ok upgrade CHECK=1
+! grep -Eq '^engine compose (build|stop|down)' log || fail 'check-only upgrade changed the project'
 # Project mismatch cannot lead to a down/upgrade on another project.
 sed -i 's/project=booeluo-lifecycle-unit/project=other/' state
 bad down
