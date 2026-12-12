@@ -21,7 +21,9 @@ This is an incremental implementation record, not a feature-availability announc
 
 `internal/core/airegistry` contains a pure deterministic selection contract and focused unit-test cases. It takes a capability-scoped complete release projection from trusted server code and does not load credentials, allocate clients, perform network I/O, create jobs, or enable registry mode. A partial page is refused rather than treated as a complete candidate set.
 
-Next: implement bounded transactional registry persistence and explicit release validation; then authorized management API, secret/destination policy, test service, startup/runtime and caller integration. Never expose partial implementation as live capability.
+Migration 0037 adds logical Connection/Model/Profile/Strategy identities and immutable registered version links, with foreign keys to existing budget accounts, physical profiles and vector-space members. The exact execution identity read path uses the physical profile ID, never a mutable default. A PostgreSQL integration test covers unmapped identities, invalid references, binding mismatches, revision immutability and old/new identity coexistence. No active pointer, drafts, endpoint configuration, credentials or API writes are created. Adapter/physical profile compatibility must be checked by the future validated write service; SQL identity constraints alone are not sufficient. The migration has not been applied or live-tested in this environment.
+
+Next: implement bounded transactional draft/release persistence and explicit release validation; then authorized management API, secret/destination policy, test service, startup/runtime and caller integration. Never expose partial implementation as live capability.
 
 ## Validation limits
 
