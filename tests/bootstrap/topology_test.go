@@ -121,6 +121,11 @@ func newEnv(t *testing.T) *env {
 	if err := os.WriteFile(e.engine, []byte(fakeEngine), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	// The simulated engine never relabels real host files. SELinux behavior
+	// is exercised separately by the bind-file unit and live host tests.
+	if err := os.WriteFile(filepath.Join(dir, "getenforce"), []byte("#!/bin/sh\necho Disabled\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	return e
 }
 
@@ -146,7 +151,14 @@ func (e *env) environ(extra map[string]string) []string {
 		e.t.Fatal(err)
 	}
 	vars := baseEnv()
+	for i, v := range vars {
+		if strings.HasPrefix(v, "PATH=") {
+			vars = append(vars[:i], vars[i+1:]...)
+			break
+		}
+	}
 	set := map[string]string{
+		"PATH": e.dir + string(os.PathListSeparator) + os.Getenv("PATH"),
 		"BOOELUO_BOOTSTRAP_STATE": e.state,
 		"BOOELUO_SECRETS_DIR":     e.secrets,
 		"COMPOSE_PROJECT_NAME":    e.project,

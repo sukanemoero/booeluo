@@ -44,7 +44,7 @@ if [ "${CONTAINER_ENGINE:-podman}" = docker ]; then docker buildx version; fi
 
 Do not switch an existing deployment from one engine to the other merely by changing this variable: their volumes and containers are separate. Use a verified backup/restore into a new project if migrating engines.
 
-On SELinux hosts keep Enforcing enabled. The deployment commands prepare individual file-backed secrets and shared read-only bind labels. If the normal user cannot set the labels, explicitly allow only the labeling command to use sudo in your shell:
+On SELinux hosts keep Enforcing enabled. The deployment commands explicitly prepare and verify individual file-backed secrets and the built-in shared read-only bind sources before startup, rather than relying on Compose to apply the labels. If the normal user cannot set the labels, explicitly allow only the labeling command to use sudo in your shell:
 
 ```bash
 export BOOELUO_SELINUX_SUDO=1
@@ -81,10 +81,12 @@ BOOELUO_NATS_HOST_PORT=4222
 # For a separate bundled Moebooru PostgreSQL server
 #BOOELUO_BOORU_POSTGRES_HOST_PORT=5433
 
-# AI: recommended full v6 installation on dev
+# AI: enabled in the dev .env.example; keep true for the full v6 installation
 BOOELUO_AI_ENABLED=true
 BOOELUO_API_UPLOADS_DEFAULT_PLAN=p2-semantic-v6
 ```
+
+The copied dev `.env.example` now contains an active `BOOELUO_AI_ENABLED=true`; it does not create provider credentials or approve external transfers. Select the v6 upload plan as shown above after reviewing the provider configuration. Existing `.env` files are preserved by `cp -n`.
 
 Relative Compose paths are resolved against `deploy/`. See [the environment template](../deploy/.env.example) for additional options. The invoking environment can override supported values in this file.
 

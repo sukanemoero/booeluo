@@ -103,6 +103,7 @@ booru-require-admin:
 ifneq ($(CHECK),1)
 booru-provision: booru-require-admin booru-image-check
 	$(GATE_PROVISION)
+	@COMPOSE_PROFILES='$(call BOORU_PROFILES,booru-provision)' $(BIND_FILES) moebooru-provision -- env $(BOORU_PROVISION_ENV) $(BOORU_COMPOSE)
 	@$(SECRET_FILES) prepare '$(SECRETS_DIR)' '$(BOORU_DB_ADMIN_SECRET)' moebooru_owner_password moebooru_app_password
 	@$(PREPARE_OPTIONAL_SECRETS)
 	COMPOSE_PROFILES='$(call BOORU_PROFILES,booru-provision)' $(BOORU_PROVISION_ENV) $(BOORU_COMPOSE) run --rm moebooru-provision
@@ -111,6 +112,7 @@ endif
 ifneq ($(CHECK),1)
 booru-up: booru-image-check
 	$(GATE_BOORU)
+	@COMPOSE_PROFILES='$(call BOORU_PROFILES,booru)' $(BIND_FILES) -- env $(BOORU_COMPOSE)
 	@$(SECRET_FILES) prepare '$(SECRETS_DIR)' $(BOORU_SECRETS)
 	@$(PREPARE_OPTIONAL_SECRETS)
 	COMPOSE_PROFILES='$(call BOORU_PROFILES,booru)' $(BOORU_COMPOSE) up -d $(DEPLOY_WAIT) moebooru
@@ -123,6 +125,7 @@ booru-down:
 endif
 
 booru-check:
+	@COMPOSE_PROFILES='$(call BOORU_PROFILES,booru)' $(BIND_FILES) moebooru-setup -- env $(BOORU_COMPOSE)
 	@$(SECRET_FILES) prepare '$(SECRETS_DIR)' $(BOORU_SECRETS)
 	@$(PREPARE_OPTIONAL_SECRETS)
 	COMPOSE_PROFILES='$(call BOORU_PROFILES,booru)' $(BOORU_COMPOSE) run --rm --no-deps moebooru-setup check

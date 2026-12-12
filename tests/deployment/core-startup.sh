@@ -5,6 +5,10 @@ cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 root=$PWD
 work=$(mktemp -d "${TMPDIR:-/tmp}/booeluo-core-startup.XXXXXX")
 trap 'rm -rf -- "$work"' EXIT
+# Do not inspect/relabel the real host in orchestration-only tests.
+printf '#!/bin/sh\necho Disabled\n' > "$work/getenforce"
+chmod 700 "$work/getenforce"
+export PATH="$work:$PATH"
 secrets=$work/secrets
 state=$work/state
 log=$work/engine.log

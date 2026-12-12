@@ -46,6 +46,7 @@ processing-db-secrets:
 ifneq ($(CHECK),1)
 processing-db-provision:
 	$(GATE_DB)
+	@COMPOSE_PROFILES='$(COMPOSE_PROFILES)$(if $(COMPOSE_PROFILES),$(comma))provision' $(BIND_FILES) db-provision -- $(CORE_COMPOSE)
 	@$(MAKE) processing-db-secrets
 	@$(SECRET_FILES) prepare '$(SECRETS_DIR)' postgres_password $(PROCESSING_DB_SECRETS)
 	@test -e '$(SECRETS_DIR)/postgres_password' || { echo "$(SECRETS_DIR)/postgres_password (administrator) is missing"; exit 1; }
@@ -54,6 +55,7 @@ processing-db-provision:
 endif
 
 processing-db-check:
+	@COMPOSE_PROFILES='$(COMPOSE_PROFILES)$(if $(COMPOSE_PROFILES),$(comma))provision' $(BIND_FILES) db-provision -- $(CORE_COMPOSE)
 	@$(SECRET_FILES) prepare '$(SECRETS_DIR)' postgres_password $(PROCESSING_DB_SECRETS)
 	COMPOSE_PROFILES=$(COMPOSE_PROFILES) $(CORE_COMPOSE) run --rm --no-deps -T db-provision check
 
@@ -73,6 +75,7 @@ processing-compose-config:
 .PHONY: processing-db-preflight
 processing-db-preflight:
 	@if [ '$(BOOELUO_LEGACY_SUPERUSER)' = 1 ] || [ '$(PROCESSING_DB_PREFLIGHT)' = 0 ] || [ -z '$(LOCAL_PG)' ]; then exit 0; fi; \
+	COMPOSE_PROFILES='$(COMPOSE_PROFILES)$(if $(COMPOSE_PROFILES),$(comma))provision' $(BIND_FILES) db-provision -- $(CORE_COMPOSE) || exit 1; \
 	running="$$(COMPOSE_PROFILES=$(COMPOSE_PROFILES) $(CORE_COMPOSE) ps --status running -q postgres)" || { echo 'processing-db-preflight: cannot inspect postgres; check the selected engine and Compose project.' >&2; exit 1; }; \
 	if [ -z "$$running" ]; then \
 	  if [ -z '$(filter bundled bundled-postgres,$(subst $(comma), ,$(RECORDED_PROFILES)))' ]; then \

@@ -531,6 +531,20 @@ if [ "$ACTION" = validate ]; then
     exit 0
 fi
 
+# Prepare the selected infrastructure and local provisioner's built-in binds
+# before creating any credentials or containers. Plan/validate exited above.
+if [ "${#SERVICES[@]}" -gt 0 ]; then
+    bind_services=("${SERVICES[@]}")
+    bind_profiles="$PROFILES"
+    if [ "$PG" -ge 1 ]; then
+        bind_services+=(db-provision)
+        bind_profiles="$PROFILES,provision"
+    fi
+    COMPOSE_PROFILES="$bind_profiles" CONTAINER_ENGINE="${ENGINE_CMD[0]}" \
+        bash deploy/bind-files.sh "${bind_services[@]}" -- "${COMPOSE_CMD[@]}" ||
+        die "bind preparation failed; state not recorded"
+fi
+
 # Secrets: shared add-only generator and SELinux/DAC preflight. Missing
 # external credentials remain explicit operator input, not random values.
 GENERATED=()
