@@ -3937,6 +3937,17 @@ components:
       properties:
         model: {$ref: '#/components/schemas/AIRegistryRef'}
         binding: {$ref: '#/components/schemas/AIRegistryBinding'}
+        routing_only: {type: array, maxItems: 4, uniqueItems: true, items: {type: string, maxLength: 259}}
+        prices:
+          type: object
+          additionalProperties: false
+          required: [snapshot]
+          properties:
+            prompt_per_m: {type: string}
+            completion_per_m: {type: string}
+            image_per_m: {type: string}
+            request_usd: {type: string}
+            snapshot: {type: string, minLength: 1, maxLength: 128}
         vector_space_id: {$ref: '#/components/schemas/AIRegistryID'}
         dimensions: {type: integer, minimum: 1, maximum: 16000}
         temperature: {type: number, minimum: 0, maximum: 2}

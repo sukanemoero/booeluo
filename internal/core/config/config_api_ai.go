@@ -14,4 +14,6 @@ type AIDestinationConfig struct {
 	Public bool `yaml:"public"`
 	PrivateIPs []string `yaml:"private_ips"`
 	AllowUnauthenticated bool `yaml:"allow_unauthenticated"`
+	AllowedUpstreams []string `yaml:"allowed_upstreams"`
+	AllowFreeBilling bool `yaml:"allow_free_billing"`
 }

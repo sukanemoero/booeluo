@@ -41,7 +41,9 @@ Admin-only credential GET (metadata), PUT (write-only) and DELETE (revoke) are n
 
 Managed provider transport now binds an exact approved base URL and fixed adapter paths, uses dial-time DNS validation and bounded HTTP transport, refuses redirects/proxies/overrides, and requires a current dispatch callback before every request. Probe-only clients reject inference POSTs. The fixed GET models probe returns bounded sanitized candidate IDs or an explicit failure/inconclusive code, never auto-registers or calls inference. The generic role-local pool supports lazy single initialization, bounded waiters/entries (including closing), ref-safe LRU/TTL, failure cooldown and drain-on-close. These components are not yet wired to live job execution; the caller must supply the kill switch, current credential-generation, transfer and budget gates. Unit tests were added, deferred.
 
-Next: implement adapter validation, adapter validation, active release compare-and-set and rollback (activation gated until dynamic runtime is ready); then authorized management API, secret/destination policy, test service, startup/runtime and caller integration. Never expose partial implementation as live capability.
+Profile drafts now support typed bounded routing and price snapshots. Static profile validation constructs the actual existing capability adapter on a non-sending managed plan client. OpenRouter routing requires a deployment-approved upstream list and deny data collection; no unrestricted fallback is enabled. Declared model capabilities are not remote evidence. Prices remain metadata until the native budget/transfer and reviewed price gates are integrated. No inference is enabled. Tests are deferred.
+
+Next: wire the durable test service, adapter validation, active release compare-and-set and rollback (activation gated until dynamic runtime is ready); then authorized management API, secret/destination policy, test service, startup/runtime and caller integration. Never expose partial implementation as live capability.
 
 ## Validation limits
 

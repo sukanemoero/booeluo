@@ -26,7 +26,7 @@ func aiManagementServices(cfg config.APIAIManagementConfig, pool *pgxpool.Pool) 
 		if len(d.PrivateIPs) > 16 {
 			return nil, nil, fmt.Errorf("api.ai_management: too many private addresses")
 		}
-		r := aiendpoint.Rule{BaseURL: d.BaseURL, Public: d.Public, AllowUnauthenticated: d.AllowUnauthenticated}
+		r := aiendpoint.Rule{BaseURL: d.BaseURL, Public: d.Public, AllowUnauthenticated: d.AllowUnauthenticated, AllowedUpstreams:d.AllowedUpstreams, AllowFreeBilling:d.AllowFreeBilling}
 		for _, raw := range d.PrivateIPs {
 			ip, err := netip.ParseAddr(raw)
 			if err != nil {

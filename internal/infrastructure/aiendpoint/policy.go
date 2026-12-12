@@ -28,6 +28,9 @@ type Rule struct {
 	Public               bool
 	PrivateIPs           []netip.Addr
 	AllowUnauthenticated bool
+	// Upstream slugs are deployment-approved, not chosen by discovery.
+	AllowedUpstreams []string
+	AllowFreeBilling bool
 }
 
 type Policy struct{ rules map[string]Endpoint }
@@ -37,6 +40,8 @@ type Endpoint struct {
 	base, host, port, scheme string
 	public, unauthenticated  bool
 	private                  []netip.Addr
+	upstreams                []string
+	freeBilling              bool
 }
 
 var (
@@ -103,6 +108,8 @@ func canonical(raw string) (Endpoint, error) {
 	return Endpoint{base: u.Scheme + "://" + h + p, host: host, port: port, scheme: u.Scheme}, nil
 }
 
+var upstreamSlug=regexp.MustCompile("^[a-z0-9][a-z0-9._-]{0,63}(/[a-z0-9][a-z0-9._-]{0,63}){0,3}$")
+
 var prohibited = []netip.Prefix{
 	netip.MustParsePrefix("0.0.0.0/8"), netip.MustParsePrefix("100.64.0.0/10"),
 	netip.MustParsePrefix("169.254.0.0/16"), netip.MustParsePrefix("192.0.0.0/24"),
@@ -149,6 +156,10 @@ func New(rules []Rule) (Policy, error) {
 			return Policy{}, ErrNotAllowed
 		}
 		e.public, e.unauthenticated = r.Public, r.AllowUnauthenticated
+		if len(r.AllowedUpstreams)>64 { return Policy{}, ErrNotAllowed }
+		for _, slug := range r.AllowedUpstreams { if !upstreamSlug.MatchString(slug) { return Policy{}, ErrNotAllowed } }
+		e.upstreams=append([]string(nil),r.AllowedUpstreams...)
+		e.freeBilling=r.AllowFreeBilling
 		for _, ip := range r.PrivateIPs {
 			if ip.Is4In6() || !privateAddress(ip) {
 				return Policy{}, ErrNotAllowed
@@ -190,6 +201,12 @@ func (p Policy) Approve(raw string) (Endpoint, error) {
 func (e Endpoint) BaseURL() string             { return e.base }
 func (e Endpoint) AllowsUnauthenticated() bool { return e.unauthenticated }
 func (e Endpoint) TLS() bool                   { return e.scheme == "https" }
+func(e Endpoint) AllowsFreeBilling()bool{return e.freeBilling}
+func(e Endpoint) AllowsUpstreams(values []string)bool{
+	if len(values)==0||len(values)>4{return false}
+	for _,v:=range values{allowed:=false;for _,a:=range e.upstreams{if v==a{allowed=true;break}};if !allowed{return false}}
+	return true
+}
 
 func (e Endpoint) allows(ip netip.Addr) bool {
 	ip = ip.Unmap()

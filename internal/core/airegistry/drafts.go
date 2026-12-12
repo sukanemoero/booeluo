@@ -79,7 +79,38 @@ type ModelDraft struct {
 // Profile parameters are deliberately typed and limited. They are not
 // arbitrary request JSON, and must still be validated by the actual
 // capability adapter before materialization or a live test.
+type PriceDraft struct {
+	PromptPerM string `json:"prompt_per_m,omitempty"`
+	CompletionPerM string `json:"completion_per_m,omitempty"`
+	ImagePerM string `json:"image_per_m,omitempty"`
+	RequestUSD string `json:"request_usd,omitempty"`
+	Snapshot string `json:"snapshot"`
+}
+
+var draftDecimal=regexp.MustCompile("^[0-9]{1,5}(\\.[0-9]{1,9})?$")
+var draftUpstream=regexp.MustCompile("^[a-z0-9][a-z0-9._-]{0,63}(/[a-z0-9][a-z0-9._-]{0,63}){0,3}$")
+
+func ValidUpstreams(values []string)bool{
+	if len(values)>4{return false}
+	seen:=map[string]bool{}
+	for _,v:=range values{if !draftUpstream.MatchString(v)||seen[v]{return false};seen[v]=true}
+	return true
+}
+
+func(p PriceDraft) Valid()bool{
+	if len(p.Snapshot)==0||len(p.Snapshot)>128{return false}
+	n:=0
+	for _,v:=range []string{p.PromptPerM,p.CompletionPerM,p.ImagePerM,p.RequestUSD}{
+		if v==""{continue}
+		if !draftDecimal.MatchString(v){return false}
+		n++
+	}
+	return n>0
+}
+
 type ProfileDraft struct {
+	RoutingOnly []string `json:"routing_only,omitempty"`
+	Prices *PriceDraft `json:"prices,omitempty"`
 	Model Ref `json:"model"`
 	Binding string `json:"binding"`
 	Space string `json:"vector_space_id,omitempty"`
@@ -147,7 +178,7 @@ func (d Definition) Validate(kind Kind) error {
 		}
 	case Profiles:
 		p := d.Profile
-		if p == nil || !p.Model.Valid() || !ValidBinding(p.Binding) {
+		if p == nil || !p.Model.Valid() || !ValidBinding(p.Binding) || !ValidUpstreams(p.RoutingOnly) || (p.Prices!=nil&&!p.Prices.Valid()) {
 			return ErrInvalidDraft
 		}
 		if embeddingBinding(p.Binding) {
