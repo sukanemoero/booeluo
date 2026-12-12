@@ -242,6 +242,8 @@ type Options struct {
 	// with plan_unavailable. Jobs already accepted keep the bindings of
 	// their persisted plan document.
 	SemanticBindings jobs.SemanticBindings
+	// ManagedPlan replaces static binding resolution for new admissions only.
+	ManagedPlan func(context.Context,string,string,string)(jobs.Plan,error)
 	// PlanAvailable reports whether new jobs of a plan version may be
 	// admitted now, with an operator-facing reason when not (for example
 	// "AI is disabled on this server"). The reason is returned to the

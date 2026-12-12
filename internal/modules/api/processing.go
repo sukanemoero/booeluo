@@ -39,7 +39,7 @@ func(s *Server) getProcessing(w http.ResponseWriter,r *http.Request,p *principal
 		case d.BlockedReason!="":a.Reason=d.BlockedReason
 		default:
 			var e *apiError
-			plan,e=s.admissionPlan(version)
+			plan,e=s.admissionPlanContext(r.Context(),version,p.name,"")
 			if e!=nil{a.Reason="required capability or profile is unavailable"}else{
 				for _,step:=range plan.Steps{a.AffectedSteps=append(a.AffectedSteps,step.Name)}
 				switch target{
@@ -57,7 +57,7 @@ func(s *Server) getProcessing(w http.ResponseWriter,r *http.Request,p *principal
 				st.Retry.Allowed=false;st.Retry.Reason="no eligible failed step"
 			}else if old,err:=jobs.ParseDocument(e.Plan);err!=nil{
 				st.Retry.Allowed=false;st.Retry.Reason="source plan is unavailable"
-			}else if pinned,err:=jobs.PlanWithBindings(version,jobs.BindingsOf(old));err!=nil||!maps.Equal(jobs.ProfileBindings(pinned.Steps),jobs.ProfileBindings(plan.Steps)){
+			}else if pinned,err:=jobs.PlanWithBindings(version,jobs.BindingsOf(old));err!=nil||(s.opts.ManagedPlan==nil&&!maps.Equal(jobs.ProfileBindings(pinned.Steps),jobs.ProfileBindings(plan.Steps))){
 				st.Retry.Allowed=false;st.Retry.Reason="pinned source profile differs from current configuration"
 			}
 		}

@@ -234,11 +234,27 @@ func (s *Server) refreshAnalysis(w http.ResponseWriter, r *http.Request, p *prin
 		}
 		version = values[0]
 	}
-	plan, e := s.admissionPlan(version)
-	if e != nil {
-		s.writeError(w, r, e)
-		return
-	}
+	var plan jobs.Plan
+    var replay *jobs.Job
+    if s.opts.ManagedPlan!=nil{
+        scope:=map[string]string{
+            jobs.P2SemanticV3RefreshPlanVersion:"POST/v1/assets/analysis/refresh",
+            jobs.P2RepresentationRefreshPlanVersion:"POST/v1/assets/representations/refresh",
+            jobs.P2FineGrainedRefreshPlanVersion:"POST/v1/assets/fine-grained/refresh",
+            jobs.P2ContentRatingRefreshPlanVersion:"POST/v1/assets/content-rating/refresh",
+            jobs.P2IndependentRatingRefreshVersion:"POST/v1/assets/independent-content-rating/refresh",
+        }[version]
+        old,err:=s.st.Jobs.FindByKey(r.Context(),p.name,scope,key)
+        if err==nil{replay=&old}else if !errors.Is(err,jobs.ErrNotFound){s.storeError(w,r,"find refresh replay",err);return}
+    }
+    if replay!=nil{
+        if replay.PlanVersion!=version||replay.AssetID!=id{s.conflict(w,r);return}
+        var err error
+        plan,err=jobs.BoundPlan(*replay);if err!=nil{s.writeError(w,r,errPlanUnavailable);return}
+    }else{
+        plan,e=s.admissionPlanContext(r.Context(),version,p.name,"")
+        if e!=nil{s.writeError(w,r,e);return}
+    }
 	traceID := requestID(r.Context())
 	var job jobs.Job
 	var created bool
