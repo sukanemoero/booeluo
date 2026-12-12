@@ -14,6 +14,7 @@ type ReprocessService interface {
 }
 
 var recoveryRouteTable = []routeSpec{
+	{http.MethodGet, "/v1/assets/{id}/processing", authClient, false, (*Server).getProcessing},
 	{http.MethodPost, "/v1/assets/{id}/reprocess", authClient, false, (*Server).reprocessAsset},
 	{http.MethodPost, "/v1/jobs/{id}/steps/{step_id}/retry", authClient, false, (*Server).repairStep},
 }

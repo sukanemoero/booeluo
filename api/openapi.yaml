@@ -1888,6 +1888,44 @@ paths:
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '503': {$ref: '#/components/responses/Unavailable'}
+  /v1/assets/{id}/processing:
+    get:
+      operationId: getAssetProcessing
+      tags: [assets]
+      summary: Current revision processing stages and available recovery actions
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+      responses:
+        '200':
+          description: Current stage attempts and separately verified result availability. Unknown is not inferred success. Actions are rechecked on submission.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [asset_id, asset_revision, generation, storage_state, busy, stages]
+                properties:
+                  asset_id: {type: string, format: uuid}
+                  asset_revision: {type: integer}
+                  generation: {type: integer}
+                  storage_state: {type: string}
+                  busy: {type: boolean}
+                  blocked_reason: {type: string}
+                  stages:
+                    type: array
+                    items:
+                      type: object
+                      required: [capability, latest_execution, result_state, reprocess, retry]
+                      properties:
+                        capability: {type: string}
+                        latest_execution: {type: [object, 'null']}
+                        result_state: {type: string, enum: [available, missing, unknown, unavailable]}
+                        result_profile_id: {type: string}
+                        reprocess: {$ref: '#/components/schemas/RecoveryAction'}
+                        retry: {$ref: '#/components/schemas/RecoveryAction'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '503': {$ref: '#/components/responses/ServiceUnavailable'}
   /v1/assets/{id}/reprocess:
     post:
       tags: [jobs]
@@ -3074,6 +3112,14 @@ components:
         image/gif: {schema: {type: string, format: binary}}
         image/webp: {schema: {type: string, format: binary}}
   schemas:
+    RecoveryAction:
+      type: object
+      required: [supported, allowed]
+      properties:
+        supported: {type: boolean}
+        allowed: {type: boolean}
+        reason: {type: string}
+        affected_steps: {type: array, items: {type: string}}
     State:
       type: string
       enum: [pending, queued, running, retry_wait, cancel_requested, succeeded, failed, canceled, superseded]
