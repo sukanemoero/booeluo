@@ -66,3 +66,68 @@ Worker dispatch now has a reusable ManagedStep handler which selects exact manag
 Shared deployment configuration: providers.managed.enabled opts into managed runtime; the same destination policy and optional credential authority are used by API and execution roles. Explicit providers.enabled=false remains the global kill switch. A legacy config_file can remain for historical profiles, but a managed-only installation no longer requires a provider YAML. Migrate validates all managed role routes and provisions operator-declared native budget accounts without loading credentials. The API draft-management policy follows the common managed block in this mode. This commit prepares role wiring; admission and activation are still pending. No tests run.
 
 Managed-mode worker-vision and worker-embedding now host all configured step consumers even with an empty initial registry and no provider file. The existing vision, content rating, detection, pair comparison, whole-image and five representation handlers are constructed from the exact managed execution pin at claim time, with optional legacy YAML fallback. compare_select obtains its local retrieval space from the job's committed vector, not a mutable default. Index is unchanged and both roles schedule pool maintenance. These paths remain opt-in; no activation or new job selection is enabled by this commit. Tests deferred.
+
+
+## Managed-mode test deployment (implementation candidate; not verified)
+
+The backend feature branch adds the managed registry, versioned publication
+and rollback, exact-version worker dispatch and provider pool, upload and
+query admission, and isolated fixture inference tests. It has not passed
+the full build, migration, integration or live-provider acceptance gates.
+
+For an existing **disposable** complete Processing/Booru deployment:
+
+1. In deploy/.env set BOOELUO_AI_ENABLED=true and BOOELUO_AI_MODE=managed.
+   Retain the existing application config and DB/NATS/Booru settings.
+   Set BOOELUO_API_UPLOADS_DEFAULT_PLAN=p1-storage-v2 for empty registry.
+   Do not copy providers.example.yaml to providers.yaml in managed mode.
+2. In the application YAML (BOOELUO_CONFIG_FILE), set the deployment-owned
+   providers.managed.destinations allowlist and budget_accounts. The
+   commented example in deploy/config/booeluo.compose.yaml shows the shape.
+   Deny all destinations by default. Review exact approved upstreams.
+3. Optional for unauthenticated allowed providers: no credential key file.
+   For authenticated providers, explicitly run make ai-managed-key-init,
+   securely back up its key, and set
+   BOOELUO_AI_MASTER_KEY_FILE=/run/secrets/ai-managed/master.key in .env.
+   This command never replaces an existing key. Losing that key makes
+   encrypted credentials unrecoverable. Never include it in ordinary
+   configuration exports, logs or an unprotected backup.
+4. Run make ai-check && make ai-up. The first is static/offline; the second
+   provisions additive migrations/accounts and recreates the roles.
+   For a fresh full deployment, complete the existing bootstrap and
+   storage/Booru prerequisites first, then make compose-up.
+5. With an admin credential, create Connection, Model, Profile and optional
+   Strategy drafts. Set credentials through the write-only credential route.
+   Validate, then PATCH bindings/defaults, validate the candidate revision,
+   and activate using source_revision plus expected_active_revision.
+   GET /v1/ai/configurations/active reports observed role revisions; this
+   is not evidence of successful provider inference.
+6. Test the local storage path, then run independent tests and explicitly
+   selected AI plans. GET /v1/system/ai reports configured capability and
+   role/budget availability without sending provider requests.
+
+Inference test requests use POST /v1/ai/profiles/{id}/test with
+Idempotency-Key, expected_revision, mode=inference, allow_external=true,
+fixture_id=<binding>-standard-v1, and allow_billable=true for paid calls.
+For model inference also specify test_profile={id,revision} of an existing
+reviewed profile linked to that exact model. Strategy inference tests its
+pinned primary. Connection tests use validate or probe, never inference.
+Only one outbound inference call is authorized; paid estimates must be
+positive and no more than USD 0.10, and still fit the native account budget.
+Actual provider charges may differ. Test history reads the native durable
+request record and reservation metadata, including unknown settlements.
+Never test with private collection images. No live request was run by the
+implementation agent.
+
+Rollback publishes a new release referencing earlier immutable contents;
+it does not remove new profiles or rewrite accepted jobs. Keep legacy
+YAML mode for existing installations until a reviewed cutover. The managed
+runtime supports optional legacy YAML for historical jobs when configured
+explicitly outside the managed Compose overlay; automatic conversion of
+every legacy YAML/profile contract is not implemented. Do not switch an
+installation with unfinished legacy AI jobs to managed-only mode without
+preserving its legacy execution definitions or draining those jobs first.
+An older binary rollback requires draining managed-profile work before
+reverting binaries. Back up PostgreSQL and the credential authority key
+together. Never delete old profile, space, release or ledger history to
+make a rollback appear to work.

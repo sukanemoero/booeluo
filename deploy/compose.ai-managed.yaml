@@ -1,0 +1,48 @@
+# Database-owned AI configuration. No provider YAML mount, no provider key
+# directory and no master key are required for empty-registry startup.
+# The optional encrypted credential authority key is mounted only in roles
+# that execute provider calls. The directory is dedicated to this purpose.
+x-ai-managed-key-dir: &ai-managed-key-dir
+  type: bind
+  source: ${BOOELUO_SECRETS_DIR:-./secrets}/ai-managed
+  target: /run/secrets/ai-managed
+  read_only: true
+  bind:
+    create_host_path: false
+    selinux: z
+
+services:
+  migrate:
+    environment:
+      BOOELUO_PROVIDERS_ENABLED: "true"
+      BOOELUO_PROVIDERS_MANAGED_ENABLED: "true"
+      BOOELUO_PROVIDERS_CONFIG_FILE: ""
+      BOOELUO_PROVIDERS_MANAGED_CREDENTIAL_KEY_FILE: ""
+  api:
+    volumes:
+      - *ai-managed-key-dir
+    environment:
+      BOOELUO_PROVIDERS_ENABLED: "true"
+      BOOELUO_PROVIDERS_MANAGED_ENABLED: "true"
+      BOOELUO_PROVIDERS_CONFIG_FILE: ""
+      BOOELUO_PROVIDERS_MANAGED_CREDENTIAL_KEY_FILE: ${BOOELUO_AI_MASTER_KEY_FILE:-}
+      BOOELUO_API_UPLOADS_DEFAULT_PLAN: ${BOOELUO_API_UPLOADS_DEFAULT_PLAN:-p1-storage-v2}
+  worker-vision:
+    volumes:
+      - *ai-managed-key-dir
+    environment:
+      BOOELUO_PROVIDERS_ENABLED: "true"
+      BOOELUO_PROVIDERS_MANAGED_ENABLED: "true"
+      BOOELUO_PROVIDERS_CONFIG_FILE: ""
+      BOOELUO_PROVIDERS_MANAGED_CREDENTIAL_KEY_FILE: ${BOOELUO_AI_MASTER_KEY_FILE:-}
+      BOOELUO_PROVIDERS_ARTIFACT_ROOT: /var/lib/booeluo/artifacts
+  worker-embedding:
+    volumes:
+      - *ai-managed-key-dir
+      - artifacts:/var/lib/booeluo/artifacts:ro
+    environment:
+      BOOELUO_PROVIDERS_ENABLED: "true"
+      BOOELUO_PROVIDERS_MANAGED_ENABLED: "true"
+      BOOELUO_PROVIDERS_CONFIG_FILE: ""
+      BOOELUO_PROVIDERS_MANAGED_CREDENTIAL_KEY_FILE: ${BOOELUO_AI_MASTER_KEY_FILE:-}
+      BOOELUO_PROVIDERS_ARTIFACT_ROOT: /var/lib/booeluo/artifacts

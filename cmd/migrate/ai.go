@@ -233,13 +233,15 @@ func provisionAI(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool, lo
 // budgetCommand implements -budget-status, -budget-unresolved and
 // -budget-resolve against the accounts of the provider file.
 func budgetCommand(ctx context.Context, cfg *config.Config, out io.Writer, unresolved bool, resolveID, actualUSD, note string) error {
-	cat, err := aiCatalog(cfg)
-	if err != nil {
-		return err
+	var configured map[string]bool=map[string]bool{}
+	if !cfg.ProvidersEnabled(){return errAIDisabled}
+	if !cfg.Providers.Managed.Enabled||cfg.Providers.ConfigFile!=""{
+		cat,err:=aiCatalog(cfg)
+		if err!=nil{return err}
+		if cat.Registry.Legacy(){return errors.New("legacy provider file uses the external ledger")}
+		for id:=range cat.Registry.Budget.Accounts{configured[id]=true}
 	}
-	if cat.Registry.Legacy() {
-		return errors.New("the legacy provider file uses the legacy campaign ledger; these commands report the built-in PostgreSQL ledger of a version-2 provider file")
-	}
+	for id:=range cfg.Providers.Managed.BudgetAccounts{configured[id]=true}
 	pc, err := postgres.PoolConfig(cfg.Postgres, "booeluo-migrate")
 	if err != nil {
 		return err
@@ -250,10 +252,14 @@ func budgetCommand(ctx context.Context, cfg *config.Config, out io.Writer, unres
 		return err
 	}
 	defer pool.Close()
-	ids := make([]string, 0, len(cat.Registry.Budget.Accounts))
-	for id := range cat.Registry.Budget.Accounts {
-		ids = append(ids, id)
+	if cfg.Providers.Managed.Enabled{
+		rows,err:=pool.Query(ctx,"SELECT id FROM budget_accounts ORDER BY id")
+		if err!=nil{return err}
+		for rows.Next(){var id string;if err:=rows.Scan(&id);err!=nil{rows.Close();return err};configured[id]=true}
+		err=rows.Err();rows.Close();if err!=nil{return err}
 	}
+	ids:=make([]string,0,len(configured))
+	for id:=range configured{ids=append(ids,id)}
 	sort.Strings(ids)
 	enc := json.NewEncoder(out)
 	enc.SetIndent("", "  ")
