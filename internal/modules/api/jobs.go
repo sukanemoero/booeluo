@@ -607,6 +607,8 @@ func (s *Server) retryJob(w http.ResponseWriter, r *http.Request, p *principal) 
 	}
 	job, err := s.st.Jobs.Retry(r.Context(), j.ID)
 	switch {
+	case errors.Is(err, jobs.ErrContentRatingRefreshBusy):
+		s.writeError(w, r, errAnalysisInProgress)
 	case errors.Is(err, storage.ErrReconcileRequired):
 		// An uncertain or unresolved upload may already have created a
 		// post: a plain retry is refused; an admin reconciles instead.

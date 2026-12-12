@@ -50,6 +50,7 @@ func (s *Server) getAsset(w http.ResponseWriter, r *http.Request, p *principal) 
 	}
 	base := "/v1/assets/" + d.ID
 	links := map[string]string{"self": base, "regions": base + "/regions", "comparisons": base + "/comparisons",
+		"processing": base + "/processing",
 		"snapshot": base + "/snapshot", "observations": base + "/observations", "transfer_approval": base + "/transfer-approval"}
 	if p.admin {
 		links["lifecycle"] = base + "/lifecycle"

@@ -1888,6 +1888,59 @@ paths:
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '503': {$ref: '#/components/responses/Unavailable'}
+  /v1/assets/{id}/reprocess:
+    post:
+      tags: [jobs]
+      operationId: reprocessAssetCapability
+      summary: Reprocess an allowlisted capability of a stored revision
+      description: New immutable job. Uses configured profiles; existing valid results are not erased at admission. The same key and intent return the original job. Provider reuse can avoid a redundant identical vector computation.
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+        - {name: Idempotency-Key, in: header, required: true, schema: {type: string, minLength: 1, maxLength: 128}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [capability, expected_asset_revision, expected_generation]
+              properties:
+                capability: {type: string, enum: [vision, content_rating, embed_image, embed_semantic, embed_affective, embed_subject, embed_enriched, region_detect, embed_region, compare_select, snapshot]}
+                expected_asset_revision: {type: integer, minimum: 1, maximum: 2147483647}
+                expected_generation: {type: integer, minimum: 1}
+      responses:
+        '200': {description: Replayed job, content: {application/json: {schema: {$ref: '#/components/schemas/JobSummary'}}}}
+        '202': {description: Accepted durable job, content: {application/json: {schema: {$ref: '#/components/schemas/JobSummary'}}}}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {description: Stale input, competing job, or conflicting idempotency key}
+        '422': {description: Missing prerequisite or invalid source}
+        '500': {$ref: '#/components/responses/Internal'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /v1/jobs/{id}/steps/{step_id}/retry:
+    post:
+      tags: [jobs]
+      operationId: retryJobStep
+      summary: Create a linked repair job for a failed capability
+      description: The source job may have succeeded with optional failures. Its immutable profile bindings are retained; a branch child is repaired at capability granularity. Storage, security, writeback and deletion are not general repair targets.
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+        - {name: step_id, in: path, required: true, schema: {type: string, format: uuid}}
+        - {name: Idempotency-Key, in: header, required: true, schema: {type: string, minLength: 1, maxLength: 128}}
+      responses:
+        '200': {description: Replayed repair job, content: {application/json: {schema: {$ref: '#/components/schemas/JobSummary'}}}}
+        '202': {description: Accepted durable repair job, content: {application/json: {schema: {$ref: '#/components/schemas/JobSummary'}}}}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {description: Source is ineligible, busy, stale, or key conflicts}
+        '422': {description: Missing prerequisite or invalid source}
+        '500': {$ref: '#/components/responses/Internal'}
+        '503': {$ref: '#/components/responses/Unavailable'}
   /v1/assets/{id}/analysis/refresh:
     post:
       tags: [jobs]

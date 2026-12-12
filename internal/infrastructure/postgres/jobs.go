@@ -343,13 +343,25 @@ func (s *JobStore) Retry(ctx context.Context, jobID string) (jobs.Job, error) {
 			resetsIngestion = resetsIngestion || st.Name == jobs.P1IngestionStep
 			resetsMetadata = resetsMetadata || st.Name == jobs.P1MetadataStep
 		}
-		if resetsIngestion || !jobs.AcquiresMetadata(j.PlanVersion) {
+		if resetsIngestion || j.PlanVersion == jobs.P0PlanVersion {
 			released, err := stagingReleased(ctx, tx, j.AssetID, j.AssetRevision)
 			if err != nil {
 				return err
 			}
 			if released {
 				return fmt.Errorf("%w: the staged input was released after permanent storage", jobs.ErrInputInvalidated)
+			}
+		}
+		if jobs.VerifiesStored(j.PlanVersion) && !resetsIngestion {
+			if _, err := lockStorageRow(ctx, tx, j.AssetID, j.AssetRevision); err != nil {
+				return err
+			}
+			var busy bool
+			if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM jobs x WHERE x.asset_id=$1 AND x.asset_revision=$2 AND x.id<>$3 AND EXISTS (SELECT 1 FROM job_steps st WHERE st.job_id=x.id AND st.state NOT IN ('succeeded','failed','canceled','superseded')))`, j.AssetID, j.AssetRevision, j.ID).Scan(&busy); err != nil {
+				return err
+			}
+			if busy {
+				return jobs.ErrContentRatingRefreshBusy
 			}
 		}
 		if resetsMetadata && jobs.AcquiresMetadata(j.PlanVersion) {
