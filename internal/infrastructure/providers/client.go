@@ -38,6 +38,7 @@ type Client struct {
 	now  func() time.Time
 	// planOnly clients never send (dry runs).
 	planOnly bool
+	managed bool
 }
 
 // NewClient validates conn, reads its API key file and builds the pinned
@@ -184,6 +185,8 @@ func (c *Client) transportError(ctx context.Context, err error, sent bool) *prov
 		rerr tls.RecordHeaderError
 	)
 	switch {
+	case errors.Is(err, ErrManagedDispatch):
+		return provider.NewError(jobs.ClassBlockedAuthPaymentConfig, "dispatch_blocked", "managed provider dispatch is not authorized", provider.OutcomeNotSent, nil)
 	case errors.Is(err, errRedirect):
 		// The provider answered with a redirect: refused, nothing executed.
 		return provider.NewError(jobs.ClassBlockedAuthPaymentConfig, "redirect_refused", "provider answered with a redirect; redirects are refused", provider.OutcomeRejected, nil)

@@ -39,7 +39,9 @@ D1 decision: use a deployment-supplied random 32-byte master key in a protected 
 
 Admin-only credential GET (metadata), PUT (write-only) and DELETE (revoke) are now wired when api.ai_management.credential_key_file is supplied. Set rechecks the exact immutable destination, TLS and auth mode; revoke remains possible even when the destination is no longer permitted. The API does not expose the decryption port. No provider requests occur. Corrected the OpenAPI schema insertion (reconstructed from pre-management baseline to remove accidentally duplicated schemas). Tests are included but deferred.
 
-Next: wire the guarded client, then implement adapter validation, adapter validation, active release compare-and-set and rollback (activation gated until dynamic runtime is ready); then authorized management API, secret/destination policy, test service, startup/runtime and caller integration. Never expose partial implementation as live capability.
+Managed provider transport now binds an exact approved base URL and fixed adapter paths, uses dial-time DNS validation and bounded HTTP transport, refuses redirects/proxies/overrides, and requires a current dispatch callback before every request. Probe-only clients reject inference POSTs. The fixed GET models probe returns bounded sanitized candidate IDs or an explicit failure/inconclusive code, never auto-registers or calls inference. The generic role-local pool supports lazy single initialization, bounded waiters/entries (including closing), ref-safe LRU/TTL, failure cooldown and drain-on-close. These components are not yet wired to live job execution; the caller must supply the kill switch, current credential-generation, transfer and budget gates. Unit tests were added, deferred.
+
+Next: implement adapter validation, adapter validation, active release compare-and-set and rollback (activation gated until dynamic runtime is ready); then authorized management API, secret/destination policy, test service, startup/runtime and caller integration. Never expose partial implementation as live capability.
 
 ## Validation limits
 
