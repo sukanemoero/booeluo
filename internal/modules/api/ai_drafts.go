@@ -58,6 +58,8 @@ func (s *Server) aiDraftError(w http.ResponseWriter, r *http.Request, err error)
 		e = newError(http.StatusTooManyRequests,"test_capacity_exhausted","test queue or rate limit reached")
 	case errors.Is(err,airegistry.ErrTestMode):
 		e = newError(http.StatusUnprocessableEntity,"test_mode_unsupported","test mode is not supported")
+	case errors.Is(err,airegistry.ErrRuntimeUnavailable):
+		e=newError(http.StatusConflict,"managed_runtime_unavailable","required managed runtime roles are not ready or have incompatible peers")
 	case errors.Is(err,airegistry.ErrAIConfigDisabled):
 		e = newError(http.StatusConflict,"ai_disabled","AI network dispatch is disabled")
 	case errors.Is(err,airegistry.ErrDraftNotFound),errors.Is(err,airegistry.ErrTestNotFound),errors.Is(err,jobs.ErrNotFound):

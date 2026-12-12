@@ -273,7 +273,7 @@ func serve(ctx context.Context, cfg *config.Config, log *slog.Logger) (err error
 	if managed!=nil{
 		runtimes,err:=managedVisionRuntimes(startCtx,cfg.Vision,pool,conn,arts,prov,managed,opts,log)
 		if err!=nil{return err}
-		tasks=append(tasks,lifecycle.Task{Name:"managed-client-maintenance",Run:managed.RunMaintenance})
+		tasks=append(tasks,lifecycle.Task{Name:"managed-client-maintenance",Run:managed.RunMaintenance},lifecycle.Task{Name:"managed-observation",Run:managed.Observe(string(cfg.Role),instanceID)})
 		for _,r:=range runtimes{
 			tasks=append(tasks,lifecycle.Task{Name:r.name,Run:r.rt.Run})
 			progress=append(progress,corehealth.Progress(r.health,r.rt.OldestSlotProgress,w.FetchMaxWait+w.HandlerTimeout+4*w.StoreTimeout+90*time.Second,nil))

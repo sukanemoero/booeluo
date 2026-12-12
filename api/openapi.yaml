@@ -3993,6 +3993,63 @@ paths:
         '409': { $ref: '#/components/responses/Conflict' }
         '503': { $ref: '#/components/responses/Unavailable' }
 
+  /v1/ai/configurations/active:
+    get:
+      operationId: activeAIConfiguration
+      tags: [operations]
+      summary: Read the active immutable release and role observations.
+      responses:
+        '200':
+          description: Active configuration and fresh runtime observations (not provider verification).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AIActiveConfiguration' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /v1/ai/configurations/activate:
+    post:
+      operationId: activateAIConfiguration
+      tags: [operations]
+      summary: Activate an immutable release using compare-and-swap; never changes old job pins.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AIPublicationRequest' }
+      responses:
+        '200':
+          description: Newly published release.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AIPublication' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /v1/ai/configurations/rollback:
+    post:
+      operationId: rollbackAIConfiguration
+      tags: [operations]
+      summary: Rollback an immutable release using compare-and-swap; never changes old job pins.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AIPublicationRequest' }
+      responses:
+        '200':
+          description: Newly published release.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AIPublication' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+
 components:
   securitySchemes:
     sessionCookie:
@@ -4209,6 +4266,39 @@ components:
         bindings: { type: array, items: { $ref: '#/components/schemas/AIConfigurationBinding' } }
         actor: { type: string }
         created_at: { type: string, format: date-time }
+    AIPublicationRequest:
+      type: object
+      additionalProperties: false
+      required: [source_revision, expected_active_revision]
+      properties:
+        source_revision: { type: integer, format: int64, minimum: 1 }
+        expected_active_revision: { type: integer, format: int64, minimum: 0 }
+    AIPublication:
+      type: object
+      required: [revision, source_revision, previous_revision, action, runtime_verified]
+      properties:
+        revision: { type: integer, format: int64, minimum: 1 }
+        source_revision: { type: integer, format: int64 }
+        previous_revision: { type: integer, format: int64 }
+        action: { type: string, enum: [activate, rollback] }
+        runtime_verified: { type: boolean }
+    AIActiveConfiguration:
+      type: object
+      required: [configuration, draft_revision, observations, runtime_verified]
+      properties:
+        configuration: { $ref: '#/components/schemas/AIConfiguration' }
+        draft_revision: { type: integer, format: int64 }
+        runtime_verified: { type: boolean }
+        observations:
+          type: array
+          items:
+            type: object
+            properties:
+              role: { type: string }
+              instance_id: { type: string }
+              observed_revision: { type: integer, format: int64 }
+              seen_at: { type: string, format: date-time }
+              clients: { type: object, additionalProperties: { type: integer } }
     AIConfigurationEdit:
       type: object
       additionalProperties: false

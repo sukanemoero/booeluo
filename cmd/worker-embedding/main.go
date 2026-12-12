@@ -265,7 +265,7 @@ func serve(ctx context.Context, cfg *config.Config, log *slog.Logger) (err error
 		}
 		if p2 != nil {
 			defer p2.close()
-			if p2.managed!=nil{tasks=append(tasks,lifecycle.Task{Name:"managed-client-maintenance",Run:p2.managed.RunMaintenance})}
+			if p2.managed!=nil{tasks=append(tasks,lifecycle.Task{Name:"managed-client-maintenance",Run:p2.managed.RunMaintenance},lifecycle.Task{Name:"managed-observation",Run:p2.managed.Observe(string(cfg.Role),instanceID)})}
 			tasks = append(tasks, lifecycle.Task{Name: "embed-image-runtime", Run: p2.embed.Run},
 				lifecycle.Task{Name: "index-runtime", Run: p2.index.Run})
 			for _, rep := range p2.representations {

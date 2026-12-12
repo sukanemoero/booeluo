@@ -15,6 +15,7 @@ import (
 type Configurations struct{
 	store *postgres.AIRegistryReleaseStore
 	drafts *Drafts
+	publicationEnabled bool
 }
 func NewConfigurations(store *postgres.AIRegistryReleaseStore,drafts *Drafts)*Configurations{return &Configurations{store:store,drafts:drafts}}
 var _ airegistry.ConfigurationManager=(*Configurations)(nil)
