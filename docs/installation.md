@@ -531,13 +531,13 @@ External PostgreSQL requires explicit [Processing database provisioning](operati
 
 ### AI configuration check
 
-If AI is enabled:
+If AI is enabled on a new installation, run `make ai-check` before starting services below. On an already installed, compatible and running stack, check and apply the AI configuration:
 
 ```bash
-make ai-check
+make ai-check && make ai-up
 ```
 
-The target builds the current migrate image before checking the provider file, including on a fresh installation or after an update. `"ok": true` means the file can be loaded; for the full example also require `plans["p2-semantic-v5"].available == true`, `plans["p2-semantic-v5-refresh"].available == true` and five distinct `representation_spaces` (`semantic`, `affective`, `subject`, `region`, `enriched`) in addition to the visual space. The check validates enabled representation routes with the base embedding worker's routes; on a named backend, move the enabled steps together and increase the route revision when changing its meaning. For v6 also confirm the independent content-rating profile is listed. The offline summary currently enumerates plans only through v5, so verify v6 in authenticated `GET /v1/system/ai` after the full stack starts. This is an offline configuration check, not endpoint connectivity or a credential test, and sends no provider request.
+The `make ai-check` target builds the current migrate image before checking the provider file, including on a fresh installation or after an update. `"ok": true` means the file can be loaded; for the full example also require `plans["p2-semantic-v5"].available == true`, `plans["p2-semantic-v5-refresh"].available == true` and five distinct `representation_spaces` (`semantic`, `affective`, `subject`, `region`, `enriched`) in addition to the visual space. The check validates enabled representation routes with the base embedding worker's routes; on a named backend, move the enabled steps together and increase the route revision when changing its meaning. For v6 also confirm the independent content-rating profile is listed. The offline summary currently enumerates plans only through v5, so verify v6 in authenticated `GET /v1/system/ai` after the full stack starts. The `make ai-check` step is an offline configuration check, not endpoint connectivity or a credential test, and sends no provider request. The `make ai-up` step applies the configuration only after the check succeeds.
 
 For isolated adaptive-search acceptance, merge the following settings into your existing local application YAML (do not duplicate its sections):
 
@@ -658,8 +658,7 @@ After a verified backup and review of release/migration notes, `make upgrade UPG
 
 ```bash
 vi deploy/config/providers.yaml
-make ai-check
-make ai-up
+make ai-check && make ai-up
 ```
 
 Use `make ai-up` after changing a provider key as well, on an already deployed and running library. For other settings, follow [Operations](operations.md#apply-a-local-setting-change).
