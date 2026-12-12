@@ -42,6 +42,8 @@ model=$("$@" config --format json 2>/dev/null) ||
 jq -e '.services | type == "object"' <<<"$model" >/dev/null ||
   fail 'invalid Compose model'
 selected=$(printf '%s\n' "${services[@]}" | jq -Rsc 'split("\n") | map(select(length > 0))')
+jq -e --argjson selected "$selected" '.services as $services | all($selected[]; $services[.] != null)' <<<"$model" >/dev/null ||
+  fail 'selected service missing from effective Compose model'
 # Only the selected service families and shared read-only binds are eligible.
 # Deduplicate by source and target; do not use the Compose model as a sudo
 # allowlist: the exact paths below must ALSO match.

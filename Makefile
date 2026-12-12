@@ -298,7 +298,8 @@ compose-up-secrets:
 # Custom/external sources remain the operator's responsibility.
 deployment-prepare:
 	@$(SECRET_FILES) prepare-existing '$(SECRETS_DIR)' $(DEPLOY_BASE_SECRETS) $(DEPLOY_EXTRA_SECRETS)
-	@COMPOSE_PROFILES='$(LIBRARY_PROFILES)$(comma)provision' $(BIND_FILES) -- $(LIBRARY_COMPOSE)
+	@$(BIND_FILES) -- env $(LIBRARY_COMPOSE)
+	$(if $(AI_ON),@COMPOSE_PROFILES='$(UP_PROFILES)' $(BIND_FILES) -- $(COMPOSE))
 
 # Builds the role images (explicit tags, never latest) and starts the stack:
 # bundled PostgreSQL and NATS (COMPOSE_PROFILES, default "bundled"), the
@@ -516,7 +517,7 @@ bootstrap-check:
 ifneq ($(CHECK),1)
 ingestion-up:
 	$(GATE_INGESTION)
-	@COMPOSE_PROFILES='$(call BOORU_PROFILES,booru$(comma)ingestion)' $(BIND_FILES) -- $(BOORU_COMPOSE)
+	@COMPOSE_PROFILES='$(call BOORU_PROFILES,booru$(comma)ingestion)' $(BIND_FILES) -- env $(BOORU_COMPOSE)
 	@test -s '$(SECRETS_DIR)/moebooru_service_api_key' || { echo "ingestion: $(SECRETS_DIR)/moebooru_service_api_key is missing (make booru-secrets-init, docs/booru.md)"; exit 1; }
 	@$(PREPARE_SERVICE_KEY)
 	@$(PREPARE_OPTIONAL_SECRETS)
@@ -545,7 +546,7 @@ endif
 ifneq ($(CHECK),1)
 metadata-up:
 	$(GATE_METADATA)
-	@COMPOSE_PROFILES='$(call BOORU_PROFILES,booru$(comma)metadata)' $(BIND_FILES) -- $(BOORU_COMPOSE)
+	@COMPOSE_PROFILES='$(call BOORU_PROFILES,booru$(comma)metadata)' $(BIND_FILES) -- env $(BOORU_COMPOSE)
 	@test -s '$(SECRETS_DIR)/moebooru_service_api_key' || { echo "metadata: $(SECRETS_DIR)/moebooru_service_api_key is missing (make booru-secrets-init, docs/booru.md)"; exit 1; }
 	@$(PREPARE_SERVICE_KEY)
 	@$(PREPARE_OPTIONAL_SECRETS)
