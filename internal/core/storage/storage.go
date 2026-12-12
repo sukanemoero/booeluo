@@ -182,6 +182,9 @@ type Record struct {
 	// being sent (canceled or failed upload, after the staging retention);
 	// the revision is invalidated and nothing was stored.
 	StagingDiscarded bool
+	ExactReused bool
+	ResolvedAssetID string
+	ResolvedRevision int
 	VerifiedAt       *time.Time
 	CreatedAt        time.Time
 	UpdatedAt        time.Time

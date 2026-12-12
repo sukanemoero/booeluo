@@ -69,6 +69,9 @@ type storageView struct {
 	// discarded without ever being sent (discarded).
 	Staging          string  `json:"staging"`
 	UnresolvedReason *string `json:"unresolved_reason"`
+	ExactReused bool `json:"exact_reused,omitempty"`
+	ResolvedAssetID string `json:"resolved_asset_id,omitempty"`
+	ResolvedRevision int `json:"resolved_asset_revision,omitempty"`
 }
 
 func optString(s string) *string {
@@ -97,7 +100,7 @@ func viewStorage(rec storage.Record, p *principal) *storageView {
 	}
 	v := &storageView{State: string(rec.State), BooruInstance: optString(string(rec.Instance)),
 		BooruMD5: optString(rec.BooruMD5), Provenance: optString(string(rec.Provenance)),
-		VerifiedAt: optTimestamp(rec.VerifiedAt), Staging: stagingRetained}
+		VerifiedAt: optTimestamp(rec.VerifiedAt), Staging: stagingRetained,ExactReused:rec.ExactReused,ResolvedAssetID:rec.ResolvedAssetID,ResolvedRevision:rec.ResolvedRevision}
 	if rec.PostID > 0 {
 		id := rec.PostID
 		v.PostID = &id

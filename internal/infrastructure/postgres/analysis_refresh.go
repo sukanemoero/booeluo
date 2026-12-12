@@ -145,7 +145,7 @@ func (s *JobStore) createAnalysisRefresh(ctx context.Context, principal string, 
 		}
 		var busy bool
 		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM jobs
-			WHERE asset_id = $1 AND asset_revision = $2 AND plan_version = ANY($3::text[])
+			WHERE asset_id = $1 AND asset_revision = $2 AND (plan_version = ANY($3::text[]) OR EXISTS (SELECT 1 FROM reprocess_requests rp WHERE rp.job_id = jobs.id))
 			AND state NOT IN ('succeeded', 'failed', 'canceled', 'superseded'))`, assetID, revision, conflictingPlans).Scan(&busy); err != nil {
 			return mapErr(err)
 		}

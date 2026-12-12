@@ -204,7 +204,14 @@ func (s *StagingStore) LookupStaged(ctx context.Context, refs []string) (map[str
 // releaseTransformed) not transformed. An unknown transformed flag counts
 // as transformed.
 const uploadReleasable = `(s.state = 'stored' AND s.verified_at IS NOT NULL AND NOT s.staging_released
-	AND (NOT coalesce(s.transformed, true) OR %s::boolean))`
+	AND (NOT coalesce(s.transformed, true) OR %s::boolean)
+	AND (a.lifecycle<>'receipt' OR EXISTS(SELECT 1 FROM exact_upload_reuses er JOIN assets ca ON ca.id=er.canonical_asset_id
+	JOIN asset_revisions cr ON cr.asset_id=ca.id AND cr.revision=ca.current_revision
+	JOIN asset_storage cst ON cst.asset_id=ca.id AND cst.asset_revision=cr.revision
+	WHERE er.job_id=s.job_id AND ca.generation=er.canonical_generation AND ca.current_revision=er.canonical_revision
+	AND ca.lifecycle='active' AND cr.lifecycle='active' AND cst.state='stored' AND cst.stored_sha256=s.stored_sha256
+	AND NOT EXISTS(SELECT 1 FROM asset_integrity ai WHERE ai.asset_id=ca.id AND (ai.quarantined OR ai.status<>'active'))
+	AND NOT EXISTS(SELECT 1 FROM deletion_intents di WHERE di.asset_id=ca.id AND di.state='requested'))))`
 
 // uploadNeverSent is true when no upload operation of revision r of asset
 // a may have reached the Booru: every operation (if any) has send_count 0

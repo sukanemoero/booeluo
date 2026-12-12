@@ -78,7 +78,8 @@ func (h *IndexHandler) Step() string { return jobs.P2IndexStep }
 
 // Handle implements worker.Handler.
 func (h *IndexHandler) Handle(ctx context.Context, t worker.Task) (worker.Commit, error) {
-	if !jobs.IsSemanticPlan(t.Job.PlanVersion) || t.Step.Name != jobs.P2IndexStep {
+	target, _ := jobs.ReprocessTarget(t.Job.PlanVersion)
+	if (!jobs.IsSemanticPlan(t.Job.PlanVersion) && target != jobs.P2EmbedImageStep) || t.Step.Name != jobs.P2IndexStep {
 		return nil, worker.Permanent(CodePlanUnsupported, "step is not the index step of a semantic plan", nil)
 	}
 	vid, space, err := h.Vectors.StepVector(ctx, t.Job)

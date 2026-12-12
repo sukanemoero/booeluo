@@ -46,6 +46,9 @@ const (
 // staged_upload input (the only input stored permanently), every other
 // plan (p0-embedding-v1) only to fixture and staged_mock inputs.
 func PlanAcceptsSource(planVersion string, t SourceType) bool {
+	if _, ok := ReprocessTarget(planVersion); ok {
+		return t == SourceStagedUpload
+	}
 	switch planVersion {
 	case P1StoragePlanVersion, P1StorageMetadataPlanVersion, P1MetadataRefreshPlanVersion, P2SemanticPlanVersion, P2SemanticV2PlanVersion,
 		P2SemanticV3PlanVersion, P2SemanticV3RefreshPlanVersion, P2RepresentationPlanVersion, P2RepresentationRefreshPlanVersion, P2FineGrainedPlanVersion, P2FineGrainedRefreshPlanVersion,

@@ -134,12 +134,12 @@ func insertJob(ctx context.Context, tx pgx.Tx, nj jobs.NewJob, gen int64) (job j
 	}
 	err = tx.QueryRow(ctx, `
 		INSERT INTO jobs (principal, scope, idempotency_key, request_hash, asset_id, asset_revision,
-		                  asset_generation, plan_version, plan, trace_id, upload_batch, writeback_opt_out, writeback_revision, writeback_reason)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, coalesce(NULLIF($10, '')::uuid, gen_random_uuid()), NULLIF($11, ''), $12, $13, $14)
+		                  asset_generation, plan_version, plan, trace_id, upload_batch, writeback_opt_out, writeback_revision, writeback_reason, upload_filename)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, coalesce(NULLIF($10, '')::uuid, gen_random_uuid()), NULLIF($11, ''), $12, $13, $14, NULLIF($15,''))
 		ON CONFLICT (principal, scope, idempotency_key) DO NOTHING
 		RETURNING id`,
 		nj.Principal, nj.Scope, nj.IdempotencyKey, nj.RequestHash[:], nj.AssetID, nj.AssetRevision,
-		gen, nj.PlanVersion, []byte(nj.Plan), nj.TraceID, nj.UploadBatch, nj.WritebackOptOut, wrev, wreason).Scan(&id)
+		gen, nj.PlanVersion, []byte(nj.Plan), nj.TraceID, nj.UploadBatch, nj.WritebackOptOut, wrev, wreason, nj.OriginalFilename).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		// A concurrent request with the same key committed first.
 		existing, found, err := findJobByKey(ctx, tx, nj)
@@ -343,13 +343,25 @@ func (s *JobStore) Retry(ctx context.Context, jobID string) (jobs.Job, error) {
 			resetsIngestion = resetsIngestion || st.Name == jobs.P1IngestionStep
 			resetsMetadata = resetsMetadata || st.Name == jobs.P1MetadataStep
 		}
-		if resetsIngestion || !jobs.AcquiresMetadata(j.PlanVersion) {
+		if resetsIngestion || j.PlanVersion == jobs.P0PlanVersion {
 			released, err := stagingReleased(ctx, tx, j.AssetID, j.AssetRevision)
 			if err != nil {
 				return err
 			}
 			if released {
 				return fmt.Errorf("%w: the staged input was released after permanent storage", jobs.ErrInputInvalidated)
+			}
+		}
+		if jobs.VerifiesStored(j.PlanVersion) && !resetsIngestion {
+			if _, err := lockStorageRow(ctx, tx, j.AssetID, j.AssetRevision); err != nil {
+				return err
+			}
+			var busy bool
+			if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM jobs x WHERE x.asset_id=$1 AND x.asset_revision=$2 AND x.id<>$3 AND EXISTS (SELECT 1 FROM job_steps st WHERE st.job_id=x.id AND st.state NOT IN ('succeeded','failed','canceled','superseded')))`, j.AssetID, j.AssetRevision, j.ID).Scan(&busy); err != nil {
+				return err
+			}
+			if busy {
+				return jobs.ErrContentRatingRefreshBusy
 			}
 		}
 		if resetsMetadata && jobs.AcquiresMetadata(j.PlanVersion) {

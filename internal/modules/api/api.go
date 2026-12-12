@@ -221,6 +221,7 @@ type Options struct {
 	Session     SessionOptions
 	CORSOrigins []string
 	UI          *os.Root
+	Docs        DocsOptions
 	// Booru configures the Booru BFF routes (booru.go).
 	Booru BooruOptions
 	// MediaMaxBytes bounds one artifact media body (default 64 MiB).
@@ -300,6 +301,12 @@ func (o Options) Validate() error {
 	errs = append(errs, o.Uploads.validate()...)
 	if ss := o.Session; ss.Enabled && (ss.TTL <= 0 || ss.IdleTimeout <= 0 || ss.AdminTTL <= 0 || ss.MaxSessions < 1 || ss.MaxLoginFailures < 1) {
 		add("api: session TTLs, idle timeout, max sessions and max login failures must be positive")
+	}
+	if o.Docs.TryItOut && !o.Docs.Enabled {
+		add("api: docs try it out requires docs enabled")
+	}
+	if o.Docs.Enabled && !o.Session.Enabled {
+		add("api: docs requires browser sessions")
 	}
 	errs = append(errs, o.Booru.validate()...)
 	return errors.Join(errs...)

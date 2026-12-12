@@ -42,6 +42,7 @@ type AssetLifecycle string
 const (
 	AssetActive  AssetLifecycle = "active"
 	AssetDeleted AssetLifecycle = "deleted"
+	AssetReceipt AssetLifecycle = "receipt"
 )
 
 // RevisionLifecycle is the lifecycle of one immutable asset revision.

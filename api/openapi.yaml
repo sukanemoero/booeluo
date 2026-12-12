@@ -42,8 +42,8 @@ info:
       post's source metadata from the Booru (see the job's `metadata`
       object); `POST /v1/jobs/{id}/metadata/refresh` re-reads it on demand.
 servers:
-  - url: http://127.0.0.1:8080
-    description: Default loopback listener (TLS optional, off by default)
+  - url: /
+    description: Same-origin API listener (including reverse proxy)
 security:
   - bearerAuth: []
   - sessionCookie: []
@@ -172,6 +172,14 @@ paths:
         - name: state
           in: query
           schema: {$ref: '#/components/schemas/State'}
+        - name: asset_id
+          in: query
+          description: Filter by asset UUID within the caller's existing job visibility. Unknown or invisible history returns an empty page.
+          schema: {type: string, format: uuid}
+        - name: revision
+          in: query
+          description: Filter by asset revision; requires asset_id. Omit to include all revisions.
+          schema: {type: integer, minimum: 1, maximum: 2147483647}
       responses:
         '200':
           description: One page of jobs.
@@ -220,6 +228,9 @@ paths:
           (default 168h), so it can still be retried once the cause is
           fixed (`staging: discarded`; a retry is then
           `422 input_invalidated`).
+          A duplicate or ambiguous upstream result whose stored SHA-256 differs
+          from the submitted SHA-256 is unresolved (normalization conflict),
+          not a verified exact duplicate; the staged input is retained.
           No tags are sent to the Booru; `rating` and `source` are
           not supported yet (`400 unknown_parameter`). Requires the storage
           plan to be enabled on the server (`400 plan_unavailable`
@@ -242,7 +253,8 @@ paths:
         `Content-Type` `image/png`, `image/jpeg` or
         `image/x-portable-pixmap` (as allowed by
         `api.uploads.allowed_formats` and the plan). The only query
-        parameters are `plan`, `batch`, `external_transfer`, and `writeback`.
+        parameters are `plan`, `batch`, `external_transfer`, `writeback`, and `filename`.
+        `filename` is optional display metadata (UTF-8 basename, 255 bytes maximum), never a storage path or part of the content identity. Exact owner-visible reuse returns a receipt referring to a verified canonical asset.
 
         Limits and checks, in order (nothing is stored for a rejected
         request):
@@ -320,6 +332,7 @@ paths:
         outcome is unknown, left for replay or for the cleanup loop, which
         removes unregistered files after a grace period).
       parameters:
+        - {name: filename, in: query, schema: {type: string, maxLength: 255}, description: "Optional original basename, display metadata only."}
         - $ref: '#/components/parameters/IdempotencyKey'
         - $ref: '#/components/parameters/RequestId'
         - name: plan
@@ -1877,6 +1890,141 @@ paths:
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '503': {$ref: '#/components/responses/Unavailable'}
+  /v1/assets/{id}/relationships:
+    get:
+      operationId: getAssetRelationships
+      tags: [assets]
+      summary: Current revision image relationship candidates and evidence
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+        - {name: after, in: query, schema: {type: string, format: uuid}}
+        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 100}}
+        - {name: type, in: query, schema: {type: string}}
+      responses:
+        '200':
+          description: Only authorized, current revision candidates; a candidate never causes deduplication.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [asset_id, asset_revision, analysis_state, relationships]
+                properties:
+                  asset_id: {type: string, format: uuid}
+                  asset_revision: {type: integer}
+                  analysis_state: {type: string, enum: [available, not_computed, unavailable]}
+                  next_cursor: {type: string}
+                  relationships:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, relation, direction, verdict, algorithm, related_asset_id, related_asset_revision, evidence, created_at]
+                      properties:
+                        id: {type: string, format: uuid}
+                        relation: {type: string}
+                        direction: {type: string, enum: [symmetric, outgoing, incoming]}
+                        verdict: {type: string}
+                        algorithm: {type: string}
+                        related_asset_id: {type: string, format: uuid}
+                        related_asset_revision: {type: integer}
+                        related_asset_link: {type: string}
+                        evidence: {type: object}
+                        created_at: {$ref: '#/components/schemas/Timestamp'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /v1/assets/{id}/processing:
+    get:
+      operationId: getAssetProcessing
+      tags: [assets]
+      summary: Current revision processing stages and available recovery actions
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+      responses:
+        '200':
+          description: Current stage attempts and separately verified result availability. Unknown is not inferred success. Actions are rechecked on submission.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [asset_id, asset_revision, generation, storage_state, busy, stages]
+                properties:
+                  asset_id: {type: string, format: uuid}
+                  asset_revision: {type: integer}
+                  generation: {type: integer}
+                  storage_state: {type: string}
+                  busy: {type: boolean}
+                  blocked_reason: {type: string}
+                  stages:
+                    type: array
+                    items:
+                      type: object
+                      required: [capability, latest_execution, result_state, reprocess, retry]
+                      properties:
+                        capability: {type: string}
+                        latest_execution: {type: [object, 'null']}
+                        result_state: {type: string, enum: [available, missing, unknown, unavailable]}
+                        result_profile_id: {type: string}
+                        reprocess: {$ref: '#/components/schemas/RecoveryAction'}
+                        retry: {$ref: '#/components/schemas/RecoveryAction'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /v1/assets/{id}/reprocess:
+    post:
+      tags: [jobs]
+      operationId: reprocessAssetCapability
+      summary: Reprocess an allowlisted capability of a stored revision
+      description: New immutable job. Uses configured profiles; existing valid results are not erased at admission. The same key and intent return the original job. Provider reuse can avoid a redundant identical vector computation.
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+        - {name: Idempotency-Key, in: header, required: true, schema: {type: string, minLength: 1, maxLength: 128}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [capability, expected_asset_revision, expected_generation]
+              properties:
+                capability: {type: string, enum: [vision, content_rating, embed_image, embed_semantic, embed_affective, embed_subject, embed_enriched, region_detect, embed_region, compare_select, snapshot, image_relationships]}
+                expected_asset_revision: {type: integer, minimum: 1, maximum: 2147483647}
+                expected_generation: {type: integer, minimum: 1}
+      responses:
+        '200': {description: Replayed job, content: {application/json: {schema: {$ref: '#/components/schemas/JobSummary'}}}}
+        '202': {description: Accepted durable job, content: {application/json: {schema: {$ref: '#/components/schemas/JobSummary'}}}}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {description: Stale input, competing job, or conflicting idempotency key}
+        '422': {description: Missing prerequisite or invalid source}
+        '500': {$ref: '#/components/responses/Internal'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /v1/jobs/{id}/steps/{step_id}/retry:
+    post:
+      tags: [jobs]
+      operationId: retryJobStep
+      summary: Create a linked repair job for a failed capability
+      description: The source job may have succeeded with optional failures. Its immutable profile bindings are retained; a branch child is repaired at capability granularity. Storage, security, writeback and deletion are not general repair targets.
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+        - {name: step_id, in: path, required: true, schema: {type: string, format: uuid}}
+        - {name: Idempotency-Key, in: header, required: true, schema: {type: string, minLength: 1, maxLength: 128}}
+      responses:
+        '200': {description: Replayed repair job, content: {application/json: {schema: {$ref: '#/components/schemas/JobSummary'}}}}
+        '202': {description: Accepted durable repair job, content: {application/json: {schema: {$ref: '#/components/schemas/JobSummary'}}}}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {description: Source is ineligible, busy, stale, or key conflicts}
+        '422': {description: Missing prerequisite or invalid source}
+        '500': {$ref: '#/components/responses/Internal'}
+        '503': {$ref: '#/components/responses/Unavailable'}
   /v1/assets/{id}/analysis/refresh:
     post:
       tags: [jobs]
@@ -3010,6 +3158,14 @@ components:
         image/gif: {schema: {type: string, format: binary}}
         image/webp: {schema: {type: string, format: binary}}
   schemas:
+    RecoveryAction:
+      type: object
+      required: [supported, allowed]
+      properties:
+        supported: {type: boolean}
+        allowed: {type: boolean}
+        reason: {type: string}
+        affected_steps: {type: array, items: {type: string}}
     State:
       type: string
       enum: [pending, queued, running, retry_wait, cancel_requested, succeeded, failed, canceled, superseded]
@@ -3363,6 +3519,9 @@ components:
         administrators see both.
       required: [state, booru_instance, post_id, upload_sha256, stored_sha256, booru_md5, transformed, provenance, verified_at, staging, unresolved_reason]
       properties:
+        exact_reused: {type: boolean, description: Verified owner-visible exact byte reuse; not a new active image.}
+        resolved_asset_id: {type: string, format: uuid, description: Canonical asset when still active and visible.}
+        resolved_asset_revision: {type: integer, minimum: 1}
         state:
           type: string
           enum: [pending, uploading, uncertain, verification_pending, stored, failed, unresolved]
@@ -4588,6 +4747,10 @@ components:
       type: object
       required: [idempotency_key, job_id, state, asset_id, asset_revision, plan_version, created_at]
       properties:
+        original_filename: {type: string}
+        exact_reused: {type: boolean}
+        resolved_asset_id: {type: string, format: uuid}
+        resolved_asset_revision: {type: integer}
         idempotency_key: {type: string}
         batch: {type: [string, 'null']}
         job_id: {type: string, format: uuid}

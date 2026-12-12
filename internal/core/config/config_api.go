@@ -146,6 +146,7 @@ type APIConfig struct {
 	MetadataRefreshMinInterval time.Duration `yaml:"metadata_refresh_min_interval"`
 	// S7a (config_api_web.go): browser sessions, CORS, static UI, the Booru
 	// BFF, media artifact reads and admin system views. All off by default.
+	Docs    APIDocsConfig    `yaml:"docs"`
 	Session APISessionConfig `yaml:"session"`
 	CORS    APICORSConfig    `yaml:"cors"`
 	UI      APIUIConfig      `yaml:"ui"`

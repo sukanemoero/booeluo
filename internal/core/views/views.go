@@ -203,6 +203,10 @@ type Receipt struct {
 	PlanVersion    string            `json:"plan_version"`
 	Input          ReceiptInput      `json:"input"`
 	StorageState   string            `json:"storage_state,omitempty"`
+	OriginalFilename string `json:"original_filename,omitempty"`
+	ResolvedAssetID string `json:"resolved_asset_id,omitempty"`
+	ResolvedRevision int `json:"resolved_asset_revision,omitempty"`
+	ExactReused bool `json:"exact_reused,omitempty"`
 	CreatedAt      time.Time         `json:"created_at"`
 	Links          map[string]string `json:"links"`
 }

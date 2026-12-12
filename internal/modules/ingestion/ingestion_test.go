@@ -916,8 +916,9 @@ func TestJPEGSwappedDimensionsAccepted(t *testing.T) {
 // An uncertain send of a JPEG that Moebooru transforms: the lookup by the
 // submitted MD5 misses (the post has the stored MD5), the attempt waits
 // upload_timeout + window, the identical re-send answers 423 with the
-// existing post, and the binding is verified against the stored MD5.
-func TestUncertainTransformedJPEGResendBinds(t *testing.T) {
+// existing post. The stored MD5 cannot prove the original bytes were
+// independently preserved: retain staging for reconciliation.
+func TestUncertainTransformedJPEGResendUnresolved(t *testing.T) {
 	withCOM, plain := jpegWithComment(t)
 	e := newEnv(t, withCOM, mock.Options{Transform: func(b []byte) []byte {
 		if bytes.Equal(b, withCOM) {
@@ -933,13 +934,8 @@ func TestUncertainTransformedJPEGResendBinds(t *testing.T) {
 		t.Fatalf("uploads %d", e.uploads())
 	}
 	e.advance(resendAt)
-	if err := e.attempt(context.Background(), 3); err != nil {
-		t.Fatal(err)
-	}
-	r := assertStored(t, e, storage.ProvenanceReconciled, true)
-	if r.PostID != 1 || r.BooruMD5 != clienttest.MD5(plain) || r.BooruMD5 == clienttest.MD5(withCOM) {
-		t.Fatalf("record %+v", r)
-	}
+	failure(t, e.attempt(context.Background(), 3), jobs.CategoryPermanent, ingestion.CodeUnresolved)
+	assertUnresolved(t, e, ingestion.CodeNormalizationConflict)
 	if _, ok := e.mock.Stored(2); ok || e.uploads() != 2 || e.op().SendCount != 2 {
 		t.Fatalf("second post or wrong sends: uploads %d sends %d", e.uploads(), e.op().SendCount)
 	}
@@ -1124,5 +1120,25 @@ func TestGateBeforeResendAfterUncertainSend(t *testing.T) {
 	failure(t, e.attempt(context.Background(), 2), jobs.CategoryTransient, string(uploadsec.StateBlockedScanUnavailable))
 	if e.uploads() != 1 {
 		t.Fatalf("re-send happened while blocked: %d uploads", e.uploads())
+	}
+}
+
+// A pre-existing normalized JPEG must not be reported as an exact reuse
+// of a different input which merely normalizes to that post.
+func TestNormalizedDuplicateRetainsInput(t *testing.T) {
+	withCOM, plain := jpegWithComment(t)
+	e := newEnv(t, withCOM, mock.Options{Transform: func(b []byte) []byte {
+		if bytes.Equal(b, withCOM) {
+			return bytes.Clone(plain)
+		}
+		return b
+	}}, 3)
+	if _, err := e.mock.Upload(context.Background(), clienttest.Request(plain, "x.jpg")); err != nil {
+		t.Fatal(err)
+	}
+	failure(t, e.attempt(context.Background(), 1), jobs.CategoryPermanent, ingestion.CodeUnresolved)
+	assertUnresolved(t, e, ingestion.CodeNormalizationConflict)
+	if e.rec().StagingReleased || e.uploads() != 1 {
+		t.Fatalf("input released or repeated send: %+v", e.rec())
 	}
 }

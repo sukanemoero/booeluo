@@ -99,6 +99,8 @@ type NewJob struct {
 	// POST /v1/uploads?batch=). It is metadata, not part of the request
 	// identity: a replay returns the original job and its batch.
 	UploadBatch string
+	// OriginalFilename is display metadata only, never a path or identity.
+	OriginalFilename string
 }
 
 // Validate checks the request and its plan.
@@ -126,6 +128,7 @@ func (j NewJob) Validate() error {
 	if j.TraceID != "" && !ValidTraceID(j.TraceID) {
 		return fmt.Errorf("%w: trace id must be a lowercase UUID", ErrInvalidArgument)
 	}
+	if !ValidOriginalFilename(j.OriginalFilename){return fmt.Errorf("%w: original filename",ErrInvalidArgument)}
 	return ValidateSteps(j.Steps)
 }
 

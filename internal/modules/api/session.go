@@ -422,6 +422,10 @@ func (s *Server) outer(next http.Handler) http.Handler {
 		h.Set("Referrer-Policy", "no-referrer")
 		h.Set("X-Frame-Options", "DENY")
 		h.Set("Cross-Origin-Resource-Policy", "same-origin")
+		if isDocsPath(r.URL.Path) {
+			s.serveDocs(w, r)
+			return
+		}
 		origin := r.Header.Get("Origin")
 		allowed := origin != "" && slices.Contains(s.opts.CORSOrigins, origin)
 		if len(s.opts.CORSOrigins) > 0 {
@@ -445,7 +449,7 @@ func (s *Server) outer(next http.Handler) http.Handler {
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
-		if s.ui != nil && isUIRequest(r) {
+        if s.ui != nil && isUIRequest(r) {
 			s.serveUI(w, r)
 			return
 		}
