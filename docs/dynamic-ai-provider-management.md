@@ -43,7 +43,9 @@ Managed provider transport now binds an exact approved base URL and fixed adapte
 
 Profile drafts now support typed bounded routing and price snapshots. Static profile validation constructs the actual existing capability adapter on a non-sending managed plan client. OpenRouter routing requires a deployment-approved upstream list and deny data collection; no unrestricted fallback is enabled. Declared model capabilities are not remote evidence. Prices remain metadata until the native budget/transfer and reviewed price gates are integrated. No inference is enabled. Tests are deferred.
 
-Next: wire the durable test service, adapter validation, active release compare-and-set and rollback (activation gated until dynamic runtime is ready); then authorized management API, secret/destination policy, test service, startup/runtime and caller integration. Never expose partial implementation as live capability.
+Migration 0041 adds a durable, isolated test queue and exact dependency/credential-generation snapshots. Idempotency, global/per-principal queue limits, rate caps and claim limits are enforced across API replicas using PostgreSQL. Claims have bounded leases; an interrupted probe becomes inconclusive instead of being automatically repeated. Cancellation fences future dispatch and completion; it cannot recall an already sent request. Read status marks tests stale if any pinned draft head or credential generation changes. Terminal metadata is retained for 30 days; no paid test outcomes are handled or pruned here. Tests were added but not run.
+
+Next: wire the test runner and management routes, adapter validation, active release compare-and-set and rollback (activation gated until dynamic runtime is ready); then authorized management API, secret/destination policy, test service, startup/runtime and caller integration. Never expose partial implementation as live capability.
 
 ## Validation limits
 
