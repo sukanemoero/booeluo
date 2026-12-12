@@ -293,7 +293,10 @@ func (g *Gate) Execute(ctx context.Context, rec Recorder, spec Spec, call Call) 
 	}
 
 	jobs.ReportPhase(ctx, jobs.PhaseProviderCall)
-	info, summary, callErr := call(ctx)
+	dispatchCtx, revokePermit := withDispatchPermit(ctx, g, r, st)
+	defer revokePermit()
+	info, summary, callErr := call(dispatchCtx)
+	revokePermit()
 	if callErr == nil {
 		jobs.ReportPhase(ctx, jobs.PhaseProviderSettlement)
 	}
