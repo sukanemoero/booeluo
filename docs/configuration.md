@@ -1288,3 +1288,20 @@ the API's Booru service key. See [deployment and verification](writeback.md).
 ## Local engine and mount compatibility
 
 `CONTAINER_ENGINE` selects `docker` or `podman` in the invoking shell. Make exports the same absolute `BOOELUO_SECRETS_DIR` to Compose that secret generation uses. Do not set this path only in `.env`. `BOOELUO_SELINUX_SUDO=1` explicitly permits sudo for targeted relabeling of managed secrets and built-in shared read-only bind sources only; default is 0. Bind paths must be dedicated to the installation; missing bind paths now fail rather than creating directories. Local override files remain the operator's responsibility. See [SELinux](operations.md#selinux).
+
+## Dynamic AI management (feature branch, offline drafts only)
+
+The feature-branch admin draft and credential APIs are opt-in. They do not activate a release or change the current YAML-based runtime. The API role can start without a provider file when AI is explicitly disabled. Use the deployment-owned API configuration (not a browser-editable policy):
+
+```yaml
+api:
+  ai_management:
+    enabled: true
+    destinations:
+      - base_url: https://openrouter.ai/api/v1
+        public: true
+    # Optional; mount a protected, randomly generated 32-byte base64 key.
+    # credential_key_file: /run/secrets/ai_management_master_key
+```
+
+An empty destination allowlist denies connection saves. Private endpoints require explicit approved private IP addresses; plain HTTP is limited to explicitly approved unauthenticated literal loopback. If the credential key file is not configured, credential routes are disabled. If configured but unreadable or malformed, API startup fails instead of silently switching secret authority. See the implementation record for unverified features and remaining deployment work.

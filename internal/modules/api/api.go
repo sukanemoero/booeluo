@@ -160,6 +160,7 @@ type Stores struct {
 	Catalog SearchCatalogStore
 	// AIDrafts is optional, admin-only offline draft management.
 	AIDrafts airegistry.DraftStore
+	AICredentials airegistry.CredentialManager
 }
 
 // PrincipalConfig declares one API caller.

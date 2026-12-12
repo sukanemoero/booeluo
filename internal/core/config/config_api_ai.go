@@ -4,6 +4,8 @@ package config
 // only credential-free draft management, not provider traffic.
 type APIAIManagementConfig struct {
 	Enabled bool `yaml:"enabled"`
+	// CredentialKeyFile is an absolute protected base64 master-key file.
+	CredentialKeyFile string `yaml:"credential_key_file"`
 	Destinations []AIDestinationConfig `yaml:"destinations"`
 }
 

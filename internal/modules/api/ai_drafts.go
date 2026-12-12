@@ -64,7 +64,11 @@ func (s *Server) aiDraftError(w http.ResponseWriter, r *http.Request, err error)
 		e = newError(http.StatusConflict,"profile_incompatible","referenced draft has an incompatible binding")
 	case errors.Is(err,aiendpoint.ErrNotAllowed):
 		e = newError(http.StatusForbidden,"endpoint_not_allowed","destination or authentication is not approved")
-	case errors.Is(err,airegistry.ErrInvalidDraft), errors.Is(err,jobs.ErrInvalidArgument):
+	case errors.Is(err,airegistry.ErrCredentialMissing), errors.Is(err,airegistry.ErrCredentialRevoked):
+		e = newError(http.StatusConflict,"credential_missing","credential is missing or revoked")
+	case errors.Is(err,airegistry.ErrCredentialAuthority):
+		e = newError(http.StatusServiceUnavailable,"credential_authority_unavailable","credential authority is unavailable")
+	case errors.Is(err,airegistry.ErrCredentialInvalid), errors.Is(err,airegistry.ErrInvalidDraft), errors.Is(err,jobs.ErrInvalidArgument):
 		e = errInvalidArgument
 	case errors.Is(err,jobs.ErrRetryable):
 		e = errUnavailable
