@@ -27,6 +27,8 @@ Migration 0038 and the candidate release repository add bounded, atomic, sealed 
 
 The internal identity repository now provides transactional compare-and-set registration for all four resource kinds. Expected revision zero creates a logical identity; concurrent edits of an existing parent serialize and only the writer with the matching latest revision succeeds. Physical profile mappings check the stored fingerprint, model/connection identity, capability and document membership before inserting. These are internal registered-identity writes, not draft CRUD or HTTP management endpoints. Full capability-specific validation still belongs in the adapter-aware service. Integration cases exercise failed-create rollback, stale/concurrent edits, incompatible references and historical identity continuity. No production registry writes are wired.
 
+A read-only repeatable-read candidate projection now loads exact profile/strategy references, physical contracts, vector member roles/scopes, priority and stable registration time. The read is bounded and fails closed rather than returning an incomplete view. All projected candidates start policy-denied; the preview test explicitly supplies a synthetic trusted policy decision. This is not a live readiness or active configuration API.
+
 Next: implement transactional draft CRUD, adapter validation, active release compare-and-set and rollback (activation gated until dynamic runtime is ready); then authorized management API, secret/destination policy, test service, startup/runtime and caller integration. Never expose partial implementation as live capability.
 
 ## Validation limits
