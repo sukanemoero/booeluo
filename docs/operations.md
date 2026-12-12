@@ -368,7 +368,7 @@ Following a job: `GET /v1/jobs/<id>` shows a `metadata` object next to `storage`
 
 ## AI services
 
-AI is optional. It is enabled by `BOOELUO_AI_ENABLED=true` in `deploy/.env`, a provider file and provider key files; the first-time procedure is in [installation.md](installation.md#ai-providers) and every setting in [configuration.md](configuration.md#ai-providers). This section covers running it.
+AI is optional. The dev `.env.example` enables `BOOELUO_AI_ENABLED=true` when copied to `deploy/.env`; existing local files are not changed. A provider file and provider key files are still required; the first-time procedure is in [installation.md](installation.md#ai-providers) and every setting in [configuration.md](configuration.md#ai-providers). This section covers running it.
 
 Which service does what:
 
@@ -918,6 +918,20 @@ more permissive. New files are published add-only. On Enforcing or Permissive
 SELinux hosts the individual files receive the shared `container_file_t:s0`
 label; no recursive relabel of the entire secrets directory is required.
 
+For ordinary mounts, `deploy/bind-files.sh` now inspects the effective Compose
+model and prepares the built-in shared read-only sources before bootstrap,
+provisioning and role startup. This covers NATS, Processing and Moebooru
+configuration, PostgreSQL provisioning scripts, fixtures, ClamAV and the
+default AI provider file and key directory. On SELinux hosts, relying on
+Compose alone can leave a long-form bind labeled `user_home_t` (see
+[Compose issue #13396](https://github.com/docker/compose/issues/13396)).
+The helper checks the resulting `container_file_t:s0` label; it does not
+read the contents of keys, change DAC permissions or follow symlinks.
+Only exact built-in checkout paths qualify for automatic labeling, with
+ordinary files/directories checked individually; a custom source is reported
+but left unchanged. This is local-host preparation, not remote-daemon support.
+`doctor`, `install-plan` and `CHECK=1` remain read-only.
+
 From the repository root (with the same engine and absolute custom secrets
 path as the installation):
 
@@ -929,7 +943,10 @@ BOOELUO_SELINUX_SUDO=1 make deployment-prepare
 ```
 
 The opt-in elevates only the targeted `chcon` command, not Make, the engine,
-other shell commands or the entire repository. The secret directory must be
+other shell commands or the entire repository. `make deployment-prepare`
+prepares both managed secrets and the built-in mounts selected by the library
+and enabled AI models. Run it after creating/replacing the selected files,
+including provider configuration and keys if AI is enabled. The secret directory must be
 private and dedicated to this project. A custom mount/secret source defined
 in an override is the operator's responsibility; do not relabel system
 paths, a home directory, or unrelated service credentials. On SELinux hosts
@@ -949,7 +966,8 @@ file permissions and security context without printing a secret:
 ENGINE=${CONTAINER_ENGINE:-podman}
 $ENGINE logs --tail 100 booeluo-postgres-1
 $ENGINE logs --tail 100 booeluo-nats-1
-$ENGINE inspect booeluo-postgres-1 --format '{{json .Mounts}}'
+$ENGINE inspect booeluo-nats-1 --format '{{json .Mounts}}'
+stat -c '%a %U:%G %C %n' deploy/nats/nats-server.conf
 stat -c '%a %U:%G %C %n' "${BOOELUO_SECRETS_DIR:-deploy/secrets}/postgres_password"
 getenforce
 sudo ausearch -m AVC,USER_AVC -ts recent
