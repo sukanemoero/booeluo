@@ -29,6 +29,8 @@ The internal identity repository now provides transactional compare-and-set regi
 
 A read-only repeatable-read candidate projection now loads exact profile/strategy references, physical contracts, vector member roles/scopes, priority and stable registration time. The read is bounded and fails closed rather than returning an incomplete view. All projected candidates start policy-denied; the preview test explicitly supplies a synthetic trusted policy decision. This is not a live readiness or active configuration API.
 
+The dynamic endpoint policy module now validates a deployment-owned exact base URL allowlist without network I/O. Public and explicitly listed private address modes are separate; known metadata and special-use addresses are refused, all DNS answers are checked and dialing uses only validated numeric IPs. Unauthenticated plain HTTP is limited to explicitly approved literal loopback. The policy is not yet wired into the provider transport or send-time revocation gate; network-level egress restrictions are still required. Its standalone standard-library tests, race detector and vet passed on the local Go 1.23.2 compiler (mocked DNS and dial; no real provider call). This does not establish full SSRF, TLS or runtime acceptance.
+
 Next: implement transactional draft CRUD, adapter validation, active release compare-and-set and rollback (activation gated until dynamic runtime is ready); then authorized management API, secret/destination policy, test service, startup/runtime and caller integration. Never expose partial implementation as live capability.
 
 ## Validation limits
