@@ -38,9 +38,10 @@ type p2Runtimes struct {
 	profile         jobs.Profile
 	arts            *artifactfs.Store
 	representations []representationRuntime
+	managed *aiwire.ManagedRuntime
 }
 
-func (p *p2Runtimes) close() { _ = p.arts.Close() }
+func (p *p2Runtimes) close() { if p.managed!=nil{p.managed.Close()}; _ = p.arts.Close() }
 
 // stepCompleter adapts StepStore.CompleteStep to semanticsteps.Completer.
 type stepCompleter struct{ s *postgres.StepStore }
@@ -60,6 +61,7 @@ func (l vectorLookup) StepVector(ctx context.Context, job jobs.Job) (string, str
 
 func startP2(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool, conn *natsjs.Conn, profiles *postgres.ProfileStore,
 	opts worker.Options, log *slog.Logger) (*p2Runtimes, error) {
+	if cfg.Providers.Managed.Enabled { return startManagedP2(ctx,cfg,pool,conn,profiles,opts,log) }
 	if cfg.Providers.ArtifactRoot == "" {
 		return nil, errors.New("providers.artifact_root is required when providers.config_file is set (embed_image reads stored derivatives)")
 	}
