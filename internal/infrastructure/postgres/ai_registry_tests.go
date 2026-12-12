@@ -25,13 +25,19 @@ const testSelect=`SELECT t.id,t.actor,t.kind,t.resource_id,t.resource_revision,t
 	  WHERE dep.test_id=t.id AND (d.deleted OR d.head_revision<>dep.revision))
 	 OR t.credential_generation<>coalesce((SELECT c.generation FROM ai_registry_credentials c
 	  WHERE c.connection_id=t.connection_id AND c.connection_revision=t.connection_revision),0))
-	FROM ai_registry_tests t`
+	 ,t.fixture_id,t.allow_billable,coalesce(t.test_profile_id,''),coalesce(t.test_profile_revision,0),
+	coalesce(pr.id::text,''),coalesce(pr.budget_reservation_ref,''),coalesce(pr.estimated_usd::text,''),
+	coalesce(pr.cost_usd::text,''),coalesce(pr.cost_status,''),coalesce(pr.settlement,''),coalesce(pr.reported_model,''),coalesce(pr.duration_ms,0)
+	FROM ai_registry_tests t LEFT JOIN LATERAL (
+	 SELECT * FROM provider_requests WHERE request_class='test.inference' AND logical_id='ai-test-'||t.id::text ORDER BY created_at DESC LIMIT 1
+	) pr ON true`
 
 func readAITest(row pgx.Row)(airegistry.TestRecord,error){
 	var t airegistry.TestRecord
 	err:=row.Scan(&t.ID,&t.Actor,&t.Kind,&t.Resource.ID,&t.Resource.Revision,&t.Connection.ID,&t.Connection.Revision,
 		&t.CredentialGeneration,&t.Mode,&t.AllowExternal,&t.Discovery,&t.Status,&t.Code,&t.Models,
-		&t.CreatedAt,&t.StartedAt,&t.FinishedAt,&t.Lease,&t.Stale)
+		&t.CreatedAt,&t.StartedAt,&t.FinishedAt,&t.Lease,&t.Stale,&t.FixtureID,&t.AllowBillable,&t.TestProfile.ID,&t.TestProfile.Revision,
+		&t.ProviderRecordID,&t.ReservationID,&t.EstimatedUSD,&t.CostUSD,&t.CostStatus,&t.Settlement,&t.ObservedModel,&t.DurationMS)
 	if errors.Is(err,pgx.ErrNoRows){return airegistry.TestRecord{},airegistry.ErrTestNotFound}
 	if err!=nil{return airegistry.TestRecord{},err}
 	return t,nil
@@ -49,7 +55,7 @@ func(s *AIRegistryTestStore) EnqueueTest(ctx context.Context,r airegistry.TestRe
 		if err:=lockAITests(ctx,tx);err!=nil{return err}
 		old,err:=readAITest(tx.QueryRow(ctx,testSelect+" WHERE t.actor=$1 AND t.idempotency_key=$2",r.Actor,r.Key))
 		if err==nil{
-			if old.Kind!=r.Kind||old.Resource!=r.Resource||old.Mode!=r.Mode||old.AllowExternal!=r.AllowExternal||old.Discovery!=r.Discovery{return airegistry.ErrConflict}
+			if old.Kind!=r.Kind||old.Resource!=r.Resource||old.Mode!=r.Mode||old.AllowExternal!=r.AllowExternal||old.Discovery!=r.Discovery||old.FixtureID!=r.FixtureID||old.AllowBillable!=r.AllowBillable||old.TestProfile!=r.TestProfile{return airegistry.ErrConflict}
 			out=old;return nil
 		}
 		if !errors.Is(err,airegistry.ErrTestNotFound){return err}
@@ -64,10 +70,12 @@ func(s *AIRegistryTestStore) EnqueueTest(ctx context.Context,r airegistry.TestRe
 		// exact reference so later edits mark results stale without changing
 		// the admitted test's intent.
 		kind,ref:=r.Kind,r.Resource
+		if r.Kind==airegistry.Models&&r.Mode=="inference"{kind,ref=airegistry.Profiles,r.TestProfile}
 		var deps []airegistry.Dependency
 		for i:=0;i<4;i++{
 			d,err:=readDraft(tx.QueryRow(ctx,"SELECT kind,id,revision,definition,created_at FROM ai_registry_draft_versions WHERE kind=$1 AND id=$2 AND revision=$3",kind,ref.ID,ref.Revision))
 			if err!=nil{return err}
+			if kind==airegistry.Models&&r.Kind==airegistry.Models&&ref!=r.Resource{return airegistry.ErrIncompatible}
 			deps=append(deps,airegistry.Dependency{Kind:kind,Ref:ref})
 			if kind==airegistry.Connections{break}
 			parent,ok:=d.Definition.Dependency(kind)
@@ -88,9 +96,9 @@ func(s *AIRegistryTestStore) EnqueueTest(ctx context.Context,r airegistry.TestRe
 		if err!=nil{return err}
 		var id int64
 		err=tx.QueryRow(ctx,`INSERT INTO ai_registry_tests(actor,idempotency_key,kind,resource_id,resource_revision,
-			connection_id,connection_revision,credential_generation,mode,allow_external,discovery)
-			VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING id`,
-			r.Actor,r.Key,r.Kind,r.Resource.ID,r.Resource.Revision,ref.ID,ref.Revision,gen,r.Mode,r.AllowExternal,r.Discovery).Scan(&id)
+			connection_id,connection_revision,credential_generation,mode,allow_external,discovery,fixture_id,allow_billable,test_profile_id,test_profile_revision)
+			VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,NULLIF($14,''),NULLIF($15::bigint,0)) RETURNING id`,
+			r.Actor,r.Key,r.Kind,r.Resource.ID,r.Resource.Revision,ref.ID,ref.Revision,gen,r.Mode,r.AllowExternal,r.Discovery,r.FixtureID,r.AllowBillable,r.TestProfile.ID,r.TestProfile.Revision).Scan(&id)
 		if err!=nil{return err}
 		for _,dep:=range deps{
 			if _,err:=tx.Exec(ctx,"INSERT INTO ai_registry_test_dependencies(test_id,kind,resource_id,revision) VALUES($1,$2,$3,$4)",id,dep.Kind,dep.Ref.ID,dep.Ref.Revision);err!=nil{return err}
@@ -145,7 +153,7 @@ func(s *AIRegistryTestStore) ClaimTest(ctx context.Context)(airegistry.TestRecor
 		err:=tx.QueryRow(ctx,"SELECT id FROM ai_registry_tests WHERE status='queued' ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED").Scan(&id)
 		if errors.Is(err,pgx.ErrNoRows){return nil}
 		if err!=nil{return err}
-		if _,err:=tx.Exec(ctx,"UPDATE ai_registry_tests SET status='running',started_at=now(),lease_id=gen_random_uuid(),lease_until=now()+interval '45 seconds' WHERE id=$1",id);err!=nil{return err}
+		if _,err:=tx.Exec(ctx,"UPDATE ai_registry_tests SET status='running',started_at=now(),lease_id=gen_random_uuid(),lease_until=now()+interval '120 seconds' WHERE id=$1",id);err!=nil{return err}
 		out,err=readAITest(tx.QueryRow(ctx,testSelect+" WHERE t.id=$1",id))
 		found=err==nil
 		return err

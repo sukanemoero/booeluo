@@ -24,20 +24,44 @@ type TestRequest struct {
 	Mode string
 	AllowExternal bool
 	Discovery bool
+	FixtureID string
+	AllowBillable bool
+	TestProfile Ref
 }
 
 func(t TestRequest) Validate()error{
 	if len(t.Actor)==0||len(t.Actor)>128||!testKeyPattern.MatchString(t.Key)||!t.Resource.Valid()||!ValidID(t.Kind,t.Resource.ID){
 		return ErrInvalidDraft
 	}
-	if t.Mode!="validate"&&t.Mode!="probe"{return ErrTestMode}
-	if t.Mode=="probe"&&!t.AllowExternal{return ErrInvalidDraft}
-	if t.Mode=="validate"&&t.AllowExternal{return ErrInvalidDraft}
+	if t.Mode!="validate"&&t.Mode!="probe"&&t.Mode!="inference"{return ErrTestMode}
+	if (t.Mode!="validate")!=t.AllowExternal{return ErrInvalidDraft}
+	if t.Mode=="inference"{
+		if t.Kind==Connections || !validFixture(t.FixtureID){return ErrInvalidDraft}
+		if t.Kind==Models{if !t.TestProfile.Valid(){return ErrInvalidDraft}}else if t.TestProfile!=(Ref{}){return ErrInvalidDraft}
+	}else if t.FixtureID!=""||t.AllowBillable||t.TestProfile!=(Ref{}){return ErrInvalidDraft}
 	if t.Discovery&&(t.Kind!=Connections||t.Mode!="probe"){return ErrInvalidDraft}
 	return nil
 }
 
+func validFixture(s string)bool{
+	for _,b:=range []string{"vision","content_rating","regions","compare","embedding","semantic","affective","subject","region_embedding","enriched","rerank"}{
+		if s==b+"-standard-v1"{return true}
+	}
+	return false
+}
+
 type TestRecord struct {
+	FixtureID string `json:"fixture_id,omitempty"`
+	AllowBillable bool `json:"allow_billable"`
+	TestProfile Ref `json:"test_profile"`
+	ProviderRecordID string `json:"provider_record_id,omitempty"`
+	ReservationID string `json:"reservation_id,omitempty"`
+	EstimatedUSD string `json:"estimated_usd,omitempty"`
+	CostUSD string `json:"cost_usd,omitempty"`
+	CostStatus string `json:"cost_status,omitempty"`
+	Settlement string `json:"settlement,omitempty"`
+	ObservedModel string `json:"observed_model,omitempty"`
+	DurationMS int64 `json:"duration_ms,omitempty"`
 	ID int64 `json:"test_id"`
 	Actor string `json:"actor"`
 	Kind Kind `json:"resource_type"`

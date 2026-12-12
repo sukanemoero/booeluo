@@ -33,6 +33,9 @@ type aiTestBody struct{
 	ExpectedRevision int64 `json:"expected_revision"`
 	Mode string `json:"mode"`
 	AllowExternal bool `json:"allow_external,omitempty"`
+	FixtureID string `json:"fixture_id,omitempty"`
+	AllowBillable bool `json:"allow_billable,omitempty"`
+	TestProfile airegistry.Ref `json:"test_profile,omitempty"`
 }
 
 func(b *aiTestBody) UnmarshalJSON(raw []byte)error{
@@ -57,7 +60,7 @@ func(s *Server) enqueueAITest(w http.ResponseWriter,r *http.Request,p *principal
 	keys:=r.Header.Values("Idempotency-Key")
 	if len(keys)!=1{s.writeError(w,r,errInvalidArgument);return}
 	if discovery&&body.Mode!="probe"{s.writeError(w,r,errInvalidArgument);return}
-	req:=airegistry.TestRequest{Actor:p.name,Key:keys[0],Kind:kind,Resource:airegistry.Ref{ID:r.PathValue("id"),Revision:body.ExpectedRevision},Mode:body.Mode,AllowExternal:body.AllowExternal,Discovery:discovery}
+	req:=airegistry.TestRequest{Actor:p.name,Key:keys[0],Kind:kind,Resource:airegistry.Ref{ID:r.PathValue("id"),Revision:body.ExpectedRevision},Mode:body.Mode,AllowExternal:body.AllowExternal,Discovery:discovery,FixtureID:body.FixtureID,AllowBillable:body.AllowBillable,TestProfile:body.TestProfile}
 	result,created,err:=s.st.AITests.EnqueueTest(r.Context(),req)
 	if err!=nil{s.aiDraftError(w,r,err);return}
 	status:=http.StatusAccepted

@@ -4376,8 +4376,11 @@ components:
       required: [expected_revision, mode]
       properties:
         expected_revision: {type: integer, format: int64, minimum: 1}
-        mode: {type: string, enum: [validate, probe]}
+        mode: {type: string, enum: [validate, probe, inference]}
         allow_external: {type: boolean, default: false}
+        fixture_id: {type: string, pattern: '^[a-z_]+-standard-v1$'}
+        allow_billable: {type: boolean, default: false}
+        test_profile: {$ref: '#/components/schemas/AIRegistryRef'}
     AITestRecord:
       type: object
       required: [test_id, actor, resource_type, resource, connection, credential_generation, mode, allow_external, discovery, status, stale, created_at]
@@ -4388,9 +4391,20 @@ components:
         resource: {$ref: '#/components/schemas/AIRegistryRef'}
         connection: {$ref: '#/components/schemas/AIRegistryRef'}
         credential_generation: {type: integer, format: int64}
-        mode: {type: string, enum: [validate, probe]}
+        mode: {type: string, enum: [validate, probe, inference]}
         allow_external: {type: boolean}
         discovery: {type: boolean}
+        fixture_id: {type: string}
+        allow_billable: {type: boolean}
+        test_profile: {type: object}
+        provider_record_id: {type: string}
+        reservation_id: {type: string}
+        estimated_usd: {type: string}
+        cost_usd: {type: string}
+        cost_status: {type: string}
+        settlement: {type: string}
+        observed_model: {type: string}
+        duration_ms: {type: integer, format: int64}
         status: {type: string, enum: [queued, running, passed, failed, inconclusive, canceled]}
         code: {type: string}
         models: {type: array, maxItems: 100, items: {type: string}}
