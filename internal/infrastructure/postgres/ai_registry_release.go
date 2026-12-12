@@ -124,37 +124,44 @@ func (s *AIRegistryReleaseStore) CreateCandidate(ctx context.Context, r Candidat
 	}
 	var revision int64
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		if err := tx.QueryRow(ctx, "INSERT INTO ai_registry_releases (actor) VALUES ($1) RETURNING revision", r.Actor).Scan(&revision); err != nil {
-			return err
-		}
-		for _, p := range r.Profiles {
-			if _, err := tx.Exec(ctx,
-				"INSERT INTO ai_registry_release_profiles (release_revision, profile_id, profile_revision, binding, priority) VALUES ($1,$2,$3,$4,$5)",
-				revision, p.Profile.ID, p.Profile.Revision, p.Binding, p.Priority); err != nil {
-				return err
-			}
-		}
-		for _, v := range r.Strategies {
-			if _, err := tx.Exec(ctx,
-				"INSERT INTO ai_registry_release_strategies (release_revision, strategy_id, strategy_revision, binding, primary_profile_id, primary_profile_revision) VALUES ($1,$2,$3,$4,$5,$6)",
-				revision, v.Strategy.ID, v.Strategy.Revision, v.Binding, v.Primary.ID, v.Primary.Revision); err != nil {
-				return err
-			}
-		}
-		for _, b := range r.Bindings {
-			pid, prev := nullableRegistryRef(b.Default.Profile)
-			sid, srev := nullableRegistryRef(b.Default.Strategy)
-			if _, err := tx.Exec(ctx,
-				"INSERT INTO ai_registry_release_bindings (release_revision, binding, profile_id, profile_revision, strategy_id, strategy_revision, auto_first) VALUES ($1,$2,$3,$4,$5,$6,$7)",
-				revision, b.Binding, pid, prev, sid, srev, b.AutoFirst); err != nil {
-				return err
-			}
-		}
-		_, err := tx.Exec(ctx, "UPDATE ai_registry_releases SET sealed = true WHERE revision = $1", revision)
+		var err error
+		revision, err = createCandidateTx(ctx, tx, r)
 		return err
 	})
 	if err != nil {
 		return 0, fmt.Errorf("postgres: create AI candidate release: %w", err)
 	}
 	return revision, nil
+}
+
+func createCandidateTx(ctx context.Context, tx pgx.Tx, r CandidateRelease) (int64, error) {
+	var revision int64
+	if err := tx.QueryRow(ctx, "INSERT INTO ai_registry_releases (actor) VALUES ($1) RETURNING revision", r.Actor).Scan(&revision); err != nil {
+		return 0, err
+	}
+	for _, p := range r.Profiles {
+		if _, err := tx.Exec(ctx,
+			"INSERT INTO ai_registry_release_profiles (release_revision, profile_id, profile_revision, binding, priority) VALUES ($1,$2,$3,$4,$5)",
+			revision, p.Profile.ID, p.Profile.Revision, p.Binding, p.Priority); err != nil {
+			return 0, err
+		}
+	}
+	for _, v := range r.Strategies {
+		if _, err := tx.Exec(ctx,
+			"INSERT INTO ai_registry_release_strategies (release_revision, strategy_id, strategy_revision, binding, primary_profile_id, primary_profile_revision) VALUES ($1,$2,$3,$4,$5,$6)",
+			revision, v.Strategy.ID, v.Strategy.Revision, v.Binding, v.Primary.ID, v.Primary.Revision); err != nil {
+			return 0, err
+		}
+	}
+	for _, b := range r.Bindings {
+		pid, prev := nullableRegistryRef(b.Default.Profile)
+		sid, srev := nullableRegistryRef(b.Default.Strategy)
+		if _, err := tx.Exec(ctx,
+			"INSERT INTO ai_registry_release_bindings (release_revision, binding, profile_id, profile_revision, strategy_id, strategy_revision, auto_first) VALUES ($1,$2,$3,$4,$5,$6,$7)",
+			revision, b.Binding, pid, prev, sid, srev, b.AutoFirst); err != nil {
+			return 0, err
+		}
+	}
+	_, err := tx.Exec(ctx, "UPDATE ai_registry_releases SET sealed = true WHERE revision = $1", revision)
+	return revision, err
 }
