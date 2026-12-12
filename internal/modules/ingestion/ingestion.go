@@ -159,6 +159,9 @@ const (
 	// PNG byte-identical — or dimensions that differ from the staged
 	// image's).
 	CodeContentMismatch = "booru_content_mismatch"
+	// A duplicate or ambiguous response with changed bytes does not establish
+	// that the original input was stored independently. Keep it for reconciliation.
+	CodeNormalizationConflict = "booru_normalization_conflict"
 	CodeOriginalInvalid = "booru_original_unverifiable"
 	CodeAttemptsSpent   = "attempts_exhausted"
 	// CodeSecurityMismatch: the bytes read do not match the subject the
@@ -603,6 +606,13 @@ func (a *attempt) verify(ctx context.Context, postID int64, prov storage.Provena
 	// Moebooru reports them swapped for EXIF orientations 5-8.
 	if a.format == media.PNG && c.StoredSHA256 != a.in.UploadSHA256 {
 		return nil, a.unresolved(ctx, CodeContentMismatch, "the stored PNG differs from the submitted bytes", nil)
+	}
+	// Only an observed new-post response permits the existing transformed
+	// JPEG path. A duplicate or ambiguous lookup/resend cannot prove that
+	// the original input was preserved merely by matching dimensions/MD5.
+	// The observation code survives a crash before the storage commit.
+	if c.StoredSHA256 != a.in.UploadSHA256 && prov != storage.ProvenanceCreated && a.op.ErrorCode != CodeUploaded {
+		return nil, a.unresolved(ctx, CodeNormalizationConflict, "the existing post differs from the submitted bytes; independent preservation is unverified", nil)
 	}
 	if !a.dimensionsMatch(p.Width, p.Height) {
 		return nil, a.unresolved(ctx, CodeContentMismatch, "the identified post's dimensions differ from the submitted image", nil)

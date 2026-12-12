@@ -228,6 +228,9 @@ paths:
           (default 168h), so it can still be retried once the cause is
           fixed (`staging: discarded`; a retry is then
           `422 input_invalidated`).
+          A duplicate or ambiguous upstream result whose stored SHA-256 differs
+          from the submitted SHA-256 is unresolved (normalization conflict),
+          not a verified exact duplicate; the staged input is retained.
           No tags are sent to the Booru; `rating` and `source` are
           not supported yet (`400 unknown_parameter`). Requires the storage
           plan to be enabled on the server (`400 plan_unavailable`
