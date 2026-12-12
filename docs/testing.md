@@ -298,7 +298,7 @@ origins and suppressions as audit records, without activating old requests.
 
 Run `make test-deployment-unit` first on a Linux host with Bash, GNU tools, make and jq; no Docker/Podman daemon or Go is needed. The secret, core startup, AI recovery and lifecycle tests use disposable files and fake engines. This verifies orchestration and refusal paths, not the actual Compose provider or real service startup.
 
-Run `make test-deployment CONTAINER_ENGINE=docker` and `make test-deployment CONTAINER_ENGINE=podman`. These require the selected Compose provider; the host-only secret-file tests simulate SELinux and exercise add-only generation, permissions, labeling failure and concurrency. For each engine, in a disposable project and normal networking/healthcheck environment, run `BOOELUO_BOOTSTRAP_LIVE_PROJECT=booeluo-deploy-test-<unique> make test-deployment-live CONTAINER_ENGINE=<engine>`. The test uses real PostgreSQL/NATS, verifies ordinary reruns, count-change refusal and explicit recovery, and tears down only its test projects. The CI matrix exercises both engines; the hosted runner is not evidence of SELinux Enforcing acceptance. See [Operations](operations.md#selinux).
+Run `make test-deployment CONTAINER_ENGINE=docker` and `make test-deployment CONTAINER_ENGINE=podman`. These require the selected Compose provider; the host-only secret-file tests simulate SELinux and exercise add-only generation, permissions, labeling failure and concurrency. The bind-file tests simulate effective Compose mounts and verify service scoping, shared labels, idempotency, failure, symlink/hardlink refusal, custom-mount exclusion and remote Docker refusal. For each engine, in a disposable project and normal networking/healthcheck environment, run `BOOELUO_BOOTSTRAP_LIVE_PROJECT=booeluo-deploy-test-<unique> make test-deployment-live CONTAINER_ENGINE=<engine>`. The test uses real PostgreSQL/NATS, verifies ordinary reruns, count-change refusal and explicit recovery, and tears down only its test projects. The CI matrix exercises both engines; the hosted runner is not evidence of SELinux Enforcing acceptance. See [Operations](operations.md#selinux).
 
 The full Docker lifecycle gate is separate:
 
@@ -307,5 +307,21 @@ make test-deployment-stack CONTAINER_ENGINE=docker
 ```
 
 It needs Docker Compose, Buildx, jq, curl, Python 3, free loopback ports 18580/55480/54480 (override with `DEPLOY_LIVE_API_PORT`, `DEPLOY_LIVE_PG_PORT`, `DEPLOY_LIVE_NATS_PORT`) and enough RAM/disk for builds, Moebooru and ClamAV. It uses a randomly named disposable project, separate image tags, an empty Compose env file, private secrets and a test-only config with AI and writeback disabled. It checks install, real scanner/Booru/metadata readiness, a unique generated PNG through `p1-storage-v2`, stored bytes and metadata, original read-back, reinstall refusal, stop/start and durable job/original/credential preservation. Its cleanup is scoped to that test project; `DEPLOY_LIVE_KEEP=1` keeps the test stack for inspection. The production lifecycle never removes volumes. No real provider call is made. The workflow also triggers on role/build source changes, not just deployment files.
+
+For Fedora Docker with SELinux Enforcing, use a fresh dedicated checkout
+(not an operator's library) and run the same full-stack acceptance with its
+explicit SELinux gate:
+
+~~~bash
+getenforce
+DEPLOY_LIVE_REQUIRE_SELINUX=1 BOOELUO_SELINUX_SUDO=1 make test-deployment-stack CONTAINER_ENGINE=docker
+~~~
+
+The gate refuses non-Enforcing hosts, Docker without SELinux integration and
+a previously prepared NATS configuration. It verifies the managed labels
+after the normal install, without disabling enforcement or bypassing scanning.
+Omit the sudo opt-in if the current user is allowed to label the files.
+A real Fedora run is required; the hosted Ubuntu CI and simulated tests
+are not substitutes.
 
 Record actual results in [Acceptance](acceptance.md). A new test definition is not a passing test. Full Podman storage acceptance, Enforcing SELinux, external topology, scanner rejection/failed-upload recovery, real/mock AI, writeback and verified backup/restore drills remain separate gates. Never point destructive fault tests at a live collection.

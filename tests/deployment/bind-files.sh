@@ -64,13 +64,13 @@ run nats db-provision
 [ "$(wc -l <"$LABEL_LOG")" = 3 ]
 grep -Fxq "$PWD/deploy/nats/nats-server.conf" "$LABEL_LOG"
 grep -Fxq "$PWD/deploy/postgres/provision.sh" "$LABEL_LOG"
-! grep -q providers.yaml "$LABEL_LOG"
+if grep -q providers.yaml "$LABEL_LOG"; then echo 'unexpected label or private content' >&2; exit 1; fi
 run nats db-provision
 [ "$(wc -l <"$LABEL_LOG")" = 3 ]
 run >"$TMP/output" 2>&1
 grep -Fxq "$PWD/deploy/secrets/ai/key" "$LABEL_LOG"
-! grep -Fxq "$TMP/external.conf" "$LABEL_LOG"
-! grep -Fq 'private-fixture-value' "$TMP/output"
+if grep -Fxq "$TMP/external.conf" "$LABEL_LOG"; then echo 'unexpected label or private content' >&2; exit 1; fi
+if grep -Fq 'private-fixture-value' "$TMP/output"; then echo 'unexpected label or private content' >&2; exit 1; fi
 grep -Fq 'custom source' "$TMP/output"
 bad missing-service
 grep -Fq 'selected service missing' "$TMP/error"
@@ -104,5 +104,5 @@ bad nats
 grep -Fq 'missing bind source' "$TMP/error"
 CONTAINER_ENGINE=docker DOCKER_HOST=tcp://remote:2375 bad nats
 grep -Fq 'non-local Docker context' "$TMP/error"
-! grep -Fq 'private-fixture-value' "$TMP/error"
+if grep -Fq 'private-fixture-value' "$TMP/error"; then echo 'unexpected label or private content' >&2; exit 1; fi
 echo 'bind-files: PASS (selected model, idempotency, scoped relabel, failure, sudo, symlink/hardlink, remote)'

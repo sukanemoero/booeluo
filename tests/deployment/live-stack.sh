@@ -5,6 +5,19 @@ set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 [[ ${CONTAINER_ENGINE:-docker} == docker ]] || { echo 'live-stack: this full-stack gate currently supports Docker only' >&2; exit 2; }
 for c in docker make jq curl python3; do command -v "$c" >/dev/null; done
+selinux=Disabled
+if command -v getenforce >/dev/null 2>&1; then selinux=$(getenforce); fi
+case "${DEPLOY_LIVE_REQUIRE_SELINUX:-0}" in 0|1) ;; *) echo 'invalid DEPLOY_LIVE_REQUIRE_SELINUX' >&2; exit 2;; esac
+if [[ "${DEPLOY_LIVE_REQUIRE_SELINUX:-0}" == 1 ]]; then
+  [[ "$selinux" == Enforcing ]] || { echo 'live-stack: SELinux Enforcing required' >&2; exit 2; }
+  docker info --format '{{json .SecurityOptions}}' | jq -e 'any(.[]; contains("name=selinux"))' >/dev/null ||
+    { echo 'live-stack: Docker SELinux integration required' >&2; exit 2; }
+  # Require a fresh disposable checkout so the test actually exercises
+  # relabeling rather than accepting a pre-labeled NATS source.
+  case "$(stat -c %C deploy/nats/nats-server.conf)" in
+    *:container_file_t:s0) echo 'live-stack: use a fresh checkout with an unprepared NATS config' >&2; exit 2;;
+  esac
+fi
 work=$(mktemp -d "${TMPDIR:-/tmp}/booeluo-deployment-live.XXXXXX")
 chmod 700 "$work"
 suffix=$(od -An -N6 -tx1 /dev/urandom | tr -d ' \n')
@@ -17,6 +30,12 @@ nats_port=${DEPLOY_LIVE_NATS_PORT:-54480}
 cp deploy/config/booeluo.compose.yaml "$work/config.yaml"
 # Test fixtures only; no automatic writeback even if the default changes.
 printf '\nwriteback:\n  enabled: false\n' >> "$work/config.yaml"
+# This test-only external config is not an automatically managed bind.
+if [[ "$selinux" == Enforcing || "$selinux" == Permissive ]]; then
+  label_cmd=(chcon)
+  [[ "${BOOELUO_SELINUX_SUDO:-0}" != 1 ]] || label_cmd=(sudo chcon)
+  "${label_cmd[@]}" -h -t container_file_t -l s0 -- "$work/config.yaml"
+fi
 
 # Drop every operator's Make/Compose/BOOELUO setting; all operations use the
 # same Docker endpoint and explicitly isolated project, config and secrets.
@@ -29,7 +48,7 @@ isolated() {
   env -i PATH="$PATH" HOME="$HOME" "${docker_env[@]}" \
     COMPOSE_PROJECT_NAME="$project" BOOELUO_BOOTSTRAP_STATE="$work/state" \
     BOOELUO_SECRETS_DIR="$work/secrets" BOOELUO_CONFIG_FILE="$work/config.yaml" \
-    BOOELUO_AI_ENABLED=false BOOELUO_IMAGE_TAG="$tag" BOOELUO_MOEBOORU_IMAGE_TAG="$tag" \
+    BOOELUO_AI_ENABLED=false BOOELUO_API_UPLOADS_DEFAULT_PLAN=p1-storage-v2 BOOELUO_SELINUX_SUDO="${BOOELUO_SELINUX_SUDO:-0}" BOOELUO_IMAGE_TAG="$tag" BOOELUO_MOEBOORU_IMAGE_TAG="$tag" \
     BOOELUO_API_HOST_PORT="$api_port" BOOELUO_POSTGRES_HOST_PORT="$pg_port" \
     BOOELUO_NATS_HOST_PORT="$nats_port" BOOELUO_BOORU_DB_ADMIN_SECRET=postgres_password "$@"
 }
@@ -69,6 +88,17 @@ cleanup() {
 }
 trap cleanup EXIT
 mk install INSTALL_CONFIRM=1 POSTGRES_INSTANCES=1 NATS_INSTANCES=1 DEPLOY_WAIT_TIMEOUT=600
+if [[ "${DEPLOY_LIVE_REQUIRE_SELINUX:-0}" == 1 ]]; then
+  for p in deploy/nats/nats-server.conf deploy/postgres/provision.sh \
+      deploy/moebooru/booeluo.booru.compose.yaml deploy/clamav/clamd.conf \
+      deploy/clamav/freshclam.conf deploy/clamav/reload-after-update.sh \
+      testdata/fixtures/images/gradient-4x4.ppm; do
+    case "$(stat -c %C -- "$p")" in
+      *:container_file_t:s0) ;; *) fail "unexpected SELinux label: $p";;
+    esac
+  done
+  [[ "$(getenforce)" == Enforcing ]] || fail 'SELinux enforcement changed'
+fi
 wait_verify() {
   local i
   for ((i=0; i<60; i++)); do
