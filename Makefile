@@ -48,6 +48,7 @@ DEPLOY_APP_SECRETS := api_admin_token api_client_token moebooru_service_api_key
 DEPLOY_BASE_SECRETS := $(DEPLOY_INFRA_SECRETS) $(DEPLOY_APP_SECRETS)
 DEPLOY_EXTRA_SECRETS := booru_postgres_password moebooru_secret_key_base moebooru_password_salt moebooru_owner_password moebooru_app_password moebooru_admin_password
 SECRET_FILES = bash deploy/secret-files.sh
+BIND_FILES = CONTAINER_ENGINE='$(CONTAINER_ENGINE)' bash deploy/bind-files.sh
 PREPARE_SERVICE_KEY = $(SECRET_FILES) prepare '$(SECRETS_DIR)' moebooru_service_api_key
 PREPARE_OPTIONAL_SECRETS = $(SECRET_FILES) prepare-existing '$(SECRETS_DIR)' booru_postgres_password moebooru_service_api_key
 # Host paths of the provider file and the provider key directory, as seen
@@ -144,6 +145,7 @@ test:
 .PHONY: test-deployment-unit test-deployment test-deployment-live test-deployment-stack deployment-prepare bootstrap-recover
 test-deployment-unit:
 	bash tests/deployment/secret-files.sh
+	bash tests/deployment/bind-files.sh
 	bash tests/deployment/core-startup.sh
 	bash tests/deployment/runtime-startup.sh
 	bash tests/deployment/lifecycle.sh
@@ -292,11 +294,11 @@ compose-up-secrets:
 	@$(SECRET_FILES) prepare '$(SECRETS_DIR)' $(CORE_REQUIRED_SECRETS) || { echo 'compose-up: run make bootstrap-plan and make bootstrap for new local infrastructure; restore existing or supply external credentials. Never regenerate a live password.' >&2; exit 1; }
 	@$(MAKE) application-secrets-init
 
-# Recheck managed individual file-backed secrets after rotation or restore.
-# Does not read their contents or create missing files. SELinux relabeling
-# is restricted to these files; user-defined external mounts stay explicit.
+# Recheck managed secrets and built-in shared bind sources after replacement.
+# Custom/external sources remain the operator's responsibility.
 deployment-prepare:
 	@$(SECRET_FILES) prepare-existing '$(SECRETS_DIR)' $(DEPLOY_BASE_SECRETS) $(DEPLOY_EXTRA_SECRETS)
+	@COMPOSE_PROFILES='$(LIBRARY_PROFILES)$(comma)provision' $(BIND_FILES) -- $(LIBRARY_COMPOSE)
 
 # Builds the role images (explicit tags, never latest) and starts the stack:
 # bundled PostgreSQL and NATS (COMPOSE_PROFILES, default "bundled"), the
@@ -323,6 +325,7 @@ compose-up:
 	$(GATE_CORE)
 	$(if $(BOOTSTRAP_RECORDED),@$(MAKE) bootstrap-check)
 	@$(MAKE) compose-up-secrets
+	@COMPOSE_PROFILES='$(CORE_PROFILES)' $(BIND_FILES) -- $(CORE_COMPOSE)
 	@$(MAKE) processing-db-preflight
 	@$(PREPARE_OPTIONAL_SECRETS)
 ifeq ($(AI_ENABLED),true)
@@ -425,6 +428,7 @@ ai-require-secrets:
 ai-preflight:
 	@$(MAKE) compose-up-secrets
 	@$(MAKE) ai-require-file
+	@COMPOSE_PROFILES='$(UP_PROFILES)' $(BIND_FILES) -- $(COMPOSE)
 	@test -d '$(AI_SECRETS_HOST)' || { echo "ai: the provider key directory $(AI_SECRETS_HOST) does not exist: create it (mode 0755) and put the key files there, or unset BOOELUO_AI_SECRETS_DIR to use $(SECRETS_DIR)/ai (make application-secrets-init)" >&2; exit 1; }
 	@test -s '$(SECRETS_DIR)/moebooru_service_api_key' || { echo "ai: $(SECRETS_DIR)/moebooru_service_api_key is missing: worker-attributes (profile semantic) reads stored originals through Moebooru. Run make booru-secrets-init, then set up Moebooru (docs/booru.md)" >&2; exit 1; }
 	@$(PREPARE_SERVICE_KEY)
@@ -434,13 +438,16 @@ ai-preflight:
 	done
 
 ai-check: ai-require-file ai-require-secrets
+	@COMPOSE_PROFILES='$(UP_PROFILES)' $(BIND_FILES) migrate -- $(AI_COMPOSE)
 	$(if $(AI_ON),,@echo "ai-check: BOOELUO_AI_ENABLED is not true: validating $(AI_CONFIG_HOST) only; nothing uses it until AI is enabled")
 	COMPOSE_PROFILES=$(UP_PROFILES) $(AI_COMPOSE) run --build --rm --no-deps migrate -ai-check
 
 ai-status: ai-require-enabled ai-require-file ai-require-secrets
+	@COMPOSE_PROFILES='$(UP_PROFILES)' $(BIND_FILES) migrate -- $(COMPOSE)
 	COMPOSE_PROFILES=$(UP_PROFILES) $(COMPOSE) run --rm --no-deps migrate -budget-status
 
 ai-unresolved: ai-require-enabled ai-require-file ai-require-secrets
+	@COMPOSE_PROFILES='$(UP_PROFILES)' $(BIND_FILES) migrate -- $(COMPOSE)
 	COMPOSE_PROFILES=$(UP_PROFILES) $(COMPOSE) run --rm --no-deps migrate -budget-unresolved
 
 ifneq ($(CHECK),1)
@@ -457,6 +464,7 @@ endif
 ifneq ($(CHECK),1)
 ai-recreate: ai-require-enabled
 	$(GATE_AI)
+	@COMPOSE_PROFILES='$(UP_PROFILES)' $(BIND_FILES) -- $(COMPOSE)
 	COMPOSE_PROFILES=$(UP_PROFILES) $(COMPOSE) up -d --build $(DEPLOY_WAIT) --no-deps --force-recreate api worker-embedding worker-attributes worker-vision
 	@$(AI_NOTE)
 endif
@@ -508,6 +516,7 @@ bootstrap-check:
 ifneq ($(CHECK),1)
 ingestion-up:
 	$(GATE_INGESTION)
+	@COMPOSE_PROFILES='$(call BOORU_PROFILES,booru$(comma)ingestion)' $(BIND_FILES) -- $(BOORU_COMPOSE)
 	@test -s '$(SECRETS_DIR)/moebooru_service_api_key' || { echo "ingestion: $(SECRETS_DIR)/moebooru_service_api_key is missing (make booru-secrets-init, docs/booru.md)"; exit 1; }
 	@$(PREPARE_SERVICE_KEY)
 	@$(PREPARE_OPTIONAL_SECRETS)
@@ -536,6 +545,7 @@ endif
 ifneq ($(CHECK),1)
 metadata-up:
 	$(GATE_METADATA)
+	@COMPOSE_PROFILES='$(call BOORU_PROFILES,booru$(comma)metadata)' $(BIND_FILES) -- $(BOORU_COMPOSE)
 	@test -s '$(SECRETS_DIR)/moebooru_service_api_key' || { echo "metadata: $(SECRETS_DIR)/moebooru_service_api_key is missing (make booru-secrets-init, docs/booru.md)"; exit 1; }
 	@$(PREPARE_SERVICE_KEY)
 	@$(PREPARE_OPTIONAL_SECRETS)
