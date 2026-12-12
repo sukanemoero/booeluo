@@ -31,6 +31,8 @@ func aiDraftRoutes() []routeSpec {
 			{http.MethodGet, path+"/{id}", (*Server).getAIDraft},
 			{http.MethodPatch, path+"/{id}", (*Server).saveAIDraft},
 			{http.MethodDelete, path+"/{id}", (*Server).deleteAIDraft},
+			{http.MethodGet,path+"/{id}/revisions",(*Server).listAIRevisions},
+			{http.MethodGet,path+"/{id}/dependencies",(*Server).getAIDependencies},
 		} {
 			routes = append(routes, routeSpec{spec.method,spec.path,authAdmin,false,
 				func(s *Server,w http.ResponseWriter,r *http.Request,p *principal) {

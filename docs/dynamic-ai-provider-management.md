@@ -131,3 +131,23 @@ An older binary rollback requires draining managed-profile work before
 reverting binaries. Back up PostgreSQL and the credential authority key
 together. Never delete old profile, space, release or ledger history to
 make a rollback appear to work.
+
+
+The admin readiness, runtime and client-count observations expose local
+configuration/role state without probing providers. The usage page reads
+all native accounts with an account-ID cursor. Revision and dependency
+endpoints expose bounded historical metadata and advisory deletion
+eligibility; mutations recheck dependencies transactionally. The claim
+guard rejects an older static worker before it spends an attempt on a
+managed execution ID. This is an additional rollout fence, not a verified
+mixed-version deployment guarantee.
+
+Remaining implementation limits: legacy YAML import into an initial
+registry release is not automated; preserve legacy definitions or drain
+legacy work. A model inference test requires an explicit reviewed profile
+revision, rather than guessing a runnable template. Runtime client
+inspection currently reports safe per-instance aggregate counts, not
+per-endpoint cache entries. No optional remote idle-eviction endpoint.
+No full build or acceptance tests have been run in this implementation
+round. The branch is an implementation candidate for a disposable test
+stack, not a release-ready build.

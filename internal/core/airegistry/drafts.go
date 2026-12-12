@@ -133,8 +133,8 @@ type Definition struct {
 }
 
 type Dependency struct {
-	Kind Kind
-	Ref Ref
+	Kind Kind `json:"kind"`
+	Ref Ref `json:"ref"`
 }
 
 // Validate checks the offline structural shape only. Connection endpoints

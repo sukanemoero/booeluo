@@ -66,3 +66,30 @@ func(s *ManagedStatus) AIStatus(ctx context.Context)(views.AIStatus,error){
     for _,id:=range ids{out.Budget=append(out.Budget,accounts[id])}
     return out,nil
 }
+
+func(s *ManagedStatus) BudgetUsage(ctx context.Context,after string,limit int)([]views.AIBudget,string,error){
+	if limit<1||limit>100||(after!=""&&!budget.ValidAccountID(after)){return nil,"",airegistry.ErrInvalidDraft}
+	rows,err:=s.Pool.Query(ctx,"SELECT id FROM budget_accounts WHERE id>$1 ORDER BY id LIMIT $2",after,limit+1)
+	if err!=nil{return nil,"",err}
+	var ids []string
+	for rows.Next(){var id string;if err:=rows.Scan(&id);err!=nil{rows.Close();return nil,"",err};ids=append(ids,id)}
+	err=rows.Err();rows.Close();if err!=nil{return nil,"",err}
+	next:="";if len(ids)>limit{ids=ids[:limit];next=ids[len(ids)-1]}
+	items:=[]views.AIBudget{}
+	for _,id:=range ids{
+		b:=views.AIBudget{Account:id}
+		ledger,e:=postgres.NewBudgetLedger(s.Pool,id)
+		if e==nil{
+			ls,e:=ledger.Status(ctx)
+			if e==nil{
+				b.CapUSD,b.SettledUSD,b.ReservedUSD,b.UnresolvedUSD,b.RemainingUSD=ls.CapUSD,ls.SettledUSD,ls.InFlightReservedUSD,ls.UnresolvedUSD,ls.RemainingTotalUSD
+				b.Attempts,b.MaxAttempts=ls.Attempts,ls.MaxAttempts
+				b.OpenReservations,b.UnknownReservations=len(ls.OpenPaidReservations),len(ls.UnknownReservations)
+				b.Available=ls.RemainingAttempts>0&&!isZeroMoney(ls.RemainingTotalUSD)
+			}
+		}
+		if !b.Available{b.BlockedReason="native ledger unavailable or limit reached"}
+		items=append(items,b)
+	}
+	return items,next,nil
+}

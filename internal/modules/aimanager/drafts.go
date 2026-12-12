@@ -35,3 +35,12 @@ func (s *Drafts) SaveDraft(ctx context.Context, kind airegistry.Kind, id string,
 	}
 	return s.DraftStore.SaveDraft(ctx, kind, id, expected, d, m)
 }
+
+func(s *Drafts) ListRevisions(ctx context.Context,k airegistry.Kind,id string,before int64,limit int)(airegistry.RevisionPage,error){
+	port,ok:=s.DraftStore.(airegistry.Inspector);if !ok{return airegistry.RevisionPage{},airegistry.ErrNotConfigured}
+	return port.ListRevisions(ctx,k,id,before,limit)
+}
+func(s *Drafts) Dependencies(ctx context.Context,k airegistry.Kind,id string,limit int)(airegistry.DependencyReport,error){
+	port,ok:=s.DraftStore.(airegistry.Inspector);if !ok{return airegistry.DependencyReport{},airegistry.ErrNotConfigured}
+	return port.Dependencies(ctx,k,id,limit)
+}

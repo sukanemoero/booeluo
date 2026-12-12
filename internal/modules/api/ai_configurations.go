@@ -21,6 +21,10 @@ func aiConfigurationRoutes()[]routeSpec{
 		{http.MethodPost,"/v1/ai/resolve",authAdmin,false,(*Server).previewAIConfiguration},
 		{http.MethodGet,"/v1/ai/configurations/history",authAdmin,false,(*Server).listAIConfigurations},
         {http.MethodGet,"/v1/ai/configurations/active",authAdmin,false,(*Server).activeAIConfiguration},
+        {http.MethodGet,"/v1/ai/readiness",authAdmin,false,(*Server).managedReadiness},
+        {http.MethodGet,"/v1/ai/runtime",authAdmin,false,(*Server).activeAIConfiguration},
+        {http.MethodGet,"/v1/ai/runtime/clients",authAdmin,false,(*Server).managedClientCounts},
+        {http.MethodGet,"/v1/ai/usage",authAdmin,false,(*Server).managedUsage},
         {http.MethodPost,"/v1/ai/configurations/activate",authAdmin,false,func(s *Server,w http.ResponseWriter,r *http.Request,p *principal){s.publishAIConfiguration(w,r,p,false)}},
         {http.MethodPost,"/v1/ai/configurations/rollback",authAdmin,false,func(s *Server,w http.ResponseWriter,r *http.Request,p *principal){s.publishAIConfiguration(w,r,p,true)}},
 	}

@@ -454,16 +454,16 @@ ai-preflight:
 
 .PHONY: ai-managed-directory ai-managed-key-init
 ai-managed-directory:
-	@d='$(SECRETS_DIR)/ai-managed'; test ! -L "$d" || { echo 'Refusing symlinked managed key directory' >&2; exit 1; }; if [ ! -d "$d" ]; then mkdir "$d" && chmod 755 "$d"; fi
+	@d='$(SECRETS_DIR)/ai-managed'; test ! -L "$$d" || { echo 'Refusing symlinked managed key directory' >&2; exit 1; }; if [ ! -d "$$d" ]; then mkdir "$$d" && chmod 755 "$$d"; fi
 
 # Explicit, create-only key initialization. The enclosing secrets directory
 # must remain private (0700); the dedicated read-only mount is visible only
 # to API and provider execution roles. Never silently replace a lost key.
 ai-managed-key-init: application-secrets-init
-	@set -eu; d='$(SECRETS_DIR)/ai-managed'; f="$d/master.key"; \
-	  if [ -e "$f" ] || [ -L "$f" ]; then echo 'managed master key already exists; not replacing'; exit 0; fi; \
-	  umask 077; tmp=$(mktemp "$d/.key.XXXXXX"); trap 'rm -f "$tmp"' EXIT HUP INT TERM; \
-	  openssl rand -base64 32 > "$tmp"; chmod 444 "$tmp"; ln "$tmp" "$f"; \
+	@set -eu; d='$(SECRETS_DIR)/ai-managed'; f="$$d/master.key"; \
+	  if [ -e "$$f" ] || [ -L "$$f" ]; then echo 'managed master key already exists; not replacing'; exit 0; fi; \
+	  umask 077; tmp=$(mktemp "$$d/.key.XXXXXX"); trap 'rm -f "$$tmp"' EXIT HUP INT TERM; \
+	  openssl rand -base64 32 > "$$tmp"; chmod 444 "$$tmp"; ln "$$tmp" "$$f"; \
 	  echo 'created managed master key; store a protected backup before use'
 
 ai-check: ai-require-file ai-require-secrets

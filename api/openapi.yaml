@@ -4050,6 +4050,206 @@ paths:
         '409': { $ref: '#/components/responses/Conflict' }
         '503': { $ref: '#/components/responses/Unavailable' }
 
+  /v1/ai/connections/{id}/revisions:
+    get:
+      operationId: listAIConnectionRevisions
+      tags: [operations]
+      summary: Read bounded revisions for a saved connection (admin only).
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string}}
+        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 100}}
+        - {name: before, in: query, schema: {type: integer, format: int64, minimum: 1}}
+      responses:
+        '200':
+          description: Safe immutable revision page.
+          content:
+            application/json:
+              schema: {type: object}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+  /v1/ai/connections/{id}/dependencies:
+    get:
+      operationId: getAIConnectionDependencies
+      tags: [operations]
+      summary: Read bounded dependencies for a saved connection (admin only).
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string}}
+        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 100}}
+      responses:
+        '200':
+          description: Current deletion eligibility and bounded references; deletion checks again transactionally.
+          content:
+            application/json:
+              schema: {type: object}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+  /v1/ai/models/{id}/revisions:
+    get:
+      operationId: listAIModelRevisions
+      tags: [operations]
+      summary: Read bounded revisions for a saved model (admin only).
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string}}
+        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 100}}
+        - {name: before, in: query, schema: {type: integer, format: int64, minimum: 1}}
+      responses:
+        '200':
+          description: Safe immutable revision page.
+          content:
+            application/json:
+              schema: {type: object}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+  /v1/ai/models/{id}/dependencies:
+    get:
+      operationId: getAIModelDependencies
+      tags: [operations]
+      summary: Read bounded dependencies for a saved model (admin only).
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string}}
+        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 100}}
+      responses:
+        '200':
+          description: Current deletion eligibility and bounded references; deletion checks again transactionally.
+          content:
+            application/json:
+              schema: {type: object}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+  /v1/ai/profiles/{id}/revisions:
+    get:
+      operationId: listAIProfileRevisions
+      tags: [operations]
+      summary: Read bounded revisions for a saved profile (admin only).
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string}}
+        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 100}}
+        - {name: before, in: query, schema: {type: integer, format: int64, minimum: 1}}
+      responses:
+        '200':
+          description: Safe immutable revision page.
+          content:
+            application/json:
+              schema: {type: object}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+  /v1/ai/profiles/{id}/dependencies:
+    get:
+      operationId: getAIProfileDependencies
+      tags: [operations]
+      summary: Read bounded dependencies for a saved profile (admin only).
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string}}
+        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 100}}
+      responses:
+        '200':
+          description: Current deletion eligibility and bounded references; deletion checks again transactionally.
+          content:
+            application/json:
+              schema: {type: object}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+  /v1/ai/strategies/{id}/revisions:
+    get:
+      operationId: listAIStrategieRevisions
+      tags: [operations]
+      summary: Read bounded revisions for a saved strategie (admin only).
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string}}
+        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 100}}
+        - {name: before, in: query, schema: {type: integer, format: int64, minimum: 1}}
+      responses:
+        '200':
+          description: Safe immutable revision page.
+          content:
+            application/json:
+              schema: {type: object}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+  /v1/ai/strategies/{id}/dependencies:
+    get:
+      operationId: getAIStrategieDependencies
+      tags: [operations]
+      summary: Read bounded dependencies for a saved strategie (admin only).
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string}}
+        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 100}}
+      responses:
+        '200':
+          description: Current deletion eligibility and bounded references; deletion checks again transactionally.
+          content:
+            application/json:
+              schema: {type: object}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+  /v1/ai/readiness:
+    get:
+      operationId: managedAIReadiness
+      tags: [operations]
+      summary: Read safe managed AI readiness without provider calls (admin only).
+      responses:
+        '200':
+          description: Read-only managed state.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AIStatus'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /v1/ai/runtime:
+    get:
+      operationId: managedAIRuntime
+      tags: [operations]
+      summary: Read safe managed AI runtime without provider calls (admin only).
+      responses:
+        '200':
+          description: Read-only managed state.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AIActiveConfiguration'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /v1/ai/runtime/clients:
+    get:
+      operationId: managedAIClientCounts
+      tags: [operations]
+      summary: Read safe managed AI runtime/clients without provider calls (admin only).
+      responses:
+        '200':
+          description: Read-only managed state.
+          content:
+            application/json:
+              schema: {type: object}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /v1/ai/usage:
+    get:
+      operationId: managedAIUsage
+      tags: [operations]
+      summary: Read safe managed AI usage without provider calls (admin only).
+      parameters:
+        - {name: after, in: query, schema: {type: string}}
+        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 100}}
+      responses:
+        '200':
+          description: Read-only managed state.
+          content:
+            application/json:
+              schema: {type: object}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+
 components:
   securitySchemes:
     sessionCookie:

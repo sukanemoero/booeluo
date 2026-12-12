@@ -224,6 +224,8 @@ func (s *Server) selectPlanContext(ctx context.Context,q map[string][]string,pri
 	v := s.opts.Uploads.defaultPlan()
 	if vs, ok := q["plan"]; ok {
 		v = vs[0]
+	}else if existing!=nil{
+		v=existing.PlanVersion
 	}
 	if !jobs.IsUploadPlan(v) {
 		return uploadPlan{}, errUnknownPlan
