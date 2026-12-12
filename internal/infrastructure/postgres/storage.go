@@ -409,6 +409,7 @@ func (s *StorageStore) MarkSending(ctx context.Context, l jobs.Lease, opID strin
 		if r.budget >= maxSends {
 			return fmt.Errorf("%w: %d of %d sends used", storage.ErrSendLimit, r.budget, maxSends)
 		}
+		if err:=claimUploadIdentity(ctx,tx,job,r.op,sr);err!=nil{return err}
 		r, err = scanOp(tx.QueryRow(ctx, `
 			UPDATE booru_upload_operations
 			SET state = 'sending', send_count = send_count + 1, sends_since_reconcile = sends_since_reconcile + 1,
@@ -643,6 +644,14 @@ func (s *StorageStore) Unresolved(ctx context.Context, l jobs.Lease, opID, code,
 // jobs.ErrInputInvalidated (nothing changes; the observed post stays on the
 // operation).
 func (s *StorageStore) CompleteStored(ctx context.Context, l jobs.Lease, opID string, c storage.StoredContent) (storage.Record, error) {
+	return s.completeStored(ctx,l,opID,c,nil)
+}
+
+func (s *StorageStore) CompleteExactReuse(ctx context.Context,l jobs.Lease,opID string,c storage.StoredContent, candidate storage.ExactCandidate)(storage.Record,error){
+	return s.completeStored(ctx,l,opID,c,&candidate)
+}
+
+func (s *StorageStore) completeStored(ctx context.Context, l jobs.Lease, opID string, c storage.StoredContent, exact *storage.ExactCandidate) (storage.Record, error) {
 	if err := validStored(c); err != nil {
 		return storage.Record{}, err
 	}
@@ -666,6 +675,16 @@ func (s *StorageStore) CompleteStored(ctx context.Context, l jobs.Lease, opID st
 		}
 		if sr.instance != r.op.Instance {
 			return fmt.Errorf("%w: storage record belongs to booru instance %s", jobs.ErrConflict, sr.instance)
+		}
+		if exact != nil {
+			if st.State == jobs.StateCancelRequested {outcome=jobs.ErrCanceled;return finishCanceled(ctx,tx,job,st)}
+			if sr.state==storage.StateStored || (r.op.State!=storage.OpPending&&r.op.State!=storage.OpFailed) || r.op.SendCount!=0 {
+				return jobs.ErrInvalidTransition
+			}
+			if err:=checkExactReuse(ctx,tx,job,r.op,sr,*exact,c);err!=nil{return err}
+			// The identified post has just been read back. Persist the
+			// observed binding atomically below, without a Booru send.
+			r.op.State,r.op.PostID,r.provenance=storage.OpUploaded,c.PostID,storage.ProvenanceDuplicate
 		}
 		replay := false
 		if sr.state != storage.StateStored {
@@ -768,6 +787,9 @@ func (s *StorageStore) CompleteStored(ctx context.Context, l jobs.Lease, opID st
 				"post_id": c.PostID, "result_reused": replay,
 			}); err != nil {
 				return err
+			}
+			if exact != nil {
+				if err:=finishExactReuse(ctx,tx,job,*exact);err!=nil{return err}
 			}
 			if _, err := refreshJobState(ctx, tx, job.ID, job.State); err != nil {
 				return err

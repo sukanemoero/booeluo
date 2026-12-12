@@ -519,10 +519,17 @@ func (s *ViewStore) Receipts(ctx context.Context, q views.ReceiptQuery) ([]views
 	}
 	rows, err := s.pool.Query(ctx, `
 		SELECT j.idempotency_key, j.upload_batch, j.id::text, j.state, j.asset_id::text, j.asset_revision, j.plan_version,
-		       encode(r.sha256, 'hex'), r.size_bytes, coalesce(s.state, ''), j.created_at
+		       encode(r.sha256, 'hex'), r.size_bytes, coalesce(s.state, ''), j.created_at,
+		       coalesce(er.canonical_asset_id::text,''), coalesce(er.canonical_revision,0), er.job_id IS NOT NULL
 		FROM jobs j
 		JOIN asset_revisions r ON r.asset_id = j.asset_id AND r.revision = j.asset_revision
 		LEFT JOIN asset_storage s ON s.asset_id = j.asset_id AND s.asset_revision = j.asset_revision
+		LEFT JOIN exact_upload_reuses er ON er.job_id=j.id AND EXISTS(
+			SELECT 1 FROM assets ca JOIN asset_revisions cr ON cr.asset_id=ca.id AND cr.revision=ca.current_revision
+			WHERE ca.id=er.canonical_asset_id AND ca.current_revision=er.canonical_revision AND ca.generation=er.canonical_generation
+				AND ca.owner_principal=j.principal AND ca.lifecycle='active' AND cr.lifecycle='active'
+				AND NOT EXISTS(SELECT 1 FROM asset_integrity ai WHERE ai.asset_id=ca.id AND (ai.quarantined OR ai.status<>'active'))
+				AND NOT EXISTS(SELECT 1 FROM deletion_intents di WHERE di.asset_id=ca.id AND di.state='requested'))
 		WHERE j.principal = $1 AND j.scope = $2
 		  AND ($3 = '' OR j.idempotency_key = $3)
 		  AND ($4 = '' OR j.upload_batch = $4)
@@ -537,7 +544,7 @@ func (s *ViewStore) Receipts(ctx context.Context, q views.ReceiptQuery) ([]views
 	for rows.Next() {
 		var rc views.Receipt
 		if err := rows.Scan(&rc.IdempotencyKey, &rc.Batch, &rc.JobID, &rc.State, &rc.AssetID, &rc.AssetRevision, &rc.PlanVersion,
-			&rc.Input.SHA256, &rc.Input.SizeBytes, &rc.StorageState, &rc.CreatedAt); err != nil {
+			&rc.Input.SHA256, &rc.Input.SizeBytes, &rc.StorageState, &rc.CreatedAt, &rc.ResolvedAssetID,&rc.ResolvedRevision,&rc.ExactReused); err != nil {
 			return nil, mapErr(err)
 		}
 		rc.CreatedAt = rc.CreatedAt.UTC()

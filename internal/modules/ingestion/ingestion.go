@@ -375,6 +375,7 @@ type attempt struct {
 	// created post becomes unresolved instead of a retry.
 	last bool
 	op   storage.Operation
+	exact *storage.ExactCandidate
 	log  *slog.Logger
 }
 
@@ -397,6 +398,14 @@ func (a *attempt) run(ctx context.Context, rec storage.Record) (worker.Commit, e
 	case a.op.State == storage.OpSending || a.op.State == storage.OpUncertain:
 		return a.reconcile(ctx)
 	default: // pending; failed (only reached again through an explicit retry: nothing was created)
+		if resolver,ok:=a.h.store.(storage.ExactResolver);ok {
+			candidate,err:=resolver.ClaimExact(ctx,a.lease,a.op.ID)
+			if err!=nil{return nil,storeErr("claim upload identity",err)}
+			if candidate!=nil && a.op.SendCount==0 {
+				a.exact=candidate
+				return a.verify(ctx,candidate.PostID,storage.ProvenanceDuplicate)
+			}
+		}
 		return a.send(ctx, false)
 	}
 }
@@ -412,7 +421,11 @@ func (a *attempt) replay(rec storage.Record) worker.Commit {
 func (a *attempt) commit(c storage.StoredContent) worker.Commit {
 	opID := a.op.ID
 	return func(ctx context.Context, l jobs.Lease) error {
-		r, err := a.h.store.CompleteStored(ctx, l, opID, c)
+		var r storage.Record
+		var err error
+		if a.exact!=nil {
+			r,err=a.h.store.(storage.ExactResolver).CompleteExactReuse(ctx,l,opID,c,*a.exact)
+		}else{r,err=a.h.store.CompleteStored(ctx,l,opID,c)}
 		if err != nil {
 			return err
 		}
@@ -599,6 +612,9 @@ func (a *attempt) verify(ctx context.Context, postID int64, prov storage.Provena
 	}
 	c := storage.StoredContent{PostID: p.ID, Provenance: prov, StoredSize: n, BooruMD5: got, PostStatus: p.Status}
 	copy(c.StoredSHA256[:], sh.Sum(nil))
+	if a.exact!=nil && (c.StoredSHA256!=a.in.UploadSHA256 || c.StoredSize!=a.in.UploadSize) {
+		return nil,a.unresolved(ctx,CodeContentMismatch,"the reusable original no longer matches the submitted bytes",nil)
+	}
 	// The post must hold the submitted image, not merely some image:
 	// Moebooru stores PNG byte-identical (verified live at the pinned
 	// revision), so a PNG must read back with the upload's SHA-256; a JPEG
@@ -734,6 +750,8 @@ func detach(ctx context.Context) (context.Context, context.CancelFunc) {
 // permanent upload_unresolved failure. Others are transient.
 func storeErr(op string, err error) error {
 	switch {
+	case errors.Is(err,storage.ErrExactBusy):
+		return worker.TransientAfter("exact_upload_wait","another upload with this identity is still being resolved",30*time.Second,err)
 	case errors.Is(err, jobs.ErrFenced), errors.Is(err, jobs.ErrStaleDispatch), errors.Is(err, jobs.ErrLeaseLost),
 		errors.Is(err, jobs.ErrInputInvalidated), errors.Is(err, jobs.ErrCanceled), errors.Is(err, context.Canceled):
 		return fmt.Errorf("ingestion: %s: %w", op, err)

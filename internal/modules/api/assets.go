@@ -159,7 +159,8 @@ func (s *Server) listReceipts(w http.ResponseWriter, r *http.Request, p *princip
 	}
 	for i := range out.Receipts {
 		rc := &out.Receipts[i]
-		rc.Links = map[string]string{"job": jobPath(rc.JobID), "asset": "/v1/assets/" + rc.AssetID}
+		rc.Links = map[string]string{"job": jobPath(rc.JobID)}
+		if rc.ResolvedAssetID!=""{rc.Links["asset"]="/v1/assets/"+rc.ResolvedAssetID}else if !rc.ExactReused{rc.Links["asset"]="/v1/assets/"+rc.AssetID}
 	}
 	if out.Receipts == nil {
 		out.Receipts = []views.Receipt{}
