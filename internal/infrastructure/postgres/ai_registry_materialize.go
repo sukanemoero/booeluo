@@ -134,7 +134,8 @@ func materializeManagedProfile(ctx context.Context,tx pgx.Tx,m AIManagedMaterial
 // MaterializeCandidate atomically registers all compiled physical profiles,
 // binds their exact draft versions, and seals the candidate. No active
 // release pointer, provider requests, credentials or job state are changed.
-func(s *AIRegistryReleaseStore) MaterializeCandidate(ctx context.Context,r CandidateRelease,profiles []AIManagedMaterialization,strategies []airegistry.Draft)(int64,error){
+func(s *AIRegistryReleaseStore) MaterializeCandidate(ctx context.Context,r CandidateRelease,profiles []AIManagedMaterialization,strategies []airegistry.Draft,expectedDraft int64)(int64,error){
+	if expectedDraft<0{return 0,jobs.ErrInvalidArgument}
 	if err:=validateCandidateRelease(r);err!=nil{return 0,err}
 	if len(profiles)!=len(r.Profiles)||len(strategies)!=len(r.Strategies)||len(profiles)>128||len(strategies)>128{return 0,jobs.ErrInvalidArgument}
 	byProfile:=map[airegistry.Ref]ReleaseProfile{}
@@ -167,6 +168,9 @@ func(s *AIRegistryReleaseStore) MaterializeCandidate(ctx context.Context,r Candi
 	var release int64
 	err:=pgx.BeginFunc(ctx,s.pool,func(tx pgx.Tx)error{
 		if _,err:=tx.Exec(ctx,"SELECT pg_advisory_xact_lock(hashtext('ai_registry_materialize_v1'))");err!=nil{return err}
+		var current int64
+		if err:=tx.QueryRow(ctx,"SELECT coalesce(draft_revision,0) FROM ai_registry_configuration_head WHERE singleton FOR UPDATE").Scan(&current);err!=nil{return err}
+		if current!=expectedDraft{return airegistry.ErrConflict}
 		for _,d:=range drafts{if err:=verifyMaterializedDraft(ctx,tx,d);err!=nil{return err}}
 		for _,m:=range profiles{if err:=materializeManagedProfile(ctx,tx,m);err!=nil{return err}}
 		for _,d:=range strategies{
@@ -178,6 +182,8 @@ func(s *AIRegistryReleaseStore) MaterializeCandidate(ctx context.Context,r Candi
 		}
 		var err error
 		release,err=createCandidateTx(ctx,tx,r)
+		if err!=nil{return err}
+		_,err=tx.Exec(ctx,"UPDATE ai_registry_configuration_head SET draft_revision=$1 WHERE singleton",release)
 		return err
 	})
 	if err!=nil{return 0,mapErr(err)}

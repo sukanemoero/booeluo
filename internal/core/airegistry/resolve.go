@@ -32,17 +32,17 @@ func (r Ref) Valid() bool { return idPattern.MatchString(r.ID) && r.Revision > 0
 // adapter contract, Space is optional for new image admissions but required
 // by callers resolving a query against an existing vector space.
 type Requirement struct {
-	Binding string
-	Contract string
-	Space string
-	Scope string
-	Role string // "", "query", or "document"
+	Binding string `json:"capability,omitempty"`
+	Contract string `json:"contract,omitempty"`
+	Space string `json:"space,omitempty"`
+	Scope string `json:"scope,omitempty"`
+	Role string `json:"role,omitempty"` // "", "query", or "document"
 }
 
 // Selection is a typed reference. A request cannot supply both alternatives.
 type Selection struct {
-	Profile *Ref
-	Strategy *Ref
+	Profile *Ref `json:"profile,omitempty"`
+	Strategy *Ref `json:"strategy,omitempty"`
 }
 
 func (s Selection) validate() error {
@@ -99,11 +99,11 @@ type View struct {
 // Resolution carries exact logical and physical identity for a NEW job.
 // Existing jobs must use their persisted plan, not call Resolve again.
 type Resolution struct {
-	Release int64
-	Profile Ref
-	ExecutionID string
-	Strategy Ref // zero for direct profile
-	Source string
+	Release int64 `json:"release"`
+	Profile Ref `json:"profile"`
+	ExecutionID string `json:"execution_profile_id"`
+	Strategy Ref `json:"strategy"` // zero for direct profile
+	Source string `json:"source"`
 }
 
 func compatible(req Requirement, p Candidate) bool {

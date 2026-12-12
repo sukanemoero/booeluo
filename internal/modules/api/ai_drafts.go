@@ -60,12 +60,18 @@ func (s *Server) aiDraftError(w http.ResponseWriter, r *http.Request, err error)
 		e = newError(http.StatusUnprocessableEntity,"test_mode_unsupported","test mode is not supported")
 	case errors.Is(err,airegistry.ErrAIConfigDisabled):
 		e = newError(http.StatusConflict,"ai_disabled","AI network dispatch is disabled")
-	case errors.Is(err,airegistry.ErrDraftNotFound),errors.Is(err,airegistry.ErrTestNotFound):
+	case errors.Is(err,airegistry.ErrDraftNotFound),errors.Is(err,airegistry.ErrTestNotFound),errors.Is(err,jobs.ErrNotFound):
 		e = errNotFound
 	case errors.Is(err,airegistry.ErrConflict), errors.Is(err,jobs.ErrConflict):
 		e = newError(http.StatusConflict,"configuration_conflict","draft revision changed")
 	case errors.Is(err,airegistry.ErrInUse):
 		e = newError(http.StatusConflict,"resource_in_use","draft has retained dependencies")
+	case errors.Is(err,airegistry.ErrNotConfigured):
+		e = newError(http.StatusConflict,"profile_not_configured","no eligible profile in this configuration")
+	case errors.Is(err,airegistry.ErrNotAllowed):
+		e = newError(http.StatusForbidden,"profile_not_allowed","profile is not allowed by current policy")
+	case errors.Is(err,airegistry.ErrIncompleteView):
+		e = errUnavailable
 	case errors.Is(err,airegistry.ErrIncompatible):
 		e = newError(http.StatusConflict,"profile_incompatible","referenced draft has an incompatible binding")
 	case errors.Is(err,aiendpoint.ErrNotAllowed):
@@ -74,7 +80,7 @@ func (s *Server) aiDraftError(w http.ResponseWriter, r *http.Request, err error)
 		e = newError(http.StatusConflict,"credential_missing","credential is missing or revoked")
 	case errors.Is(err,airegistry.ErrCredentialAuthority):
 		e = newError(http.StatusServiceUnavailable,"credential_authority_unavailable","credential authority is unavailable")
-	case errors.Is(err,airegistry.ErrCredentialInvalid), errors.Is(err,airegistry.ErrInvalidDraft), errors.Is(err,jobs.ErrInvalidArgument):
+	case errors.Is(err,airegistry.ErrCredentialInvalid), errors.Is(err,airegistry.ErrInvalidDraft), errors.Is(err,airegistry.ErrInvalidSelection), errors.Is(err,jobs.ErrInvalidArgument):
 		e = errInvalidArgument
 	case errors.Is(err,jobs.ErrRetryable):
 		e = errUnavailable

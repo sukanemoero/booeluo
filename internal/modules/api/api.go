@@ -162,6 +162,7 @@ type Stores struct {
 	AIDrafts airegistry.DraftStore
 	AICredentials airegistry.CredentialManager
 	AITests airegistry.TestStore
+	AIConfigurations airegistry.ConfigurationManager
 }
 
 // PrincipalConfig declares one API caller.

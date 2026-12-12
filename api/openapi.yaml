@@ -3855,6 +3855,144 @@ paths:
         '409': {$ref: '#/components/responses/Conflict'}
         '500': {$ref: '#/components/responses/Internal'}
         '503': {$ref: '#/components/responses/Unavailable'}
+  /v1/ai/bindings:
+    get:
+      operationId: getAIBindings
+      tags: [operations]
+      summary: Read or replace the canonical sealed candidate, without activation.
+      responses:
+        '200':
+          description: Offline configuration result; not a runtime readiness claim.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AIConfiguration' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+    patch:
+      operationId: updateAIBindings
+      tags: [operations]
+      summary: Read or replace the canonical sealed candidate, without activation.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AIConfigurationEdit' }
+      responses:
+        '200':
+          description: Offline configuration result; not a runtime readiness claim.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AIConfiguration' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /v1/ai/defaults:
+    get:
+      operationId: getAIDefaults
+      tags: [operations]
+      summary: Read the canonical candidate or replace its default bindings only.
+      responses:
+        '200':
+          description: Offline configuration result; not a runtime readiness claim.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AIConfiguration' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+    patch:
+      operationId: updateAIDefaults
+      tags: [operations]
+      summary: Read the canonical candidate or replace its default bindings only.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AIConfigurationDefaultsEdit' }
+      responses:
+        '200':
+          description: Offline configuration result; not a runtime readiness claim.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AIConfiguration' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /v1/ai/configurations/validate:
+    post:
+      operationId: validateAIConfiguration
+      tags: [operations]
+      summary: Recompile an exact sealed candidate without provider requests.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AIConfigurationValidateRequest' }
+      responses:
+        '200':
+          description: Offline configuration result; not a runtime readiness claim.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AIConfigurationValidation' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /v1/ai/resolve:
+    post:
+      operationId: previewAIConfiguration
+      tags: [operations]
+      summary: Preview compatible static selection within a sealed candidate.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AIConfigurationPreview' }
+      responses:
+        '200':
+          description: Offline configuration result; not a runtime readiness claim.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AIConfigurationResolution' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /v1/ai/configurations/history:
+    get:
+      operationId: listAIConfigurations
+      tags: [operations]
+      summary: List sealed candidate snapshots (not active releases).
+      parameters:
+        - in: query
+          name: before
+          schema: { type: integer, format: int64, minimum: 1 }
+        - in: query
+          name: limit
+          schema: { type: integer, minimum: 1, maximum: 20 }
+      responses:
+        '200':
+          description: Offline configuration result; not a runtime readiness claim.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AIConfigurationPage' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+
 components:
   securitySchemes:
     sessionCookie:
@@ -4045,6 +4183,103 @@ components:
         image/gif: {schema: {type: string, format: binary}}
         image/webp: {schema: {type: string, format: binary}}
   schemas:
+    AIConfigurationProfile:
+      type: object
+      additionalProperties: false
+      required: [profile, priority]
+      properties:
+        profile: { $ref: '#/components/schemas/AIRegistryRef' }
+        priority: { type: integer, minimum: 0, maximum: 1000000 }
+    AIConfigurationBinding:
+      type: object
+      additionalProperties: false
+      required: [capability, auto_first_eligible]
+      properties:
+        capability: { type: string, enum: [vision, content_rating, regions, compare, embedding, semantic, affective, subject, region_embedding, enriched, rerank] }
+        default_profile: { $ref: '#/components/schemas/AIRegistryRef' }
+        default_strategy: { $ref: '#/components/schemas/AIRegistryRef' }
+        auto_first_eligible: { type: boolean }
+    AIConfiguration:
+      type: object
+      required: [revision, profiles, strategies, bindings]
+      properties:
+        revision: { type: integer, format: int64, minimum: 0 }
+        profiles: { type: array, items: { $ref: '#/components/schemas/AIConfigurationProfile' } }
+        strategies: { type: array, items: { $ref: '#/components/schemas/AIRegistryRef' } }
+        bindings: { type: array, items: { $ref: '#/components/schemas/AIConfigurationBinding' } }
+        actor: { type: string }
+        created_at: { type: string, format: date-time }
+    AIConfigurationEdit:
+      type: object
+      additionalProperties: false
+      required: [expected_revision, profiles, strategies, bindings]
+      properties:
+        expected_revision: { type: integer, format: int64, minimum: 0 }
+        profiles: { type: array, maxItems: 128, items: { $ref: '#/components/schemas/AIConfigurationProfile' } }
+        strategies: { type: array, maxItems: 128, items: { $ref: '#/components/schemas/AIRegistryRef' } }
+        bindings: { type: array, maxItems: 11, items: { $ref: '#/components/schemas/AIConfigurationBinding' } }
+    AIConfigurationDefaultsEdit:
+      type: object
+      additionalProperties: false
+      required: [expected_revision, bindings]
+      properties:
+        expected_revision: { type: integer, format: int64, minimum: 0 }
+        bindings: { type: array, maxItems: 11, items: { $ref: '#/components/schemas/AIConfigurationBinding' } }
+    AIConfigurationValidateRequest:
+      type: object
+      additionalProperties: false
+      required: [draft_revision]
+      properties:
+        draft_revision: { type: integer, format: int64, minimum: 1 }
+    AIConfigurationValidation:
+      type: object
+      required: [revision, valid, execution_profiles, runtime_verified]
+      properties:
+        revision: { type: integer, format: int64 }
+        valid: { type: boolean }
+        execution_profiles: { type: array, items: { type: string } }
+        runtime_verified: { type: boolean }
+    AIConfigurationPreview:
+      type: object
+      additionalProperties: false
+      required: [revision, requirement]
+      properties:
+        revision: { type: integer, format: int64, minimum: 1 }
+        requirement:
+          type: object
+          additionalProperties: false
+          required: [capability, contract]
+          properties:
+            capability: { type: string }
+            contract: { type: string }
+            space: { type: string }
+            scope: { type: string }
+            role: { type: string, enum: [query, document] }
+        requested:
+          type: object
+          additionalProperties: false
+          properties:
+            profile: { $ref: '#/components/schemas/AIRegistryRef' }
+            strategy: { $ref: '#/components/schemas/AIRegistryRef' }
+    AIConfigurationResolution:
+      type: object
+      required: [release, profile, execution_profile_id, strategy, source]
+      properties:
+        release: { type: integer, format: int64 }
+        profile: { $ref: '#/components/schemas/AIRegistryRef' }
+        execution_profile_id: { type: string }
+        strategy:
+          type: object
+          properties:
+            id: { type: string }
+            revision: { type: integer, format: int64, minimum: 0 }
+        source: { type: string, enum: [explicit, default, strategy, first_eligible] }
+    AIConfigurationPage:
+      type: object
+      required: [items]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/AIConfiguration' } }
+        next_before: { type: integer, format: int64 }
     AITestRequest:
       type: object
       additionalProperties: false
