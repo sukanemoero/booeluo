@@ -287,7 +287,9 @@ func serve(ctx context.Context, cfg *config.Config, log *slog.Logger) (err error
 		Streams:  postgres.NewStreamEventStore(pool),
 		Security: postgres.NewSecurityStore(pool),
 	}
-	stores.AIDrafts, stores.AICredentials, err = aiManagementServices(cfg.API.AIManagement, pool)
+	drafts, credentials, aiTests, err := aiManagementServices(cfg.API.AIManagement, pool, cfg.ProvidersEnabled(), log)
+	stores.AIDrafts, stores.AICredentials = drafts, credentials
+	if aiTests != nil { stores.AITests = aiTests }
 	if err != nil {
 		return err
 	}
@@ -335,6 +337,7 @@ func serve(ctx context.Context, cfg *config.Config, log *slog.Logger) (err error
 	}
 	defer closeWeb()
 	tasks := []lifecycle.Task{}
+	if aiTests != nil { tasks = append(tasks, lifecycle.Task{Name: "ai-management-tests", Run: aiTests.Run}) }
 	if up := cfg.API.Uploads; up.Enabled {
 		st, err := staging.Open(up.StagingRoot, up.QuotaBytes)
 		if err != nil {

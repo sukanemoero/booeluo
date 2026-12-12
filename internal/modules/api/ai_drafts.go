@@ -54,7 +54,13 @@ func (s *Server) aiDraftsOn(w http.ResponseWriter, r *http.Request) bool {
 func (s *Server) aiDraftError(w http.ResponseWriter, r *http.Request, err error) {
 	var e *apiError
 	switch {
-	case errors.Is(err,airegistry.ErrDraftNotFound):
+	case errors.Is(err,airegistry.ErrTestCapacity):
+		e = newError(http.StatusTooManyRequests,"test_capacity_exhausted","test queue or rate limit reached")
+	case errors.Is(err,airegistry.ErrTestMode):
+		e = newError(http.StatusUnprocessableEntity,"test_mode_unsupported","test mode is not supported")
+	case errors.Is(err,airegistry.ErrAIConfigDisabled):
+		e = newError(http.StatusConflict,"ai_disabled","AI network dispatch is disabled")
+	case errors.Is(err,airegistry.ErrDraftNotFound),errors.Is(err,airegistry.ErrTestNotFound):
 		e = errNotFound
 	case errors.Is(err,airegistry.ErrConflict), errors.Is(err,jobs.ErrConflict):
 		e = newError(http.StatusConflict,"configuration_conflict","draft revision changed")

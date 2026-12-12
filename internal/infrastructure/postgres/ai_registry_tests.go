@@ -66,10 +66,6 @@ func(s *AIRegistryTestStore) EnqueueTest(ctx context.Context,r airegistry.TestRe
 		kind,ref:=r.Kind,r.Resource
 		var deps []airegistry.Dependency
 		for i:=0;i<4;i++{
-			var deleted bool
-			err:=tx.QueryRow(ctx,"SELECT deleted FROM ai_registry_drafts WHERE kind=$1 AND id=$2 FOR SHARE",kind,ref.ID).Scan(&deleted)
-			if errors.Is(err,pgx.ErrNoRows)||deleted{return airegistry.ErrDraftNotFound}
-			if err!=nil{return err}
 			d,err:=readDraft(tx.QueryRow(ctx,"SELECT kind,id,revision,definition,created_at FROM ai_registry_draft_versions WHERE kind=$1 AND id=$2 AND revision=$3",kind,ref.ID,ref.Revision))
 			if err!=nil{return err}
 			deps=append(deps,airegistry.Dependency{Kind:kind,Ref:ref})
@@ -79,6 +75,14 @@ func(s *AIRegistryTestStore) EnqueueTest(ctx context.Context,r airegistry.TestRe
 			kind,ref=parent.Kind,parent.Ref
 		}
 		if kind!=airegistry.Connections{return airegistry.ErrInvalidDraft}
+		// Parent-first locks match draft edits and credential updates.
+		for i:=len(deps)-1;i>=0;i--{
+			dep:=deps[i]
+			var deleted bool
+			err:=tx.QueryRow(ctx,"SELECT deleted FROM ai_registry_drafts WHERE kind=$1 AND id=$2 FOR SHARE",dep.Kind,dep.Ref.ID).Scan(&deleted)
+			if errors.Is(err,pgx.ErrNoRows)||deleted{return airegistry.ErrDraftNotFound}
+			if err!=nil{return err}
+		}
 		var gen int64
 		err=tx.QueryRow(ctx,"SELECT coalesce((SELECT generation FROM ai_registry_credentials WHERE connection_id=$1 AND connection_revision=$2),0)",ref.ID,ref.Revision).Scan(&gen)
 		if err!=nil{return err}

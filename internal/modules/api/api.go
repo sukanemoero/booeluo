@@ -161,6 +161,7 @@ type Stores struct {
 	// AIDrafts is optional, admin-only offline draft management.
 	AIDrafts airegistry.DraftStore
 	AICredentials airegistry.CredentialManager
+	AITests airegistry.TestStore
 }
 
 // PrincipalConfig declares one API caller.

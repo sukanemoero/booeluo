@@ -3623,6 +3623,238 @@ paths:
         '500': {$ref: '#/components/responses/Internal'}
         '503': {$ref: '#/components/responses/Unavailable'}
 
+  /v1/ai/connections/{id}/test:
+    post:
+      tags: [operations]
+      operationId: testAIConnection
+      summary: Enqueue exact-revision test (admin only)
+      description: Static validation or explicitly authorized non-inference metadata probe. Inference is not supported in this increment.
+      parameters:
+        - {name: id, in: path, required: true, schema: {$ref: '#/components/schemas/AIRegistryID'}}
+        - {name: Idempotency-Key, in: header, required: true, schema: {type: string, minLength: 1, maxLength: 128}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/AITestRequest'}
+      responses:
+        '202':
+          description: Queued test.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AITestRecord'}
+        '200':
+          description: Existing idempotent test.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AITestRecord'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '500': {$ref: '#/components/responses/Internal'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+        '422': {description: Test mode unsupported}
+        '429': {description: Test capacity or rate limit reached}
+  /v1/ai/models/{id}/test:
+    post:
+      tags: [operations]
+      operationId: testAIModel
+      summary: Enqueue exact-revision test (admin only)
+      description: Static validation or explicitly authorized non-inference metadata probe. Inference is not supported in this increment.
+      parameters:
+        - {name: id, in: path, required: true, schema: {$ref: '#/components/schemas/AIRegistryID'}}
+        - {name: Idempotency-Key, in: header, required: true, schema: {type: string, minLength: 1, maxLength: 128}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/AITestRequest'}
+      responses:
+        '202':
+          description: Queued test.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AITestRecord'}
+        '200':
+          description: Existing idempotent test.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AITestRecord'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '500': {$ref: '#/components/responses/Internal'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+        '422': {description: Test mode unsupported}
+        '429': {description: Test capacity or rate limit reached}
+  /v1/ai/profiles/{id}/test:
+    post:
+      tags: [operations]
+      operationId: testAIProfile
+      summary: Enqueue exact-revision test (admin only)
+      description: Static validation or explicitly authorized non-inference metadata probe. Inference is not supported in this increment.
+      parameters:
+        - {name: id, in: path, required: true, schema: {$ref: '#/components/schemas/AIRegistryID'}}
+        - {name: Idempotency-Key, in: header, required: true, schema: {type: string, minLength: 1, maxLength: 128}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/AITestRequest'}
+      responses:
+        '202':
+          description: Queued test.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AITestRecord'}
+        '200':
+          description: Existing idempotent test.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AITestRecord'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '500': {$ref: '#/components/responses/Internal'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+        '422': {description: Test mode unsupported}
+        '429': {description: Test capacity or rate limit reached}
+  /v1/ai/strategies/{id}/test:
+    post:
+      tags: [operations]
+      operationId: testAIStrategy
+      summary: Enqueue exact-revision test (admin only)
+      description: Static validation or explicitly authorized non-inference metadata probe. Inference is not supported in this increment.
+      parameters:
+        - {name: id, in: path, required: true, schema: {$ref: '#/components/schemas/AIRegistryID'}}
+        - {name: Idempotency-Key, in: header, required: true, schema: {type: string, minLength: 1, maxLength: 128}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/AITestRequest'}
+      responses:
+        '202':
+          description: Queued test.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AITestRecord'}
+        '200':
+          description: Existing idempotent test.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AITestRecord'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '500': {$ref: '#/components/responses/Internal'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+        '422': {description: Test mode unsupported}
+        '429': {description: Test capacity or rate limit reached}
+  /v1/ai/connections/{id}/discover:
+    post:
+      tags: [operations]
+      operationId: discoverAIConnection
+      summary: Enqueue exact-revision discover (admin only)
+      description: Requires mode probe and allow_external true. Returns metadata candidates, not verified inference capabilities.
+      parameters:
+        - {name: id, in: path, required: true, schema: {$ref: '#/components/schemas/AIRegistryID'}}
+        - {name: Idempotency-Key, in: header, required: true, schema: {type: string, minLength: 1, maxLength: 128}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/AITestRequest'}
+      responses:
+        '202':
+          description: Queued test.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AITestRecord'}
+        '200':
+          description: Existing idempotent test.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AITestRecord'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '500': {$ref: '#/components/responses/Internal'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+        '422': {description: Test mode unsupported}
+        '429': {description: Test capacity or rate limit reached}
+  /v1/ai/tests:
+    get:
+      tags: [operations]
+      operationId: listAITests
+      summary: List management tests (admin only)
+      parameters:
+        - {name: before, in: query, schema: {type: integer, format: int64, minimum: 1}}
+        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 100}}
+      responses:
+        '200':
+          description: Test history.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AITestPage'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '500': {$ref: '#/components/responses/Internal'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /v1/ai/tests/{id}:
+    get:
+      tags: [operations]
+      operationId: getAITest
+      summary: Read safe test status (admin only)
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: integer, format: int64, minimum: 1}}
+      responses:
+        '200':
+          description: Test status.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AITestRecord'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '500': {$ref: '#/components/responses/Internal'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /v1/ai/tests/{id}/cancel:
+    post:
+      tags: [operations]
+      operationId: cancelAITest
+      summary: Cancel future dispatch (admin only)
+      description: Does not undo an already admitted network request.
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: integer, format: int64, minimum: 1}}
+      responses:
+        '200':
+          description: Current test status.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AITestRecord'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '500': {$ref: '#/components/responses/Internal'}
+        '503': {$ref: '#/components/responses/Unavailable'}
 components:
   securitySchemes:
     sessionCookie:
@@ -3813,6 +4045,40 @@ components:
         image/gif: {schema: {type: string, format: binary}}
         image/webp: {schema: {type: string, format: binary}}
   schemas:
+    AITestRequest:
+      type: object
+      additionalProperties: false
+      required: [expected_revision, mode]
+      properties:
+        expected_revision: {type: integer, format: int64, minimum: 1}
+        mode: {type: string, enum: [validate, probe]}
+        allow_external: {type: boolean, default: false}
+    AITestRecord:
+      type: object
+      required: [test_id, actor, resource_type, resource, connection, credential_generation, mode, allow_external, discovery, status, stale, created_at]
+      properties:
+        test_id: {type: integer, format: int64}
+        actor: {type: string}
+        resource_type: {type: string, enum: [connections, models, profiles, strategies]}
+        resource: {$ref: '#/components/schemas/AIRegistryRef'}
+        connection: {$ref: '#/components/schemas/AIRegistryRef'}
+        credential_generation: {type: integer, format: int64}
+        mode: {type: string, enum: [validate, probe]}
+        allow_external: {type: boolean}
+        discovery: {type: boolean}
+        status: {type: string, enum: [queued, running, passed, failed, inconclusive, canceled]}
+        code: {type: string}
+        models: {type: array, maxItems: 100, items: {type: string}}
+        stale: {type: boolean}
+        created_at: {type: string, format: date-time}
+        started_at: {type: string, format: date-time}
+        finished_at: {type: string, format: date-time}
+    AITestPage:
+      type: object
+      required: [items]
+      properties:
+        items: {type: array, items: {$ref: '#/components/schemas/AITestRecord'}}
+        next_before: {type: integer, format: int64}
     AIDraftConnectionDefinition:
       type: object
       additionalProperties: false
