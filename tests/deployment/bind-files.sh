@@ -51,7 +51,7 @@ chmod +x "$TMP/bin/"*
 jq -n --arg root "$PWD" --arg external "$TMP/external.conf" '
  def bind($s;$t): {type:"bind",source:$s,target:$t,read_only:true,bind:{create_host_path:false,selinux:"z"}};
  {services:{
-  nats:{volumes:[bind($root+"/deploy/nats/nats-server.conf";"/etc/nats/booeluo/nats-server.conf")]},
+  nats:{volumes:[(bind($root+"/deploy/nats/nats-server.conf";"/etc/nats/booeluo/nats-server.conf")|del(.bind.selinux))]},
   "db-provision":{volumes:[bind($root+"/deploy/postgres";"/opt/booeluo/provision")]},
   api:{volumes:[bind($root+"/deploy/config/providers.yaml";"/etc/booeluo/providers.yaml"),bind($root+"/deploy/secrets/ai";"/run/secrets/ai"),bind($external;"/custom")]},
   external:{volumes:[bind($external;"/etc/nats/booeluo/nats-server.conf"),(bind($root+"/deploy/nats/nats-server.conf";"/ignored")|.read_only=false)]}

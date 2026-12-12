@@ -4,6 +4,10 @@ set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 work=$(mktemp -d "${TMPDIR:-/tmp}/booeluo-runtime-startup.XXXXXX")
 trap 'rm -rf -- "$work"' EXIT
+# Do not inspect/relabel the real host in orchestration-only tests.
+printf '#!/bin/sh\necho Disabled\n' > "$work/getenforce"
+chmod 700 "$work/getenforce"
+export PATH="$work:$PATH"
 secrets=$work/secrets
 log=$work/engine.log
 out=$work/output

@@ -45,13 +45,15 @@ selected=$(printf '%s\n' "${services[@]}" | jq -Rsc 'split("\n") | map(select(le
 jq -e --argjson selected "$selected" '.services as $services | all($selected[]; $services[.] != null)' <<<"$model" >/dev/null ||
   fail 'selected service missing from effective Compose model'
 # Only the selected service families and shared read-only binds are eligible.
+# A provider may omit the shared-label flag while rendering; the built-in
+# path allowlist below still supplies the shared intent (never private Z).
 # Deduplicate by source and target; do not use the Compose model as a sudo
 # allowlist: the exact paths below must ALSO match.
 jq -j --argjson selected "$selected" '
   [.services | to_entries[] |
    select(($selected | length) == 0 or (.key as $k | $selected | index($k) != null)) |
    .value.volumes[]? |
-   select(.type == "bind" and .read_only == true and .bind.selinux == "z") |
+   select(.type == "bind" and .read_only == true and (.bind.selinux // "z") == "z") |
    {source,target}] | unique[] | .source, "\u0000", .target, "\u0000"
 ' <<<"$model" >"$tmp/mounts" || fail 'cannot enumerate shared bind mounts'
 unset model
