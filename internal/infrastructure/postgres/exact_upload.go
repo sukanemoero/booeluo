@@ -51,9 +51,10 @@ const exactCandidateSQL = `
 
 func(s *StorageStore) ClaimExact(ctx context.Context,l jobs.Lease,opID string)(*storage.ExactCandidate,error){
 	var out *storage.ExactCandidate
+	var outcome error
 	err:=WithTx(ctx,s.pool,func(tx pgx.Tx)error{
 		job,st,err:=beginAttempt(ctx,tx,l);if err!=nil{return err}
-		if st.State==jobs.StateCancelRequested{return jobs.ErrCanceled}
+		if st.State==jobs.StateCancelRequested{outcome=jobs.ErrCanceled;return finishCanceled(ctx,tx,job,st)}
 		if err:=requireActiveInput(ctx,tx,job);err!=nil{return err}
 		r,err:=lockOp(ctx,tx,job,opID);if err!=nil{return err}
 		sr,err:=lockStorage(ctx,tx,job.AssetID,job.AssetRevision);if err!=nil{return err}
@@ -64,6 +65,7 @@ func(s *StorageStore) ClaimExact(ctx context.Context,l jobs.Lease,opID string)(*
 		if errors.Is(err,pgx.ErrNoRows){return nil};if err!=nil{return err}
 		out=&c;return nil
 	})
+	if err==nil&&outcome!=nil{return nil,outcome}
 	return out,mapErr(err)
 }
 
@@ -87,7 +89,7 @@ func finishExactReuse(ctx context.Context,tx pgx.Tx,job jobs.Job,c storage.Exact
 	if err:=tx.QueryRow(ctx,`SELECT EXISTS(SELECT 1 FROM job_steps WHERE job_id=$1 AND state IN ('running','cancel_requested'))`,job.ID).Scan(&busy);err!=nil{return err}
 	if busy{return jobs.ErrInvalidTransition}
 	if _,err:=tx.Exec(ctx,`INSERT INTO exact_upload_reuses(job_id,canonical_asset_id,canonical_revision,canonical_generation)VALUES($1,$2,$3,$4)`,job.ID,c.AssetID,c.Revision,c.Generation);err!=nil{return err}
-	if _,err:=tx.Exec(ctx,`UPDATE job_steps SET state='canceled',error_category='permanent',error_code=$2,error_message='not executed: exact canonical asset reused',finished_at=now(),updated_at=now() WHERE job_id=$1 AND state IN ('pending','queued','retry_wait')`,job.ID,jobs.CodeExactDuplicate);err!=nil{return err}
+	if _,err:=tx.Exec(ctx,`UPDATE job_steps SET state='canceled',error_category='permanent',error_code=$2,error_message='not executed: exact canonical asset reused',due_at=NULL,finished_at=now(),updated_at=now() WHERE job_id=$1 AND state IN ('pending','queued','retry_wait')`,job.ID,jobs.CodeExactDuplicate);err!=nil{return err}
 	if _,err:=tx.Exec(ctx,`UPDATE assets SET lifecycle='receipt',generation=generation+1,updated_at=now() WHERE id=$1`,job.AssetID);err!=nil{return err}
 	if _,err:=tx.Exec(ctx,`UPDATE asset_revisions SET lifecycle='invalidated' WHERE asset_id=$1 AND revision=$2`,job.AssetID,job.AssetRevision);err!=nil{return err}
 	_,err:=appendEvent(ctx,tx,job.ID,"storage.exact_reused",map[string]any{"canonical_asset_id":c.AssetID,"canonical_revision":c.Revision,"reason":jobs.CodeExactDuplicate})

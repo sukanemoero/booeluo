@@ -342,19 +342,23 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request, p *principal) {
 	}
 	key, e := idempotencyKey(r)
 	var sel uploadPlan
-	var batch string
+	var batch, filename string
 	var writebackOptOut bool
 	approveTransfer := false
 	if e == nil {
 		var q map[string][]string
 		if q, e = parseQuery(r); e == nil {
-			e = onlyParams(q, "plan", "external_transfer", "batch", "writeback")
+			e = onlyParams(q, "plan", "external_transfer", "batch", "writeback", "filename")
 		}
 		if e == nil {
 			writebackOptOut, e = parseWriteback(q)
 		}
 		if e == nil {
 			batch, e = uploadBatchParam(q)
+		}
+		if e==nil && len(q["filename"])>0 {
+			filename=q["filename"][0]
+			if !jobs.ValidOriginalFilename(filename){e=badRequest("invalid_parameter","filename must be a UTF-8 basename of at most 255 bytes")}
 		}
 		if e == nil {
 			sel, e = s.selectPlan(q)
@@ -533,6 +537,7 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request, p *principal) {
 		nj, err := plan.NewStagedJob(jobs.Submission{Principal: p.name, Scope: ScopeUpload, IdempotencyKey: key,
 			AssetID: assetID, AssetRevision: revision, TraceID: traceID}, reqHash)
 		nj.UploadBatch = batch
+		nj.OriginalFilename = filename
 		nj.WritebackOptOut = writebackOptOut
 		return nj, err
 	})

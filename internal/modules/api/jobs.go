@@ -458,6 +458,10 @@ func (s *Server) getJob(w http.ResponseWriter, r *http.Request, p *principal) {
 		s.storeError(w, r, "get security", err)
 		return
 	}
+	if snap.Dimensions!=nil && stRec!=nil && stRec.Provenance==storage.ProvenanceDuplicate && !p.admin && !stRec.ExactReused{
+		// The shared upstream's duplicate status is not an owner-visible oracle.
+		v:="stored";snap.Dimensions.Ingestion=&v
+	}
 	s.executionSnapshot(r.Context(), &snap, j, steps)
 	s.writeJSON(w, r, http.StatusOK, snap)
 }

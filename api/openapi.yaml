@@ -253,7 +253,8 @@ paths:
         `Content-Type` `image/png`, `image/jpeg` or
         `image/x-portable-pixmap` (as allowed by
         `api.uploads.allowed_formats` and the plan). The only query
-        parameters are `plan`, `batch`, `external_transfer`, and `writeback`.
+        parameters are `plan`, `batch`, `external_transfer`, `writeback`, and `filename`.
+        `filename` is optional display metadata (UTF-8 basename, 255 bytes maximum), never a storage path or part of the content identity. Exact owner-visible reuse returns a receipt referring to a verified canonical asset.
 
         Limits and checks, in order (nothing is stored for a rejected
         request):
@@ -331,6 +332,7 @@ paths:
         outcome is unknown, left for replay or for the cleanup loop, which
         removes unregistered files after a grace period).
       parameters:
+        - {name: filename, in: query, schema: {type: string, maxLength: 255}, description: "Optional original basename, display metadata only."}
         - $ref: '#/components/parameters/IdempotencyKey'
         - $ref: '#/components/parameters/RequestId'
         - name: plan
@@ -4698,6 +4700,10 @@ components:
       type: object
       required: [idempotency_key, job_id, state, asset_id, asset_revision, plan_version, created_at]
       properties:
+        original_filename: {type: string}
+        exact_reused: {type: boolean}
+        resolved_asset_id: {type: string, format: uuid}
+        resolved_asset_revision: {type: integer}
         idempotency_key: {type: string}
         batch: {type: [string, 'null']}
         job_id: {type: string, format: uuid}
