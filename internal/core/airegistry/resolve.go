@@ -21,8 +21,8 @@ var idPattern = regexp.MustCompile("^[a-z0-9][a-z0-9._-]{0,63}$")
 
 // Ref names one exact logical resource revision, never "latest".
 type Ref struct {
-	ID string
-	Revision int64
+	ID string `json:"id"`
+	Revision int64 `json:"revision"`
 }
 
 func (r Ref) Valid() bool { return idPattern.MatchString(r.ID) && r.Revision > 0 }
