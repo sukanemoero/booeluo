@@ -25,6 +25,8 @@ Migration 0037 adds logical Connection/Model/Profile/Strategy identities and imm
 
 Migration 0038 and the candidate release repository add bounded, atomic, sealed snapshots with exact profile membership, fixed-primary strategies and canonical default bindings. Foreign keys refuse cross-release references; sealing prevents subsequent member edits or inserts. This is candidate persistence only, not active configuration publication or full draft CRUD. No active pointer is installed. Unit and integration test cases cover invalid references, duplicate logical identities, atomic failure and sealed history. PostgreSQL tests remain unexecuted here.
 
+The internal identity repository now provides transactional compare-and-set registration for all four resource kinds. Expected revision zero creates a logical identity; concurrent edits of an existing parent serialize and only the writer with the matching latest revision succeeds. Physical profile mappings check the stored fingerprint, model/connection identity, capability and document membership before inserting. These are internal registered-identity writes, not draft CRUD or HTTP management endpoints. Full capability-specific validation still belongs in the adapter-aware service. Integration cases exercise failed-create rollback, stale/concurrent edits, incompatible references and historical identity continuity. No production registry writes are wired.
+
 Next: implement transactional draft CRUD, adapter validation, active release compare-and-set and rollback (activation gated until dynamic runtime is ready); then authorized management API, secret/destination policy, test service, startup/runtime and caller integration. Never expose partial implementation as live capability.
 
 ## Validation limits
