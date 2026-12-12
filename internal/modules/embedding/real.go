@@ -187,7 +187,7 @@ func (h *VectorHandler) Handle(ctx context.Context, t worker.Task) (worker.Commi
 		Capability: jobs.CapabilityEmbedding, RequestClass: built.RequestClass, Profile: p, Routing: h.o.Routing,
 		Upstream: h.o.Upstream, EstimatedUSD: h.o.Embedder.Estimate(items),
 		InputDigest: built.Digest, InputSummary: built.Summary,
-		Purpose: built.Purpose, Price: h.o.Price, Bounds: h.o.Bounds, Task: t,
+		Purpose: built.Purpose, Price: h.o.Price, Bounds: h.o.Bounds, Task: t, Transfer: h.o.Transfer, AssetIDs: []string{ref.AssetID},
 	}, func(ctx context.Context) (provider.CallInfo, json.RawMessage, error) {
 		r, err := h.o.Embedder.Embed(ctx, provider.EmbedRequest{Items: items})
 		if err != nil {
