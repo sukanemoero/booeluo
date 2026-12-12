@@ -287,6 +287,10 @@ func serve(ctx context.Context, cfg *config.Config, log *slog.Logger) (err error
 		Streams:  postgres.NewStreamEventStore(pool),
 		Security: postgres.NewSecurityStore(pool),
 	}
+	stores.AIDrafts, err = aiDraftService(cfg.API.AIManagement, pool)
+	if err != nil {
+		return err
+	}
 	knowledge, err := knowledgeService(ctx, cfg, pool, log)
 	if err != nil {
 		return err

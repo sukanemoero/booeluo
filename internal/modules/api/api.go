@@ -37,6 +37,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sukanemoero/booeluo/internal/core/airegistry"
 	"github.com/sukanemoero/booeluo/internal/core/booru"
 	"github.com/sukanemoero/booeluo/internal/core/events"
 	"github.com/sukanemoero/booeluo/internal/core/health"
@@ -157,6 +158,8 @@ type Stores struct {
 	System       SystemViewStore
 	// Catalog serves GET /v1/search/spaces (S7b; needs Knowledge too).
 	Catalog SearchCatalogStore
+	// AIDrafts is optional, admin-only offline draft management.
+	AIDrafts airegistry.DraftStore
 }
 
 // PrincipalConfig declares one API caller.

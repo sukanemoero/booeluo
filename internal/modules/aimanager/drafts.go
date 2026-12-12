@@ -1,0 +1,37 @@
+// Package aimanager is the offline AI management control plane. It does
+// not create provider clients or own the execution budget.
+package aimanager
+
+import (
+	"context"
+
+	"github.com/sukanemoero/booeluo/internal/core/airegistry"
+	"github.com/sukanemoero/booeluo/internal/infrastructure/aiendpoint"
+)
+
+// Drafts wraps the persistence port with deployment-owned endpoint policy.
+type Drafts struct {
+	airegistry.DraftStore
+	policy aiendpoint.Policy
+}
+
+func NewDrafts(store airegistry.DraftStore, policy aiendpoint.Policy) *Drafts {
+	return &Drafts{DraftStore: store, policy: policy}
+}
+
+func (s *Drafts) SaveDraft(ctx context.Context, kind airegistry.Kind, id string, expected int64, d airegistry.Definition, m airegistry.Mutation) (airegistry.Draft, error) {
+	if err := d.Validate(kind); err != nil {
+		return airegistry.Draft{}, err
+	}
+	if d.Connection != nil {
+		c := *d.Connection
+		endpoint, err := s.policy.Approve(c.BaseURL)
+		if err != nil || (c.Auth == "none" && !endpoint.AllowsUnauthenticated()) ||
+			(c.Auth == "api_key" && !endpoint.TLS()) {
+			return airegistry.Draft{}, aiendpoint.ErrNotAllowed
+		}
+		c.BaseURL = endpoint.BaseURL()
+		d.Connection = &c
+	}
+	return s.DraftStore.SaveDraft(ctx, kind, id, expected, d, m)
+}

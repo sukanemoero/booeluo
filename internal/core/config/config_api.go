@@ -101,6 +101,7 @@ var (
 
 // APIConfig configures the HTTP API role.
 type APIConfig struct {
+	AIManagement APIAIManagementConfig `yaml:"ai_management"`
 	// Postgres optionally overrides the top-level postgres baseline for this
 	// role; see PostgresOverride.
 	Postgres PostgresOverride `yaml:"postgres"`
