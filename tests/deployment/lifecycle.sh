@@ -113,26 +113,11 @@ seq_targets 'bootstrap-check booru-image bootstrap-check booru-image-check core-
 # The new migrate image must not run until all old roles have stopped.
 build_line=$(grep -n '^engine compose build ' log | cut -d: -f1)
 stop_line=$(grep -n '^engine compose stop --timeout 60 worker-ingestion ' log | cut -d: -f1)
-down_line=$(grep -n '^engine compose down --timeout 60 cannot lead to a down/upgrade on another project.
-sed -i 's/project=booeluo-lifecycle-unit/project=other/' state
-bad down
-! grep -q 'compose down' log || fail 'stopped wrong project'
-printf '%s\n' 'lifecycle: guard and orchestration checks passed (no containers started)'
- log | cut -d: -f1)
-start_line=$(grep -n '^target core-up cannot lead to a down/upgrade on another project.
-sed -i 's/project=booeluo-lifecycle-unit/project=other/' state
-bad down
-! grep -q 'compose down' log || fail 'stopped wrong project'
-printf '%s\n' 'lifecycle: guard and orchestration checks passed (no containers started)'
- log | cut -d: -f1)
+down_line=$(grep -n '^engine compose down --timeout 60$' log | cut -d: -f1)
+start_line=$(grep -n '^target core-up$' log | cut -d: -f1)
 [[ $build_line -lt $stop_line && $stop_line -lt $down_line && $down_line -lt $start_line ]] || fail 'upgrade did not quiesce old roles before startup'
 FAKE_STOP_FAIL=1 bad upgrade UPGRADE_CONFIRM=1
-! grep -q '^target core-up cannot lead to a down/upgrade on another project.
-sed -i 's/project=booeluo-lifecycle-unit/project=other/' state
-bad down
-! grep -q 'compose down' log || fail 'stopped wrong project'
-printf '%s\n' 'lifecycle: guard and orchestration checks passed (no containers started)'
- log || fail 'upgrade started new roles after stop failure'
+! grep -q '^target core-up$' log || fail 'upgrade started new roles after stop failure'
 ok upgrade CHECK=1
 ! grep -Eq '^engine compose (build|stop|down)' log || fail 'check-only upgrade changed the project'
 # Project mismatch cannot lead to a down/upgrade on another project.
