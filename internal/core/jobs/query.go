@@ -22,6 +22,10 @@ type JobListQuery struct {
 	Principal string
 	// State optionally filters by aggregate state.
 	State State
+	// AssetID restricts history to an asset; Revision optionally selects a
+	// particular revision. Zero revision includes all revisions.
+	AssetID string
+	Revision int
 	// After continues after a cursor (exclusive); nil starts at the newest
 	// job.
 	After *JobCursor
@@ -39,6 +43,12 @@ func (q JobListQuery) Validate() error {
 	}
 	if q.Principal != "" && !identityRe.MatchString(q.Principal) {
 		return fmt.Errorf("%w: invalid principal", ErrInvalidArgument)
+	}
+	if q.AssetID != "" && !ValidTraceID(q.AssetID) {
+		return fmt.Errorf("%w: invalid asset id", ErrInvalidArgument)
+	}
+	if q.Revision < 0 || q.Revision > 1<<31-1 || (q.Revision != 0 && q.AssetID == "") {
+		return fmt.Errorf("%w: revision requires an asset id and a positive 32-bit integer", ErrInvalidArgument)
 	}
 	if q.After != nil && (q.After.ID == "" || q.After.CreatedAt.IsZero()) {
 		return fmt.Errorf("%w: incomplete cursor", ErrInvalidArgument)

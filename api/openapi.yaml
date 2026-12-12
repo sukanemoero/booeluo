@@ -172,6 +172,14 @@ paths:
         - name: state
           in: query
           schema: {$ref: '#/components/schemas/State'}
+        - name: asset_id
+          in: query
+          description: Filter by asset UUID within the caller's existing job visibility. Unknown or invisible history returns an empty page.
+          schema: {type: string, format: uuid}
+        - name: revision
+          in: query
+          description: Filter by asset revision; requires asset_id. Omit to include all revisions.
+          schema: {type: integer, minimum: 1, maximum: 2147483647}
       responses:
         '200':
           description: One page of jobs.

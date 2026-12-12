@@ -528,7 +528,7 @@ func onlyParams(q url.Values, allowed ...string) *apiError {
 func (s *Server) listJobs(w http.ResponseWriter, r *http.Request, p *principal) {
 	q, e := parseQuery(r)
 	if e == nil {
-		e = onlyParams(q, "limit", "cursor", "state")
+		e = onlyParams(q, "limit", "cursor", "state", "asset_id", "revision")
 	}
 	if e != nil {
 		s.writeError(w, r, e)
@@ -545,6 +545,21 @@ func (s *Server) listJobs(w http.ResponseWriter, r *http.Request, p *principal) 
 			return
 		}
 		lq.Limit = n
+	}
+	if q.Has("asset_id") {
+		lq.AssetID = strings.ToLower(q.Get("asset_id"))
+		if !uuidRe.MatchString(lq.AssetID) {
+			s.writeError(w, r, badRequest("invalid_parameter", "asset_id must be a UUID"))
+			return
+		}
+	}
+	if q.Has("revision") {
+		n, err := strconv.Atoi(q.Get("revision"))
+		if err != nil || n < 1 || n > maxRevision || lq.AssetID == "" {
+			s.writeError(w, r, badRequest("invalid_parameter", "revision requires asset_id and a positive 32-bit integer"))
+			return
+		}
+		lq.Revision = n
 	}
 	if q.Has("state") {
 		st := jobs.State(q.Get("state"))
