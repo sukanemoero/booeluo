@@ -140,7 +140,7 @@ func(s *AIRegistryDraftStore) DeleteDraft(ctx context.Context,kind airegistry.Ki
 		if err!=nil{return err}
 		if head!=expected{return airegistry.ErrConflict}
 		var used bool
-		err=tx.QueryRow(ctx,"SELECT EXISTS(SELECT 1 FROM ai_registry_draft_versions v JOIN ai_registry_drafts d ON d.kind=v.kind AND d.id=v.id WHERE v.dependency_kind=$1 AND v.dependency_id=$2 AND NOT d.deleted) OR CASE $1::text WHEN 'connections' THEN EXISTS(SELECT 1 FROM ai_registry_connections WHERE id=$2) WHEN 'models' THEN EXISTS(SELECT 1 FROM ai_registry_models WHERE id=$2) WHEN 'profiles' THEN EXISTS(SELECT 1 FROM ai_registry_profiles WHERE id=$2) WHEN 'strategies' THEN EXISTS(SELECT 1 FROM ai_registry_strategies WHERE id=$2) ELSE true END",kind,id).Scan(&used)
+		err=tx.QueryRow(ctx,"SELECT EXISTS(SELECT 1 FROM ai_registry_draft_versions v JOIN ai_registry_drafts d ON d.kind=v.kind AND d.id=v.id WHERE v.dependency_kind=$1 AND v.dependency_id=$2 AND NOT d.deleted) OR CASE $1::text WHEN 'connections' THEN EXISTS(SELECT 1 FROM ai_registry_connections WHERE id=$2) OR EXISTS(SELECT 1 FROM ai_registry_credentials WHERE connection_id=$2 AND NOT revoked) WHEN 'models' THEN EXISTS(SELECT 1 FROM ai_registry_models WHERE id=$2) WHEN 'profiles' THEN EXISTS(SELECT 1 FROM ai_registry_profiles WHERE id=$2) WHEN 'strategies' THEN EXISTS(SELECT 1 FROM ai_registry_strategies WHERE id=$2) ELSE true END",kind,id).Scan(&used)
 		if err!=nil{return err}
 		if used{return airegistry.ErrInUse}
 		if _,err:=tx.Exec(ctx,"UPDATE ai_registry_drafts SET deleted=true WHERE kind=$1 AND id=$2",kind,id);err!=nil{return err}
