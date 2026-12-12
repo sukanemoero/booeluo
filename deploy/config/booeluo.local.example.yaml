@@ -193,6 +193,10 @@ booru:
 # set by compose.yaml); the host publishes it on 127.0.0.1 only. Tokens are
 # Compose secrets (`make secrets-init` creates them).
 api:
+  # Optional embedded Swagger UI (admin-only). Enable admin sessions explicitly.
+  docs:
+    enabled: false
+    try_it_out: false
   listen_address: 127.0.0.1:8080
   # Enable authenticated read-only Booru BFF; the Booru deployment remains opt-in.
   booru:

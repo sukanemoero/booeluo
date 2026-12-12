@@ -34,3 +34,5 @@ tested with a streaming CLI client. Revoke the session when finished.
 The exact distribution is recorded in internal/modules/api/swagger/UPSTREAM.md.
 Browser/CSP, offline, proxy and OpenAPI 3.1 semantic validation are acceptance
 checks; do not enable on a public production service before those checks.
+
+For interactive browser access the existing session configuration must explicitly allow admin sessions (`api.session.enabled: true`, `api.session.allow_admin: true`). Use the API's own same-origin session, not an exposed development gateway or a public bearer token.

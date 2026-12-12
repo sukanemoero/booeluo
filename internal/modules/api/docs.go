@@ -27,6 +27,8 @@ func isDocsPath(path string) bool {
 // serveDocs intercepts the reserved namespace even when disabled, before
 // the SPA fallback. Only exact allowlisted embedded files can be read.
 func (s *Server) serveDocs(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Cross-Origin-Resource-Policy", "same-origin")
 	level := authNone
 	if s.opts.Docs.Enabled {
 		level = authAdmin

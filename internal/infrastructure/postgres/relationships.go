@@ -95,9 +95,35 @@ func(s *ViewStore) Relationships(ctx context.Context,v knowledge.Viewer,id,after
 					CASE WHEN e.a_asset_id=$1 THEN e.b_generation ELSE e.a_generation END generation,e.evidence,e.created_at
 				FROM image_relationship_evidence e WHERE e.algorithm=$7 AND e.verdict NOT IN ('rejected','superseded')
 				AND ((e.a_asset_id=$1 AND e.a_revision=$2 AND e.a_generation=$3) OR(e.b_asset_id=$1 AND e.b_revision=$2 AND e.b_generation=$3))
+			), graph_rel AS (
+				SELECT e.id,'SIMILAR_VISUAL'::text relation,
+					CASE WHEN NOT e.directed THEN 'symmetric' WHEN n1.asset_id=$1 THEN 'outgoing' ELSE 'incoming' END direction,
+					'candidate'::text verdict,('visual-embedding:'||gg.space_id)::text algorithm,
+					oa.id related,oa.current_revision revision,oa.generation generation,
+					jsonb_build_object('score_kind',e.score_kind,'raw_score',e.raw_score,'rank',e.rank,'graph_generation',gg.id) evidence,e.created_at
+				FROM graph_edges e JOIN graph_generations gg ON gg.id=e.generation_id AND gg.status='active'
+				JOIN graph_nodes n1 ON n1.id=e.from_node AND n1.node_type='image'
+				JOIN graph_nodes n2 ON n2.id=e.to_node AND n2.node_type='image'
+				JOIN assets oa ON oa.id=CASE WHEN n1.asset_id=$1 THEN n2.asset_id ELSE n1.asset_id END
+				WHERE e.relation='similar_visual' AND e.status IN ('active','candidate')
+				AND (n1.asset_id=$1 OR n2.asset_id=$1)
+				AND EXISTS(SELECT 1 FROM graph_edge_evidence ge JOIN embedding_vectors ev ON ev.id::text=ge.ref_id
+					JOIN asset_storage st ON st.asset_id=ev.asset_id AND st.asset_revision=ev.asset_revision AND st.stored_sha256=ev.source_sha256
+					JOIN jobs j ON j.id=ev.job_id
+					WHERE ge.edge_id=e.id AND ge.ref_kind='embedding' AND ge.relation='supporting'
+					AND ev.asset_id=$1 AND ev.asset_revision=$2 AND j.asset_generation=$3 AND st.state='stored'
+					AND ev.lifecycle='active' AND ev.space_id=gg.space_id AND ($4::text IS NULL OR j.principal=$4::text))
+				AND EXISTS(SELECT 1 FROM graph_edge_evidence ge JOIN embedding_vectors ev ON ev.id::text=ge.ref_id
+					JOIN asset_storage st ON st.asset_id=ev.asset_id AND st.asset_revision=ev.asset_revision AND st.stored_sha256=ev.source_sha256
+					JOIN jobs j ON j.id=ev.job_id
+					WHERE ge.edge_id=e.id AND ge.ref_kind='embedding' AND ge.relation='supporting'
+					AND ev.asset_id=oa.id AND ev.asset_revision=oa.current_revision AND j.asset_generation=oa.generation AND st.state='stored'
+					AND ev.lifecycle='active' AND ev.space_id=gg.space_id AND ($4::text IS NULL OR j.principal=$4::text))
+			), combined AS (
+				SELECT * FROM local_rel UNION ALL SELECT * FROM graph_rel
 			)
 			SELECT e.id::text,e.relation,e.direction,e.verdict,e.algorithm,e.related::text,e.revision,e.evidence,e.created_at
-			FROM local_rel e JOIN assets a ON a.id=e.related AND a.current_revision=e.revision AND a.generation=e.generation
+			FROM combined e JOIN assets a ON a.id=e.related AND a.current_revision=e.revision AND a.generation=e.generation
 			JOIN asset_revisions r ON r.asset_id=a.id AND r.revision=a.current_revision
 			JOIN asset_storage s ON s.asset_id=a.id AND s.asset_revision=r.revision
 			WHERE a.lifecycle='active' AND r.lifecycle='active' AND s.state='stored'
@@ -108,6 +134,7 @@ func(s *ViewStore) Relationships(ctx context.Context,v knowledge.Viewer,id,after
 			ORDER BY e.id LIMIT $8`,id,out.Revision,gen,ownerArg(v),cursor,kind,relationships.Algorithm,limit+1)
 		if err!=nil{return err};defer rows.Close()
 		for rows.Next(){var e views.ImageRelationship;if err:=rows.Scan(&e.ID,&e.Relation,&e.Direction,&e.Verdict,&e.Algorithm,&e.RelatedAssetID,&e.RelatedRevision,&e.Evidence,&e.CreatedAt);err!=nil{return err};e.RelatedLink="/v1/assets/"+e.RelatedAssetID;out.Relationships=append(out.Relationships,e)}
+		if len(out.Relationships)>0{out.AnalysisState="available"}
 		if len(out.Relationships)>limit{out.Relationships=out.Relationships[:limit];out.NextCursor=out.Relationships[limit-1].ID}
 		return rows.Err()
 	})

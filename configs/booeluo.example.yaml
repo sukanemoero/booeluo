@@ -180,6 +180,10 @@ worker:
 # cert/key (BOOELUO_API_TLS_CERT/_KEY) or a TLS directory dir
 # (BOOELUO_API_TLS_DIR: tls.crt, tls.key); file > directory > inline.
 api:
+  # Optional embedded Swagger UI (admin-only). Enable admin sessions explicitly.
+  docs:
+    enabled: false
+    try_it_out: false
   listen_address: 127.0.0.1:8080 # loopback by default; containers use 0.0.0.0:8080 via env
   principals: # 1 .. 32; name ^[a-z][a-z0-9_]{0,31}$, token 32 .. 1024 printable ASCII chars
     - name: admin

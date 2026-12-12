@@ -33,7 +33,7 @@ func (s *Server) reprocessAsset(w http.ResponseWriter,r *http.Request,p *princip
 	if b.Revision<1 || b.Revision>maxRevision || b.Generation<1 {
 		s.writeError(w,r,badRequest("invalid_parameter","expected revision and generation are required")); return
 	}
-	s.submitReprocess(w,r,p,jobs.ReprocessRequest{AssetID:id,Revision:b.Revision,Generation:b.Generation,Target:b.Capability})
+	s.submitReprocess(w,r,p,jobs.ReprocessRequest{AssetID:id,Revision:b.Revision,Generation:b.Generation,Target:jobs.RepairTarget(b.Capability)})
 }
 
 func (s *Server) repairStep(w http.ResponseWriter,r *http.Request,p *principal) {

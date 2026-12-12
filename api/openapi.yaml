@@ -3519,6 +3519,9 @@ components:
         administrators see both.
       required: [state, booru_instance, post_id, upload_sha256, stored_sha256, booru_md5, transformed, provenance, verified_at, staging, unresolved_reason]
       properties:
+        exact_reused: {type: boolean, description: Verified owner-visible exact byte reuse; not a new active image.}
+        resolved_asset_id: {type: string, format: uuid, description: Canonical asset when still active and visible.}
+        resolved_asset_revision: {type: integer, minimum: 1}
         state:
           type: string
           enum: [pending, uploading, uncertain, verification_pending, stored, failed, unresolved]
