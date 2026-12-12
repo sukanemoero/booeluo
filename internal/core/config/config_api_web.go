@@ -120,6 +120,12 @@ func (c *Config) NeedsBooruForAPI() bool { return c.NeedsBooruForS5() || c.API.B
 func (a APIConfig) validateWeb(writebackProduction bool) []error {
 	var errs []error
 	add := func(format string, args ...any) { errs = append(errs, fmt.Errorf(format, args...)) }
+	if a.Docs.TryItOut && !a.Docs.Enabled {
+		add("api.docs.try_it_out requires api.docs.enabled")
+	}
+	if a.Docs.Enabled && !a.Session.Enabled {
+		add("api.docs.enabled requires api.session.enabled for browser authentication")
+	}
 	s := a.Session
 	if s.Enabled {
 		if s.TTL < time.Minute || s.TTL > 30*24*time.Hour {

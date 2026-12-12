@@ -445,6 +445,10 @@ func (s *Server) outer(next http.Handler) http.Handler {
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
+		if isDocsPath(r.URL.Path) {
+			s.serveDocs(w, r)
+			return
+		}
 		if s.ui != nil && isUIRequest(r) {
 			s.serveUI(w, r)
 			return

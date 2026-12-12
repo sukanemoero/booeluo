@@ -42,8 +42,8 @@ info:
       post's source metadata from the Booru (see the job's `metadata`
       object); `POST /v1/jobs/{id}/metadata/refresh` re-reads it on demand.
 servers:
-  - url: http://127.0.0.1:8080
-    description: Default loopback listener (TLS optional, off by default)
+  - url: /
+    description: Same-origin API listener (including reverse proxy)
 security:
   - bearerAuth: []
   - sessionCookie: []
