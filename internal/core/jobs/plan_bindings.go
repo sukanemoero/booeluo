@@ -55,6 +55,9 @@ func (b SemanticBindings) OrDefault() SemanticBindings {
 // for a plan without provider steps of the p2 family (and for an unknown
 // version). It depends only on the version, not on the receiver's values.
 func (SemanticBindings) Requires(version string) []string {
+	if target, ok := ReprocessTarget(version); ok {
+		return reprocessBindings(target)
+	}
 	switch version {
 	case P2ContentRatingRefreshPlanVersion:
 		return []string{BindingVision}
@@ -136,6 +139,9 @@ func PlanWithBindings(version string, b SemanticBindings) (Plan, error) {
 		case !ValidProfileID(id):
 			return Plan{}, fmt.Errorf("%w: plan %s: capability %q: invalid profile id %q", ErrInvalidArgument, version, c, id)
 		}
+	}
+	if target, ok := ReprocessTarget(version); ok {
+		return reprocessPlan(target, b)
 	}
 	switch version {
 	case P2ContentRatingRefreshPlanVersion:

@@ -132,12 +132,18 @@ func IsSemanticPlan(v string) bool {
 // MeasuresAttributes reports whether plan v has the attributes step
 // (measured by worker-attributes, internal/modules/attributes).
 func MeasuresAttributes(v string) bool {
+	if target, ok := ReprocessTarget(v); ok {
+		return target == P2VisionStep || target == P2ContentRatingStep || target == P2EmbedImageStep
+	}
 	return IsSemanticPlan(v) || v == P2ContentRatingRefreshPlanVersion || v == P2IndependentRatingRefreshVersion
 }
 
 // BuildsSnapshot includes the explicit stored-image refresh, which is not
 // an upload plan and must not inherit ingestion or automatic writeback.
 func BuildsSnapshot(v string) bool {
+	if target, ok := ReprocessTarget(v); ok {
+		return target == P2VisionStep || target == P2ContentRatingStep || target == P2SnapshotStep
+	}
 	return IsSemanticPlan(v) || v == P2ContentRatingRefreshPlanVersion || v == P2IndependentRatingRefreshVersion
 }
 
