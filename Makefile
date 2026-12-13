@@ -64,6 +64,8 @@ ai-host-path = $(if $(filter /%,$(1)),$(1),deploy/$(patsubst ./%,%,$(1)))
 AI_CONFIG_HOST  := $(call ai-host-path,$(or $(BOOELUO_AI_CONFIG_FILE),$(call dotenv,BOOELUO_AI_CONFIG_FILE),./config/providers.yaml))
 AI_SECRETS_RAW  := $(or $(BOOELUO_AI_SECRETS_DIR),$(call dotenv,BOOELUO_AI_SECRETS_DIR))
 AI_SECRETS_HOST := $(if $(AI_SECRETS_RAW),$(call ai-host-path,$(AI_SECRETS_RAW)),$(SECRETS_DIR)/ai)
+# Match Compose precedence, including an explicitly empty shell override.
+AI_MASTER_KEY_PATH := $(if $(filter undefined,$(origin BOOELUO_AI_MASTER_KEY_FILE)),$(call dotenv,BOOELUO_AI_MASTER_KEY_FILE),$(BOOELUO_AI_MASTER_KEY_FILE))
 # Topology recorded by `make bootstrap` (git-ignored; deploy/bootstrap.sh).
 # BOOELUO_BOOTSTRAP_STATE selects another file (relative to the repo root).
 BOOTSTRAP_STATE   := $(or $(BOOELUO_BOOTSTRAP_STATE),deploy/.bootstrap-state)
@@ -152,6 +154,7 @@ test:
 .PHONY: test-deployment-unit test-deployment test-deployment-live test-deployment-stack deployment-prepare bootstrap-recover
 test-deployment-unit:
 	bash tests/deployment/secret-files.sh
+	bash tests/deployment/ai-managed-key.sh
 	bash tests/deployment/bind-files.sh
 	bash tests/deployment/core-startup.sh
 	bash tests/deployment/runtime-startup.sh
@@ -442,6 +445,7 @@ ai-require-secrets:
 ai-preflight:
 	@$(MAKE) compose-up-secrets
 	@$(MAKE) ai-managed-directory
+	@$(MAKE) ai-managed-key-check
 	@$(MAKE) ai-require-file
 	@COMPOSE_PROFILES='$(UP_PROFILES)' $(BIND_FILES) -- $(COMPOSE)
 	@if [ '$(AI_MODE)' = managed ]; then :; else test -d '$(AI_SECRETS_HOST)' || { echo "ai: the provider key directory $(AI_SECRETS_HOST) does not exist: create it (mode 0755) and put the key files there, or unset BOOELUO_AI_SECRETS_DIR to use $(SECRETS_DIR)/ai (make application-secrets-init)" >&2; exit 1; }; fi
@@ -452,7 +456,7 @@ ai-preflight:
 	  [ -n "$$(find "$$f" -maxdepth 0 -perm -004)" ] || echo "ai: warning: $$f is not readable by the container user (UID 65532): chmod 644 '$f'" >&2; \
 	done; fi
 
-.PHONY: ai-managed-directory ai-managed-key-init
+.PHONY: ai-managed-directory ai-managed-key-init ai-managed-key-check
 ai-managed-directory:
 	@d='$(SECRETS_DIR)/ai-managed'; test ! -L "$$d" || { echo 'Refusing symlinked managed key directory' >&2; exit 1; }; if [ ! -d "$$d" ]; then mkdir "$$d" && chmod 755 "$$d"; fi
 
@@ -462,11 +466,18 @@ ai-managed-directory:
 ai-managed-key-init: application-secrets-init
 	@set -eu; d='$(SECRETS_DIR)/ai-managed'; f="$$d/master.key"; \
 	  if [ -e "$$f" ] || [ -L "$$f" ]; then echo 'managed master key already exists; not replacing'; exit 0; fi; \
-	  umask 077; tmp=$(mktemp "$d/.key.XXXXXX"); trap 'rm -f "$$tmp"' EXIT HUP INT TERM; \
-	  openssl rand -base64 32 > "$$tmp"; chmod 444 "$$tmp"; ln "$$tmp" "$$f"; \
+	  umask 077; tmp=$$(mktemp "$$d/.key.XXXXXX"); trap 'rm -f "$$tmp"' EXIT HUP INT TERM; \
+	  openssl rand -base64 32 > "$$tmp"; chmod 444 "$$tmp"; ln -T -- "$$tmp" "$$f"; \
 	  echo 'created managed master key; store a protected backup before use'
 
-ai-check: ai-require-file ai-require-secrets
+# The migrate role deliberately does not mount the credential authority.
+# Check the standard host bind before replacing any execution role.
+ai-managed-key-check:
+ifeq ($(AI_MODE),managed)
+	@bash deploy/ai-managed-key-check.sh '$(SECRETS_DIR)/ai-managed' '$(AI_MASTER_KEY_PATH)'
+endif
+
+ai-check: ai-require-file ai-require-secrets ai-managed-key-check
 	@COMPOSE_PROFILES='$(UP_PROFILES)' $(BIND_FILES) migrate -- $(AI_COMPOSE)
 	$(if $(AI_ON),,@echo "ai-check: BOOELUO_AI_ENABLED is not true: validating $(AI_MODE) configuration only; nothing uses it until AI is enabled")
 	COMPOSE_PROFILES=$(UP_PROFILES) $(AI_COMPOSE) run --build --rm --no-deps migrate -ai-check
@@ -493,6 +504,7 @@ endif
 ifneq ($(CHECK),1)
 ai-recreate: ai-require-enabled
 	$(GATE_AI)
+	@$(MAKE) ai-managed-key-check
 	@COMPOSE_PROFILES='$(UP_PROFILES)' $(BIND_FILES) -- $(COMPOSE)
 	COMPOSE_PROFILES=$(UP_PROFILES) $(COMPOSE) up -d --build $(DEPLOY_WAIT) --no-deps --force-recreate api worker-embedding worker-attributes worker-vision
 	@$(AI_NOTE)

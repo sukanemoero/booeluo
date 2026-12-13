@@ -92,7 +92,13 @@ For an existing **disposable** complete Processing/Booru deployment:
    This command never replaces an existing key. Losing that key makes
    encrypted credentials unrecoverable. Never include it in ordinary
    configuration exports, logs or an unprotected backup.
-4. Run make ai-check && make ai-up. The first is static/offline; the second
+4. Run make ai-check && make ai-up. If a master-key path in the standard
+   /run/secrets/ai-managed directory is configured, the host preflight now
+   checks its regular file, permissions and strict 32-byte base64 format
+   before any role recreation. Keyless empty-registry startup is still valid.
+   A custom mount/path remains the operator's responsibility; no host check
+   proves container UID, SELinux or actual mount access. The first command
+   is static/offline; the second
    provisions additive migrations/accounts and recreates the roles.
    For a fresh full deployment, complete the existing bootstrap and
    storage/Booru prerequisites first, then make compose-up.
