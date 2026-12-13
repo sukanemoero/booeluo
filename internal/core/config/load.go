@@ -401,7 +401,13 @@ func applyEnv(cfg *Config, lookup func(string) (string, bool)) error {
 		if !ok {
 			continue
 		}
-		if v == "" {
+		// Managed-only Compose deliberately clears the inherited provider
+		// file and (when unconfigured, or in migrate) the master-key path.
+		// The managed switch has already been bound above. Preserve strict
+		// empty-value rejection for legacy mode and every other setting.
+		allowEmpty := cfg.Providers.Managed.Enabled &&
+			(b.name == "PROVIDERS_CONFIG_FILE" || b.name == "PROVIDERS_MANAGED_CREDENTIAL_KEY_FILE")
+		if v == "" && !allowEmpty {
 			errs = append(errs, fmt.Errorf("%s is set but empty", name))
 			continue
 		}
