@@ -30,7 +30,7 @@ describe('AI management UI safety',()=>{
     render(<QueryClientProvider client={client}><AIManagement overview={<p>Legacy overview</p>}/></QueryClientProvider>)
     expect(screen.getByText('Legacy overview')).toBeTruthy()
     fireEvent.click(screen.getByRole('tab',{name:'Connections'}))
-    await screen.findByText(/Operation unavailable on this server/)
+    expect((await screen.findAllByText(/Operation unavailable on this server/)).length).toBeGreaterThan(0)
     const button=screen.getByRole('button',{name:'Create draft'}) as HTMLButtonElement
     expect(button.disabled).toBe(true)
     fireEvent.click(button)

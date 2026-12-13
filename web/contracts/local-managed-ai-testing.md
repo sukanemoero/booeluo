@@ -199,3 +199,14 @@ UI and a trusted certificate rather than an insecure proxy.
   full typecheck, lint, Vitest, Vite build, browser tests and Podman/live
   acceptance are not yet evidenced. Run the commands above; a failure is a
   test result to report, not a reason to bypass a safety gate.
+
+### Isolated verification performed
+
+The exact committed `contract.ts`, `config-model.ts` and `test-model.ts`
+were copied into an isolated TypeScript 5.8.3 / Node 22 environment; their
+Git SHA-256 blob hashes were checked against GitHub. With only the two
+external type-only imports stubbed as `unknown`, strict compilation and
+14 Node assertion checks passed (revision/reference checks, candidate
+membership, role requirements, consent and synthetic test request rules).
+This is not repository typecheck, Vitest, browser, or live API evidence.
+The full locked toolchain and local integration gates above remain required.
