@@ -462,7 +462,7 @@ ai-managed-directory:
 ai-managed-key-init: application-secrets-init
 	@set -eu; d='$(SECRETS_DIR)/ai-managed'; f="$$d/master.key"; \
 	  if [ -e "$$f" ] || [ -L "$$f" ]; then echo 'managed master key already exists; not replacing'; exit 0; fi; \
-	  umask 077; tmp=$(mktemp "$$d/.key.XXXXXX"); trap 'rm -f "$$tmp"' EXIT HUP INT TERM; \
+	  umask 077; tmp=$(mktemp "$d/.key.XXXXXX"); trap 'rm -f "$$tmp"' EXIT HUP INT TERM; \
 	  openssl rand -base64 32 > "$$tmp"; chmod 444 "$$tmp"; ln "$$tmp" "$$f"; \
 	  echo 'created managed master key; store a protected backup before use'
 
