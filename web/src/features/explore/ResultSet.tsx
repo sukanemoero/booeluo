@@ -29,7 +29,7 @@ export function ResultSet({ set }: { set: CandidateSet }) {
         {set.fusion && (
           <>
             <dt>Fusion</dt>
-            <dd>{set.fusion.toUpperCase()} over ranks (raw distances stay per component)</dd>
+            <dd>{set.fusion.toUpperCase()} (raw distances stay per component; ranking evidence, not probability)</dd>
           </>
         )}
         <dt>Rerank</dt>
@@ -76,7 +76,7 @@ export function ResultSet({ set }: { set: CandidateSet }) {
                       {k.origin} {k.input_scope}: distance {k.distance?.toFixed(4)} <span className="muted">({k.metric}, raw; smaller is closer)</span>
                     </span>
                   ))}
-                  {c.fusion_score != null && <span className="small num">RRF {c.fusion_score.toFixed(4)}</span>}
+                  {c.fusion_score != null && <span className="small num">{c.fusion_score_kind ?? set.fusion ?? 'fusion'} {c.fusion_score.toFixed(4)}</span>}
                   {rr != null && <span className="small num">rerank relevance {rr.toFixed(3)} <span className="muted">(higher is better)</span></span>}
                 </div>
               </li>

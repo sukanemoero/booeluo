@@ -20,7 +20,7 @@ import type {
 import { qk } from '../../core/query/keys'
 
 export function useCatalog(enabled = true) {
-  return useQuery({ queryKey: qk.knowledge.catalog, queryFn: ({ signal }) => api.get<SearchCatalog>('/v1/search/spaces', { signal }), staleTime: 300_000, enabled })
+  return useQuery({ queryKey: qk.knowledge.catalog, queryFn: ({ signal }) => api.get<SearchCatalog>('/v1/search/spaces', { signal }), staleTime: 20_000, refetchInterval: 20_000, refetchOnWindowFocus: true, enabled })
 }
 
 export function useSearch() {

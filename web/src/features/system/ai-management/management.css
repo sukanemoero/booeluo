@@ -1,0 +1,22 @@
+/* Scoped to the System > AI workspace, using the existing theme tokens. */
+.managed-ai { min-width: 0; }
+.managed-ai .tablist { flex-wrap: wrap; gap: var(--s1); }
+.managed-ai .tabpanel, .managed-ai .panel, .managed-ai .stack { min-width: 0; }
+.managed-ai .managed-fieldset { border: 1px solid var(--line); border-radius: var(--r-panel); padding: var(--s3); min-width: 0; }
+.managed-ai .managed-fieldset > legend { padding: 0 var(--s2); color: var(--ink); font-weight: 600; }
+.managed-ai .managed-action { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); }
+.managed-ai .managed-action > small { flex: 1 1 12rem; overflow-wrap: anywhere; }
+.managed-ai .managed-json { white-space: pre-wrap; overflow-wrap: anywhere; overflow: auto; max-height: 26rem; padding: var(--s3); background: var(--raised); border-radius: var(--r-control); font-size: var(--fs-12); }
+.managed-ai .managed-counter { display: contents; }
+.managed-ai .row, .managed-ai .form-row { flex-wrap: wrap; }
+.managed-ai .table-wrap { max-width: 100%; overflow-x: auto; }
+.managed-ai label, .managed-ai dd, .managed-ai small { overflow-wrap: anywhere; }
+.managed-ai input, .managed-ai select { max-width: 100%; min-width: 0; }
+.managed-ai button:disabled { cursor: not-allowed; }
+.managed-ai fieldset:disabled { opacity: 0.85; }
+@media (max-width: 720px) {
+  .managed-ai .cols { display: flex; flex-direction: column; }
+  .managed-ai .form-row { display: flex; flex-direction: column; align-items: stretch; }
+  .managed-ai .kv { grid-template-columns: minmax(0, 1fr); }
+  .managed-ai .tablist { overflow-x: auto; flex-wrap: nowrap; }
+}
