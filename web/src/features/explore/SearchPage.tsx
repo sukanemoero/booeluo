@@ -54,7 +54,8 @@ export function SearchPage() {
   const nav = useNavigate()
   const cat = useCatalog()
   const ai = useAiStatus()
-  const [adaptive, setAdaptive] = useState(false)
+  const adaptive = sp.get('mode') === 'adaptive'
+  const setAdaptive = (enabled: boolean) => { const next = new URLSearchParams(sp); next.set('mode', enabled ? 'adaptive' : 'text'); next.delete('set'); setSp(next) }
   const search = useSearch()
   const setId = sp.get('set') ?? ''
   const set = useCandidateSet(setId)
@@ -80,6 +81,8 @@ export function SearchPage() {
   const rerankProfile = form.rerankProfile || cat.data?.rerank_profiles.find(p => p.id === defaultSearch?.rerank_profile_id)?.id || cat.data?.rerank_profiles[0]?.id || ''
   const full: Form = { ...form, mode, spaceId, profileId, rerankProfile }
   const av = availability(full, cat.isSuccess && !cat.isStale ? cat.data : undefined)
+  const needsProvider = mode==='text'||mode==='hybrid'||(mode==='region'&&form.regionOrigin==='text')||form.rerank!=='none'
+  if(needsProvider&&(!ai.isSuccess||ai.isStale||ai.data.enabled!==true)){av.ok=false;av.reasons.push('Provider availability is disabled, stale or unknown. Refresh AI status before searching.')}
   const set$ = (p: Partial<typeof form>) => setForm((f) => ({ ...f, ...p }))
   const needsText = mode === 'text' || mode === 'hybrid' || (mode === 'region' && form.regionOrigin === 'text')
   const needsOrigin = mode === 'image' || mode === 'hybrid' || (mode === 'region' && form.regionOrigin === 'image')

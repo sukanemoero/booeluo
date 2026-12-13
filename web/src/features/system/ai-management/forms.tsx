@@ -41,7 +41,7 @@ export function definitionError(kind: Kind, id: string, d: Definition): string {
     if (routes.length>4 || new Set(routes).size!==routes.length || routes.some(v=>!upstream.test(v))) return 'Enter at most four distinct approved upstream names.'
     if (p.prices) {
       const {snapshot,...prices}=p.prices
-      const values=Object.values(prices).filter(Boolean)
+      const values=Object.values(prices).filter((v): v is string => typeof v === 'string' && v.length > 0)
       if (!snapshot || snapshot.length>128 || !values.length || values.some(v=>!decimal.test(v))) return 'Pricing requires a snapshot and at least one nonnegative USD decimal (up to 9 fractional digits).'
     }
   } else {

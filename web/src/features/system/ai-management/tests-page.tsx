@@ -80,6 +80,7 @@ export function TestsPage({initial,onIntentState}:{initial?:TestTarget;onIntentS
     void action.run(async()=>{
       const accepted=await managed.enqueue(intent.kind,intent.id,intent.body,intent.key,intent.discover)
       const after=await managed.test(accepted.test_id)
+      if(after.resource_type!==intent.kind||after.resource.id!==intent.id||after.resource.revision!==intent.body.expected_revision||after.mode!==intent.body.mode||after.discovery!==intent.discover)throw new Error('test receipt mismatch')
       setSelected(after.test_id);setPending(null);onIntentState(false);page.reset()
       return 'Test '+after.test_id+' accepted; current status '+after.status+'.'
     }).finally(()=>{intentLock.current=false})

@@ -1,7 +1,7 @@
 // Reuse the authenticated same-origin client and its CSRF/session machinery.
 import { api, type Query } from '../../../core/api/client'
 import { ApiError } from '../../../core/api/errors'
-import { validID, sameRef, type Active, type BeforePage, type ClientCounts, type Configuration, type ConfigurationBinding, type ConfigurationProfile, type Credential, type Definition, type DependencyReport, type Draft, type DraftPage, type Kind, type Publication, type Readiness, type Ref, type Requirement, type Resolution, type Selection, type TestRecord, type TestRequest, type UsagePage, type Validation } from './contract'
+import { validID, sameRef, bindings, kinds, type Active, type BeforePage, type ClientCounts, type Configuration, type ConfigurationBinding, type ConfigurationProfile, type Credential, type Definition, type DependencyReport, type Draft, type DraftPage, type Kind, type Publication, type Readiness, type Ref, type Requirement, type Resolution, type Selection, type TestRecord, type TestRequest, type UsagePage, type Validation } from './contract'
 
 const root = '/v1/ai/'
 export const managedKey = ['managed-ai'] as const
@@ -16,14 +16,15 @@ function check<T>(v: unknown, predicate: (v: Record<string, unknown>) => boolean
   if (!object(v) || !predicate(v)) throw invalid()
   return v as T
 }
-const isRef = (x: unknown): boolean => object(x) && typeof x.id === 'string' && integer(x.revision) && x.revision > 0
+const isRef = (x: unknown): boolean => object(x) && typeof x.id === 'string' && /^[a-z0-9][a-z0-9._-]{0,63}$/.test(x.id) && integer(x.revision) && x.revision > 0
 const isDraft = (x: unknown): x is Draft => object(x) && typeof x.id === 'string' && integer(x.revision) && x.revision > 0 &&
   ['connections', 'models', 'profiles', 'strategies'].includes(String(x.kind)) && object(x.definition) && typeof x.updated_at === 'string' &&
   object(x.definition[{connections:'connection', models:'model', profiles:'profile', strategies:'strategy'}[x.kind as Kind]])
-const isConfig = (x: unknown): boolean => object(x) && integer(x.revision) && Array.isArray(x.profiles) && Array.isArray(x.strategies) && Array.isArray(x.bindings)
-const isTest = (x: unknown): x is TestRecord => object(x) && integer(x.test_id) && x.test_id > 0 && isRef(x.resource) && typeof x.stale === 'boolean' &&
+const isConfig = (x: unknown): boolean => object(x) && integer(x.revision) && Array.isArray(x.profiles) && x.profiles.every(p => object(p) && isRef(p.profile) && integer(p.priority)) && Array.isArray(x.strategies) && x.strategies.every(isRef) && Array.isArray(x.bindings) && x.bindings.every(b => object(b) && bindings.includes(b.capability as typeof bindings[number]) && typeof b.auto_first_eligible === 'boolean' && (b.default_profile===undefined || isRef(b.default_profile)) && (b.default_strategy===undefined || isRef(b.default_strategy)))
+const isTest = (x: unknown): x is TestRecord => object(x) && integer(x.test_id) && x.test_id > 0 && isRef(x.resource) && isRef(x.connection) && kinds.includes(x.resource_type as Kind) && typeof x.actor === 'string' && typeof x.created_at === 'string' && integer(x.credential_generation) && typeof x.stale === 'boolean' && ['validate','probe','inference'].includes(String(x.mode)) &&
   ['queued','running','passed','failed','inconclusive','canceled'].includes(String(x.status))
 const isPage = (x: Record<string, unknown>) => Array.isArray(x.items)
+const isBudget = (x: unknown): boolean => object(x) && typeof x.account==='string' && typeof x.available==='boolean' && ['cap_usd','settled_usd','reserved_usd','unresolved_usd','remaining_usd','blocked_reason'].every(k=>typeof x[k]==='string') && ['attempts','max_attempts','open_reservations','unknown_reservations'].every(k=>integer(x[k]))
 const get = (p: string, query?: Query, signal?: AbortSignal) => api.get<unknown>(p, {query, signal})
 async function credential(ref: Ref, signal?: AbortSignal): Promise<Credential> {
   const x = check<Credential>(await get(path('connections', ref.id) + '/credential', {revision: ref.revision}, signal),
@@ -98,7 +99,7 @@ export const managed = {
     return check<ClientCounts>(await get(root + 'runtime/clients', undefined, signal), v => integer(v.active_revision) && isPage(v))
   },
   async usage(after?: string, signal?: AbortSignal) {
-    return check<UsagePage>(await get(root + 'usage', {after, limit: 20}, signal), isPage)
+    return check<UsagePage>(await get(root + 'usage', {after, limit: 20}, signal), v=>Array.isArray(v.items)&&v.items.every(isBudget))
   },
 }
 

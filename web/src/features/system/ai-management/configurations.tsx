@@ -35,7 +35,7 @@ function Resolver({configuration,available}:{configuration:Configuration;availab
 function ReleaseActions({source,activeRevision,candidateRevision,observedRoles,enabled,available,knownPublished,onPublished}:{source:Configuration;activeRevision:number;candidateRevision:number;observedRoles:string[];enabled:boolean;available:boolean;knownPublished:boolean;onPublished:(revision:number)=>void}) {
   const [validation,setValidation]=useState<Validation|null>(null)
   const [rollbackAcknowledged,setRollbackAcknowledged]=useState(false)
-  const [confirm,setConfirm]=useState<'activate'|'rollback'|null>(null)
+  const [confirm,setConfirm]=useState<{mode:'activate'|'rollback';active:number;source:number}|null>(null)
   const action=useAction()
   const roles=useRead(['source-roles',source.revision,source.profiles],async signal=>{
     const names:Binding[]=[]
@@ -51,7 +51,7 @@ function ReleaseActions({source,activeRevision,candidateRevision,observedRoles,e
   const activationWhy=publishWhy||(source.revision!==candidateRevision?'Activation requires the current canonical candidate.':'')
   const rollbackWhy=publishWhy||(activeRevision<=0?'No active release to roll back.':source.revision===activeRevision?'Select a historical release.':!knownPublished&&!rollbackAcknowledged?'History does not advertise publication status. Confirm a previously published revision.':'')
   function publish(mode:'activate'|'rollback') {
-    if(mode==='activate'?activationWhy:rollbackWhy)return
+    if((mode==='activate'?activationWhy:rollbackWhy)||!confirm||confirm.active!==activeRevision||confirm.source!==source.revision||confirm.mode!==mode)return
     setConfirm(null);setRollbackAcknowledged(false)
     void action.run(async()=>{
       const before=await managed.active()
@@ -69,11 +69,11 @@ function ReleaseActions({source,activeRevision,candidateRevision,observedRoles,e
     },{readOnly:true})}}>Validate source revision</GuardedButton>
     {validation&&<><p>{validation.valid?'Static validation passed':'Static validation failed'} · Runtime verified: {validation.runtime_verified?'yes (server reported)':'no'}</p><details><summary>Immutable execution profile IDs</summary><JsonView value={validation.execution_profiles}/></details></>}
     <Notice q={roles}/>{roles.data&&<p>Required role observations: {roles.data.join(', ')}. Observations are not provider readiness; the server rechecks all live peers.</p>}
-    <GuardedButton why={activationWhy} onClick={()=>setConfirm('activate')}>Activate candidate</GuardedButton>
+    <GuardedButton why={activationWhy} onClick={()=>setConfirm({mode:'activate',active:activeRevision,source:source.revision})}>Activate candidate</GuardedButton>
     {!knownPublished&&source.revision>0&&source.revision!==activeRevision&&<label><input type="checkbox" checked={rollbackAcknowledged} disabled={!!baseWhy} onChange={e=>setRollbackAcknowledged(e.target.checked)}/> I have independently verified this revision was previously published, not merely a candidate.</label>}
-    <GuardedButton danger why={rollbackWhy} onClick={()=>setConfirm('rollback')}>Roll back to this release</GuardedButton>
-    {confirm&&<Confirm title={confirm==='activate'?'Activate candidate':'Rollback'} disabled={!!(confirm==='activate'?activationWhy:rollbackWhy)} onClose={()=>setConfirm(null)} onConfirm={()=>publish(confirm)}>
-      <p>Source revision {source.revision}, expected active revision {activeRevision}. This creates a new active revision. Existing accepted jobs and execution pins remain unchanged; no provider inference is initiated by publication.</p>
+    <GuardedButton danger why={rollbackWhy} onClick={()=>setConfirm({mode:'rollback',active:activeRevision,source:source.revision})}>Roll back to this release</GuardedButton>
+    {confirm&&<Confirm title={confirm.mode==='activate'?'Activate candidate':'Rollback'} disabled={!!(confirm.mode==='activate'?activationWhy:rollbackWhy)||confirm.active!==activeRevision||confirm.source!==source.revision} onClose={()=>setConfirm(null)} onConfirm={()=>publish(confirm.mode)}>
+      <p>Source revision {confirm.source}, expected active revision {confirm.active}.{confirm.active!==activeRevision?' Active revision changed; close and review again.':''} This creates a new active revision. Existing accepted jobs and execution pins remain unchanged; no provider inference is initiated by publication.</p>
     </Confirm>}
     <ActionNotice action={action}/>
   </section>

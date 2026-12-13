@@ -38,7 +38,7 @@ export function BindingsPage() {
   const defaults=useRead(['defaults'],s=>managed.configuration(true,s),true,20_000)
   const [local,setLocal]=useState<Configuration|null>(null)
   const [base,setBase]=useState<Configuration|null>(null)
-  const [confirmation,setConfirmation]=useState<'full'|'defaults'|null>(null)
+  const [confirmation,setConfirmation]=useState<{mode:'full'|'defaults';revision:number;contents:string}|null>(null)
   const action=useAction()
   const cfg=local??q.data??emptyConfiguration()
   const snapshot=base??q.data??emptyConfiguration()
@@ -55,7 +55,7 @@ export function BindingsPage() {
   const defaultsWhy=why||(!ready(defaults)||defaults.data?.revision!==snapshot.revision?'Defaults API unavailable or stale.':membersChanged?'Profile/strategy membership or priority changed; save full bindings instead.':'')
   const update=(next:Configuration)=>{if(!local)setBase(snapshot);setLocal(next)}
   function save(mode:'full'|'defaults') {
-    if(mode==='full'?why:defaultsWhy)return
+    if((mode==='full'?why:defaultsWhy)||!confirmation||confirmation.revision!==snapshot.revision||confirmation.contents!==JSON.stringify(content(cfg)))return
     setConfirmation(null)
     void action.run(async()=>{
       const before=await managed.configuration(mode==='defaults')
@@ -91,10 +91,10 @@ export function BindingsPage() {
         <p className="small muted">A broken explicit default does not fall back. Auto-first is opt-in and does not authorize egress or prove inference readiness.</p>
       </section>
     </fieldset>
-    <div className="panel stack"><h3>Save candidate</h3><GuardedButton why={why} onClick={()=>setConfirmation('full')}>Save full candidate</GuardedButton>
-      <GuardedButton why={defaultsWhy} onClick={()=>setConfirmation('defaults')}>Save defaults only</GuardedButton><Notice q={defaults}/>
+    <div className="panel stack"><h3>Save candidate</h3><GuardedButton why={why} onClick={()=>setConfirmation({mode:'full',revision:snapshot.revision,contents:JSON.stringify(content(cfg))})}>Save full candidate</GuardedButton>
+      <GuardedButton why={defaultsWhy} onClick={()=>setConfirmation({mode:'defaults',revision:snapshot.revision,contents:JSON.stringify(content(cfg))})}>Save defaults only</GuardedButton><Notice q={defaults}/>
       <details><summary>Preview exact configuration contents</summary><JsonView value={content(cfg)}/></details>
-      {confirmation&&<Confirm title="Save candidate" disabled={!!(confirmation==='full'?why:defaultsWhy)} onClose={()=>setConfirmation(null)} onConfirm={()=>save(confirmation)}><p>Replace candidate contents using expected revision {snapshot.revision}. This saves a new sealed candidate, not an active release.</p></Confirm>}
+      {confirmation&&<Confirm title="Save candidate" disabled={!!(confirmation.mode==='full'?why:defaultsWhy)||confirmation.revision!==snapshot.revision||confirmation.contents!==JSON.stringify(content(cfg))} onClose={()=>setConfirmation(null)} onConfirm={()=>save(confirmation.mode)}><p>Replace candidate contents using expected revision {confirmation.revision}. This saves a new sealed candidate, not an active release.</p></Confirm>}
       <ActionNotice action={action}/>
     </div>
   </div>

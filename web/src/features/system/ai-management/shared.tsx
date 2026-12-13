@@ -121,7 +121,7 @@ export function RefPicker({kind, label, value, onChange, disabled = false}: {kin
     <div className="form-row"><TextField label={label+' ID'} value={value.id} onChange={e=>onChange({id:e.target.value,revision:value.revision})}/>
     <TextField label={label+' revision'} type="number" min={1} step={1} value={value.revision || ''} onChange={e=>onChange({...value,revision:Number(e.target.value)})}/></div>
     {validRef(value) && validID(kind,value.id) ? <p className="small" role="status">{ready(exact) ? 'Exact saved revision found: '+refLabel(value) : reason(exact)}</p> : <p className="small muted">Select a saved draft or enter a historical ID and revision.</p>}
-    {exact.isError && <Notice q={exact}/>}
+    {validRef(value) && validID(kind,value.id) && (exact.isError || exact.isStale) && <Notice q={exact}/>}
   </fieldset>
 }
 

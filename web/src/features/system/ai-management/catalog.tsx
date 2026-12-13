@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { Button, Select, TextField } from '../../../core/ui'
 import { managed } from './api'
-import { refLabel, toRef, validID, type Draft, type Kind, type Ref } from './contract'
+import { refLabel, toRef, validID, validRef, type Draft, type Kind, type Ref } from './contract'
 import { DefinitionFields, definitionError, emptyDefinition } from './forms'
 import { Credentials } from './credentials'
 import { ActionNotice, Confirm, GuardedButton, JsonView, Notice, Paging, ready, reason, useAction, useCursor, useRead } from './shared'
@@ -11,13 +11,18 @@ function Editor({kind, initial, available, onSaved, onClose}: {kind:Kind;initial
   const [definition,setDefinition]=useState(initial?.definition??emptyDefinition(kind))
   const action=useAction()
   const head=useRead(['head',kind,initial?.id],s=>managed.head(kind,initial!.id,s),!!initial,20_000)
+  const dependencyKind:Kind=kind==='models'?'connections':kind==='profiles'?'models':'profiles'
+  const dependency=definition.model?.connection??definition.profile?.model??definition.strategy?.primary_profile
+  const dep=useRead(['editor-dependency',dependencyKind,dependency?.id,dependency?.revision],signal=>managed.draft(dependencyKind,dependency!,signal),!!dependency&&validRef(dependency)&&validID(dependencyKind,dependency.id))
+  const compatible=kind==='connections'||(ready(dep)&&!!dep.data&&(kind==='models'||(kind==='profiles'&&!!definition.profile&&dep.data.definition.model?.bindings.includes(definition.profile.binding))||(kind==='strategies'&&dep.data.definition.profile?.binding===definition.strategy?.binding)))
   const stale=!!initial&&head.data?.revision!==initial.revision
-  const problem=!available?'Catalog unavailable.':initial&&(!ready(head)||stale)?'Original revision is not confirmed current. Close and reopen the latest draft.':action.blocked?'Review the result first.':definitionError(kind,id,definition)
-  return <section className="panel stack"><h3>{initial?'Revise '+refLabel(initial):'Create '+kind.slice(0,-1)+' draft'}</h3>
+  const problem=!available?'Catalog unavailable.':initial&&(!ready(head)||stale)?'Original revision is not confirmed current. Close and reopen the latest draft.':action.blocked?'Review the result first.':definitionError(kind,id,definition)||(!compatible?'Verify a compatible exact dependency revision before saving.':'')
+  return <section className="panel stack"><h3>{initial?'Revise '+refLabel(initial):'Create '+(kind==='strategies'?'strategy':kind.slice(0,-1))+' draft'}</h3>
     <form className="stack" onSubmit={e=>{
       e.preventDefault();if(problem||action.busy)return
       void action.run(async()=>{
         if(initial){const current=await managed.head(kind,initial.id);if(current.revision!==initial.revision)throw new Error('stale')}
+        if(dependency){await managed.draft(dependencyKind,dependency)}
         const saved=initial?await managed.revise(kind,initial,definition):await managed.create(kind,id,definition)
         const after=await managed.head(kind,id)
         if(after.revision!==saved.revision)throw new Error('readback mismatch')
@@ -28,6 +33,7 @@ function Editor({kind, initial, available, onSaved, onClose}: {kind:Kind;initial
       <fieldset className="stack managed-fieldset" disabled={action.busy||action.blocked||!available}>
         <legend>Offline definition</legend><TextField label="Resource ID" value={id} disabled={!!initial} onChange={e=>setID(e.target.value)}/>
         <DefinitionFields kind={kind} value={definition} onChange={setDefinition}/>
+        {dependency&&validRef(dependency)&&!ready(dep)&&<Notice q={dep}/>}
       </fieldset>
       <div className="row"><Button variant="primary" type="submit" disabled={!!problem||action.busy}>Save draft</Button><Button disabled={action.busy} onClick={onClose}>Close editor</Button></div>
       {problem&&<p className="small muted">{problem}</p>}
@@ -36,7 +42,7 @@ function Editor({kind, initial, available, onSaved, onClose}: {kind:Kind;initial
 }
 function Detail({kind, id, onTest, onEdit, onRemoved}: {kind:Kind;id:string;onTest:(kind:Kind,ref:Ref)=>void;onEdit:(d:Draft)=>void;onRemoved:()=>void}) {
   const [historical,setHistorical]=useState<number|null>(null)
-  const [remove,setRemove]=useState(false)
+  const [remove,setRemove]=useState<number|null>(null)
   const page=useCursor<number>()
   const head=useRead(['head',kind,id],s=>managed.head(kind,id,s),true,20_000)
   const revision=useRead(['revisions',kind,id,page.cursor],s=>managed.revisions(kind,id,page.cursor,s))
@@ -45,6 +51,7 @@ function Detail({kind, id, onTest, onEdit, onRemoved}: {kind:Kind;id:string;onTe
   const selected=historical===null?head.data:old.data
   const action=useAction()
   const current=historical===null&&ready(head)
+  const exactReady=historical===null?ready(head):ready(old)
   const why=action.busy||action.blocked?'Operation pending or requires review.':!current?'Select a confirmed current revision.':''
   const deleteWhy=why||(!ready(deps)||deps.data?.head_revision!==head.data?.revision?'Dependency evidence unavailable or stale.':!deps.data?.deletable||deps.data.truncated?'Resource in use, or dependency inspection incomplete.':'')
   return <section className="panel stack">
@@ -55,13 +62,13 @@ function Detail({kind, id, onTest, onEdit, onRemoved}: {kind:Kind;id:string;onTe
     {selected&&<><h4>Definition — {refLabel(selected)}</h4><JsonView value={selected.definition}/>
     <GuardedButton why={why} onClick={()=>{if(head.data)onEdit(head.data)}}>Edit current draft</GuardedButton>
     <GuardedButton why={why} onClick={()=>onTest(kind,toRef(selected))}>Validate / probe / test</GuardedButton>
-    {kind==='connections'&&<Credentials key={refLabel(selected)} draft={selected} current={current}/>}</>}
+    {kind==='connections'&&<Credentials key={refLabel(selected)} draft={selected} current={exactReady}/>}</>}
     <details open><summary>Dependency inspection</summary><Notice q={deps}/>{deps.data&&<JsonView value={deps.data}/>}</details>
-    <GuardedButton danger why={deleteWhy} onClick={()=>setRemove(true)}>Remove unused draft</GuardedButton>
-    {remove&&<Confirm title="Remove draft" disabled={!!deleteWhy} onClose={()=>setRemove(false)} onConfirm={()=>{
-      if(deleteWhy||!head.data)return
+    <GuardedButton danger why={deleteWhy} onClick={()=>{if(head.data)setRemove(head.data.revision)}}>Remove unused draft</GuardedButton>
+    {remove!==null&&<Confirm title="Remove draft" disabled={!!deleteWhy||remove!==head.data?.revision} onClose={()=>setRemove(null)} onConfirm={()=>{
+      if(deleteWhy||!head.data||remove!==head.data.revision)return
       const ref=toRef(head.data)
-      setRemove(false)
+      setRemove(null)
       void action.run(async()=>{
         const report=await managed.dependencies(kind,id)
         if(!report.deletable||report.truncated||report.head_revision!==ref.revision)throw new Error('dependency changed')
@@ -69,7 +76,7 @@ function Detail({kind, id, onTest, onEdit, onRemoved}: {kind:Kind;id:string;onTe
         onRemoved()
         return 'Removal accepted; history retained.'
       })
-    }}><p>Remove {id} from the catalog? Historical revisions are retained. The server rechecks dependencies and the exact revision.</p></Confirm>}
+    }}><p>Remove {id} revision {remove} from the catalog? Historical revisions are retained. The server rechecks dependencies and the exact revision.</p></Confirm>}
     <ActionNotice action={action}/>
   </section>
 }
