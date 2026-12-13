@@ -38,6 +38,7 @@ library-existing-plan:
 	@test '$(PROCESSING_DB_PREFLIGHT)' != 0 || { echo 'up: do not bypass the database preflight' >&2; exit 1; }
 	@$(MAKE) library-guard GUARD_MODE=existing
 	@$(MAKE) bootstrap-check
+	$(if $(and $(AI_ON),$(filter managed,$(AI_MODE))),@$(MAKE) ai-managed-key-check)
 	$(call require-secret-files,$(sort $(CORE_REQUIRED_SECRETS) $(DEPLOY_APP_SECRETS) $(BOORU_SECRETS)))
 
 library-existing: library-existing-plan
@@ -77,6 +78,7 @@ install:
 	@$(MAKE) install-plan
 	@$(MAKE) bootstrap BOOTSTRAP_FRESH_ONLY=1 POSTGRES_INSTANCES='$(INSTALL_PG)' NATS_INSTANCES='$(INSTALL_NATS)'
 	@$(MAKE) application-secrets-init
+	$(if $(and $(AI_ON),$(filter managed,$(AI_MODE)),$(filter /run/secrets/ai-managed/master.key,$(AI_MASTER_KEY_PATH))),@$(MAKE) ai-managed-key-init)
 	@$(MAKE) booru-secrets-init BOORU_DB_SERVER='$(INSTALL_SERVER)'
 	@$(MAKE) booru-image
 	@$(MAKE) booru-provision BOORU_DB_SERVER='$(INSTALL_SERVER)'
@@ -144,6 +146,7 @@ verify:
 	@$(MAKE) metadata-check
 	$(if $(AI_ON),$(LIBRARY_COMPOSE) exec -T worker-attributes /app -healthcheck)
 	$(if $(AI_ON),$(LIBRARY_COMPOSE) exec -T worker-vision /app -healthcheck)
+	$(if $(and $(AI_ON),$(filter managed,$(AI_MODE))),@$(MAKE) ai-status)
 	@echo 'verify: selected role and feature probes passed; run end-to-end acceptance separately.'
 
 # Upgrade the checked-out revision only, after a verified backup. Build before

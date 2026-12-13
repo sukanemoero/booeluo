@@ -37,7 +37,7 @@ printf '%s profiles=%s\n' "$*" "${COMPOSE_PROFILES:-}" >> "$FAKE_LOG"
 shift
 ai=false
 for arg in "$@"; do
-  [[ "$arg" != deploy/compose.ai.yaml ]] || ai=true
+  [[ "$arg" != deploy/compose.ai.yaml && "$arg" != deploy/compose.ai-managed.yaml ]] || ai=true
 done
 for arg in "$@"; do
   case "$arg" in
@@ -46,6 +46,11 @@ for arg in "$@"; do
       if [[ "$*" == *'migrate -ai-check' ]]; then
         [[ "$ai" == true ]] || exit 99
         [[ "${FAKE_CATALOG:-ok}" == ok ]] || { echo 'fake invalid provider catalog' >&2; exit 3; }
+      elif [[ "$*" == *'-ai-import=status'* ]]; then
+        [[ "$ai" == true && "$*" != *deploy/compose.ai-import.yaml* ]] || exit 99
+      elif [[ "$*" == *'-ai-import=apply'* || "$*" == *'-ai-import=draft'* ]]; then
+        [[ "$ai" == true && "$*" == *deploy/compose.ai-import.yaml* ]] || exit 99
+        [[ "${FAKE_IMPORT:-ok}" == ok ]] || { echo 'fake import failure' >&2; exit 3; }
       elif [[ "$*" == *'-T migrate' ]]; then
         [[ "$ai" == true ]] || exit 99
         [[ "${FAKE_PROVISION:-ok}" == ok ]] || { echo 'fake AI provisioning failure' >&2; exit 3; }
@@ -63,7 +68,13 @@ for arg in "$@"; do
         [[ "${FAKE_CORE_UP:-ok}" == ok ]]
       fi
       exit ;;
-    exec) [[ "$ai" == false && "${FAKE_FEATURE:-ok}" == ok ]]; exit ;;
+    exec)
+      if [[ "$*" == *'-ai-import=state'* ]]; then
+        [[ "$ai" == true ]] || exit 99
+        printf '%s\n' "${FAKE_REGISTRY:-active}"
+        exit 0
+      fi
+      [[ "$ai" == false && "${FAKE_FEATURE:-ok}" == ok ]]; exit ;;
   esac
 done
 exit 99
@@ -74,6 +85,7 @@ mk() {
     FAKE_CATALOG="${FAKE_CATALOG:-ok}" FAKE_PROVISION="${FAKE_PROVISION:-ok}" \
     FAKE_AI_UP="${FAKE_AI_UP:-ok}" FAKE_CORE_UP="${FAKE_CORE_UP:-ok}" \
     FAKE_STOP="${FAKE_STOP:-ok}" FAKE_FEATURE="${FAKE_FEATURE:-ok}" \
+    FAKE_REGISTRY="${FAKE_REGISTRY:-active}" FAKE_IMPORT="${FAKE_IMPORT:-ok}" \
     BOOELUO_SECRETS_DIR="$secrets" BOOELUO_BOOTSTRAP_STATE="$work/no-state" \
     BOOELUO_AI_ENABLED=true BOOELUO_AI_CONFIG_FILE="$provider" \
     COMPOSE_PROJECT_NAME=booeluo-runtime-unit \
@@ -144,6 +156,29 @@ FAKE_AI_UP=bad expect_failure ai-up
 assert_core
 expect_failure semantic-up BOOELUO_AI_ENABLED=false
 [[ ! -s "$log" ]] || fail 'disabled semantic-up contacted engine'
+
+# Managed initialization is opt-in and comes AFTER healthy role recreation.
+mkdir -p "$secrets/ai"
+expect_success ai-up BOOELUO_AI_MODE=managed
+absent '-ai-import=' "$log"
+expect_success ai-status BOOELUO_AI_MODE=managed
+contains '-ai-import=status' "$log"
+absent 'compose.ai-import.yaml' "$log"
+expect_success ai-import BOOELUO_AI_MODE=managed AI_IMPORT_DRAFT_ONLY=1
+contains '-ai-import=draft' "$log"
+FAKE_REGISTRY=pending expect_success ai-up BOOELUO_AI_MODE=managed BOOELUO_AI_IMPORT_ON_INIT=true
+contains 'exec -T api /app -ai-import=state' "$log"
+contains '-ai-import=apply' "$log"
+absent 'stop worker-attributes' "$log"
+FAKE_REGISTRY=pending FAKE_IMPORT=bad expect_failure ai-up BOOELUO_AI_MODE=managed BOOELUO_AI_IMPORT_ON_INIT=true
+contains 'fake import failure' "$out"
+absent 'stop worker-attributes' "$log"
+# An existing active release skips the source entirely, even if it is gone.
+rm -- "$provider"
+expect_success ai-up BOOELUO_AI_MODE=managed BOOELUO_AI_IMPORT_ON_INIT=true
+contains 'existing active release retained' "$out"
+absent 'compose.ai-import.yaml' "$log"
+printf 'version: 2\n' > "$provider"
 
 # Storage commands and diagnostics must not load the AI provider overlay.
 # A missing provider file must not prevent the storage chain from starting.

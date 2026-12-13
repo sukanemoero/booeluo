@@ -37,6 +37,14 @@ AI_MODE := $(or $(BOOELUO_AI_MODE),$(call dotenv,BOOELUO_AI_MODE),legacy)
 ifeq ($(filter $(AI_MODE),legacy managed),)
 $(error BOOELUO_AI_MODE must be legacy or managed)
 endif
+# Explicit one-time bootstrap policy. Normal restarts never overwrite an
+# active release or require old provider files once it exists.
+AI_IMPORT_ON_INIT := $(or $(BOOELUO_AI_IMPORT_ON_INIT),$(call dotenv,BOOELUO_AI_IMPORT_ON_INIT),false)
+ifneq ($(AI_IMPORT_ON_INIT),true)
+ifneq ($(AI_IMPORT_ON_INIT),false)
+$(error BOOELUO_AI_IMPORT_ON_INIT must be true or false)
+endif
+endif
 AI_OVERLAY := $(if $(filter managed,$(AI_MODE)),deploy/compose.ai-managed.yaml,deploy/compose.ai.yaml)
 COMPOSE_ENV_FILE := $(if $(wildcard deploy/.env),deploy/.env,/dev/null)
 COMPOSE          ?= $(CONTAINER_ENGINE) compose --env-file $(COMPOSE_ENV_FILE) -f deploy/compose.yaml $(if $(AI_ON),-f $(AI_OVERLAY) )$(if $(COMPOSE_OVERRIDE),-f $(COMPOSE_OVERRIDE))
@@ -336,6 +344,7 @@ deployment-prepare:
 ifneq ($(CHECK),1)
 compose-up:
 	$(GATE_CORE)
+	$(if $(and $(AI_ON),$(filter managed,$(AI_MODE))),@$(MAKE) ai-managed-key-check)
 	$(if $(BOOTSTRAP_RECORDED),@$(MAKE) bootstrap-check)
 	@$(MAKE) compose-up-secrets
 	@COMPOSE_PROFILES='$(CORE_PROFILES)' $(BIND_FILES) -- $(CORE_COMPOSE)
@@ -343,6 +352,7 @@ compose-up:
 	@$(PREPARE_OPTIONAL_SECRETS)
 ifeq ($(AI_ENABLED),true)
 	@if $(MAKE) ai-start-configured; then :; else $(AI_RECOVER); fi
+	@$(MAKE) ai-ensure-initial-release
 else
 	@$(MAKE) core-stop-semantic
 	COMPOSE_PROFILES=$(CORE_PROFILES) $(CORE_COMPOSE) up -d --build $(DEPLOY_WAIT)
@@ -387,11 +397,14 @@ endif
 #   make ai-check       build the current migrate image, validate the provider
 #                       file and print its non-secret summary (no database,
 #                       no key, no provider call). Works before AI is enabled.
-#   make ai-status      budget accounts: cap, settled, reserved, remaining
-#                       (migrate -budget-status; needs PostgreSQL)
+#   make ai-status      managed release/role observations and native budgets;
+#                       legacy mode retains migrate -budget-status
 #   make ai-unresolved  reservations whose outcome is unknown
 #                       (migrate -budget-unresolved)
-#   make ai-up          start worker-attributes and worker-vision and recreate
+#   make ai-import      import, validate and publish the first managed release
+#                       (preview/review ID and draft-only are optional)
+#   make ai-up          preflight, migrate, recreate and optionally initialize;
+#                       start worker-attributes and worker-vision and recreate
 #                       api and worker-embedding so they read the current
 #                       provider file (migrate runs first and provisions the
 #                       AI state)
@@ -410,12 +423,18 @@ endif
 # local override, exactly as COMPOSE does when enabled. Preserve custom
 # COMPOSE commands and any later compatibility overlays.
 AI_COMPOSE = $(if $(AI_ON),$(COMPOSE),$(if $(and $(COMPOSE_OVERRIDE),$(findstring -f $(COMPOSE_OVERRIDE),$(COMPOSE))),$(subst -f $(COMPOSE_OVERRIDE),-f $(AI_OVERLAY) -f $(COMPOSE_OVERRIDE),$(COMPOSE)),$(COMPOSE) -f $(AI_OVERLAY)))
+ifeq ($(AI_MODE),managed)
+AI_HOWTO = { echo "Managed AI is not enabled. Set BOOELUO_AI_ENABLED=true and BOOELUO_AI_MODE=managed in deploy/.env."; \
+  echo "Review the destination policy and credential authority in docs/dynamic-ai-provider-management.md."; \
+  echo "For initial YAML migration opt in with BOOELUO_AI_IMPORT_ON_INIT=true; run make up (whole library) or make ai-up (existing running core)."; }
+else
 AI_HOWTO = { echo "AI is not enabled (BOOELUO_AI_ENABLED=$(AI_ENABLED)). To enable it:"; \
   echo "  1. cp deploy/config/providers.example.yaml deploy/config/providers.yaml   and edit it"; \
   echo "  2. put the provider API key in a file under $(AI_SECRETS_HOST)/ (make secrets-init creates the directory;"; \
   echo "     the file name is api_key_file of the provider file; mode 0644)"; \
   echo "  3. set BOOELUO_AI_ENABLED=true in deploy/.env"; \
   echo "  4. make ai-check, then follow docs/installation.md for a new library or docs/operations.md for an existing one"; }
+endif
 AI_NOTE = echo "ai: enabled (mode $(AI_MODE)); worker-attributes and worker-vision run with the profile semantic."; \
   echo "ai: analysis requires a complete Processing and Booru deployment, including coordinator, outbox (make compose-up), Moebooru (make booru-up), worker-ingestion (make ingestion-up) and worker-metadata (make metadata-up). See docs/installation.md. Status: make ai-status"
 
@@ -482,14 +501,41 @@ ai-check: ai-require-file ai-require-secrets ai-managed-key-check
 	$(if $(AI_ON),,@echo "ai-check: BOOELUO_AI_ENABLED is not true: validating $(AI_MODE) configuration only; nothing uses it until AI is enabled")
 	COMPOSE_PROFILES=$(UP_PROFILES) $(AI_COMPOSE) run --build --rm --no-deps migrate -ai-check
 
-ai-status: ai-require-enabled ai-require-file ai-require-secrets
+# Managed status needs the database but no live API listener. The old
+# complete native ledger report remains available for recovery/accounting.
+AI_STATUS_BUDGET_ONLY ?= 0
+ai-status: ai-require-enabled
+ifeq ($(AI_MODE):$(AI_STATUS_BUDGET_ONLY),managed:0)
+	COMPOSE_PROFILES=$(UP_PROFILES) $(COMPOSE) run --rm --no-deps -T api -ai-import=status
+else
+	@$(MAKE) ai-require-file ai-require-secrets
 	@COMPOSE_PROFILES='$(UP_PROFILES)' $(BIND_FILES) migrate -- $(COMPOSE)
 	COMPOSE_PROFILES=$(UP_PROFILES) $(COMPOSE) run --rm --no-deps migrate -budget-status
+endif
 
 # The original v2 YAML and its credential directory are visible only to
 # these one-shot import commands, never the ordinary managed containers.
 AI_IMPORT_COMPOSE = $(if $(and $(COMPOSE_OVERRIDE),$(findstring -f $(COMPOSE_OVERRIDE),$(COMPOSE))),$(subst -f $(COMPOSE_OVERRIDE),-f deploy/compose.ai-import.yaml -f $(COMPOSE_OVERRIDE),$(COMPOSE)),$(COMPOSE) -f deploy/compose.ai-import.yaml)
-.PHONY: ai-import-require ai-import-preview ai-import
+.PHONY: ai-import-require ai-import-preview ai-import ai-ensure-initial-release
+AI_IMPORT_DRAFT_ONLY ?= 0
+ifneq ($(AI_IMPORT_DRAFT_ONLY),0)
+ifneq ($(AI_IMPORT_DRAFT_ONLY),1)
+$(error AI_IMPORT_DRAFT_ONLY must be 0 or 1)
+endif
+endif
+export AI_IMPORT_REVIEW
+# After the ordinary role-startup gate, inspect the database through the
+# running API image before mounting ANY legacy files. Failure here is an
+# initialization failure, not a reason to tear down healthy storage roles.
+ai-ensure-initial-release:
+ifeq ($(AI_MODE):$(AI_IMPORT_ON_INIT),managed:true)
+	@set -eu; state=$$(COMPOSE_PROFILES=$(UP_PROFILES) $(COMPOSE) exec -T api /app -ai-import=state); \
+	  case "$$state" in \
+	    active) echo 'ai: existing active release retained; legacy import skipped' ;; \
+	    pending) $(MAKE) ai-import AI_IMPORT_DRAFT_ONLY=0 AI_IMPORT_REVIEW= ;; \
+	    *) echo 'ai: unexpected registry state; refusing bootstrap import' >&2; exit 1 ;; \
+	  esac
+endif
 ai-import-require: ai-require-enabled
 	@test '$(AI_MODE)' = managed || { echo 'ai-import: BOOELUO_AI_MODE=managed is required' >&2; exit 1; }
 	@test -r '$(AI_CONFIG_HOST)' && test -f '$(AI_CONFIG_HOST)' || { echo 'ai-import: legacy provider YAML is missing or unreadable' >&2; exit 1; }
@@ -498,12 +544,11 @@ ai-import-require: ai-require-enabled
 
 ai-import-preview: ai-import-require
 	@COMPOSE_PROFILES='$(UP_PROFILES)' $(BIND_FILES) api -- $(AI_IMPORT_COMPOSE)
-	COMPOSE_PROFILES=$(UP_PROFILES) $(AI_IMPORT_COMPOSE) run --build --rm --no-deps -T api -ai-import=preview
+	COMPOSE_PROFILES=$(UP_PROFILES) $(AI_IMPORT_COMPOSE) run --rm --no-deps -T api -ai-import=preview
 
 ai-import: ai-import-require
-	@test -n '$(AI_IMPORT_REVIEW)' || { echo 'ai-import: run make ai-import-preview and supply AI_IMPORT_REVIEW=review-...' >&2; exit 1; }
 	@COMPOSE_PROFILES='$(UP_PROFILES)' $(BIND_FILES) api -- $(AI_IMPORT_COMPOSE)
-	COMPOSE_PROFILES=$(UP_PROFILES) $(AI_IMPORT_COMPOSE) run --build --rm --no-deps -T api -ai-import=apply -ai-import-review='$(AI_IMPORT_REVIEW)'
+	COMPOSE_PROFILES=$(UP_PROFILES) $(AI_IMPORT_COMPOSE) run --rm --no-deps -T api -ai-import=$(if $(filter 1,$(AI_IMPORT_DRAFT_ONLY)),draft,apply) -ai-import-review="$$AI_IMPORT_REVIEW"
 
 ai-unresolved: ai-require-enabled ai-require-file ai-require-secrets
 	@COMPOSE_PROFILES='$(UP_PROFILES)' $(BIND_FILES) migrate -- $(COMPOSE)
@@ -518,6 +563,7 @@ ai-up: ai-require-enabled
 	# Apply AI state explicitly on the running infrastructure, before recreating roles.
 	COMPOSE_PROFILES=$(UP_PROFILES) $(COMPOSE) run --rm --no-deps -T migrate
 	@if $(MAKE) ai-recreate; then :; else $(AI_RECOVER); fi
+	@$(MAKE) ai-ensure-initial-release
 endif
 
 ifneq ($(CHECK),1)

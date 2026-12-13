@@ -101,7 +101,7 @@ func PlanLegacyImport(reg *providers.Registry, policy aiendpoint.Policy) (*Legac
 			"New managed execution identities and vector spaces: historical vectors/jobs remain unchanged; embeddings must be regenerated in the new spaces.",
 			"OpenRouter routing enforces require_parameters=true and data_collection=deny; requested upstreams and ZDR=true are preserved.",
 			"Upstream model revision is unpinned (as in YAML); no provider availability has been verified.",
-			"Import creates a candidate only. Validate and explicitly activate it after review.",
+			"Import first creates a candidate. Default operator apply validates and publishes only the initial release; draft-only mode is available. No provider inference is verified.",
 		},
 		Candidate:airegistry.ConfigurationEdit{Profiles:[]airegistry.ConfigurationProfile{},Strategies:[]airegistry.Ref{},Bindings:[]airegistry.ConfigurationBinding{}},
 		sources:map[string]providers.ConnectionSpec{},accounts:map[string]budget.AccountSpec{}}
@@ -218,6 +218,10 @@ func PlanLegacyImport(reg *providers.Registry, policy aiendpoint.Policy) (*Legac
 
 type LegacyImportState struct {
 	CandidateRevision int64 `json:"candidate_revision"`
+	ActiveRevision int64 `json:"active_revision"`
+	AlreadyPublished bool `json:"already_published"`
+	Publication *airegistry.Publication `json:"publication,omitempty"`
+	Warnings []string `json:"warnings"`
 	AlreadyImported bool `json:"already_imported"`
 	BudgetAccounts map[string]string `json:"budget_account_status"`
 	ProviderRequests int `json:"provider_requests"`
@@ -233,7 +237,8 @@ func sameImportCandidate(current airegistry.Configuration,edit airegistry.Config
 func InspectLegacyImport(ctx context.Context,pool *pgxpool.Pool,plan *LegacyImportPlan)(LegacyImportState,error){
 	store:=postgres.NewAIRegistryReleaseStore(pool)
 	current,err:=store.DraftConfiguration(ctx);if err!=nil{return LegacyImportState{},err}
-	state:=LegacyImportState{CandidateRevision:current.Revision,AlreadyImported:current.Revision>0&&sameImportCandidate(current,plan.Candidate),BudgetAccounts:map[string]string{}}
+	active,err:=store.ActiveConfiguration(ctx);if err!=nil{return LegacyImportState{},err}
+	state:=LegacyImportState{CandidateRevision:current.Revision,ActiveRevision:active.Configuration.Revision,AlreadyImported:current.Revision>0&&sameImportCandidate(current,plan.Candidate),AlreadyPublished:active.Configuration.Revision>0&&sameImportCandidate(active.Configuration,plan.Candidate),Warnings:plan.Warnings,BudgetAccounts:map[string]string{}}
 	for _,a:=range plan.BudgetAccounts{
 		same,err:=postgres.BudgetAccountMatches(ctx,pool,a.ID,plan.accounts[a.ID])
 		switch{
@@ -267,6 +272,8 @@ func legacyImportKey(s providers.ConnectionSpec,dir string)(secrets.Secret,error
 func ApplyLegacyImport(ctx context.Context,pool *pgxpool.Pool,policy aiendpoint.Policy,plan *LegacyImportPlan,review,keyFile,secretsDir string)(LegacyImportState,error){
 	if review==""||review!=plan.ReviewID{return LegacyImportState{},errors.New("review ID does not match this import; run ai-import-preview")}
 	state,err:=InspectLegacyImport(ctx,pool,plan);if err!=nil{return state,err}
+	if state.AlreadyPublished{return state,nil}
+	if state.ActiveRevision!=0{return state,errors.New("an existing active release differs from this import; use normal registry management")}
 	if state.AlreadyImported{return state,nil}
 	if state.CandidateRevision!=0{return state,errors.New("existing candidate differs from import; refusing to replace it")}
 	drafts:=NewDrafts(postgres.NewAIRegistryDraftStore(pool),policy)
@@ -316,4 +323,66 @@ func ApplyLegacyImport(ctx context.Context,pool *pgxpool.Pool,policy aiendpoint.
 	cfg,err:=configs.SaveConfiguration(ctx,plan.Candidate,false,mutation.Actor);if err!=nil{return state,err}
 	state.CandidateRevision=cfg.Revision
 	return state,nil
+}
+
+
+// PublishLegacyImport completes only the initial release. It is not an
+// arbitrary candidate publisher: a different candidate or active release,
+// changed draft head, missing/revoked credential or changed policy fails.
+// The normal transactional publication CAS remains the final authority.
+func PublishLegacyImport(ctx context.Context,pool *pgxpool.Pool,policy aiendpoint.Policy,plan *LegacyImportPlan,state LegacyImportState,keyFile string)(LegacyImportState,error){
+	store:=postgres.NewAIRegistryReleaseStore(pool)
+	active,err:=store.ActiveConfiguration(ctx)
+	if err!=nil{return state,err}
+	state.ActiveRevision=active.Configuration.Revision
+	if state.ActiveRevision>0{
+		if !sameImportCandidate(active.Configuration,plan.Candidate){return state,errors.New("existing active release differs; refusing automatic replacement")}
+		state.AlreadyPublished=true
+		return state,nil
+	}
+	current,err:=store.DraftConfiguration(ctx)
+	if err!=nil{return state,err}
+	if current.Revision<=0||current.Revision!=state.CandidateRevision||!sameImportCandidate(current,plan.Candidate){
+		return state,airegistry.ErrConflict
+	}
+	drafts:=NewDrafts(postgres.NewAIRegistryDraftStore(pool),policy)
+	var credentials *postgres.AICredentialStore
+	for _,d:=range plan.Drafts{
+		head,err:=drafts.GetDraft(ctx,d.Kind,d.ID,0)
+		if err!=nil{return state,err}
+		a,aErr:=json.Marshal(head.Definition);b,bErr:=json.Marshal(d.Definition)
+		if head.Revision!=d.Revision||aErr!=nil||bErr!=nil||string(a)!=string(b){return state,airegistry.ErrConflict}
+		if d.Kind!=airegistry.Connections||d.Definition.Connection.Auth!="api_key"{continue}
+		if credentials==nil{
+			cipher,err:=aicredentials.Load(keyFile)
+			if err!=nil{return state,airegistry.ErrCredentialAuthority}
+			credentials=postgres.NewAICredentialStore(pool,cipher)
+		}
+		// Confirm that the imported ciphertext can be opened by this
+		// authority, without emitting the secret or contacting a provider.
+		if _,_,err:=credentials.ResolveCredential(ctx,importRef(d.ID));err!=nil{return state,err}
+	}
+	configs:=NewConfigurations(store,drafts)
+	configs.EnablePublication(true)
+	validation,err:=configs.ValidateConfiguration(ctx,current.Revision)
+	if err!=nil{return state,err}
+	if !validation.Valid{return state,airegistry.ErrIncompatible}
+	// Only the explicit no-runtime error guarantees that publication did
+	// not happen. Never retry transport/DB errors with an unknown outcome.
+	waitCtx,cancel:=context.WithTimeout(ctx,60*time.Second)
+	defer cancel()
+	for{
+		pub,err:=configs.PublishConfiguration(waitCtx,airegistry.PublicationRequest{
+			SourceRevision:current.Revision,ExpectedActiveRevision:0},false,"operator:legacy-import")
+		if err==nil{
+			state.ActiveRevision=pub.Revision
+			state.Publication=&pub
+			return state,nil
+		}
+		if !errors.Is(err,airegistry.ErrRuntimeUnavailable){return state,err}
+		select{
+		case <-waitCtx.Done():return state,airegistry.ErrRuntimeUnavailable
+		case <-time.After(time.Second):
+		}
+	}
 }

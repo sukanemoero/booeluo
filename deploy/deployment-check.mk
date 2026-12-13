@@ -58,7 +58,9 @@ help:
 	  '  check / test-deployment / test-deployment-live / test-deployment-stack' \
 	  '  doctor / install-plan / install / up / down / restart / upgrade' \
 	  '  bootstrap / compose-up / booru-up / ingestion-up / metadata-up / ai-up' \
-	  '  ai-import-preview / ai-import AI_IMPORT_REVIEW=review-... (managed candidate)' \
+	  '  ai-up / ai-status / ai-down (AI-only lifecycle on an installed library)' \
+	  '  ai-import (initial release; optional AI_IMPORT_DRAFT_ONLY=1 or AI_IMPORT_REVIEW=...)' \
+	  '  ai-import-preview (optional read-only preview)' \
 	  '  start / stop / restart SERVICE=name / rebuild / redeploy' \
 	  '  reset CHECK=1 / cleanup CHECK=1 (destructive apply intentionally unavailable)' \
 	  '  status [FORMAT=json] / logs [SERVICE=name] / stats / verify' \
