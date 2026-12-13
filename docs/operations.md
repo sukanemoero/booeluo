@@ -59,7 +59,7 @@ With AI enabled, `make compose-down` also stops `worker-attributes` and `worker-
 
 See [Processing execution observation](processing-observability.md) for per-attempt phases, provider HTTP diagnostics, failure history and partial outcomes.
 
-Back up local settings before editing them with `vi`. For changes to the provider file or a key, run `make ai-check` and then `make ai-up` ([AI services](#ai-services)). For published ports, run `make compose-up`. For settings read from mounted YAML or TLS files, recreate the affected roles; simply editing a file does not reload it.
+Back up local settings before editing them with `vi`. For Legacy provider-file/key changes or Managed deployment-policy changes, run `make ai-up` (includes validation). Managed Registry changes use its admin API/UI ([AI services](#ai-services)). For published ports, run `make compose-up`. For settings read from mounted YAML or TLS files, recreate the affected roles; simply editing a file does not reload it.
 
 For an API-only change, use the same Compose overlays as the running stack:
 
@@ -368,6 +368,9 @@ Following a job: `GET /v1/jobs/<id>` shows a `metadata` object next to `storage`
 
 ## AI services
 
+**Managed Mode:** the [unified lifecycle](dynamic-ai-provider-management.md#unified-managed-ai-lifecycle-and-legacy-yaml-import) is authoritative. Use `make up` (whole library), `make ai-up` (AI-only), `make verify` and `make ai-status`. Opt-in `BOOELUO_AI_IMPORT_ON_INIT=true` imports/publishes the first release after healthy role startup. Direct `make ai-import` does the same; preview/review ID and draft-only are optional. An existing active release bypasses old files; ordinary admin registry edits do not require restarting roles. Import failures retain candidate/healthy roles; startup failures retain core recovery. The legacy YAML/key workflow below applies only to Legacy Mode or the initial import source.
+
+
 AI is optional. The dev `.env.example` enables `BOOELUO_AI_ENABLED=true` when copied to `deploy/.env`; existing local files are not changed. A provider file and provider key files are still required; the first-time procedure is in [installation.md](installation.md#ai-providers) and every setting in [configuration.md](configuration.md#ai-providers). This section covers running it.
 
 Which service does what:
@@ -388,7 +391,7 @@ The analysis plans store the image first, so they also need Moebooru, `worker-in
 |---|---|---|
 | Validate the provider file | `make ai-check` | builds the current migrate image, then prints a non-secret summary or every problem; no database, no key, no provider call. Works with AI disabled too. |
 | Start with AI | `make compose-up` (with `BOOELUO_AI_ENABLED=true`) | preflight of the provider file, key directory and Moebooru service key; `migrate` provisions the AI state; `worker-attributes` and `worker-vision` start with the rest |
-| Apply a changed provider file or key | `make ai-check`, then `make ai-up` | `migrate` runs again, then `api`, `worker-embedding`, `worker-attributes` and `worker-vision` are recreated so they read the current file and keys |
+| Apply a changed Legacy provider file or key | `make ai-up` | `migrate` runs again, then `api`, `worker-embedding`, `worker-attributes` and `worker-vision` are recreated so they read the current file and keys |
 | Stop only the semantic workers | `make semantic-down` | stops `worker-attributes` and `worker-vision`; API and embedding keep their provider configuration |
 | Restore the core without AI | `make core-up` or `make ai-down` (when AI is enabled) | stops semantic workers and starts the base Processing model, without provider mounts or provider execution |
 | Disable AI persistently | set `BOOELUO_AI_ENABLED=false` in `deploy/.env`, then `make core-up` | keeps the base model on subsequent starts; preserves provider files, keys and database state |
@@ -407,7 +410,7 @@ After disabling AI, uploads that select an analysis plan are refused with `400 p
 
 ### AI status
 
-- `make ai-status` prints the budget accounts (below).
+- `make ai-status` prints the Managed release, observations and budget summary. Use `make ai-status AI_STATUS_BUDGET_ONLY=1` for the original detailed native ledger report in either mode.
 - `GET /v1/system/ai` (any signed-in principal) reports the capabilities, the plans that can run and the budget summary; the browser shows it under **System > AI** for administrators. A configured capability whose worker (`worker-vision`, or `worker-embedding` for embeddings) has no ready heartbeat is reported with `blocked_code` `worker_unavailable`.
 - `GET /v1/system/health` (admin) shows the heartbeats of `worker-attributes` and `worker-vision` like those of every other role.
 
@@ -416,11 +419,11 @@ After disabling AI, uploads that select an analysis plan are refused with `400 p
 Every provider call is reserved against a budget account in PostgreSQL before it is sent and settled afterwards ([configuration.md](configuration.md#budget)). Nothing here reads a key or contacts a provider.
 
 ```bash
-make ai-status        # cap, settled, reserved, unresolved, remaining, attempts per account
+make ai-status AI_STATUS_BUDGET_ONLY=1  # full native ledger in either mode
 make ai-unresolved    # reservations that hold money without a known outcome
 ```
 
-Reading `make ai-status`:
+Reading `make ai-status AI_STATUS_BUDGET_ONLY=1`:
 
 | Field | Meaning |
 |---|---|

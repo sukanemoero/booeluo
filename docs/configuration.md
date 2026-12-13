@@ -1289,19 +1289,31 @@ the API's Booru service key. See [deployment and verification](writeback.md).
 
 `CONTAINER_ENGINE` selects `docker` or `podman` in the invoking shell. Make exports the same absolute `BOOELUO_SECRETS_DIR` to Compose that secret generation uses. Do not set this path only in `.env`. `BOOELUO_SELINUX_SUDO=1` explicitly permits sudo for targeted relabeling of managed secrets and built-in shared read-only bind sources only; default is 0. Bind paths must be dedicated to the installation; missing bind paths now fail rather than creating directories. Local override files remain the operator's responsibility. See [SELinux](operations.md#selinux).
 
-## Dynamic AI management (feature branch, offline drafts only)
+## Dynamic AI management (feature branch)
 
-The feature-branch admin draft and credential APIs are opt-in. They do not activate a release or change the current YAML-based runtime. The API role can start without a provider file when AI is explicitly disabled. Use the deployment-owned API configuration (not a browser-editable policy):
+Managed Mode uses the shared application policy `providers.managed` for
+approved destinations, upstreams, credential authority and native budgets.
+The earlier `api.ai_management` block is a compatibility path, not the
+normal shared Managed Runtime. Live definitions/credentials/releases are
+PostgreSQL-owned; the provider-file tables above apply to Legacy Mode or
+the initial import source.
 
-```yaml
-api:
-  ai_management:
-    enabled: true
-    destinations:
-      - base_url: https://openrouter.ai/api/v1
-        public: true
-    # Optional; mount a protected, randomly generated 32-byte base64 key.
-    # credential_key_file: /run/secrets/ai_management_master_key
-```
+Set `BOOELUO_AI_ENABLED=true`, `BOOELUO_AI_MODE=managed`, and when using
+API keys set `BOOELUO_AI_MASTER_KEY_FILE=/run/secrets/ai-managed/master.key`.
+A guarded fresh standard install initializes this key create-only; for an
+existing empty registry use explicit `make ai-managed-key-init`. A configured
+missing/invalid key must be restored, never silently replaced. Empty
+destination allowlists deny all; private endpoints and unauthenticated
+literal-loopback HTTP require explicit policy. Set optional
+`BOOELUO_AI_IMPORT_ON_INIT=true` only for first-release v2 import. The flag
+defaults false; existing active releases bypass legacy YAML entirely.
+Keep `p1-storage-v2` until the desired AI plan has actually become available.
 
-An empty destination allowlist denies connection saves. Private endpoints require explicit approved private IP addresses; plain HTTP is limited to explicitly approved unauthenticated literal loopback. If the credential key file is not configured, credential routes are disabled. If configured but unreadable or malformed, API startup fails instead of silently switching secret authority. See the implementation record for unverified features and remaining deployment work.
+`make up` starts the whole library; `make ai-up` includes preflight,
+migration and role startup, plus the optional initial import/publication.
+`make ai-import` on a running managed stack completes the first release
+without a mandatory review ID; preview and draft-only are optional.
+`make ai-status` reports active/draft, role observations and budget page;
+`AI_STATUS_BUDGET_ONLY=1` retains the detailed native ledger output.
+See [Unified Managed AI lifecycle](dynamic-ai-provider-management.md#unified-managed-ai-lifecycle-and-legacy-yaml-import).
+Publication never grants transfer approval or proves inference readiness.

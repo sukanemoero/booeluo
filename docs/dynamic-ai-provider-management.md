@@ -92,14 +92,13 @@ For an existing **disposable** complete Processing/Booru deployment:
    This command never replaces an existing key. Losing that key makes
    encrypted credentials unrecoverable. Never include it in ordinary
    configuration exports, logs or an unprotected backup.
-4. Run make ai-check && make ai-up. If a master-key path in the standard
+4. Run `make ai-up` (or `make up` for the complete installed library). It invokes the static `ai-check` internally. If a master-key path in the standard
    /run/secrets/ai-managed directory is configured, the host preflight now
    checks its regular file, permissions and strict 32-byte base64 format
    before any role recreation. Keyless empty-registry startup is still valid.
    A custom mount/path remains the operator's responsibility; no host check
-   proves container UID, SELinux or actual mount access. The first command
-   is static/offline; the second
-   provisions additive migrations/accounts and recreates the roles.
+   proves container UID, SELinux or actual mount access. Startup applies
+   additive migrations/accounts and recreates the roles.
    For a fresh full deployment, complete the existing bootstrap and
    storage/Booru prerequisites first, then make compose-up.
 5. With an admin credential, create Connection, Model, Profile and optional
@@ -148,8 +147,8 @@ guard rejects an older static worker before it spends an attempt on a
 managed execution ID. This is an additional rollout fence, not a verified
 mixed-version deployment guarantee.
 
-Remaining implementation limits: legacy YAML import is an explicit candidate-only
-operator command (below); preserve legacy definitions or drain legacy work
+Remaining implementation limits: legacy YAML import supports initial publication
+only (below); preserve legacy definitions or drain legacy work
 before switching admission modes. A model inference test requires an explicit reviewed profile
 revision, rather than guessing a runnable template. Runtime client
 inspection currently reports safe per-instance aggregate counts, not
@@ -159,70 +158,114 @@ round. The branch is an implementation candidate for a disposable test
 stack, not a release-ready build.
 
 
-## Legacy provider YAML import (implementation candidate)
+## Unified Managed AI lifecycle and Legacy YAML import
 
-The prior version-2 provider YAML is still usable in legacy mode. Managed
-mode deliberately does not read it on each startup. Normal image/container
-rebuilds reuse the PostgreSQL Registry and the existing credential master
-key. Do not erase those volumes or regenerate a key.
+The prior v2 provider YAML remains supported in Legacy Mode. In Managed
+Mode, PostgreSQL is the authority for Connection/Model/Profile/Strategy,
+encrypted credentials, immutable execution identities, candidate and active
+releases. YAML is an optional first-import/recovery source, not a second
+live configuration source. Keep PostgreSQL and the protected credential
+master key across rebuilds and backups.
 
-Upgrade/rebuild the API and both provider execution roles to this same
-backend revision (`make ai-up`) before importing or activating profiles.
-For an existing migrated Managed AI stack with an empty candidate, retain
-the original `deploy/config/providers.yaml` and the key files under
-`deploy/secrets/ai/` (or the existing BOOELUO_AI_CONFIG_FILE and
-BOOELUO_AI_SECRETS_DIR). A dedicated one-shot API process, not the long-running
-API, mounts the old files read-only. Configure the destination allowlist
-and master key as documented above, then run:
+### Operator workflow
 
-```sh
-make ai-import-preview
-# Read plan.review_id, candidate definitions, warnings and account status.
-make ai-import AI_IMPORT_REVIEW=review-<value-from-preview>
+Configure the selected application YAML's `providers.managed.destinations`
+and native budget accounts; do not implicitly widen policy. On an existing
+compatible library set these once in deploy/.env:
+
+```dotenv
+BOOELUO_AI_ENABLED=true
+BOOELUO_AI_MODE=managed
+BOOELUO_AI_MASTER_KEY_FILE=/run/secrets/ai-managed/master.key
+BOOELUO_AI_IMPORT_ON_INIT=true
+BOOELUO_API_UPLOADS_DEFAULT_PLAN=p1-storage-v2
 ```
 
-The preview reads the v2 YAML with defaults and derived representations
-resolved, checks the actual managed adapter compilation, and reads the
-candidate pointer and native budget-account state. It does not read
-provider secret values, mutate the Registry, reserve money or call a
-provider. The review identifier binds the credential-free plan and budget
-specification; changed definitions require a new preview. It is stable
-across an unchanged repeat even if the database has already been imported.
+Import-on-init is explicit opt-in (default false). Use false for a manually
+configured registry. Retain the original `deploy/config/providers.yaml` and
+the key files under `deploy/secrets/ai/` (or their existing overridden paths).
+A guarded fresh standard local `make install INSTALL_CONFIRM=1` initializes
+the configured standard master key create-only. For an existing empty
+registry, initialize the key explicitly once with `make ai-managed-key-init`
+and back it up. Never regenerate a missing key for an existing credential
+authority; restore the original. Existing-library preflight checks the key
+before planned downtime.
 
-Apply reuses the audited create-only draft and credential CAS ports, then
-materializes a candidate with expected_revision=0. Identical existing
-resources and an identical candidate are reused, while different heads,
-a different candidate, deleted IDs, or revoked credentials are not
-overwritten. The existing native budget-account limits and balances
-are preserved; missing accounts are created through the native ledger
-with the same opening-balance protections. Credentials are encrypted using
-the configured master key and are never included in the report. Only
-single files confined to the legacy secrets directory are imported; env
-credentials, custom TLS identities, arbitrary headers/proxies and custom
-HTTP paths are not supported. Those configurations fail closed. Resource
-writes are individually committed, so a partial failure is resumable by
-running the same reviewed plan again; it is not an all-or-nothing import.
+| Command | Operator contract |
+|---|---|
+| `make up` | Complete recorded library: core, Booru, ingestion, metadata, optional AI |
+| `make redeploy` | Rebuild/restart compatible recorded library without removing volumes |
+| `make upgrade UPGRADE_CONFIRM=1` | Reviewed cross-version upgrade after backup/drain |
+| `make ai-up` | Targeted AI preflight, migration and recreation; includes static check |
+| `make ai-import` | On a running matching managed stack, create/resume the initial candidate and publish it |
+| `make ai-status` | DB-owned active/draft, current role observations and first 100 native budget accounts; cursor if more |
+| `make verify` | Role and feature checks plus Managed AI summary; not live inference acceptance |
+| `make ai-down` | Recover/restore core-only runtime; does not delete registry |
 
-The importer maps all configured v2 profile blocks and five derived
-representations, groups models by connection and upstream model, retains
-routing allowlists, ZDR=true, price snapshots, explicit limits and typed
-adapter options (including Vision repair and rating detail contracts),
-and uses the managed fixed-primary default bindings. Older Vision
-contracts are refused. Managed routing remains stricter (parameter
-support required and data collection denied). Rerank top_n is 10 because
-there is no legacy YAML value. Deployment policy is not widened by
-import; free billing or unavailable prices can still block execution.
-Every managed embedding receives a new space and physical execution
-identity; old vectors and jobs are never rewritten or claimed compatible.
-Older browser editors must be upgraded before editing imported options.
-A profile revision cannot silently drop its existing adapter block or its
-ZDR requirement; create a new logical profile for an intentional privacy
-contract change.
-The importer does not auto-activate, auto-test, alter legacy files, switch
-the upload default, or import history. Review the candidate in the UI,
-validate and explicitly activate. Normal future rebuilds do not need
-another import unless the Registry was lost or intentionally recreated.
+When opt-in is true, both whole-library and targeted startup inspect the active
+pointer through the running API image **after** role startup. If active > 0,
+skip import before reading/mounting old files; a different local YAML cannot
+change an existing release. If active = 0, the same direct import command
+runs. Normal image/container rebuilds never need another import. The
+one-shot operator container mounts the old provider file and key directory
+read-only, never in the ordinary Managed AI API/worker containers. It uses
+the deployed image tag; run startup/upgrade with the matching backend first.
 
-The importer, typed option projection, budget create-only path and CLI
-are implementation candidates pending pinned-toolchain build, PostgreSQL
-integration and local Compose acceptance. No live provider call was made.
+The direct command needs no pasted review ID. Optional operator tools:
+
+```sh
+make ai-import-preview                         # inspect exact plan, no build or DB writes
+make ai-import AI_IMPORT_REVIEW=review-...       # require a particular preview digest
+make ai-import AI_IMPORT_DRAFT_ONLY=1            # intentionally stop at a candidate
+make ai-check                                  # static diagnostic, included in ai-up
+make ai-status AI_STATUS_BUDGET_ONLY=1           # full original native ledger/reservation report
+make ai-unresolved                             # advanced uncertain-settlement recovery
+```
+
+### Initial publication and failure semantics
+
+1. Strict v2 loader resolves defaults and derived representations; compile
+   the actual managed adapters against the deployment policy. The review ID
+   hashes credential-free definitions and budget specs; direct apply authorizes
+   the locally parsed plan, while an optional explicit ID must match it.
+2. Reuse create-only drafts and credential CAS. Preserve existing native
+   account limits, balances and reservations; create only missing accounts.
+   Resource operations are individually committed and resumable, not a single
+   all-or-nothing import. A different candidate, conflicting head, deleted ID
+   or revoked credential is not overwritten.
+3. Validate the exact candidate, its unchanged resource heads and credential
+   decryption. Wait at most 60 seconds for the existing publication role
+   gate. Publish through the normal transaction/CAS with expected active
+   revision zero; a new immutable release revision is allocated. An identical
+   existing active configuration is a no-op; never replace a different active
+   release. A manually created different draft is not automatically released.
+4. Retry only the explicit runtime-unavailable error; other errors fail.
+   If initial publication fails after candidate commit, retain the candidate,
+   report failure and allow an identical later resume. Import failure is
+   outside core recovery; healthy roles and volumes remain. Role startup
+   failure retains the existing core-only recovery and nonzero exit status.
+
+Import preserves the supported v2 profile blocks, derived representations,
+routing allowlists, ZDR=true, price snapshots, transport limits, Vision/rating
+adapter options. Unsupported custom headers/proxies/TLS/path settings and
+older Vision contracts fail closed. Secret files must be confined to the
+dedicated key directory; environment key import is unsupported. Rerank
+top_n defaults to 10; managed routing is stricter. Each imported embedding
+uses a new physical identity and vector space; never relabel old vectors.
+Free billing/price/readiness policy can still block actual dispatch. No
+provider request, paid test, transfer grant, upload default change, legacy
+file modification or historical Job rewrite occurs during import/publication.
+Later administrative changes use explicit candidate validation, publication
+and rollback. Runtime observations do not prove inference.
+
+### Evidence and remaining acceptance
+
+Local user evidence on 2026-12-13: earlier importer created 1 connection,
+3 models, 11 profiles, 11 bindings, draft r1 and configured credential
+generation 1; Managed AI roles and GET APIs responded; user confirmed manual
+publication worked. This is evidence of that manual path, not the new
+automatic workflow or actual inference. Automatic import/publication,
+fresh install key generation, repeat/recovery and combined status remain
+new implementation candidates. A fake-engine regression sequence is added;
+pinned Go build, PostgreSQL integration and live Compose acceptance remain
+unexecuted by the editing agent. No live provider call was made.

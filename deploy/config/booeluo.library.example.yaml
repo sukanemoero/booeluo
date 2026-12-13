@@ -295,7 +295,7 @@ attributes:
 # provisions from the file. providers.ledger.* belongs only to the legacy
 # unversioned provider file. See docs/configuration.md#ai-providers.
 providers:
-  # Keep this empty: AI is enabled with BOOELUO_AI_ENABLED=true in
+  # Legacy config_file stays empty in Managed Mode. AI is enabled with BOOELUO_AI_ENABLED=true in
   # deploy/.env, and the overlay then sets the provider settings through the
   # environment (which overrides this file).
   # enabled: true
@@ -303,6 +303,13 @@ providers:
   # secrets_dir: /run/secrets/ai
   # artifact_root: /var/lib/booeluo/artifacts
   config_file: ""
+  # Managed Mode policy (example only; approve your actual destinations):
+  # managed:
+  #   destinations:
+  #     - base_url: https://openrouter.ai/api/v1
+  #       public: true
+  #       allowed_upstreams: [venice/fp8, google-ai-studio, nvidia]
+  #       allow_free_billing: false
 
 # Vision worker (role worker-vision, profile `semantic`): one provider call
 # per attempt; the handler timeout covers the provider request timeout and
