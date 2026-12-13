@@ -177,12 +177,13 @@ compatible library set these once in deploy/.env:
 BOOELUO_AI_ENABLED=true
 BOOELUO_AI_MODE=managed
 BOOELUO_AI_MASTER_KEY_FILE=/run/secrets/ai-managed/master.key
-BOOELUO_AI_IMPORT_ON_INIT=true
 BOOELUO_API_UPLOADS_DEFAULT_PLAN=p1-storage-v2
 ```
 
-Import-on-init is explicit opt-in (default false). Use false for a manually
-configured registry. Retain the original `deploy/config/providers.yaml` and
+Initial import is an invocation-scoped Make option, `IMPORT_AI=1` (default
+0), not a deployment setting. Remove the former
+`BOOELUO_AI_IMPORT_ON_INIT` line from any local dotenv; it is no longer read.
+`IMPORT_AI` is not read from dotenv either. Retain the original `deploy/config/providers.yaml` and
 the key files under `deploy/secrets/ai/` (or their existing overridden paths).
 A guarded fresh standard local `make install INSTALL_CONFIRM=1` initializes
 the configured standard master key create-only. For an existing empty
@@ -193,7 +194,9 @@ before planned downtime.
 
 | Command | Operator contract |
 |---|---|
-| `make up` | Complete recorded library: core, Booru, ingestion, metadata, optional AI |
+| `make install-plan IMPORT_AI=1` / `make install INSTALL_CONFIRM=1 IMPORT_AI=1` | Guarded fresh installation with initial v2 import; plan checks source paths before provisioning |
+| `make up` | Complete recorded library: core, Booru, ingestion, metadata, optional AI; no import |
+| `make up IMPORT_AI=1` / `make ai-up IMPORT_AI=1` | Explicit initial v2 import after matching Managed roles start |
 | `make redeploy` | Rebuild/restart compatible recorded library without removing volumes |
 | `make upgrade UPGRADE_CONFIRM=1` | Reviewed cross-version upgrade after backup/drain |
 | `make ai-up` | Targeted AI preflight, migration and recreation; includes static check |
@@ -202,7 +205,7 @@ before planned downtime.
 | `make verify` | Role and feature checks plus Managed AI summary; not live inference acceptance |
 | `make ai-down` | Recover/restore core-only runtime; does not delete registry |
 
-When opt-in is true, both whole-library and targeted startup inspect the active
+With `IMPORT_AI=1`, install, whole-library and targeted AI startup inspect the active
 pointer through the running API image **after** role startup. If active > 0,
 skip import before reading/mounting old files; a different local YAML cannot
 change an existing release. If active = 0, the same direct import command
@@ -210,6 +213,41 @@ runs. Normal image/container rebuilds never need another import. The
 one-shot operator container mounts the old provider file and key directory
 read-only, never in the ordinary Managed AI API/worker containers. It uses
 the deployed image tag; run startup/upgrade with the matching backend first.
+
+For a fresh standard library that will import the supplied v2 configuration:
+
+```sh
+make install-plan IMPORT_AI=1
+make install INSTALL_CONFIRM=1 IMPORT_AI=1
+make verify
+```
+
+Use the same selected topology and paths for both commands. On an existing
+compatible library, use `make ai-up IMPORT_AI=1` (or `make up IMPORT_AI=1`).
+The invocation-local form `IMPORT_AI=1 make ai-up` is equivalent; do not
+export it permanently. The option requires enabled Managed AI; invalid
+values/modes fail rather than silently doing nothing. Core-only recovery
+clears the option. Ordinary `make up`, `make ai-up` and updates never
+initialize implicitly. `redeploy`, `upgrade` and `restart` reject
+`IMPORT_AI=1`; initialize separately after the update if necessary.
+
+### Updates are not imports
+
+| Change | Supported operation |
+|---|---|
+| Compatible checked-out code/image change | Review and fetch Git separately, then `make redeploy` |
+| Cross-version/schema change | Verified backup, review migration/compatibility, drain/settle incompatible work, select new revision, `make upgrade UPGRADE_CONFIRM=1`, `make verify` |
+| Static Managed destination policy or transport deployment setting | Edit selected deployment YAML, then `make ai-up` on compatible running library |
+| Managed Connection, Model, Profile, Strategy, defaults/bindings | Versioned Registry via admin UI/API; validate and activate exact candidate; rollback is a new release |
+| Managed provider credential | Existing exact-revision credential write/revoke with generation CAS |
+| Legacy YAML/key edits in Legacy Mode | `make ai-up` |
+| Changed v2 YAML after Managed first release | Not an update/sync mechanism; use Registry admin edits |
+
+Neither redeploy nor upgrade fetches Git or discards data. The import path
+does not apply YAML diffs to an existing Registry. A versioned portable
+Registry export/import update, diff review and conflict policy are future
+work, not a current command. Back up the DB and separately protect the
+original master key; YAML alone cannot restore Registry history or keys.
 
 The direct command needs no pasted review ID. Optional operator tools:
 
@@ -266,6 +304,8 @@ generation 1; Managed AI roles and GET APIs responded; user confirmed manual
 publication worked. This is evidence of that manual path, not the new
 automatic workflow or actual inference. Automatic import/publication,
 fresh install key generation, repeat/recovery and combined status remain
-new implementation candidates. A fake-engine regression sequence is added;
+new implementation candidates. The invocation-scoped IMPORT_AI change adds
+regression cases for invalid modes, ignored dotenv, startup/recovery,
+active release retention and update guards; these cases are not live evidence. A fake-engine regression sequence is added;
 pinned Go build, PostgreSQL integration and live Compose acceptance remain
 unexecuted by the editing agent. No live provider call was made.

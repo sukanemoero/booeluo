@@ -37,12 +37,13 @@ AI_MODE := $(or $(BOOELUO_AI_MODE),$(call dotenv,BOOELUO_AI_MODE),legacy)
 ifeq ($(filter $(AI_MODE),legacy managed),)
 $(error BOOELUO_AI_MODE must be legacy or managed)
 endif
-# Explicit one-time bootstrap policy. Normal restarts never overwrite an
-# active release or require old provider files once it exists.
-AI_IMPORT_ON_INIT := $(or $(BOOELUO_AI_IMPORT_ON_INIT),$(call dotenv,BOOELUO_AI_IMPORT_ON_INIT),false)
-ifneq ($(AI_IMPORT_ON_INIT),true)
-ifneq ($(AI_IMPORT_ON_INIT),false)
-$(error BOOELUO_AI_IMPORT_ON_INIT must be true or false)
+# One-shot operator intent, never read from deploy/.env. A command-line
+# assignment (or invocation-local environment) propagates to recursive make.
+# Normal startup/updates retain the Registry. The former dotenv flag is ignored.
+IMPORT_AI ?= 0
+ifneq ($(IMPORT_AI),0)
+ifneq ($(IMPORT_AI),1)
+$(error IMPORT_AI must be 0 or 1)
 endif
 endif
 AI_OVERLAY := $(if $(filter managed,$(AI_MODE)),deploy/compose.ai-managed.yaml,deploy/compose.ai.yaml)
@@ -343,6 +344,7 @@ deployment-prepare:
 .PHONY: core-up core-stop-semantic ai-start-configured ai-recreate
 ifneq ($(CHECK),1)
 compose-up:
+	$(check-ai-import-mode)
 	$(GATE_CORE)
 	$(if $(and $(AI_ON),$(filter managed,$(AI_MODE))),@$(MAKE) ai-managed-key-check)
 	$(if $(BOOTSTRAP_RECORDED),@$(MAKE) bootstrap-check)
@@ -365,7 +367,7 @@ endif
 ifneq ($(CHECK),1)
 core-up:
 	$(GATE_CORE)
-	@$(MAKE) BOOELUO_AI_ENABLED=false COMPOSE='$(CORE_COMPOSE)' COMPOSE_PROFILES='$(CORE_INFRA_PROFILES)' compose-up
+	@$(MAKE) IMPORT_AI=0 BOOELUO_AI_ENABLED=false COMPOSE='$(CORE_COMPOSE)' COMPOSE_PROFILES='$(CORE_INFRA_PROFILES)' compose-up
 endif
 
 ifneq ($(CHECK),1)
@@ -426,7 +428,7 @@ AI_COMPOSE = $(if $(AI_ON),$(COMPOSE),$(if $(and $(COMPOSE_OVERRIDE),$(findstrin
 ifeq ($(AI_MODE),managed)
 AI_HOWTO = { echo "Managed AI is not enabled. Set BOOELUO_AI_ENABLED=true and BOOELUO_AI_MODE=managed in deploy/.env."; \
   echo "Review the destination policy and credential authority in docs/dynamic-ai-provider-management.md."; \
-  echo "For initial YAML migration opt in with BOOELUO_AI_IMPORT_ON_INIT=true; run make up (whole library) or make ai-up (existing running core)."; }
+  echo "For initial YAML migration run make up IMPORT_AI=1 (whole library) or make ai-up IMPORT_AI=1 (existing running core)."; }
 else
 AI_HOWTO = { echo "AI is not enabled (BOOELUO_AI_ENABLED=$(AI_ENABLED)). To enable it:"; \
   echo "  1. cp deploy/config/providers.example.yaml deploy/config/providers.yaml   and edit it"; \
@@ -436,7 +438,7 @@ AI_HOWTO = { echo "AI is not enabled (BOOELUO_AI_ENABLED=$(AI_ENABLED)). To enab
   echo "  4. make ai-check, then follow docs/installation.md for a new library or docs/operations.md for an existing one"; }
 endif
 AI_NOTE = echo "ai: enabled (mode $(AI_MODE)); worker-attributes and worker-vision run with the profile semantic."; \
-  echo "ai: analysis requires a complete Processing and Booru deployment, including coordinator, outbox (make compose-up), Moebooru (make booru-up), worker-ingestion (make ingestion-up) and worker-metadata (make metadata-up). See docs/installation.md. Status: make ai-status"
+  echo "ai: analysis requires a complete installed library (make up); see docs/installation.md. Status: make ai-status"
 
 ai-require-enabled:
 	@if [ '$(AI_ENABLED)' != true ]; then $(AI_HOWTO) >&2; exit 1; fi
@@ -516,7 +518,7 @@ endif
 # The original v2 YAML and its credential directory are visible only to
 # these one-shot import commands, never the ordinary managed containers.
 AI_IMPORT_COMPOSE = $(if $(and $(COMPOSE_OVERRIDE),$(findstring -f $(COMPOSE_OVERRIDE),$(COMPOSE))),$(subst -f $(COMPOSE_OVERRIDE),-f deploy/compose.ai-import.yaml -f $(COMPOSE_OVERRIDE),$(COMPOSE)),$(COMPOSE) -f deploy/compose.ai-import.yaml)
-.PHONY: ai-import-require ai-import-preview ai-import ai-ensure-initial-release
+.PHONY: ai-import-source-check ai-import-require ai-import-preview ai-import ai-ensure-initial-release
 AI_IMPORT_DRAFT_ONLY ?= 0
 ifneq ($(AI_IMPORT_DRAFT_ONLY),0)
 ifneq ($(AI_IMPORT_DRAFT_ONLY),1)
@@ -528,7 +530,7 @@ export AI_IMPORT_REVIEW
 # running API image before mounting ANY legacy files. Failure here is an
 # initialization failure, not a reason to tear down healthy storage roles.
 ai-ensure-initial-release:
-ifeq ($(AI_MODE):$(AI_IMPORT_ON_INIT),managed:true)
+ifeq ($(AI_MODE):$(IMPORT_AI),managed:1)
 	@set -eu; state=$$(COMPOSE_PROFILES=$(UP_PROFILES) $(COMPOSE) exec -T api /app -ai-import=state); \
 	  case "$$state" in \
 	    active) echo 'ai: existing active release retained; legacy import skipped' ;; \
@@ -536,10 +538,15 @@ ifeq ($(AI_MODE):$(AI_IMPORT_ON_INIT),managed:true)
 	    *) echo 'ai: unexpected registry state; refusing bootstrap import' >&2; exit 1 ;; \
 	  esac
 endif
-ai-import-require: ai-require-enabled
-	@test '$(AI_MODE)' = managed || { echo 'ai-import: BOOELUO_AI_MODE=managed is required' >&2; exit 1; }
+# Read-only source check: fresh install-plan can validate presence before
+# privileged provisioning. Existing startup checks only after active=0.
+ai-import-source-check:
 	@test -r '$(AI_CONFIG_HOST)' && test -f '$(AI_CONFIG_HOST)' || { echo 'ai-import: legacy provider YAML is missing or unreadable' >&2; exit 1; }
 	@test -d '$(AI_SECRETS_HOST)' || { echo 'ai-import: legacy provider key directory is missing' >&2; exit 1; }
+
+ai-import-require: ai-require-enabled
+	@test '$(AI_MODE)' = managed || { echo 'ai-import: BOOELUO_AI_MODE=managed is required' >&2; exit 1; }
+	@$(MAKE) ai-import-source-check
 	@$(MAKE) ai-require-secrets ai-managed-directory ai-managed-key-check
 
 ai-import-preview: ai-import-require
@@ -556,6 +563,7 @@ ai-unresolved: ai-require-enabled ai-require-file ai-require-secrets
 
 ifneq ($(CHECK),1)
 ai-up: ai-require-enabled
+	$(check-ai-import-mode)
 	$(GATE_AI)
 	$(if $(BOOTSTRAP_RECORDED),@$(MAKE) bootstrap-check)
 	@$(MAKE) ai-preflight

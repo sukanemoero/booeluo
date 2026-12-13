@@ -1304,13 +1304,17 @@ A guarded fresh standard install initializes this key create-only; for an
 existing empty registry use explicit `make ai-managed-key-init`. A configured
 missing/invalid key must be restored, never silently replaced. Empty
 destination allowlists deny all; private endpoints and unauthenticated
-literal-loopback HTTP require explicit policy. Set optional
-`BOOELUO_AI_IMPORT_ON_INIT=true` only for first-release v2 import. The flag
-defaults false; existing active releases bypass legacy YAML entirely.
+literal-loopback HTTP require explicit policy. First-release v2 import is
+requested with the invocation-local Make argument `IMPORT_AI=1` (default
+0), not dotenv. The former `BOOELUO_AI_IMPORT_ON_INIT` is ignored; remove it
+from local dotenv files. Existing active releases bypass legacy YAML entirely.
 Keep `p1-storage-v2` until the desired AI plan has actually become available.
 
 `make up` starts the whole library; `make ai-up` includes preflight,
-migration and role startup, plus the optional initial import/publication.
+migration and role startup. Add `IMPORT_AI=1` only to initial install-plan /
+install / up / ai-up when the legacy source should bootstrap the first release.
+Subsequent startup and code updates omit it. Managed definitions and
+credentials are updated through the Registry, not by syncing provider YAML.
 `make ai-import` on a running managed stack completes the first release
 without a mandatory review ID; preview and draft-only are optional.
 `make ai-status` reports active/draft, role observations and budget page;

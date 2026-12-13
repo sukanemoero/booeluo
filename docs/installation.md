@@ -200,10 +200,10 @@ Processing and Moebooru use separate databases and roles, even on a shared Postg
 
 ### AI providers
 
-For Managed Mode follow the [unified Managed AI lifecycle](dynamic-ai-provider-management.md#unified-managed-ai-lifecycle-and-legacy-yaml-import). The guarded standard fresh installer initializes a configured standard master key create-only; existing libraries preserve their key and database. Optional `BOOELUO_AI_IMPORT_ON_INIT=true` imports and publishes the first release after healthy startup. `make up` / `make ai-up` include static checks. Legacy YAML and secret-file instructions below apply only to Legacy Mode or preparing the one-time import source. Retain `p1-storage-v2` until the desired managed plan is available.
+For Managed Mode follow the [unified Managed AI lifecycle](dynamic-ai-provider-management.md#unified-managed-ai-lifecycle-and-legacy-yaml-import). The guarded standard fresh installer initializes a configured standard master key create-only; existing libraries preserve their key and database. The invocation-only argument `IMPORT_AI=1` requests initial import/publication after healthy startup. Pass it to both `make install-plan IMPORT_AI=1` and `make install INSTALL_CONFIRM=1 IMPORT_AI=1`; never put it in `.env`. On a compatible existing library use `make up IMPORT_AI=1` or `make ai-up IMPORT_AI=1`. `make up` / `make ai-up` include static checks. Legacy YAML and secret-file instructions below apply only to Legacy Mode or preparing the one-time import source. Retain `p1-storage-v2` until the desired managed plan is available.
 
 
-For the recommended full installation, keep `BOOELUO_AI_ENABLED=true` and `BOOELUO_API_UPLOADS_DEFAULT_PLAN=p2-semantic-v6` in `deploy/.env`. Exported variables override this file. For intentional storage-only operation, set AI to `false`, use `p1-storage-v2` as the upload default and skip this section. AI enablement does not approve transfers.
+For Legacy Mode with the full v6 provider configuration, keep `BOOELUO_AI_ENABLED=true` and `BOOELUO_API_UPLOADS_DEFAULT_PLAN=p2-semantic-v6` in `deploy/.env`. For Managed Mode configure the allowed destinations and standard master-key path and retain `p1-storage-v2` until the first release and plan availability are verified. Exported variables override this file. For intentional storage-only operation, set AI to `false`, use `p1-storage-v2` as the upload default and skip this section. AI enablement does not approve transfers.
 
 #### OpenRouter (full development example)
 
@@ -516,6 +516,12 @@ make install INSTALL_CONFIRM=1 POSTGRES_INSTANCES=1 NATS_INSTANCES=1
 make verify
 ```
 
+For Managed Mode with a reviewed v2 YAML and key files prepared, add
+`IMPORT_AI=1` to both `install-plan` and `install` above. The plan checks
+source-path presence; install creates the initial release only after healthy
+roles start. Without the argument an empty Registry stays unconfigured.
+Do not repeat the argument for ordinary restarts/redeploys/upgrades.
+
 Use `POSTGRES_INSTANCES=2` in both commands for separate local database servers. The installer requires a new project, no recorded state or existing project resources, the standard local Booru database configuration and project-owned volumes. It explicitly provisions the two databases, creates missing credentials add-only, builds the images and starts the storage chain before optional AI. For the recommended v6 setup, keep AI enabled after preparing the provider file and keys. The installer starts the core/storage chain before AI; an intentional storage-only smoke test must use the storage-only default and no transfer approval. A scanner with unavailable/stale signatures can make `make verify` fail while the worker process stays healthy; resolve it without weakening the upload gate.
 
 If any step fails, preserve the state, volumes and secrets and use the granular recovery procedure; do not rerun `install` over the resulting partial installation. For external services, custom Compose commands/overrides, legacy role adoption or other advanced topologies use the granular instructions. Never run multiple lifecycle mutations concurrently. Select a dedicated secrets directory for each project. `make up` is the subsequent startup command for a fully installed, recorded library; it never creates database roles.
@@ -657,14 +663,29 @@ make down
 
 After a verified backup and review of release/migration notes, `make upgrade UPGRADE_CONFIRM=1` builds the checked-out revision, stops the complete old library without removing volumes, and then runs the normal startup path (including migration). Expect downtime. Do not use ordinary `make up` or `make redeploy` as a substitute for a cross-version upgrade. It does not fetch or merge Git commits, restore data, rotate credentials or bypass a failed migration.
 
-### Apply a setting change
+### Update code or settings
 
-```bash
-vi deploy/config/providers.yaml
-make ai-up
+Git is not managed by Make. Review the selected branch/tag and clean working
+tree before fetching or checking out the desired revision. For a compatible
+same-version change, e.g. a reviewed fast-forward on the current branch:
+
+```sh
+git pull --ff-only
+make redeploy
+make verify
 ```
 
-Use `make ai-up` after changing a provider key as well, on an already deployed and running library. For other settings, follow [Operations](operations.md#apply-a-local-setting-change).
+For a cross-version/schema change, first take and verify a backup, review
+the selected release/migrations and drain incompatible work, then use
+`make upgrade UPGRADE_CONFIRM=1` followed by `make verify`. Do not use
+redeploy or ai-up to bypass a required upgrade. No update command imports
+YAML; `IMPORT_AI=1` is rejected on redeploy/upgrade/restart.
+
+For Managed Mode update provider/model/profile/bindings via admin Registry
+and validate/activate; rotate credentials via generation CAS. A deployment
+policy change uses `make ai-up` on a compatible running library. Legacy
+Mode still applies provider YAML or file-key edits with `make ai-up`.
+See [Operations](operations.md#apply-a-local-setting-change).
 
 ### AI usage
 
@@ -682,7 +703,7 @@ To enable AI on an existing installation or disable it cleanly, see [AI services
 
 Before upgrading, back up the databases, original images, local configuration and secrets. Provider configuration and provider key files need a separate protected backup. See [Backup and restore](operations.md#backup-and-restore). Do not use `down -v`, volume removal or secret regeneration to troubleshoot a failed start.
 
-For the current dev revision, verify migrations 0028 through 0036 and the JetStream consumer on a disposable populated copy before upgrading any real library. See [Image deduplication, relationships, and job recovery](image-dedup-job-recovery.md) for migrations 0033–0036. Stop/drain older Processing roles before migrating; mixed-version workers are unsupported, especially across the exact-upload identity and receipt lifecycle changes. Settle/drain incompatible in-flight jobs before changing their served profile definitions. Keep old local settings and secrets, merge the new example, run `make ai-check`, then use `make upgrade UPGRADE_CONFIRM=1` for a compatible recorded local installation or the full granular rebuild sequence for custom topologies, followed by `make verify`. The new migrate binary must provision the profiles/spaces and JetStream consumers before API/worker admission. `make ai-up` is for a provider/key setting change on an already compatible running stack, not a replacement for a cross-version upgrade. Refresh v5 uses existing v3 vision evidence and derivatives; it does not rerun Vision or upgrade historical v1/v2 snapshots. Use a supported new analysis/recovery path after verifying its prerequisites, not blind duplicate uploads. See [Testing](testing.md) for the separate live acceptance gates.
+For the current dev revision, verify migrations 0028 through 0036 and the JetStream consumer on a disposable populated copy before upgrading any real library. See [Image deduplication, relationships, and job recovery](image-dedup-job-recovery.md) for migrations 0033–0036. Stop/drain older Processing roles before migrating; mixed-version workers are unsupported, especially across the exact-upload identity and receipt lifecycle changes. Settle/drain incompatible in-flight jobs before changing their served profile definitions. Keep old local settings and secrets, merge relevant new settings (the provider YAML is not a Managed Registry update), then use `make upgrade UPGRADE_CONFIRM=1` for a compatible recorded local installation or the full granular rebuild sequence for custom topologies, followed by `make verify`. The new migrate binary must provision the profiles/spaces and JetStream consumers before API/worker admission. `make ai-up` is for Legacy provider/key or Managed deployment-policy changes on an already compatible running stack, not a replacement for a cross-version upgrade. Refresh v5 uses existing v3 vision evidence and derivatives; it does not rerun Vision or upgrade historical v1/v2 snapshots. Use a supported new analysis/recovery path after verifying its prerequisites, not blind duplicate uploads. See [Testing](testing.md) for the separate live acceptance gates.
 
 ## 7. Documentation
 

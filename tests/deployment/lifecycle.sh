@@ -46,9 +46,14 @@ CORE_REQUIRED_SECRETS = postgres_password postgres_migrator_password postgres_ap
 DEPLOY_APP_SECRETS = api_admin_token api_client_token moebooru_service_api_key
 BOORU_SECRETS = moebooru_service_api_key moebooru_owner_password
 comma := ,
+IMPORT_AI ?= 0
+.PHONY: ai-import-source-check ai-managed-key-init ai-managed-key-check ai-status
+ai-import-source-check ai-managed-key-init ai-managed-key-check ai-status:
+	@printf 'target %s\n' '$@' >> "$$FAKE_LOG"
 .PHONY: bootstrap bootstrap-plan booru-plan application-secrets-init booru-secrets-init booru-image booru-provision core-up booru-up ingestion-up metadata-up ai-up bootstrap-check booru-image-check ingestion-check metadata-check
 bootstrap bootstrap-plan booru-plan application-secrets-init booru-secrets-init booru-image booru-provision core-up booru-up ingestion-up metadata-up ai-up bootstrap-check booru-image-check ingestion-check metadata-check:
 	@printf 'target %s\n' '$@' >> "$$FAKE_LOG"
+	@if [ '$@' = core-up ] || [ '$@' = ai-up ]; then printf 'import %s %s\n' '$@' '$(IMPORT_AI)' >> "$$FAKE_LOG"; fi
 	@test "$${FAKE_FAIL_TARGET:-}" != '$@'
 include deploy/lifecycle.mk
 include deploy/deployment-check.mk
@@ -82,6 +87,14 @@ no_targets
 cp good-model "$FAKE_MODEL"
 ok -j4 install INSTALL_CONFIRM=1 AI_ON=true
 seq_targets 'bootstrap-plan booru-plan bootstrap application-secrets-init booru-secrets-init booru-image booru-provision core-up booru-up ingestion-up metadata-up ai-up'
+bad install INSTALL_CONFIRM=1 IMPORT_AI=1 AI_ON=true AI_MODE=legacy
+no_targets
+ok install-plan IMPORT_AI=1 AI_ON=true AI_MODE=managed
+seq_targets 'ai-import-source-check bootstrap-plan booru-plan'
+ok install INSTALL_CONFIRM=1 IMPORT_AI=1 AI_ON=true AI_MODE=managed AI_MASTER_KEY_PATH=/run/secrets/ai-managed/master.key
+seq_targets 'ai-import-source-check bootstrap-plan booru-plan bootstrap application-secrets-init ai-managed-key-init booru-secrets-init booru-image booru-provision core-up booru-up ingestion-up metadata-up ai-up'
+grep -qx 'import core-up 0' log || fail 'import flag leaked into core startup'
+grep -qx 'import ai-up 1' log || fail 'import flag lost before AI startup'
 FAKE_FAIL_TARGET=booru-up bad install INSTALL_CONFIRM=1 AI_ON=true
 seq_targets 'bootstrap-plan booru-plan bootstrap application-secrets-init booru-secrets-init booru-image booru-provision core-up booru-up'
 bad up
@@ -107,6 +120,12 @@ bad logs SERVICE=--follow
 ok verify AI_ON=true
 seq_targets 'ingestion-check metadata-check'
 bad upgrade
+no_targets
+bad redeploy IMPORT_AI=1
+no_targets
+bad upgrade UPGRADE_CONFIRM=1 IMPORT_AI=1
+no_targets
+bad restart IMPORT_AI=1
 no_targets
 ok upgrade UPGRADE_CONFIRM=1
 seq_targets 'bootstrap-check booru-image bootstrap-check booru-image-check core-up booru-up ingestion-up metadata-up'

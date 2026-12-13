@@ -157,26 +157,44 @@ assert_core
 expect_failure semantic-up BOOELUO_AI_ENABLED=false
 [[ ! -s "$log" ]] || fail 'disabled semantic-up contacted engine'
 
-# Managed initialization is opt-in and comes AFTER healthy role recreation.
+# Managed initialization is an invocation-local option, never dotenv.
 mkdir -p "$secrets/ai"
-expect_success ai-up BOOELUO_AI_MODE=managed
+expect_failure ai-up IMPORT_AI=2
+contains 'IMPORT_AI must be 0 or 1' "$out"
+[[ ! -s "$log" ]] || fail 'invalid option contacted engine'
+expect_failure ai-up IMPORT_AI=1
+contains 'requires enabled Managed AI' "$out"
+[[ ! -s "$log" ]] || fail 'legacy import flag contacted engine'
+expect_failure compose-up BOOELUO_AI_ENABLED=false BOOELUO_AI_MODE=managed IMPORT_AI=1
+contains 'requires enabled Managed AI' "$out"
+[[ ! -s "$log" ]] || fail 'disabled import flag contacted engine'
+printf '%s\n' 'BOOELUO_AI_IMPORT_ON_INIT=true' 'IMPORT_AI=1' > "$work/compose.env"
+FAKE_REGISTRY=pending expect_success ai-up BOOELUO_AI_MODE=managed
 absent '-ai-import=' "$log"
+: > "$work/compose.env"
 expect_success ai-status BOOELUO_AI_MODE=managed
 contains '-ai-import=status' "$log"
 absent 'compose.ai-import.yaml' "$log"
 expect_success ai-import BOOELUO_AI_MODE=managed AI_IMPORT_DRAFT_ONLY=1
 contains '-ai-import=draft' "$log"
-FAKE_REGISTRY=pending expect_success ai-up BOOELUO_AI_MODE=managed BOOELUO_AI_IMPORT_ON_INIT=true
+FAKE_REGISTRY=pending expect_success ai-up BOOELUO_AI_MODE=managed IMPORT_AI=1
 contains 'exec -T api /app -ai-import=state' "$log"
 contains '-ai-import=apply' "$log"
 absent 'stop worker-attributes' "$log"
-FAKE_REGISTRY=pending FAKE_IMPORT=bad expect_failure ai-up BOOELUO_AI_MODE=managed BOOELUO_AI_IMPORT_ON_INIT=true
+FAKE_REGISTRY=pending expect_success ai-up BOOELUO_AI_MODE=managed
+absent '-ai-import=' "$log"
+FAKE_AI_UP=bad expect_failure ai-up BOOELUO_AI_MODE=managed IMPORT_AI=1
+assert_core
+absent '-ai-import=' "$log"
+FAKE_REGISTRY=pending FAKE_IMPORT=bad expect_failure ai-up BOOELUO_AI_MODE=managed IMPORT_AI=1
 contains 'fake import failure' "$out"
 absent 'stop worker-attributes' "$log"
 # An existing active release skips the source entirely, even if it is gone.
 rm -- "$provider"
-expect_success ai-up BOOELUO_AI_MODE=managed BOOELUO_AI_IMPORT_ON_INIT=true
+expect_success ai-up BOOELUO_AI_MODE=managed IMPORT_AI=1
 contains 'existing active release retained' "$out"
+absent 'compose.ai-import.yaml' "$log"
+expect_success ai-up BOOELUO_AI_MODE=managed CHECK=1
 absent 'compose.ai-import.yaml' "$log"
 printf 'version: 2\n' > "$provider"
 

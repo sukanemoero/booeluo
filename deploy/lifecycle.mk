@@ -18,6 +18,8 @@ library-guard:
 	  bash deploy/lifecycle-guard.sh '$(GUARD_MODE)' '$(CONTAINER_ENGINE)' '$(BOOTSTRAP_STATE)' '$(SECRETS_DIR)' '$(INSTALL_PG)' "$$model"
 
 library-install-options:
+	$(check-ai-import-mode)
+	$(if $(filter 1,$(IMPORT_AI)),@$(MAKE) ai-import-source-check)
 	@case '$(INSTALL_PG):$(INSTALL_NATS)' in 1:1|2:1) ;; *) echo 'install: use the granular installation guide for external PostgreSQL/NATS' >&2; exit 1;; esac
 	@if [ '$(origin COMPOSE)' = 'command line' ] || [ '$(origin COMPOSE)' = environment ]; then echo 'install: custom COMPOSE commands require the granular guide' >&2; exit 1; fi
 	@test -z '$(COMPOSE_OVERRIDE)' || { echo 'install: local Compose overrides require the granular installation guide' >&2; exit 1; }
@@ -48,7 +50,7 @@ library-existing: library-existing-plan
 # not a successful full deployment; the base library remains available if
 # recovery succeeded. Do not provision a database or select another plan.
 library-start:
-	@$(MAKE) core-up
+	@$(MAKE) core-up IMPORT_AI=0
 	@$(MAKE) booru-up
 	@$(MAKE) ingestion-up
 	@$(MAKE) metadata-up
@@ -69,7 +71,8 @@ doctor:
 install-plan: library-fresh
 	@$(MAKE) bootstrap-plan POSTGRES_INSTANCES='$(INSTALL_PG)' NATS_INSTANCES='$(INSTALL_NATS)'
 	@$(MAKE) booru-plan BOORU_DB_SERVER='$(INSTALL_SERVER)'
-	@echo 'install-plan: review the local database targets and project above; make install INSTALL_CONFIRM=1 applies this fresh-only plan.'
+	@echo 'install-plan: review the local database targets and project above; make install INSTALL_CONFIRM=1$(if $(filter 1,$(IMPORT_AI)), IMPORT_AI=1) applies this fresh-only plan.'
+	@echo 'install-plan: initial Managed AI import $(if $(filter 1,$(IMPORT_AI)),requested (source paths checked; publication follows healthy startup),not requested).'
 
 ifneq ($(CHECK),1)
 install:
@@ -87,6 +90,7 @@ endif
 
 ifneq ($(CHECK),1)
 up:
+	$(check-ai-import-mode)
 	$(GATE_LIBRARY)
 	@$(MAKE) library-existing
 	@$(MAKE) booru-image-check
@@ -106,6 +110,7 @@ endif
 
 ifneq ($(CHECK),1)
 restart:
+	$(reject-ai-import-update)
 ifneq ($(strip $(SERVICE)),)
 	$(GATE_CONTROL)
 	@$(MAKE) library-guard GUARD_MODE=scope
@@ -154,6 +159,7 @@ verify:
 # No git pull, database-role provisioning, credential rotation or volume removal.
 ifneq ($(CHECK),1)
 upgrade:
+	$(reject-ai-import-update)
 	$(GATE_LIBRARY)
 	@test '$(UPGRADE_CONFIRM)' = 1 || { echo 'upgrade: take and verify a backup, review release notes, then set UPGRADE_CONFIRM=1' >&2; exit 1; }
 	@$(MAKE) library-existing
@@ -179,6 +185,7 @@ rebuild:
 	$(LIBRARY_COMPOSE) build migrate api coordinator outbox worker-embedding worker-ingestion worker-metadata $(if $(AI_ON),worker-attributes worker-vision)
 
 redeploy:
+	$(reject-ai-import-update)
 	$(require-library-scope)
 	@$(MAKE) redeploy CHECK=1
 	@$(MAKE) library-existing
