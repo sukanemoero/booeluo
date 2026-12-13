@@ -1,7 +1,7 @@
 import { useRef, useState } from 'react'
 import { Button, Select, StatusBadge, TextField } from '../../../core/ui'
 import { managed } from './api'
-import { bindings, kinds, refLabel, running, sameRef, toRef, validID, validRef, type Kind, type Ref, type TestMode, type TestRecord, type TestRequest } from './contract'
+import { bindings, kinds, refLabel, running, sameRef, validID, validRef, type Kind, type Ref, type TestMode, type TestRecord, type TestRequest } from './contract'
 import { testRequest } from './test-model'
 import { ActionNotice, Confirm, GuardedButton, Notice, Paging, RefPicker, options, ready, reason, useAction, useCursor, useRead } from './shared'
 

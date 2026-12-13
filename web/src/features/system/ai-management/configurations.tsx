@@ -3,7 +3,7 @@ import { Button, Select, TextField } from '../../../core/ui'
 import { managed } from './api'
 import { bindings, refLabel, type Binding, type Configuration, type Ref, type Requirement, type Resolution, type Selection, type Validation } from './contract'
 import { content, requiredRoles } from './config-model'
-import { ActionNotice, Confirm, GuardedButton, JsonView, Notice, Paging, RefPicker, options, ready, reason, useAction, useCursor, useRead } from './shared'
+import { ActionNotice, Confirm, GuardedButton, JsonView, Notice, Paging, RefPicker, options, ready, useAction, useCursor, useRead } from './shared'
 
 function Resolver({configuration,available}:{configuration:Configuration;available:boolean}) {
   const [requirement,setRequirement]=useState<Requirement>({capability:'vision',contract:''})

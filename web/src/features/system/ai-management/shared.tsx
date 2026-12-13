@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query'
 import { useRef, useState, type ReactNode } from 'react'
-import { Button, Select, Spinner, TextField } from '../../../core/ui'
+import { Button, Dialog, Select, Spinner, TextField } from '../../../core/ui'
 import { qk } from '../../../core/query/keys'
 import { managed, managedError, managedKey } from './api'
 import { refLabel, toRef, validID, validRef, type Kind, type Ref } from './contract'
@@ -89,10 +89,9 @@ export function GuardedButton({why, children, onClick, danger = false}: {why: st
   return <div className="managed-action"><Button variant={danger ? 'danger' : 'secondary'} disabled={!!why} onClick={onClick}>{children}</Button>{why && <small className="muted">{why}</small>}</div>
 }
 export function Confirm({title, children, disabled, onConfirm, onClose}: {title: string; children: ReactNode; disabled?: boolean; onConfirm: () => void; onClose: () => void}) {
-  // Inline confirmation remains accessible even when a browser does not implement modal dialog.
-  return <section className="panel stack" role="group" aria-label={title}>
-    <h3>{title}</h3>{children}<div className="row"><Button variant="danger" disabled={disabled} onClick={onConfirm}>Confirm {title.toLowerCase()}</Button><Button onClick={onClose}>Back</Button></div>
-  </section>
+  return <Dialog open title={title} onClose={onClose} footer={<div className="row"><Button variant="danger" disabled={disabled} onClick={onConfirm}>Confirm {title.toLowerCase()}</Button><Button onClick={onClose}>Back</Button></div>}>
+    {children}
+  </Dialog>
 }
 export function useCursor<T extends string | number>() {
   const [trail, setTrail] = useState<(T | undefined)[]>([undefined])
