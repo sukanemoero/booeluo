@@ -17,7 +17,7 @@ import (
 )
 
 const legacyImportFile="/etc/booeluo/import/providers.yaml"
-const legacyImportSecrets="/run/secrets/ai-import"
+const legacyImportSecrets="/run/secrets/ai"
 
 // A separate operator process. It never starts HTTP listeners, heartbeats,
 // workers, provider clients, migrations or background provider tests.

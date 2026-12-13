@@ -23,6 +23,17 @@ func (s *Drafts) SaveDraft(ctx context.Context, kind airegistry.Kind, id string,
 	if err := d.Validate(kind); err != nil {
 		return airegistry.Draft{}, err
 	}
+	// A client that predates imported adapter options must not silently drop
+	// a profile's privacy/contract settings when replacing its definition.
+	if expected > 0 && kind == airegistry.Profiles {
+		prior, err := s.DraftStore.GetDraft(ctx, kind, id, expected)
+		if err != nil { return airegistry.Draft{}, err }
+		if p := prior.Definition.Profile; p != nil && p.Adapter != nil {
+			if d.Profile.Adapter == nil || (p.Adapter.ZDR && !d.Profile.Adapter.ZDR) {
+				return airegistry.Draft{}, airegistry.ErrIncompatible
+			}
+		}
+	}
 	if d.Connection != nil {
 		c := *d.Connection
 		endpoint, err := s.policy.Approve(c.BaseURL)

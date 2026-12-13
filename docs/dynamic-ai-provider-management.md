@@ -166,6 +166,8 @@ mode deliberately does not read it on each startup. Normal image/container
 rebuilds reuse the PostgreSQL Registry and the existing credential master
 key. Do not erase those volumes or regenerate a key.
 
+Upgrade/rebuild the API and both provider execution roles to this same
+backend revision (`make ai-up`) before importing or activating profiles.
 For an existing migrated Managed AI stack with an empty candidate, retain
 the original `deploy/config/providers.yaml` and the key files under
 `deploy/secrets/ai/` (or the existing BOOELUO_AI_CONFIG_FILE and
@@ -212,6 +214,10 @@ there is no legacy YAML value. Deployment policy is not widened by
 import; free billing or unavailable prices can still block execution.
 Every managed embedding receives a new space and physical execution
 identity; old vectors and jobs are never rewritten or claimed compatible.
+Older browser editors must be upgraded before editing imported options.
+A profile revision cannot silently drop its existing adapter block or its
+ZDR requirement; create a new logical profile for an intentional privacy
+contract change.
 The importer does not auto-activate, auto-test, alter legacy files, switch
 the upload default, or import history. Review the candidate in the UI,
 validate and explicitly activate. Normal future rebuilds do not need

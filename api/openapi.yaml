@@ -4726,6 +4726,10 @@ components:
         auth: {type: string, enum: [api_key, none]}
         billing: {type: string, enum: [reported, estimated, free]}
         budget_account_id: {type: string, pattern: '^[a-z][a-z0-9_-]{0,62}$'}
+        connect_timeout_ms: {type: integer, minimum: 0, maximum: 600000}
+        request_timeout_ms: {type: integer, minimum: 0, maximum: 600000}
+        max_request_bytes: {type: integer, minimum: 0, maximum: 33554432}
+        max_response_bytes: {type: integer, minimum: 0, maximum: 67108864}
     AIModelDraftFields:
       type: object
       additionalProperties: false
@@ -4756,8 +4760,32 @@ components:
         vector_space_id: {$ref: '#/components/schemas/AIRegistryID'}
         dimensions: {type: integer, minimum: 1, maximum: 16000}
         temperature: {type: number, minimum: 0, maximum: 2}
-        max_output_tokens: {type: integer, minimum: 0, maximum: 32768}
+        max_output_tokens:
+          type: integer
+          minimum: 0
+          maximum: 65536
+          description: Vision permits up to 65536; other generative bindings permit at most 32768, with stricter adapter validation.
         top_n: {type: integer, minimum: 1, maximum: 100}
+        adapter:
+          $ref: '#/components/schemas/AIProfileAdapterOptions'
+    AIProfileAdapterOptions:
+      type: object
+      additionalProperties: false
+      description: Bounded typed adapter settings; allowed fields depend on the binding. No arbitrary request body or transport override.
+      properties:
+        zdr: {type: boolean}
+        reasoning_effort: {type: string, enum: [none, low]}
+        max_long_side: {type: integer, minimum: 0, maximum: 8192}
+        max_image_bytes: {type: integer, minimum: 0, maximum: 33554432}
+        input_type: {type: string, maxLength: 64}
+        vision_validation_policy: {type: string, enum: [repair-understanding-v1, repair-vision-v1]}
+        vision_output_policy: {type: string, enum: [compact-v1]}
+        vision_content_rating: {type: boolean}
+        vision_completion_cap: {type: integer, minimum: 0, maximum: 65536}
+        vision_provider_max_tokens: {type: integer, minimum: 0, maximum: 10000000}
+        vision_provider_context_tokens: {type: integer, minimum: 0, maximum: 10000000}
+        rating_detail_contract: {type: string, enum: [v1, v2]}
+        max_regions: {type: integer, minimum: 0, maximum: 8}
     AIStrategyDraftFields:
       type: object
       additionalProperties: false

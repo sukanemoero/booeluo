@@ -13,7 +13,7 @@ services:
           selinux: z
       - type: bind
         source: ${BOOELUO_AI_SECRETS_DIR:-${BOOELUO_SECRETS_DIR:-./secrets}/ai}
-        target: /run/secrets/ai-import
+        target: /run/secrets/ai
         read_only: true
         bind:
           create_host_path: false
