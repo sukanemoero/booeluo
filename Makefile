@@ -486,6 +486,25 @@ ai-status: ai-require-enabled ai-require-file ai-require-secrets
 	@COMPOSE_PROFILES='$(UP_PROFILES)' $(BIND_FILES) migrate -- $(COMPOSE)
 	COMPOSE_PROFILES=$(UP_PROFILES) $(COMPOSE) run --rm --no-deps migrate -budget-status
 
+# The original v2 YAML and its credential directory are visible only to
+# these one-shot import commands, never the ordinary managed containers.
+AI_IMPORT_COMPOSE = $(if $(and $(COMPOSE_OVERRIDE),$(findstring -f $(COMPOSE_OVERRIDE),$(COMPOSE))),$(subst -f $(COMPOSE_OVERRIDE),-f deploy/compose.ai-import.yaml -f $(COMPOSE_OVERRIDE),$(COMPOSE)),$(COMPOSE) -f deploy/compose.ai-import.yaml)
+.PHONY: ai-import-require ai-import-preview ai-import
+ai-import-require: ai-require-enabled
+	@test '$(AI_MODE)' = managed || { echo 'ai-import: BOOELUO_AI_MODE=managed is required' >&2; exit 1; }
+	@test -r '$(AI_CONFIG_HOST)' && test -f '$(AI_CONFIG_HOST)' || { echo 'ai-import: legacy provider YAML is missing or unreadable' >&2; exit 1; }
+	@test -d '$(AI_SECRETS_HOST)' || { echo 'ai-import: legacy provider key directory is missing' >&2; exit 1; }
+	@$(MAKE) ai-require-secrets ai-managed-directory ai-managed-key-check
+
+ai-import-preview: ai-import-require
+	@COMPOSE_PROFILES='$(UP_PROFILES)' $(BIND_FILES) api -- $(AI_IMPORT_COMPOSE)
+	COMPOSE_PROFILES=$(UP_PROFILES) $(AI_IMPORT_COMPOSE) run --build --rm --no-deps -T api -ai-import=preview
+
+ai-import: ai-import-require
+	@test -n '$(AI_IMPORT_REVIEW)' || { echo 'ai-import: run make ai-import-preview and supply AI_IMPORT_REVIEW=review-...' >&2; exit 1; }
+	@COMPOSE_PROFILES='$(UP_PROFILES)' $(BIND_FILES) api -- $(AI_IMPORT_COMPOSE)
+	COMPOSE_PROFILES=$(UP_PROFILES) $(AI_IMPORT_COMPOSE) run --build --rm --no-deps -T api -ai-import=apply -ai-import-review='$(AI_IMPORT_REVIEW)'
+
 ai-unresolved: ai-require-enabled ai-require-file ai-require-secrets
 	@COMPOSE_PROFILES='$(UP_PROFILES)' $(BIND_FILES) migrate -- $(COMPOSE)
 	COMPOSE_PROFILES=$(UP_PROFILES) $(COMPOSE) run --rm --no-deps migrate -budget-unresolved

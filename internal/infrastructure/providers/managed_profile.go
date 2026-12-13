@@ -39,6 +39,8 @@ func ManagedProfileRegistry(conn ManagedConnection, policy aiendpoint.Policy, pr
 	if err != nil {
 		return nil, err
 	}
+	var options airegistry.AdapterOptions
+	if p.Adapter != nil { options = *p.Adapter }
 	var route Routing
 	if conn.Definition.Dialect == "openrouter" {
 		if !endpoint.AllowsUpstreams(p.RoutingOnly) {
@@ -46,7 +48,8 @@ func ManagedProfileRegistry(conn ManagedConnection, policy aiendpoint.Policy, pr
 		}
 		required := true
 		route = Routing{Only: append([]string(nil), p.RoutingOnly...), RequireParameters: &required, DataCollection: "deny"}
-	} else if len(p.RoutingOnly) != 0 {
+		if options.ZDR { yes := true; route.ZDR = &yes }
+	} else if len(p.RoutingOnly) != 0 || options.ZDR {
 		return nil, airegistry.ErrIncompatible
 	}
 	var prices Prices
@@ -60,18 +63,25 @@ func ManagedProfileRegistry(conn ManagedConnection, policy aiendpoint.Policy, pr
 	if p.Temperature != nil {
 		temperature = *p.Temperature
 	}
-	chat := ChatJSONConfig{Model: model.Name, Routing: route, MaxTokens: p.MaxOutputTokens, Temperature: temperature, Prices: prices}
-	emb := EmbeddingConfig{Model: model.Name, Routing: route, Dimensions: p.Dimensions, Prices: prices}
+	chat := ChatJSONConfig{Model: model.Name, Routing: route, MaxTokens: p.MaxOutputTokens, Temperature: temperature, Prices: prices,
+		ReasoningEffort: options.ReasoningEffort, MaxLongSide: options.MaxLongSide, MaxImageBytes: options.MaxImageBytes}
+	emb := EmbeddingConfig{Model: model.Name, Routing: route, Dimensions: p.Dimensions, Prices: prices,
+		InputType: options.InputType, MaxLongSide: options.MaxLongSide, MaxImageBytes: options.MaxImageBytes}
 	name := conn.Ref.ID
 	spec := ConnectionSpec{Connection: c, Auth: AuthMode(conn.Definition.Auth), Billing: Billing(conn.Definition.Billing), BudgetAccount: conn.Definition.BudgetAccount}
 	r := &Registry{Version: RegistryVersion, Connections: map[string]ConnectionSpec{name: spec}}
 	switch p.Binding {
 	case "vision":
-		r.Profiles.Vision = &VisionProfile{ID: profileID, Connection: name, VisionConfig: VisionConfig{AnalysisVersion: VisionAnalysisV3, Model: model.Name, Routing: route, MaxTokens: p.MaxOutputTokens, Temperature: temperature, Prices: prices}}
+		r.Profiles.Vision = &VisionProfile{ID: profileID, Connection: name, VisionConfig: VisionConfig{AnalysisVersion: VisionAnalysisV3, Model: model.Name, Routing: route, MaxTokens: p.MaxOutputTokens, Temperature: temperature, Prices: prices,
+			ReasoningEffort: options.ReasoningEffort, MaxLongSide: options.MaxLongSide, MaxImageBytes: options.MaxImageBytes,
+			ValidationPolicy: options.VisionValidationPolicy, OutputPolicy: options.VisionOutputPolicy, ContentRating: options.VisionContentRating,
+			CompletionCap: options.VisionCompletionCap, ProviderMaxTokens: options.VisionProviderMaxTokens, ProviderContextTokens: options.VisionProviderContextTokens}}
 	case "content_rating":
-		r.Profiles.ContentRating = &ContentRatingProfile{ID: profileID, Connection: name, ChatJSONConfig: chat}
+		r.Profiles.ContentRating = &ContentRatingProfile{ID: profileID, Connection: name, DetailContract: options.RatingDetailContract, ChatJSONConfig: chat}
 	case "regions":
-		r.Profiles.Regions = &RegionsProfile{Connection: name, VLMDetectorConfig: VLMDetectorConfig{ChatJSONConfig: chat, ID: profileID, MaxRegions: jobs.P2V3MaxRegions}}
+		maxRegions := options.MaxRegions
+		if maxRegions == 0 { maxRegions = jobs.P2V3MaxRegions }
+		r.Profiles.Regions = &RegionsProfile{Connection: name, VLMDetectorConfig: VLMDetectorConfig{ChatJSONConfig: chat, ID: profileID, MaxRegions: maxRegions}}
 	case "compare":
 		r.Profiles.Compare = &CompareProfile{ID: profileID, Connection: name, CompareConfig: CompareConfig{ChatJSONConfig: chat}}
 	case "embedding":

@@ -37,7 +37,9 @@ func (m ManagedConnection) connection(policy aiendpoint.Policy) (Connection,aien
 		return Connection{},aiendpoint.Endpoint{},aiendpoint.ErrNotAllowed
 	}
 	c:=Connection{Name:m.Ref.ID,Dialect:Dialect(d.Dialect),Target:d.Target,BaseURL:endpoint.BaseURL(),
-		AllowLoopbackHTTP:!endpoint.TLS(),Capabilities:append([]Capability{},m.Capabilities...)}
+		AllowLoopbackHTTP:!endpoint.TLS(),Capabilities:append([]Capability{},m.Capabilities...),
+		ConnectTimeout:time.Duration(d.ConnectTimeoutMS)*time.Millisecond,RequestTimeout:time.Duration(d.RequestTimeoutMS)*time.Millisecond,
+		MaxRequestBytes:d.MaxRequestBytes,MaxResponseBytes:d.MaxResponseBytes}
 	c=c.withDefaults()
 	if err:=c.validate(false);err!=nil{return Connection{},aiendpoint.Endpoint{},airegistry.ErrInvalidDraft}
 	return c,endpoint,nil

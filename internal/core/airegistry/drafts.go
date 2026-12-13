@@ -67,6 +67,10 @@ type ConnectionDraft struct {
 	Auth string `json:"auth"`
 	Billing string `json:"billing"`
 	BudgetAccount string `json:"budget_account_id"`
+	ConnectTimeoutMS int64 `json:"connect_timeout_ms,omitempty"`
+	RequestTimeoutMS int64 `json:"request_timeout_ms,omitempty"`
+	MaxRequestBytes int64 `json:"max_request_bytes,omitempty"`
+	MaxResponseBytes int64 `json:"max_response_bytes,omitempty"`
 }
 
 type ModelDraft struct {
@@ -108,6 +112,50 @@ func(p PriceDraft) Valid()bool{
 	return n>0
 }
 
+// AdapterOptions preserves bounded, typed adapter settings from a reviewed
+// legacy registry. It cannot supply arbitrary HTTP headers, paths or bodies.
+// Omitting it preserves the original managed-profile.v1 identity.
+type AdapterOptions struct {
+	ZDR bool `json:"zdr,omitempty"`
+	ReasoningEffort string `json:"reasoning_effort,omitempty"`
+	MaxLongSide int `json:"max_long_side,omitempty"`
+	MaxImageBytes int `json:"max_image_bytes,omitempty"`
+	InputType string `json:"input_type,omitempty"`
+	VisionValidationPolicy string `json:"vision_validation_policy,omitempty"`
+	VisionOutputPolicy string `json:"vision_output_policy,omitempty"`
+	VisionContentRating bool `json:"vision_content_rating,omitempty"`
+	VisionCompletionCap int `json:"vision_completion_cap,omitempty"`
+	VisionProviderMaxTokens int `json:"vision_provider_max_tokens,omitempty"`
+	VisionProviderContextTokens int `json:"vision_provider_context_tokens,omitempty"`
+	RatingDetailContract string `json:"rating_detail_contract,omitempty"`
+	MaxRegions int `json:"max_regions,omitempty"`
+}
+
+func (o AdapterOptions) valid(binding string) bool {
+	if o.MaxLongSide < 0 || o.MaxLongSide > 8192 || o.MaxImageBytes < 0 || o.MaxImageBytes > 32<<20 ||
+		(o.ReasoningEffort != "" && o.ReasoningEffort != "none" && o.ReasoningEffort != "low") ||
+		len(o.InputType) > 64 || o.VisionCompletionCap < 0 || o.VisionCompletionCap > 65536 ||
+		o.VisionProviderMaxTokens < 0 || o.VisionProviderMaxTokens > 10000000 ||
+		o.VisionProviderContextTokens < 0 || o.VisionProviderContextTokens > 10000000 ||
+		(o.VisionValidationPolicy != "" && o.VisionValidationPolicy != "repair-understanding-v1" && o.VisionValidationPolicy != "repair-vision-v1") ||
+		(o.VisionOutputPolicy != "" && o.VisionOutputPolicy != "compact-v1") ||
+		(o.RatingDetailContract != "" && o.RatingDetailContract != "v1" && o.RatingDetailContract != "v2") ||
+		o.MaxRegions < 0 || o.MaxRegions > 8 {
+		return false
+	}
+	if binding != "vision" && (o.VisionContentRating || o.VisionValidationPolicy != "" || o.VisionOutputPolicy != "" ||
+		o.VisionCompletionCap != 0 || o.VisionProviderMaxTokens != 0 || o.VisionProviderContextTokens != 0) {
+		return false
+	}
+	if binding != "content_rating" && o.RatingDetailContract != "" || binding != "regions" && o.MaxRegions != 0 {
+		return false
+	}
+	if !embeddingBinding(binding) && o.InputType != "" || (embeddingBinding(binding) || binding == "rerank") && o.ReasoningEffort != "" {
+		return false
+	}
+	return binding != "rerank" || o.MaxLongSide == 0 && o.MaxImageBytes == 0
+}
+
 type ProfileDraft struct {
 	RoutingOnly []string `json:"routing_only,omitempty"`
 	Prices *PriceDraft `json:"prices,omitempty"`
@@ -118,6 +166,7 @@ type ProfileDraft struct {
 	Temperature *float64 `json:"temperature,omitempty"`
 	MaxOutputTokens int `json:"max_output_tokens,omitempty"`
 	TopN int `json:"top_n,omitempty"`
+	Adapter *AdapterOptions `json:"adapter,omitempty"`
 }
 
 type StrategyDraft struct {
@@ -159,7 +208,9 @@ func (d Definition) Validate(kind Kind) error {
 			(c.Target == "openrouter") != (c.Dialect == "openrouter") ||
 			(c.Auth != "api_key" && c.Auth != "none") ||
 			!slices.Contains([]string{"reported","estimated","free"}, c.Billing) ||
-			(c.Billing == "reported" && c.Dialect != "openrouter") {
+			(c.Billing == "reported" && c.Dialect != "openrouter") ||
+			c.ConnectTimeoutMS < 0 || c.ConnectTimeoutMS > 600000 || c.RequestTimeoutMS < 0 || c.RequestTimeoutMS > 600000 ||
+			c.MaxRequestBytes < 0 || c.MaxRequestBytes > 32<<20 || c.MaxResponseBytes < 0 || c.MaxResponseBytes > 64<<20 {
 			return ErrInvalidDraft
 		}
 	case Models:
@@ -178,7 +229,7 @@ func (d Definition) Validate(kind Kind) error {
 		}
 	case Profiles:
 		p := d.Profile
-		if p == nil || !p.Model.Valid() || !ValidBinding(p.Binding) || !ValidUpstreams(p.RoutingOnly) || (p.Prices!=nil&&!p.Prices.Valid()) {
+		if p == nil || !p.Model.Valid() || !ValidBinding(p.Binding) || !ValidUpstreams(p.RoutingOnly) || (p.Prices!=nil&&!p.Prices.Valid()) || (p.Adapter != nil && !p.Adapter.valid(p.Binding)) {
 			return ErrInvalidDraft
 		}
 		if embeddingBinding(p.Binding) {
@@ -193,7 +244,9 @@ func (d Definition) Validate(kind Kind) error {
 				return ErrInvalidDraft
 			}
 		} else {
-			if p.MaxOutputTokens < 0 || p.MaxOutputTokens > 32768 || p.TopN != 0 {
+			limit := 32768
+			if p.Binding == "vision" { limit = 65536 }
+			if p.MaxOutputTokens < 0 || p.MaxOutputTokens > limit || p.TopN != 0 {
 				return ErrInvalidDraft
 			}
 			if p.Temperature != nil && (math.IsNaN(*p.Temperature) || math.IsInf(*p.Temperature,0) || *p.Temperature < 0 || *p.Temperature > 2) {

@@ -148,12 +148,75 @@ guard rejects an older static worker before it spends an attempt on a
 managed execution ID. This is an additional rollout fence, not a verified
 mixed-version deployment guarantee.
 
-Remaining implementation limits: legacy YAML import into an initial
-registry release is not automated; preserve legacy definitions or drain
-legacy work. A model inference test requires an explicit reviewed profile
+Remaining implementation limits: legacy YAML import is an explicit candidate-only
+operator command (below); preserve legacy definitions or drain legacy work
+before switching admission modes. A model inference test requires an explicit reviewed profile
 revision, rather than guessing a runnable template. Runtime client
 inspection currently reports safe per-instance aggregate counts, not
 per-endpoint cache entries. No optional remote idle-eviction endpoint.
 No full build or acceptance tests have been run in this implementation
 round. The branch is an implementation candidate for a disposable test
 stack, not a release-ready build.
+
+
+## Legacy provider YAML import (implementation candidate)
+
+The prior version-2 provider YAML is still usable in legacy mode. Managed
+mode deliberately does not read it on each startup. Normal image/container
+rebuilds reuse the PostgreSQL Registry and the existing credential master
+key. Do not erase those volumes or regenerate a key.
+
+For an existing migrated Managed AI stack with an empty candidate, retain
+the original `deploy/config/providers.yaml` and the key files under
+`deploy/secrets/ai/` (or the existing BOOELUO_AI_CONFIG_FILE and
+BOOELUO_AI_SECRETS_DIR). A dedicated one-shot API process, not the long-running
+API, mounts the old files read-only. Configure the destination allowlist
+and master key as documented above, then run:
+
+```sh
+make ai-import-preview
+# Read plan.review_id, candidate definitions, warnings and account status.
+make ai-import AI_IMPORT_REVIEW=review-<value-from-preview>
+```
+
+The preview reads the v2 YAML with defaults and derived representations
+resolved, checks the actual managed adapter compilation, and reads the
+candidate pointer and native budget-account state. It does not read
+provider secret values, mutate the Registry, reserve money or call a
+provider. The review identifier binds the credential-free plan and budget
+specification; changed definitions require a new preview. It is stable
+across an unchanged repeat even if the database has already been imported.
+
+Apply reuses the audited create-only draft and credential CAS ports, then
+materializes a candidate with expected_revision=0. Identical existing
+resources and an identical candidate are reused, while different heads,
+a different candidate, deleted IDs, or revoked credentials are not
+overwritten. The existing native budget-account limits and balances
+are preserved; missing accounts are created through the native ledger
+with the same opening-balance protections. Credentials are encrypted using
+the configured master key and are never included in the report. Only
+single files confined to the legacy secrets directory are imported; env
+credentials, custom TLS identities, arbitrary headers/proxies and custom
+HTTP paths are not supported. Those configurations fail closed. Resource
+writes are individually committed, so a partial failure is resumable by
+running the same reviewed plan again; it is not an all-or-nothing import.
+
+The importer maps all configured v2 profile blocks and five derived
+representations, groups models by connection and upstream model, retains
+routing allowlists, ZDR=true, price snapshots, explicit limits and typed
+adapter options (including Vision repair and rating detail contracts),
+and uses the managed fixed-primary default bindings. Older Vision
+contracts are refused. Managed routing remains stricter (parameter
+support required and data collection denied). Rerank top_n is 10 because
+there is no legacy YAML value. Deployment policy is not widened by
+import; free billing or unavailable prices can still block execution.
+Every managed embedding receives a new space and physical execution
+identity; old vectors and jobs are never rewritten or claimed compatible.
+The importer does not auto-activate, auto-test, alter legacy files, switch
+the upload default, or import history. Review the candidate in the UI,
+validate and explicitly activate. Normal future rebuilds do not need
+another import unless the Registry was lost or intentionally recreated.
+
+The importer, typed option projection, budget create-only path and CLI
+are implementation candidates pending pinned-toolchain build, PostgreSQL
+integration and local Compose acceptance. No live provider call was made.

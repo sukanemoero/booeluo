@@ -92,6 +92,8 @@ func run(args []string) int {
 	configPath := fs.String("config", os.Getenv("BOOELUO_CONFIG"), "configuration file (default $BOOELUO_CONFIG)")
 	healthcheck := fs.Bool("healthcheck", false, "probe this role's readiness endpoint on loopback and exit 0 when ready (container health check)")
 	printConfig := fs.Bool("print-config", false, "print the redacted effective configuration with the source of each postgres setting and exit 0 (connects to nothing)")
+	aiImport := fs.String("ai-import", "", "one-shot legacy v2 provider import: preview or apply")
+	aiImportReview := fs.String("ai-import-review", "", "review_id from an identical import preview (apply only)")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
@@ -117,6 +119,21 @@ func run(args []string) int {
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
+	}
+	if *aiImport != "" {
+		if *healthcheck || *printConfig || (*aiImport != "preview" && *aiImport != "apply") {
+			fmt.Fprintln(os.Stderr, "api: invalid combination of AI import flags")
+			return 2
+		}
+		if err := runLegacyImport(sigCtx,cfg,*aiImport,*aiImportReview,os.Stdout); err != nil {
+			fmt.Fprintln(os.Stderr,"ai-import:",err)
+			return 1
+		}
+		return 0
+	}
+	if *aiImportReview != "" {
+		fmt.Fprintln(os.Stderr,"api: -ai-import-review requires -ai-import=apply")
+		return 2
 	}
 	if *printConfig {
 		if err := cfg.WriteEffective(os.Stdout); err != nil {
