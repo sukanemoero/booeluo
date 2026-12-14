@@ -530,10 +530,12 @@ func TestAIPreflight(t *testing.T) {
 		t.Fatal("compose-up changed the existing service key")
 	}
 	// A key the container user cannot read is reported by name, never by value.
-	if !strings.Contains(out, "warning: "+key+" is not readable by the container user") || strings.Contains(out, "not-a-real-key") {
+	if !strings.Contains(out, "warning: "+key+" is not readable by the container user") ||
+		!strings.Contains(out, "chmod 644 '"+key+"'") || strings.Contains(out, "not-a-real-key") {
 		t.Errorf("unreadable key warning:\n%s", out)
 	}
-	if !strings.Contains(out, "make ingestion-up") || !strings.Contains(out, "make booru-up") {
+	if !strings.Contains(out, "make ingestion-up") || !strings.Contains(out, "make booru-up") ||
+		!strings.Contains(out, "make metadata-up") || !strings.Contains(out, "moebooru_service_api_key") {
 		t.Errorf("compose-up does not state what it leaves to the operator:\n%s", out)
 	}
 	ups := e.upCalls()

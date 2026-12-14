@@ -460,7 +460,8 @@ AI_HOWTO = { echo "AI is not enabled (BOOELUO_AI_ENABLED=$(AI_ENABLED)). To enab
   echo "  4. make ai-check, then follow docs/installation.md for a new library or docs/operations.md for an existing one"; }
 endif
 AI_NOTE = echo "ai: enabled (mode $(AI_MODE)); worker-attributes and worker-vision run with the profile semantic."; \
-  echo "ai: analysis requires a complete installed library (make up); see docs/installation.md. Status: make ai-status"
+  echo "ai: analysis requires a complete installed library (make up); see docs/installation.md. Status: make ai-status"; \
+  echo "ai: compose-up and ai-up do not start Moebooru, ingestion or metadata. For granular local setup, follow docs/installation.md: make booru-up, make ingestion-up, make metadata-up. Preserve the existing moebooru_service_api_key (docs/booru.md)."
 
 ai-require-enabled:
 	@if [ '$(AI_ENABLED)' != true ]; then $(AI_HOWTO) >&2; exit 1; fi
@@ -496,7 +497,7 @@ ai-preflight:
 	@$(PREPARE_SERVICE_KEY)
 	@if [ '$(AI_MODE)' = legacy ]; then for f in '$(AI_SECRETS_HOST)'/*; do \
 	  [ -f "$$f" ] || continue; case "$$f" in *.example) continue ;; esac; \
-	  [ -n "$$(find "$$f" -maxdepth 0 -perm -004)" ] || echo "ai: warning: $$f is not readable by the container user (UID 65532): chmod 644 '$f'" >&2; \
+	  [ -n "$$(find "$$f" -maxdepth 0 -perm -004)" ] || echo "ai: warning: $$f is not readable by the container user (UID 65532): chmod 644 '$$f'" >&2; \
 	done; fi
 
 .PHONY: ai-managed-directory ai-managed-key-init ai-managed-key-check
