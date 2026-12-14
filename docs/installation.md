@@ -83,10 +83,12 @@ BOOELUO_NATS_HOST_PORT=4222
 
 # AI: enabled in the dev .env.example; keep true for the full v6 installation
 BOOELUO_AI_ENABLED=true
-BOOELUO_API_UPLOADS_DEFAULT_PLAN=p2-semantic-v6
+BOOELUO_AI_MODE=managed
+BOOELUO_AI_MASTER_KEY_FILE=/run/secrets/ai-managed/master.key
+BOOELUO_API_UPLOADS_DEFAULT_PLAN=p1-storage-v2
 ```
 
-The copied dev `.env.example` now contains an active `BOOELUO_AI_ENABLED=true`; it does not create provider credentials or approve external transfers. Select the v6 upload plan as shown above after reviewing the provider configuration. Existing `.env` files are preserved by `cp -n`.
+The copied dev `.env.example` now contains an active `BOOELUO_AI_ENABLED=true`; it does not create provider credentials or approve external transfers. For Managed Mode retain the storage plan until the initial release and v6 availability are verified. Legacy Mode can select v6 after validating its full provider configuration. Existing `.env` files are preserved by `cp -n`.
 
 Relative Compose paths are resolved against `deploy/`. See [the environment template](../deploy/.env.example) for additional options. The invoking environment can override supported values in this file.
 
@@ -206,6 +208,19 @@ For Managed Mode follow the [unified Managed AI lifecycle](dynamic-ai-provider-m
 For Legacy Mode with the full v6 provider configuration, keep `BOOELUO_AI_ENABLED=true` and `BOOELUO_API_UPLOADS_DEFAULT_PLAN=p2-semantic-v6` in `deploy/.env`. For Managed Mode configure the allowed destinations and standard master-key path and retain `p1-storage-v2` until the first release and plan availability are verified. Exported variables override this file. For intentional storage-only operation, set AI to `false`, use `p1-storage-v2` as the upload default and skip this section. AI enablement does not approve transfers.
 
 #### OpenRouter (full development example)
+
+For Managed import, explicitly review and merge this policy into the selected application YAML (not the provider YAML). Do not duplicate the `providers:` section. The following example permits the exact routes from the shipped provider file; change it to match your reviewed configuration. Free billing remains denied unless explicitly approved.
+
+```yaml
+providers:
+  managed:
+    enabled: true
+    destinations:
+      - base_url: https://openrouter.ai/api/v1
+        public: true
+        allowed_upstreams: [venice/fp8, google-ai-studio, nvidia]
+        allow_free_billing: false
+```
 
 For a new isolated development library, use the complete shipped provider file:
 
@@ -517,9 +532,12 @@ make verify
 ```
 
 For Managed Mode with a reviewed v2 YAML and key files prepared, add
-`IMPORT_AI=1` to both `install-plan` and `install` above. The plan checks
-source-path presence; install creates the initial release only after healthy
-roles start. Without the argument an empty Registry stays unconfigured.
+`IMPORT_AI=1` to both `install-plan` and `install` above. The read-only plan checks source-path presence and the standard master-key path;
+install initializes that key create-only on a guarded fresh library. After
+storage and migrations, but before recreating AI roles, the importer checks
+actual mounted YAML, destination/upstream policy, credential files and candidate
+compatibility without provider requests or registry writes. Publication follows
+healthy role startup. Without the argument an empty Registry stays unconfigured.
 Do not repeat the argument for ordinary restarts/redeploys/upgrades.
 
 Use `POSTGRES_INSTANCES=2` in both commands for separate local database servers. The installer requires a new project, no recorded state or existing project resources, the standard local Booru database configuration and project-owned volumes. It explicitly provisions the two databases, creates missing credentials add-only, builds the images and starts the storage chain before optional AI. For the recommended v6 setup, keep AI enabled after preparing the provider file and keys. The installer starts the core/storage chain before AI; an intentional storage-only smoke test must use the storage-only default and no transfer approval. A scanner with unavailable/stale signatures can make `make verify` fail while the worker process stays healthy; resolve it without weakening the upload gate.

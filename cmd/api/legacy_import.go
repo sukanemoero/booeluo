@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -26,7 +27,7 @@ const legacyImportSecrets="/run/secrets/ai"
 // workers, provider clients, migrations or background provider tests.
 func runLegacyImport(ctx context.Context,cfg *config.Config,mode,review string,out io.Writer)error{
 	if !cfg.ProvidersEnabled()||!cfg.Providers.Managed.Enabled{return errors.New("managed AI must be enabled")}
-	if (mode=="preview"||mode=="state"||mode=="status")&&review!=""{return errors.New("review ID is import-only")}
+	if (mode=="check"||mode=="preview"||mode=="state"||mode=="status")&&review!=""{return errors.New("review ID is import-only")}
 	ctx,cancel:=context.WithTimeout(ctx,3*time.Minute);defer cancel()
 	pc,err:=postgres.PoolConfig(cfg.Postgres,"booeluo-ai-import")
 	if err!=nil{return errors.New("database configuration unavailable")}
@@ -50,8 +51,21 @@ func runLegacyImport(ctx context.Context,cfg *config.Config,mode,review string,o
 	}
 	policy,err:=aiwire.ManagedPolicy(cfg.Providers.Managed.APIAIManagementConfig);if err!=nil{return err}
 	reg,err:=providers.LoadRegistry(legacyImportFile,providers.RegistryOptions{SecretsDir:legacyImportSecrets})
-	if err!=nil{return errors.New("cannot load/validate legacy provider YAML; check its v2 schema and use file-backed keys")}
+	if err!=nil{
+		switch {
+		case errors.Is(err,fs.ErrPermission):return errors.New("cannot read legacy provider YAML: permission denied; check container UID and SELinux bind labels")
+		case errors.Is(err,fs.ErrNotExist):return errors.New("cannot read legacy provider YAML: file not found; check the import bind source")
+		default:return errors.New("cannot load/validate legacy provider YAML; run make ai-check BOOELUO_AI_MODE=legacy for static v2 diagnostics (no inference)")
+		}
+	}
 	plan,err:=aimanager.PlanLegacyImport(reg,policy);if err!=nil{return err}
+	if mode=="check"{
+		state,err:=aimanager.InspectLegacyImport(ctx,pool,plan);if err!=nil{return err}
+		if state.AlreadyPublished{return enc.Encode(state)}
+		if state.ActiveRevision!=0||(state.CandidateRevision!=0&&!state.AlreadyImported){return errors.New("existing release or candidate differs from import; refusing automatic replacement")}
+		if err:=aimanager.CheckLegacyImportCredentials(plan,cfg.Providers.Managed.CredentialKeyFile,legacyImportSecrets);err!=nil{return err}
+		return enc.Encode(map[string]any{"ok":true,"review_id":plan.ReviewID,"warnings":plan.Warnings,"provider_requests":0,"runtime_verified":false})
+	}
 	if mode=="preview"{
 		state,err:=aimanager.InspectLegacyImport(ctx,pool,plan);if err!=nil{return err}
 		return enc.Encode(struct{Plan *aimanager.LegacyImportPlan `json:"plan"`; State aimanager.LegacyImportState `json:"state"`}{plan,state})

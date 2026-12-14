@@ -1,6 +1,7 @@
 package aimanager
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -72,4 +73,21 @@ func TestLegacyImportKeyConfinement(t *testing.T){
 	if _,err:=legacyImportKey(spec,dir);err==nil{t.Fatal("outside symlink allowed")}
 	spec.APIKeyFile=path;spec.APIKeyEnv="PROVIDER_KEY"
 	if _,err:=legacyImportKey(spec,dir);err==nil{t.Fatal("environment credential silently imported")}
+}
+
+func TestLegacyImportCredentialPreflight(t *testing.T) {
+ dir:=t.TempDir()
+ reg,err:=providers.LoadRegistry("../../../deploy/config/providers.example.yaml",providers.RegistryOptions{SecretsDir:dir})
+ if err!=nil{t.Fatal(err)}
+ policy,err:=aiendpoint.New([]aiendpoint.Rule{{BaseURL:"https://openrouter.ai/api/v1",Public:true,AllowedUpstreams:[]string{"venice/fp8","google-ai-studio","nvidia"}}})
+ if err!=nil{t.Fatal(err)}
+ plan,err:=PlanLegacyImport(reg,policy);if err!=nil{t.Fatal(err)}
+ if err:=CheckLegacyImportCredentials(plan,"",dir);err==nil{t.Fatal("empty authority accepted")}
+ master:=filepath.Join(dir,"master.key")
+ if err:=os.WriteFile(master,[]byte("invalid"),0600);err!=nil{t.Fatal(err)}
+ if err:=CheckLegacyImportCredentials(plan,master,dir);err==nil{t.Fatal("invalid authority accepted")}
+ if err:=os.WriteFile(master,[]byte(base64.StdEncoding.EncodeToString(make([]byte,32))+"\n"),0600);err!=nil{t.Fatal(err)}
+ if err:=CheckLegacyImportCredentials(plan,master,dir);err==nil{t.Fatal("missing provider key accepted")}
+ if err:=os.WriteFile(filepath.Join(dir,"openrouter_api_key"),[]byte("fixture-only-key\n"),0600);err!=nil{t.Fatal(err)}
+ if err:=CheckLegacyImportCredentials(plan,master,dir);err!=nil{t.Fatal(err)}
 }

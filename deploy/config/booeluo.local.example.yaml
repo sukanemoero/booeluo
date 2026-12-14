@@ -312,6 +312,17 @@ providers:
   # config_file: /etc/booeluo/providers.yaml
   # secrets_dir: /run/secrets/ai
   # artifact_root: /var/lib/booeluo/artifacts
+  # Managed import requires an explicit reviewed deployment policy. Example
+  # for providers.example.yaml (uncomment only after approving these routes):
+  # managed:
+  #   enabled: true
+  #   destinations:
+  #     - base_url: https://openrouter.ai/api/v1
+  #       public: true
+  #       allowed_upstreams: [venice/fp8, google-ai-studio, nvidia]
+  #       allow_free_billing: false
+  # The importer creates the reviewed budget account from the v2 file.
+  # Free reranking remains blocked unless explicitly approved.
 
 # Vision worker (role worker-vision, profile `semantic`): one provider call
 # per attempt; the handler timeout covers the provider request timeout and

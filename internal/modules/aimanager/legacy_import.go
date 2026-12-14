@@ -266,6 +266,23 @@ func legacyImportKey(s providers.ConnectionSpec,dir string)(secrets.Secret,error
 	return secrets.New(value),nil
 }
 
+// CheckLegacyImportCredentials validates the actual mounted authority and legacy
+// secret files without provisioning, changing the registry, or contacting a provider.
+// Used only for explicitly requested initial-import preflight, never normal startup.
+func CheckLegacyImportCredentials(plan *LegacyImportPlan,keyFile,secretsDir string)error{
+	checked:=false
+	for _,d:=range plan.Drafts{
+		if d.Kind!=airegistry.Connections||d.Definition.Connection.Auth!="api_key"{continue}
+		if !checked{
+			if keyFile==""{return fmt.Errorf("%w: configure BOOELUO_AI_MASTER_KEY_FILE; restore the original key for existing credentials",airegistry.ErrCredentialAuthority)}
+			if _,err:=aicredentials.Load(keyFile);err!=nil{return fmt.Errorf("%w: check master key format, container readability and SELinux labels; never replace an existing key",airegistry.ErrCredentialAuthority)}
+			checked=true
+		}
+		if _,err:=legacyImportKey(plan.sources[d.ID],secretsDir);err!=nil{return fmt.Errorf("connection %s: %w",d.ID,err)}
+	}
+	return nil
+}
+
 // ApplyLegacyImport uses the normal audited create/CAS ports. No UPDATE of
 // existing definitions/credentials, no automatic publication. Resources
 // are individually committed; after interruption the same review can resume.

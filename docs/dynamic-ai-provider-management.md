@@ -185,8 +185,10 @@ Initial import is an invocation-scoped Make option, `IMPORT_AI=1` (default
 `BOOELUO_AI_IMPORT_ON_INIT` line from any local dotenv; it is no longer read.
 `IMPORT_AI` is not read from dotenv either. Retain the original `deploy/config/providers.yaml` and
 the key files under `deploy/secrets/ai/` (or their existing overridden paths).
-A guarded fresh standard local `make install INSTALL_CONFIRM=1` initializes
-the configured standard master key create-only. For an existing empty
+The Managed dotenv template enables the standard master-key path. The guarded
+fresh installer requires it when `IMPORT_AI=1` and initializes it create-only.
+A missing path fails the read-only plan before bootstrap; a malformed existing
+key is never replaced. For an existing empty
 registry, initialize the key explicitly once with `make ai-managed-key-init`
 and back it up. Never regenerate a missing key for an existing credential
 authority; restore the original. Existing-library preflight checks the key
@@ -194,7 +196,7 @@ before planned downtime.
 
 | Command | Operator contract |
 |---|---|
-| `make install-plan IMPORT_AI=1` / `make install INSTALL_CONFIRM=1 IMPORT_AI=1` | Guarded fresh installation with initial v2 import; plan checks source paths before provisioning |
+| `make install-plan IMPORT_AI=1` / `make install INSTALL_CONFIRM=1 IMPORT_AI=1` | Guarded fresh installation with initial v2 import; plan checks source paths and standard authority configuration before provisioning |
 | `make up` | Complete recorded library: core, Booru, ingestion, metadata, optional AI; no import |
 | `make up IMPORT_AI=1` / `make ai-up IMPORT_AI=1` | Explicit initial v2 import after matching Managed roles start |
 | `make redeploy` | Rebuild/restart compatible recorded library without removing volumes |
@@ -205,8 +207,12 @@ before planned downtime.
 | `make verify` | Role and feature checks plus Managed AI summary; not live inference acceptance |
 | `make ai-down` | Recover/restore core-only runtime; does not delete registry |
 
-With `IMPORT_AI=1`, install, whole-library and targeted AI startup inspect the active
-pointer through the running API image **after** role startup. If active > 0,
+With `IMPORT_AI=1`, the complete library and targeted `ai-up` check the actual
+active pointer after migrations and before recreating AI roles. A pending registry
+runs the mounted `ai-import=check` preflight (typed import plan, destination policy,
+credential authority and legacy key files, candidate compatibility; no registry
+writes or inference). Startup then checks the active pointer again through the
+running API before publication. If active > 0,
 skip import before reading/mounting old files; a different local YAML cannot
 change an existing release. If active = 0, the same direct import command
 runs. Normal image/container rebuilds never need another import. The
