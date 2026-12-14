@@ -56,6 +56,8 @@ coverage.*
 # Topology recorded by `make bootstrap` (deploy/bootstrap.sh).
 /deploy/.bootstrap-state
 /deploy/.bootstrap-state.tmp.*
+/deploy/.bootstrap-state.install
+/deploy/.bootstrap-state.install.*
 
 # Editors / OS
 .idea/

@@ -88,12 +88,12 @@ For an existing **disposable** complete Processing/Booru deployment:
 3. Optional for unauthenticated allowed providers: no credential key file.
    For authenticated providers, set
    BOOELUO_AI_MASTER_KEY_FILE=/run/secrets/ai-managed/master.key in .env,
-   explicitly run `make ai-managed-key-init-existing` on the installed local
-   library, and securely back up its key. This command verifies unused DB
+   review `make ai-up INIT_KEY=1 CHECK=1`, then run `make ai-up INIT_KEY=1`
+   on the installed local library and securely back up its key. This command verifies unused DB
    credential authority before generating a missing key and never replaces an existing key. Losing that key makes
    encrypted credentials unrecoverable. Never include it in ordinary
    configuration exports, logs or an unprotected backup.
-4. Run `make ai-up` (or `make up` for the complete installed library). It invokes the static `ai-check` internally. If a master-key path in the standard
+4. If not already started by the first-enable command, run `make ai-up` (or `make up` for the complete installed library). It invokes the static `ai-check` internally. If a master-key path in the standard
    /run/secrets/ai-managed directory is configured, the host preflight now
    checks its regular file, permissions and strict 32-byte base64 format
    before any role recreation. Keyless empty-registry startup is still valid.
@@ -192,20 +192,20 @@ fresh installer requires it when `IMPORT_AI=1` and initializes a configured stan
 The read-only plan refuses malformed existing keys before bootstrap. Explicit
 keyless mode is supported only without import and cannot store authenticated
 provider credentials. For an already installed compatible local library,
-`make ai-managed-key-init-existing` queries the effective migrated database
+`make ai-up INIT_KEY=1 CHECK=1` reviews prerequisites and `make ai-up INIT_KEY=1` queries the effective migrated database
 and initializes only if credential authority, credential and audit tables are
-empty; then run `make ai-up`. Keep a protected backup. Never regenerate a lost
+empty, then starts AI. The check-only plan never creates the key or runs the DB probe. Keep a protected backup. Never regenerate a lost
 key for an initialized authority; restore the original. Existing-library
 preflight checks the key before planned downtime.
 
 | Command | Operator contract |
 |---|---|
-| `make install-plan IMPORT_AI=1` / `make install INSTALL_CONFIRM=1 IMPORT_AI=1` | Guarded fresh installation with initial v2 import; plan checks source paths and standard authority configuration before provisioning |
+| `make install CHECK=1 IMPORT_AI=1` / `make install INSTALL_CONFIRM=1 IMPORT_AI=1` | Guarded fresh installation with initial v2 import; plan checks source paths and standard authority configuration before provisioning |
 | `make up` | Complete recorded library: core, Booru, ingestion, metadata, optional AI; no import |
 | `make up IMPORT_AI=1` / `make ai-up IMPORT_AI=1` | Explicit initial v2 import after matching Managed roles start |
 | `make redeploy` | Rebuild/restart compatible recorded library without removing volumes |
 | `make upgrade UPGRADE_CONFIRM=1` | Reviewed cross-version upgrade after backup/drain |
-| `make ai-managed-key-init-existing` | Explicit first enable on a recorded local library; verifies no credential authority/history before creating a missing standard key; preserves and validates existing key |
+| `make ai-up INIT_KEY=1 CHECK=1` / `make ai-up INIT_KEY=1` | Explicit first enable on a complete recorded local library; apply verifies no credential authority/history before creating a missing standard key; preserves existing key and starts AI |
 | `make ai-up` | Targeted AI preflight, migration and recreation; includes static check; never initializes a missing key |
 | `make ai-import-check` | Read-only check of the mounted source, credential authority, exact import plan and candidate compatibility on a compatible migrated database; no provider requests |
 | `make ai-import` | On a running matching managed stack, create/resume the initial candidate and publish it |
@@ -229,9 +229,8 @@ the deployed image tag; run startup/upgrade with the matching backend first.
 For a fresh standard library that will import the supplied v2 configuration:
 
 ```sh
-make install-plan IMPORT_AI=1
+make install CHECK=1 IMPORT_AI=1
 make install INSTALL_CONFIRM=1 IMPORT_AI=1
-make verify
 ```
 
 Use the same selected topology and paths for both commands. On an existing
@@ -240,7 +239,7 @@ The invocation-local form `IMPORT_AI=1 make ai-up` is equivalent; do not
 export it permanently. The option requires enabled Managed AI; invalid
 values/modes fail rather than silently doing nothing. Core-only recovery
 clears the option. Ordinary `make up`, `make ai-up` and updates never
-initialize implicitly. `redeploy`, `upgrade` and `restart` reject
+initialize implicitly; only explicit `INIT_KEY=1` enables the existing-library key initialization procedure. `redeploy`, `upgrade` and `restart` reject
 `IMPORT_AI=1`; initialize separately after the update if necessary.
 
 ### Updates are not imports

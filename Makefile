@@ -62,6 +62,15 @@ ifneq ($(IMPORT_AI),1)
 $(error IMPORT_AI must be 0 or 1)
 endif
 endif
+INIT_KEY ?= 0
+ifneq ($(INIT_KEY),0)
+ifneq ($(INIT_KEY),1)
+$(error INIT_KEY must be 0 or 1)
+endif
+ifneq ($(MAKECMDGOALS),ai-up)
+$(error INIT_KEY=1 is only supported with the single goal ai-up)
+endif
+endif
 AI_OVERLAY := $(if $(filter managed,$(AI_MODE)),deploy/compose.ai-managed.yaml,deploy/compose.ai.yaml)
 COMPOSE_ENV_FILE := $(if $(wildcard deploy/.env),deploy/.env,/dev/null)
 COMPOSE          ?= $(CONTAINER_ENGINE) compose --env-file $(COMPOSE_ENV_FILE) -f deploy/compose.yaml $(if $(AI_ON),-f $(AI_OVERLAY) )$(if $(COMPOSE_OVERRIDE),-f $(COMPOSE_OVERRIDE))
@@ -501,7 +510,7 @@ ai-preflight:
 	  [ -n "$$(find "$$f" -maxdepth 0 -perm -004)" ] || echo "ai: warning: $$f is not readable by the container user (UID 65532): chmod 644 '$$f'" >&2; \
 	done; fi
 
-.PHONY: ai-managed-directory ai-managed-key-init ai-managed-key-check ai-managed-key-init-existing
+.PHONY: ai-managed-directory ai-managed-key-init ai-managed-key-check ai-managed-key-init-existing ai-managed-key-init-plan
 ai-managed-directory:
 	@d='$(SECRETS_DIR)/ai-managed'; test ! -L "$$d" || { echo 'Refusing symlinked managed key directory' >&2; exit 1; }; if [ ! -d "$$d" ]; then mkdir "$$d" && chmod 755 "$$d"; fi
 
@@ -527,20 +536,27 @@ endif
 # Check the actual application database, not merely the active release pointer.
 # Never infer that missing ciphertext authority can be replaced. The one-shot
 # process neither starts workers nor calls providers. A lost key fails closed.
-ai-managed-key-init-existing: ai-require-enabled
+ai-managed-key-init-plan: ai-require-enabled library-install-complete
 	@test '$(AI_MODE)' = managed && test '$(AI_MASTER_KEY_PATH)' = /run/secrets/ai-managed/master.key || { echo 'ai: first enable requires Managed mode and the standard master-key path' >&2; exit 1; }
 	$(GATE_AI)
 	@test -f '$(BOOTSTRAP_STATE)' || { echo 'ai: use guarded install for a fresh library; recorded installed library required here' >&2; exit 1; }
 	@$(MAKE) library-guard GUARD_MODE=existing
 	@$(MAKE) bootstrap-check
+	$(call require-secret-files,$(sort $(CORE_REQUIRED_SECRETS) $(DEPLOY_APP_SECRETS)))
+	@bash deploy/ai-managed-key-check.sh '$(SECRETS_DIR)/ai-managed' '$(AI_MASTER_KEY_PATH)' init-plan
+	@echo 'ai: if the key is missing, apply must prove unused credential authority in the actual migrated database before creation; static CHECK does not query it.'
+
+# Require successful one-shot exit AND the exact expected result line.
+# Compose build/progress output may share stdout; never compare it as a whole.
+ai-managed-key-init-existing: ai-managed-key-init-plan
 	@$(MAKE) ai-require-secrets
 	@$(MAKE) ai-managed-directory
 	@set -eu; key='$(SECRETS_DIR)/ai-managed/master.key'; \
 	  if [ -e "$$key" ] || [ -L "$$key" ]; then $(MAKE) ai-managed-key-check; \
 	  else \
 	    COMPOSE_PROFILES='$(UP_PROFILES)' $(BIND_FILES) api -- $(COMPOSE); \
-	    state=$$(COMPOSE_PROFILES='$(UP_PROFILES)' $(COMPOSE) run --build --rm --no-deps -T -e BOOELUO_PROVIDERS_MANAGED_CREDENTIAL_KEY_FILE= api -ai-import=key-init-check); \
-	    test "$$state" = uninitialized || { echo 'ai: cannot prove unused credential authority; refusing initialization' >&2; exit 1; }; \
+	  state=$$(COMPOSE_PROFILES='$(UP_PROFILES)' $(COMPOSE) run --build --rm --no-deps -T -e BOOELUO_PROVIDERS_MANAGED_CREDENTIAL_KEY_FILE= api -ai-import=key-init-check); \
+	    state=$$(printf '%s\n' "$$state" | grep -x 'uninitialized') && test "$$state" = uninitialized || { echo 'ai: probe did not prove unused credential authority; refusing initialization' >&2; exit 1; }; \
 	    $(MAKE) ai-managed-key-init; \
 	  fi
 
@@ -578,6 +594,7 @@ export AI_IMPORT_REVIEW
 ai-ensure-initial-release:
 ifeq ($(AI_MODE):$(IMPORT_AI),managed:1)
 	@set -eu; state=$$(COMPOSE_PROFILES=$(UP_PROFILES) $(COMPOSE) exec -T api /app -ai-import=state); \
+	  state=$$(printf '%s\n' "$$state" | grep -xE 'active|pending') || { echo 'ai: registry probe did not return an expected state' >&2; exit 1; }; \
 	  case "$$state" in \
 	    active) echo 'ai: existing active release retained; legacy import skipped' ;; \
 	    pending) $(MAKE) ai-import AI_IMPORT_DRAFT_ONLY=0 AI_IMPORT_REVIEW= ;; \
@@ -591,6 +608,7 @@ endif
 ai-check-initial-import:
 ifeq ($(AI_MODE):$(IMPORT_AI),managed:1)
 	@set -eu; state=$$(COMPOSE_PROFILES=$(UP_PROFILES) $(COMPOSE) run --build --rm --no-deps -T api -ai-import=state); \
+	  state=$$(printf '%s\n' "$$state" | grep -xE 'active|pending') || { echo 'ai: registry probe did not return an expected state' >&2; exit 1; }; \
 	  case "$$state" in \
 	    active) echo 'ai: existing active release retained; import preflight skipped' ;; \
 	    pending) $(MAKE) ai-import-check ;; \
@@ -626,6 +644,12 @@ ai-unresolved: ai-require-enabled ai-require-file ai-require-secrets
 	COMPOSE_PROFILES=$(UP_PROFILES) $(COMPOSE) run --rm --no-deps migrate -budget-unresolved
 
 ifneq ($(CHECK),1)
+ifeq ($(INIT_KEY),1)
+ai-up: ai-require-enabled
+	$(check-ai-import-mode)
+	@$(MAKE) INIT_KEY=0 ai-managed-key-init-existing
+	@$(MAKE) INIT_KEY=0 ai-up
+else
 ai-up: ai-require-enabled
 	$(check-ai-import-mode)
 	$(GATE_AI)
@@ -638,6 +662,7 @@ ai-up: ai-require-enabled
 	@$(MAKE) ai-check-initial-import
 	@if $(MAKE) ai-recreate; then :; else $(AI_RECOVER); fi
 	@$(MAKE) ai-ensure-initial-release
+endif
 endif
 
 ifneq ($(CHECK),1)

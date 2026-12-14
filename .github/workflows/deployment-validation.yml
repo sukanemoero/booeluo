@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
   push:
     branches: [dev, fix/deployment-stability]
-    paths: ['Makefile', 'Dockerfile', '.dockerignore', 'go.mod', 'go.sum', 'cmd/**', 'internal/**', 'deploy/**', 'tests/**', 'testdata/**', 'api/**', 'docs/installation.md', 'docs/dynamic-ai-provider-management.md', '.github/workflows/deployment-validation.yml']
+    paths: ['Makefile', 'Dockerfile', '.dockerignore', 'go.mod', 'go.sum', 'cmd/**', 'internal/**', 'deploy/**', 'tests/**', 'testdata/**', 'api/**', 'README.md', 'docs/installation.md', 'docs/operations.md', 'docs/testing.md', 'docs/dynamic-ai-provider-management.md', '.github/workflows/deployment-validation.yml']
   pull_request:
-    paths: ['Makefile', 'Dockerfile', '.dockerignore', 'go.mod', 'go.sum', 'cmd/**', 'internal/**', 'deploy/**', 'tests/**', 'testdata/**', 'api/**', 'docs/installation.md', 'docs/dynamic-ai-provider-management.md', '.github/workflows/deployment-validation.yml']
+    paths: ['Makefile', 'Dockerfile', '.dockerignore', 'go.mod', 'go.sum', 'cmd/**', 'internal/**', 'deploy/**', 'tests/**', 'testdata/**', 'api/**', 'README.md', 'docs/installation.md', 'docs/operations.md', 'docs/testing.md', 'docs/dynamic-ai-provider-management.md', '.github/workflows/deployment-validation.yml']
 
 permissions:
   contents: read
@@ -129,6 +129,6 @@ jobs:
           "$CONTAINER_ENGINE" compose version
           if [ "$CONTAINER_ENGINE" = docker ]; then docker buildx version; fi
           command -v jq curl python3 openssl
-      - name: Doctor, install plan, install, scan/store, AI key lifecycle and restart
+      - name: Documented install CHECK/apply, scan/store, AI first-enable and restart
         run: make test-deployment-stack
       # Paid providers, backup/restore and SELinux acceptance remain separate.

@@ -75,10 +75,8 @@ for kind in ps volume network; do
   esac
   [[ -z $found ]] || fail 'test project already contains resources'
 done
-mk doctor POSTGRES_INSTANCES="$pg_count" NATS_INSTANCES=1
-mk install-plan POSTGRES_INSTANCES="$pg_count" NATS_INSTANCES=1
 mk install CHECK=1 POSTGRES_INSTANCES="$pg_count" NATS_INSTANCES=1
-[[ ! -e "$work/state" && ! -e "$work/secrets/ai-managed/master.key" ]] || fail 'read-only installation checks initialized state or key'
+[[ ! -e "$work/state" && ! -e "$work/state.install" && ! -e "$work/state.install.lock" && ! -e "$work/secrets/ai-managed/master.key" ]] || fail 'read-only installation checks initialized state or key'
 cleanup() {
   rc=$?
   trap - EXIT
@@ -99,6 +97,7 @@ cleanup() {
 }
 trap cleanup EXIT
 mk install INSTALL_CONFIRM=1 POSTGRES_INSTANCES="$pg_count" NATS_INSTANCES=1 DEPLOY_WAIT_TIMEOUT=600
+jq -e '.version == 1 and .phase == 10' "$work/state.install" >/dev/null || fail 'installer did not complete verification checkpoint'
 key="$work/secrets/ai-managed/master.key"
 if [[ $ai_enabled == true ]]; then
   [[ -s "$key" ]] || fail 'Managed install omitted the master key'
@@ -167,8 +166,9 @@ if [[ $scenario == storage-to-managed ]]; then
   ai_enabled=true
   if mk ai-up CHECK=1; then fail 'missing key accepted on existing library'; fi
   [[ ! -e "$key" ]] || fail 'read-only AI check initialized a key'
-  mk ai-managed-key-init-existing
-  mk ai-up DEPLOY_WAIT_TIMEOUT=600
+  mk ai-up INIT_KEY=1 CHECK=1
+  [[ ! -e "$key" ]] || fail 'first-enable CHECK initialized a key'
+  mk ai-up INIT_KEY=1 DEPLOY_WAIT_TIMEOUT=600
   wait_verify
 fi
 if [[ $ai_enabled == true ]]; then
@@ -179,12 +179,13 @@ if [[ $ai_enabled == true ]]; then
   if mk up CHECK=1; then fail 'missing master key accepted by library startup'; fi
   [[ ! -e "$key" ]] || fail 'normal startup regenerated a key'
   mv -- "$work/saved-master.key" "$key"
-  mk ai-managed-key-init-existing
+  mk ai-up INIT_KEY=1 DEPLOY_WAIT_TIMEOUT=600
   [[ $(sha256sum <"$key") == "$key_hash" ]] || fail 'existing key changed'
 fi
 # Repeated install is refused. Normal down/up preserves DB, broker, original
 # volume, staging and credentials; re-read the same verified job afterwards.
 if mk install INSTALL_CONFIRM=1; then fail 'reinstallation of existing library was accepted'; fi
+if mk install RESUME=1 CHECK=1 POSTGRES_INSTANCES="$pg_count"; then fail 'completed installation accepted resume'; fi
 before=$(find "$work/secrets" -maxdepth 2 -type f -print0 | sort -z | xargs -0 sha256sum)
 mk down
 for v in postgres-data nats-data staging moebooru-data; do isolated "$engine" volume inspect "${project}_$v" >/dev/null; done

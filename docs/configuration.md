@@ -1311,7 +1311,7 @@ from local dotenv files. Existing active releases bypass legacy YAML entirely.
 Keep `p1-storage-v2` until the desired AI plan has actually become available.
 
 `make up` starts the whole library; `make ai-up` includes preflight,
-migration and role startup. Add `IMPORT_AI=1` only to initial install-plan /
+migration and role startup. Add `IMPORT_AI=1` only to initial install CHECK=1 /
 install / up / ai-up when the legacy source should bootstrap the first release.
 Subsequent startup and code updates omit it. Managed definitions and
 credentials are updated through the Registry, not by syncing provider YAML.

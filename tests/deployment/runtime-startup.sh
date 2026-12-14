@@ -50,10 +50,10 @@ for arg in "$@"; do
       elif [[ "$*" == *'-ai-import=key-init-check'* ]]; then
         [[ "$ai" == true && "$*" == *'BOOELUO_PROVIDERS_MANAGED_CREDENTIAL_KEY_FILE='* ]] || exit 99
         [[ "${FAKE_KEY_STATE:-uninitialized}" != error ]] || exit 3
-        printf '%s\n' "${FAKE_KEY_STATE:-uninitialized}"
+        printf '%s\n' 'fake Compose build progress' "${FAKE_KEY_STATE:-uninitialized}"
       elif [[ "$*" == *'-ai-import=state'* ]]; then
         [[ "$ai" == true && "$*" != *deploy/compose.ai-import.yaml* ]] || exit 99
-        printf '%s\n' "${FAKE_REGISTRY:-active}"
+        printf '%s\n' 'fake Compose progress' "${FAKE_REGISTRY:-active}"
       elif [[ "$*" == *'-ai-import=check'* ]]; then
         [[ "$ai" == true && "$*" == *deploy/compose.ai-import.yaml* ]] || exit 99
         [[ "${FAKE_IMPORT_CHECK:-ok}" == ok ]] || { echo 'fake import preflight failure' >&2; exit 3; }
@@ -82,7 +82,7 @@ for arg in "$@"; do
     exec)
       if [[ "$*" == *'-ai-import=state'* ]]; then
         [[ "$ai" == true ]] || exit 99
-        printf '%s\n' "${FAKE_REGISTRY:-active}"
+        printf '%s\n' 'fake Compose progress' "${FAKE_REGISTRY:-active}"
         exit 0
       fi
       [[ "$ai" == false && "${FAKE_FEATURE:-ok}" == ok ]]; exit ;;
@@ -257,12 +257,17 @@ FAKE_KEY_STATE=error expect_failure ai-managed-key-init-existing "${key_args[@]}
 [[ ! -e "$key" ]] || fail 'database failure generated a key'
 expect_failure ai-up "${key_args[@]}"
 [[ ! -e "$key" ]] || fail 'ordinary AI startup generated a key'
-expect_success ai-managed-key-init-existing "${key_args[@]}"
+expect_success ai-up CHECK=1 INIT_KEY=1 "${key_args[@]}"
+absent '-ai-import=key-init-check' "$log"
+[[ ! -e "$key" ]] || fail 'CHECK generated a key'
+expect_success ai-up INIT_KEY=1 "${key_args[@]}"
 contains '-ai-import=key-init-check' "$log"
 [[ -s "$key" && $(stat -c %a "$key") == 444 ]] || fail 'first enable did not initialize valid key'
 key_hash=$(sha256sum <"$key")
-FAKE_KEY_STATE=error expect_success ai-managed-key-init-existing "${key_args[@]}"
+FAKE_KEY_STATE=error expect_success ai-up INIT_KEY=1 "${key_args[@]}"
 absent '-ai-import=key-init-check' "$log"
 [[ $(sha256sum <"$key") == "$key_hash" ]] || fail 'first enable replaced existing key'
+expect_failure up INIT_KEY=1 "${key_args[@]}"
+[[ ! -s "$log" ]] || fail 'invalid INIT_KEY invocation contacted engine'
 [[ $(digest) == "$before" ]] || fail 'a credential changed'
 printf '%s\n' 'runtime-startup: all orchestration checks passed (fake engine; no containers started)'

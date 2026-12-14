@@ -8,7 +8,7 @@ endif
 
 # Do not allow an unsupported goal to execute in check-only mode, including
 # combinations with otherwise valid deployment goals and implicit default goals.
-DEPLOY_CHECK_GOALS := bootstrap bootstrap-recover compose-up core-up compose-down core-stop-semantic ai-start-configured ai-up ai-recreate ai-down ingestion-up ingestion-down metadata-up metadata-down semantic-up semantic-down processing-db-provision booru-image booru-provision booru-up booru-down install up down restart upgrade start stop rebuild redeploy reset cleanup
+DEPLOY_CHECK_GOALS := bootstrap bootstrap-recover compose-up core-up compose-down core-stop-semantic ai-start-configured ai-up ai-recreate ai-down ingestion-up ingestion-down metadata-up metadata-down semantic-up semantic-down processing-db-provision booru-image booru-provision booru-up booru-down install up down restart upgrade start stop rebuild redeploy reset cleanup backup restore
 ifeq ($(CHECK),1)
 ifeq ($(strip $(MAKECMDGOALS)),)
 $(error CHECK=1 requires an explicit supported target; see make help)
@@ -63,26 +63,37 @@ define check-complete
 	@echo 'CHECK ONLY: $@ not executed. No containers, images, volumes, secrets or database state were changed. Live checks were not run.'
 endef
 
-.PHONY: help
+.PHONY: help help-advanced
 help:
 	@printf '%s\n' 'booeluo deployment and operations' \
-	  '  check / test-deployment / test-deployment-live / test-deployment-stack' \
-	  '  doctor / install-plan / install / up / down / restart / upgrade' \
-	  '  install-plan IMPORT_AI=1; install INSTALL_CONFIRM=1 IMPORT_AI=1 (first managed import)' \
-	  '  up IMPORT_AI=1 / ai-up IMPORT_AI=1 (explicit initial managed import on an existing library)' \
-	  '  redeploy / upgrade UPGRADE_CONFIRM=1 (checked-out revision; no Git fetch or import)' \
-	  '  bootstrap / compose-up / booru-up / ingestion-up / metadata-up / ai-up' \
-	  '  ai-up / ai-status / ai-down (AI-only lifecycle on an installed library)' \
-	  '  ai-managed-key-init-existing (explicit first enable after storage-only installation; DB authority check)' \
-	  '  ai-import (initial release; optional AI_IMPORT_DRAFT_ONLY=1 or AI_IMPORT_REVIEW=...)' \
-	  '  ai-import-check (mounted source/authority and candidate preflight; no inference)' \
-	  '  ai-import-preview (optional read-only preview)' \
-	  '  start / stop / restart SERVICE=name / rebuild / redeploy' \
-	  '  reset CHECK=1 / cleanup CHECK=1 (destructive apply intentionally unavailable)' \
-	  '  status [FORMAT=json] / logs [SERVICE=name] / stats / verify' \
-	  '  CHECK=1: read-only validation and plan for supported mutating targets' \
-	  '  container-engine (print effective CLI without contacting it)' \
-	  '  CONTAINER_ENGINE=podman|docker (make argument > shell > deploy/.env > podman)'
+	  '  make install CHECK=1                         review fresh installation' \
+	  '  make install INSTALL_CONFIRM=1               install and verify' \
+	  '  make install RESUME=1 CHECK=1                review interrupted journaled installation' \
+	  '  make install RESUME=1 INSTALL_CONFIRM=1      resume and verify' \
+	  '  make up / down / restart / redeploy          ordinary library lifecycle' \
+	  '  make upgrade UPGRADE_CONFIRM=1               reviewed schema/version upgrade' \
+	  '  make status / logs SERVICE=api / verify      status, logs, dependency probes' \
+	  '  make ai-up / ai-down / ai-status             AI-only lifecycle' \
+	  '  make ai-up INIT_KEY=1                        first enable on installed library' \
+	  '  make ai-up IMPORT_AI=1                       explicit initial legacy import' \
+	  '  make backup / restore                       separate data-protection operations' \
+	  '  CHECK=1                                     read-only plan for supported operations' \
+	  '  POSTGRES_INSTANCES=1|2 NATS_INSTANCES=1       bundled install topology' \
+	  '  CONTAINER_ENGINE=podman|docker               make > shell > deploy/.env > podman' \
+	  '  make help-advanced                          component, recovery and developer targets'
+
+help-advanced:
+	@printf '%s\n' 'advanced / compatibility targets (see docs/operations.md)' \
+	  '  doctor / install-plan / bootstrap / bootstrap-plan / bootstrap-recover' \
+	  '  application-secrets-init / booru-secrets-init / ai-managed-key-init' \
+	  '  compose-up / core-up / booru-image / booru-plan / booru-provision / booru-up' \
+	  '  ingestion-up / metadata-up / ingestion-check / metadata-check' \
+	  '  ai-check (deep one-shot validation) / ai-import-check / ai-import-preview / ai-import' \
+	  '  ai-managed-key-init-existing (compatibility: initialize only)' \
+	  '  start / stop / restart SERVICE=name / rebuild / stats / status FORMAT=json' \
+	  '  backup-secrets / backup-verify / restore-verify (see backup guide)' \
+	  '  reset CHECK=1 / cleanup CHECK=1 (destructive apply disabled)' \
+	  '  container-engine / check / test-deployment / test-deployment-live / test-deployment-stack'
 
 ifeq ($(CHECK),1)
 .PHONY: $(DEPLOY_CHECK_GOALS)
@@ -101,12 +112,12 @@ compose-up core-up:
 
 ai-start-configured ai-up ai-recreate semantic-up:
 	$(check-ai-import-mode)
-	@$(MAKE) CHECK=0 ai-require-enabled ai-require-file
+	@$(MAKE) CHECK=0 INIT_KEY=0 ai-require-enabled ai-require-file
 	$(GATE_AI)
 	$(call require-secret-files,$(CORE_REQUIRED_SECRETS) $(DEPLOY_APP_SECRETS))
 	$(if $(filter legacy,$(AI_MODE)),@test -d '$(AI_SECRETS_HOST)' || { echo '[FAIL] AI-001 Provider key directory missing.' >&2; exit 1; })
-	$(if $(filter managed,$(AI_MODE)),@$(MAKE) CHECK=0 ai-managed-key-check)
-	$(if $(BOOTSTRAP_RECORDED),@$(MAKE) CHECK=0 bootstrap-check)
+	$(if $(filter 1,$(INIT_KEY)),@$(MAKE) CHECK=0 INIT_KEY=0 ai-managed-key-init-plan,$(if $(filter managed,$(AI_MODE)),@$(MAKE) CHECK=0 INIT_KEY=0 ai-managed-key-check))
+	$(if $(BOOTSTRAP_RECORDED),@$(MAKE) CHECK=0 INIT_KEY=0 bootstrap-check)
 	$(check-complete)
 
 ai-down core-stop-semantic semantic-down compose-down:
@@ -158,10 +169,12 @@ metadata-down:
 	$(check-complete)
 
 install:
-	$(GATE_LIBRARY)
 	@$(MAKE) CHECK=0 install-plan
-	$(if $(AI_ON),@$(MAKE) CHECK=0 ai-require-file)
 	$(check-complete)
+
+backup restore:
+	@$(MAKE) CHECK=0 $@-plan
+	@echo 'CHECK ONLY: $@ not applied. Only the existing read-only backup/restore planner ran.'
 
 up upgrade redeploy:
 	$(if $(filter up,$@),$(check-ai-import-mode),$(reject-ai-import-update))

@@ -8,15 +8,36 @@ INSTALL_NATS = $(or $(NATS_INSTANCES),1)
 INSTALL_SERVER = $(if $(filter 2,$(INSTALL_PG)),postgres-booru,postgres)
 INSTALL_AI_PROFILES = bundled-postgres$(if $(filter 2,$(INSTALL_PG)),$(comma)bundled-postgres-booru)$(comma)bundled-nats$(comma)semantic
 LOG_TAIL ?= 100
+RESUME ?= 0
+INSTALL_VERIFY_TIMEOUT ?= $(or $(DEPLOY_WAIT_TIMEOUT),300)
 
 # The rendered model can contain private settings. Never print it or store it
 # in an artifact. mktemp creates a private file; cleanup also on failure.
 # The guard inspects the exact effective project and volume names.
-.PHONY: library-guard library-existing library-existing-plan library-start library-fresh library-install-options library-destructive-plan
+.PHONY: library-guard library-existing library-existing-plan library-start library-fresh library-install-options library-destructive-plan library-install-project library-install-complete library-install-secrets
 library-guard:
 	@set -eu; umask 077; model=$$(mktemp); trap 'rm -f -- "$$model"' EXIT; \
 	  bash deploy/compose-model.sh render -- env $(LIBRARY_COMPOSE) >"$$model"; \
 	  bash deploy/lifecycle-guard.sh '$(GUARD_MODE)' '$(CONTAINER_ENGINE)' '$(BOOTSTRAP_STATE)' '$(SECRETS_DIR)' '$(INSTALL_PG)' "$$model"
+
+# Only the project name leaves the private model renderer.
+library-install-project:
+	@set -eu; umask 077; model=$$(mktemp); trap 'rm -f -- "$$model"' EXIT; \
+	  bash deploy/compose-model.sh render -- env $(LIBRARY_COMPOSE) >"$$model"; \
+	  jq -er '.name | select(type == "string" and test("^[a-z0-9][a-z0-9_-]*$$"))' "$$model"
+
+# An older, fully installed library may have only bootstrap state. Never
+# let an incomplete new installer journal be treated as an installed library.
+library-install-complete:
+	@set -eu; f='$(BOOTSTRAP_STATE).install'; \
+	  if [ -e "$$f" ] || [ -L "$$f" ]; then \
+	    test -f "$$f" && test ! -L "$$f" && jq -e '.version == 1 and .phase == 10' "$$f" >/dev/null || \
+	      { echo 'library: installation incomplete or journal invalid; review make install RESUME=1 CHECK=1' >&2; exit 1; }; \
+	  fi
+
+library-install-secrets:
+	$(call require-secret-files,$(sort $(CORE_REQUIRED_SECRETS) $(DEPLOY_APP_SECRETS) $(BOORU_SECRETS)))
+	$(if $(and $(AI_ON),$(filter managed,$(AI_MODE))),@$(MAKE) ai-managed-key-check)
 
 library-install-options:
 	$(check-ai-import-mode)
@@ -39,8 +60,8 @@ library-fresh: library-install-options
 
 # No privileged provisioning or secret creation on an existing library.
 # Also fail before touching services if an original/staging volume is absent.
-library-existing-plan:
-	@test -f '$(BOOTSTRAP_STATE)' || { echo 'up: no recorded topology; use install-plan for a new library or the documented recovery procedure' >&2; exit 1; }
+library-existing-plan: library-install-complete
+	@test -f '$(BOOTSTRAP_STATE)' || { echo 'up: no recorded topology; use make install CHECK=1 for a new library or the documented recovery procedure' >&2; exit 1; }
 	@test '$(COMPOSE_PROFILES)' = '$(RECORDED_PROFILES)' || { echo 'up: use the recorded infrastructure profiles; unset a conflicting COMPOSE_PROFILES' >&2; exit 1; }
 	@test '$(BOOTSTRAP_TRANSITION)' != 1 && test '$(BOOTSTRAP_RECOVER)' != 1 && test '$(BOOELUO_LEGACY_SUPERUSER)' != 1 || { echo 'up: legacy/transition/recovery must be run explicitly' >&2; exit 1; }
 	@test '$(PROCESSING_DB_PREFLIGHT)' != 0 || { echo 'up: do not bypass the database preflight' >&2; exit 1; }
@@ -78,25 +99,19 @@ doctor:
 	$(if $(and $(AI_ON),$(filter legacy,$(AI_MODE))),@$(MAKE) ai-require-file)
 	@echo 'doctor: model and topology checks passed; this does not prove container or feature readiness.'
 
-install-plan: library-fresh
-	@$(MAKE) bootstrap-plan POSTGRES_INSTANCES='$(INSTALL_PG)' NATS_INSTANCES='$(INSTALL_NATS)'
-	@$(MAKE) booru-plan BOORU_DB_SERVER='$(INSTALL_SERVER)'
-	@echo 'install-plan: review the local database targets and project above; make install INSTALL_CONFIRM=1$(if $(filter 1,$(IMPORT_AI)), IMPORT_AI=1) applies this fresh-only plan.'
-	@echo 'install-plan: initial Managed AI import $(if $(filter 1,$(IMPORT_AI)),requested (source paths and standard key configuration checked; import preflight precedes AI role recreation; publication follows healthy startup),not requested).'
+# The public CHECK=1 entry and the compatibility alias use the same planner.
+define run-install
+	+@bash deploy/install-lifecycle.sh '$(1)' '$(RESUME)' '$(BOOTSTRAP_STATE)' '$(CONTAINER_ENGINE)' '$(SECRETS_DIR)' '$(INSTALL_PG)' '$(INSTALL_NATS)' '$(if $(AI_ON),true,false)' '$(AI_MODE)' '$(AI_MASTER_KEY_PATH)' '$(IMPORT_AI)' '$(INSTALL_VERIFY_TIMEOUT)' '$(INSTALL_SERVER)' -- $(MAKE)
+endef
+install-plan:
+	$(GATE_LIBRARY)
+	$(call run-install,plan)
 
 ifneq ($(CHECK),1)
 install:
+	@test '$(INSTALL_CONFIRM)' = 1 || { echo 'install: review make install CHECK=1, then run make install INSTALL_CONFIRM=1 (same topology/settings and RESUME option)' >&2; exit 1; }
 	$(GATE_LIBRARY)
-	@test '$(INSTALL_CONFIRM)' = 1 || { echo 'install: review make install-plan, then run make install INSTALL_CONFIRM=1 (same topology/settings)' >&2; exit 1; }
-	@$(MAKE) install-plan
-	@$(MAKE) bootstrap BOOTSTRAP_FRESH_ONLY=1 POSTGRES_INSTANCES='$(INSTALL_PG)' NATS_INSTANCES='$(INSTALL_NATS)'
-	@$(MAKE) application-secrets-init
-	$(if $(and $(AI_ON),$(filter managed,$(AI_MODE)),$(filter /run/secrets/ai-managed/master.key,$(AI_MASTER_KEY_PATH))),@$(MAKE) ai-managed-key-init)
-	$(if $(and $(AI_ON),$(filter managed,$(AI_MODE))),@$(MAKE) ai-managed-key-check)
-	@$(MAKE) booru-secrets-init BOORU_DB_SERVER='$(INSTALL_SERVER)'
-	@$(MAKE) booru-image
-	@$(MAKE) booru-provision BOORU_DB_SERVER='$(INSTALL_SERVER)'
-	@$(MAKE) library-start BOORU_DB_SERVER='$(INSTALL_SERVER)'
+	$(call run-install,apply)
 endif
 
 ifneq ($(CHECK),1)

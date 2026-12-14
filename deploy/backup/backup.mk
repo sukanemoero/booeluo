@@ -48,8 +48,10 @@ RESTORE_ENV = CONTAINER_ENGINE='$(CONTAINER_ENGINE)' $(if $(BACKUP_EXPECT_SHA256
 backup-plan:
 	@$(BACKUP_ENV) deploy/backup/backup.sh plan
 
+ifneq ($(CHECK),1)
 backup:
 	@$(BACKUP_ENV) deploy/backup/backup.sh backup
+endif
 
 backup-secrets:
 	@$(BACKUP_ENV) deploy/backup/backup.sh secrets
@@ -60,8 +62,10 @@ backup-verify:
 restore-plan:
 	@$(RESTORE_ENV) deploy/backup/restore.sh plan
 
+ifneq ($(CHECK),1)
 restore:
 	@$(RESTORE_ENV) deploy/backup/restore.sh restore
+endif
 
 restore-verify:
 	@$(RESTORE_ENV) deploy/backup/restore.sh verify

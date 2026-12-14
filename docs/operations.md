@@ -34,9 +34,10 @@ After finishing the [installation guide](installation.md), keep the same project
 
 ```bash
 # Use the engine selected in deploy/.env (or an explicit override).
-make up &&
-make verify
+make up
 ```
+
+`make verify` is available whenever a separate live dependency probe is needed.
 
 For a standard recorded library, `make up` starts core, Booru, ingestion and metadata before optional AI. If enabling Managed AI for the first time after a storage-only installation, use the [first-enable procedure](installation.md#existing-installation-first-enable-or-ai-configuration-changes) first. Advanced topologies can use the individual service targets.
 
@@ -81,19 +82,21 @@ The `compose-*` and other Make deployment targets resolve the container CLI from
 
 | Command | Scope / safety |
 |---|---|
-| `make doctor` | Engine, Compose, Buildx (Docker), redacted effective project/topology and configured AI prerequisites; no container starts or builds |
-| `make install-plan` / `make install INSTALL_CONFIRM=1` | New bundled topology only; validates the configured AI key before provisioning; refuses recorded state, pre-existing project resources, custom Compose files or external databases |
+| `make install CHECK=1` / `make install INSTALL_CONFIRM=1` | Plan and apply fresh bundled installation; apply includes initialization, startup and verification; refuses existing libraries and custom/external topologies |
+| `make install RESUME=1 CHECK=1` / `make install RESUME=1 INSTALL_CONFIRM=1` | Resume a journaled interrupted initial installation with matching settings; never adopt a library or recreate a missing data volume |
+| `make doctor` | Optional advanced engine/model/topology diagnostic; not required before install |
 | `make up` | Recorded installed library, checks existing volumes and credentials; core, Booru, ingestion, metadata, then optional AI; no automatic import |
-| `make install-plan IMPORT_AI=1` / `make install INSTALL_CONFIRM=1 IMPORT_AI=1` | Fresh Managed AI import; checks source paths and publishes first release after healthy startup |
+| `make install CHECK=1 IMPORT_AI=1` / `make install INSTALL_CONFIRM=1 IMPORT_AI=1` | Fresh Managed AI import; checks source paths and publishes first release after healthy startup |
 | `make up IMPORT_AI=1` / `make ai-up IMPORT_AI=1` | Explicit first-release import on a compatible installed library; existing active release retained |
-| `make ai-managed-key-init-existing` | Explicit first enable on an installed compatible local library; verifies unused DB credential authority before creating a missing standard key; restore the original if already initialized |
+| `make ai-up INIT_KEY=1 CHECK=1` / `make ai-up INIT_KEY=1` | Explicit first enable on an installed compatible local library; apply verifies unused DB credential authority before creating a missing standard key; restore the original if already initialized |
+| `make backup CHECK=1` / `make backup`; `make restore CHECK=1` / `make restore` | Existing backup/restore planners and guarded data protection operations; use the same reviewed arguments |
 | `make redeploy` | Rebuild/restart compatible checked-out revision; preserve volumes and Registry |
 | `make down` / `make restart` | Stop API/schedulers and workers before removing the project containers; volumes kept; restart causes downtime |
 | `make status` / `make logs SERVICE=api LOG_TAIL=100` | All known profiles including stopped AI workers; logs may contain sensitive operational detail, redact before sharing |
 | `make verify` | Required role readiness, Booru HTTP and ingestion/metadata feature probes; AI role readiness if configured; no test upload or provider request |
 | `make upgrade UPGRADE_CONFIRM=1` | Build Moebooru and role images after a verified backup, stop all old roles, then start and migrate the checked-out revision; downtime, no volume deletion, Git operation, credential rotation or implicit DB role provisioning |
 
-Use the same engine, Compose project, state and secrets for every command. The convenience installer cannot safely resume a partially created library: inspect the failure and use bootstrap recovery or the explicit remaining setup/provisioning steps. The old granular commands are still supported for external or independently hosted components and recovery. If Compose cannot render, use the selected engine's project-filtered `ps -a` and logs to diagnose, rather than deleting resources. Keep `BOOTSTRAP_TRANSITION` and legacy settings out of ordinary lifecycle operations. A healthy core does not imply the scanner, Booru or paid AI providers work.
+Use the same engine, Compose project, state and secrets for every command. The standard installer can resume only its own recorded incomplete installation. Use `make install RESUME=1 CHECK=1` and `make install RESUME=1 INSTALL_CONFIRM=1` after correcting the reported failure. It checks the recorded bootstrap identity and required volumes/secrets before replaying runtime startup; no privileged provisioning is repeated after core startup has been attempted. If bootstrap was interrupted before writing topology, use the documented explicit bootstrap recovery. Missing volumes after an attempted data-bearing phase, an invalid journal, changed settings or an older unjournaled partial installation require investigation or granular recovery. Preserve both state files and credentials; do not edit the journal to bypass a refusal. The old granular commands are still supported for external or independently hosted components and recovery. If Compose cannot render, use the selected engine's project-filtered `ps -a` and logs to diagnose, rather than deleting resources. Keep `BOOTSTRAP_TRANSITION` and legacy settings out of ordinary lifecycle operations. A healthy core does not imply the scanner, Booru or paid AI providers work.
 
 [deploy/compose.yaml](../deploy/compose.yaml) defines:
 
@@ -762,7 +765,7 @@ A database dump alone is not a backup of an image collection. One backup holds, 
 ```bash
 export BACKUP_DIR=/srv/backup/booeluo                    # private, outside the repository
 export BACKUP_SECRETS_OUT=/srv/backup-secrets/booeluo    # private, NOT inside BACKUP_DIR (other media)
-make backup-plan                                         # what would be stopped and copied (read-only)
+make backup CHECK=1                                      # what would be stopped and copied (read-only)
 make backup                                              # prints the directory …/bk-<UTC time>-<random> and the backup digest
 make backup-secrets BACKUP_ID=bk-…                       # separate secrets/config bundle, paired by id
 make backup-verify BACKUP_PATH=$BACKUP_DIR/bk-… BACKUP_EXPECT_SHA256=<digest>
@@ -781,7 +784,8 @@ export COMPOSE_PROJECT_NAME=booeluo-restore1            # NEW project
 export BOOELUO_SECRETS_DIR=/srv/restore1/secrets BOOELUO_BOOTSTRAP_STATE=/srv/restore1/bootstrap-state
 export BOOELUO_API_HOST_PORT=18080 BOOELUO_POSTGRES_HOST_PORT=15432 BOOELUO_NATS_HOST_PORT=14222 \
        BOOELUO_BOORU_POSTGRES_HOST_PORT=15433           # two-server backups only
-make restore-plan   BACKUP_PATH=$BACKUP_DIR/bk-… BACKUP_EXPECT_SHA256=<digest>
+make restore CHECK=1 BACKUP_PATH=$BACKUP_DIR/bk-… BACKUP_EXPECT_SHA256=<digest> \
+                    RESTORE_SECRETS=$BACKUP_SECRETS_OUT/bk-…-secrets.tar
 make restore        BACKUP_PATH=$BACKUP_DIR/bk-… BACKUP_EXPECT_SHA256=<digest> \
                     RESTORE_SECRETS=$BACKUP_SECRETS_OUT/bk-…-secrets.tar
 make restore-verify BACKUP_PATH=$BACKUP_DIR/bk-…
@@ -933,7 +937,7 @@ read the contents of keys, change DAC permissions or follow symlinks.
 Only exact built-in checkout paths qualify for automatic labeling, with
 ordinary files/directories checked individually; a custom source is reported
 but left unchanged. This is local-host preparation, not remote-daemon support.
-`doctor`, `install-plan` and `CHECK=1` remain read-only.
+`make install CHECK=1` (and compatibility diagnostics `doctor` / `install-plan`) remains read-only.
 
 From the repository root (with the same engine and absolute custom secrets
 path as the installation):
@@ -1031,9 +1035,11 @@ the rendered Compose model. It is not evidence of real container readiness.
 Run the same static/engine checks without applying changes:
 
 ```bash
-make compose-up CHECK=1
 make install CHECK=1
+make install RESUME=1 CHECK=1   # only for an incomplete installer journal
 make up CHECK=1
+make ai-up CHECK=1
+make ai-up INIT_KEY=1 CHECK=1   # only for explicit first enable
 make redeploy CHECK=1
 make restart SERVICE=api CHECK=1
 make down CHECK=1
@@ -1045,8 +1051,9 @@ profiles before running the common gate. `make bootstrap CHECK=1` and
 recovery guard, without applying it.
 
 CHECK=1 must be used with an explicitly supported target. It cannot create
-containers, pull/build images, prepare credentials, run migrations or perform
-a live smoke test. An unsupported goal is rejected, including mixed goals.
+containers, pull/build images, initialize credentials or journals, run migrations
+or perform a live smoke test. Backup/restore CHECK=1 reuses their read-only planners,
+which may query the running database or inspect backup archives without applying changes. An unsupported goal is rejected, including mixed goals.
 Normal deployment still runs the existing database, credential, AI and
 health/readiness gates. Static checks cannot prove ports, external service
 connectivity, live DNS or mount permissions; use the isolated
@@ -1054,7 +1061,6 @@ test-deployment-live / test-deployment-stack and make verify separately.
 
 ```bash
 make help
-make doctor
 make status
 make status FORMAT=json
 make logs SERVICE=api
@@ -1062,9 +1068,10 @@ make stats
 make stop SERVICE=worker-embedding
 make start SERVICE=worker-embedding
 make restart SERVICE=api
-make rebuild
 make redeploy
 ```
+
+`make help-advanced` lists component, deep diagnostic, compatibility and recovery targets. `install-plan`, `bootstrap-plan`, `backup-plan`, `restore-plan` and `ai-managed-key-init-existing` remain available to existing scripts; prefer the unified public commands in new operator instructions. `make ai-check` is a deep one-shot diagnostic which can build an image and create a temporary container, unlike static `make ai-up CHECK=1`.
 
 Start/stop and targeted restart select only existing long-running project
 services, never one-shot provisioning or migration services. Disabled semantic

@@ -400,3 +400,8 @@ The earlier automatic-writeback candidate was ported onto dev, retaining the cur
 ## Deployment compatibility candidate
 
 The prior Podman acceptance evidence is historical. This candidate adds local file-backed secret preparation, shared read-only bind labels, explicit interrupted-bootstrap recovery and dual-engine CI/test entry points. Locally executed shell tests use simulated SELinux and do not establish actual container access. Docker Engine, rootless Podman, real SELinux Enforcing, PostgreSQL role provisioning, full storage/AI/writeback and backup/restore acceptance of this revision remain pending until actual test results are recorded. No production-readiness claim is made.
+
+
+### Consolidated installation lifecycle
+
+The previous deployment workflow for commit `1988074` ([run 49328346560](https://github.com/sukanemoero/booeluo/actions/runs/49328346560)) completed on both engines. The Docker and Podman host/bootstrap jobs and all four empty Managed Registry full-library jobs (one/two PostgreSQL servers per engine) passed. Both storage-to-Managed first-enable jobs failed at the key-init probe's exact stdout comparison. The underlying command's expected result is a single line; this revision retains fail-closed database authority verification while accepting the exact result line amid Compose progress output. The new journaled installer, unified CHECK/INIT_KEY interface, and all live acceptance cases must be rerun for this revision; prior passes are not proof of the changed implementation. No paid provider, SELinux Enforcing or backup/restore drill is claimed here.

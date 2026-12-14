@@ -11,14 +11,16 @@ if [[ -e $state || -L $state ]]; then
   [[ -f $state && ! -L $state && -r $state && $(state_get version) == 1 ]] || fail 'invalid or unreadable bootstrap state'
   [[ $(state_get project) == "$project" ]] || fail 'selected Compose project differs from the recorded project'
   [[ $(state_get secrets_dir) == "${secrets%/}" ]] || fail 'selected secrets directory differs from recorded state'
-elif [[ $mode == existing ]]; then
+elif [[ $mode == existing || $mode == resume ]]; then
   fail 'recorded bootstrap state required'
 fi
 printf 'library: project=%s state=%s secrets=%s\n' "$project" "$state" "$secrets"
 case $mode in
   scope) exit 0 ;;
-  fresh)
-    [[ ! -e $state && ! -L $state ]] || fail 'installation already recorded; use make up or documented recovery'
+  fresh|resume)
+    if [[ $mode == fresh ]]; then
+      [[ ! -e $state && ! -L $state ]] || fail 'installation already recorded; use make up or documented recovery'
+    fi
     # Do not implicitly provision any external/native DB or use a custom
     # volume/config in the convenience installer. Advanced paths stay explicit.
     [[ $pg == 1 || $pg == 2 ]] || fail 'fresh install requires one or two local PostgreSQL servers'
@@ -36,6 +38,8 @@ case $mode in
       ($m.secrets.booru_db_admin_password.file == $secret) and
       ([.volumes | to_entries[] | select(.value.external == true or (.value.name // ($m.name + "_" + .key)) != ($m.name + "_" + .key))] | length == 0)
     ' "$model" >/dev/null || fail 'fresh installer requires the standard local Moebooru database and project-owned volumes (use granular steps for custom configurations)'
+    # A resume has its own journal, bootstrap identity and phase-volume checks.
+    [[ $mode == fresh ]] || exit 0
     # Query the engine, not a name guess or grep of human-formatted error
     # messages. A failed inspection must never be mistaken for a fresh stack.
     for kind in ps volume network; do
