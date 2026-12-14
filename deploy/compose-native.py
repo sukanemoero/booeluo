@@ -2,14 +2,16 @@
 """Narrow Compose compatibility adapter for the booeluo local deployment.
 
 The selected native provider renders and applies the real Compose files.
-Normalize only the inspection contract; do not generate a second interpolated
-Compose file. Start dependencies explicitly so missing optional profiles and
+Normalize the inspection contract and bridge incompatible scalar environment
+overrides in private, unexpanded input copies when needed. Start dependencies explicitly so missing optional profiles and
 successful one-shot migrations are not mistaken for unhealthy running services.
 """
 import json
 import os
 import re
 import subprocess
+import tempfile
+from contextlib import contextmanager
 import sys
 import time
 from pathlib import Path
@@ -64,7 +66,7 @@ def path_at(base, value):
     return os.path.abspath(os.path.join(base, os.path.expanduser(value)))
 
 
-def environment(value):
+def environment(value, passthrough=None):
     if isinstance(value, list):
         result = {}
         for entry in value:
@@ -74,6 +76,12 @@ def environment(value):
         value = result
     result = {}
     for key, val in mapping(value).items():
+        # Native run uses its merged dotenv + shell environment for bare
+        # names; config leaves them null. Guards must see the value actually
+        # passed to the container, especially database and NATS endpoints.
+        if val is None and passthrough is not None and key in passthrough:
+            val = passthrough[key]
+            require(val is not None, "bare dotenv assignment for a service environment variable is unsupported")
         require(isinstance(key, str) and (val is None or isinstance(val, (str, int, float, bool))),
                 "invalid environment entry")
         result[key] = ("true" if val else "false") if isinstance(val, bool) else (
@@ -130,7 +138,7 @@ def port(entry):
     return result
 
 
-def normalize_model(raw, project, base):
+def normalize_model(raw, project, base, passthrough=None):
     model = dict(mapping(raw))
     model["name"] = project
     require(isinstance(model.get("services"), dict), "invalid provider services model")
@@ -143,7 +151,7 @@ def normalize_model(raw, project, base):
         # and profiles. Extends may be resolved later by the provider; do not
         # trust a partially rendered model for a protected operation.
         require("extends" not in spec, "native adapter does not support extends")
-        spec["environment"] = environment(spec.get("environment"))
+        spec["environment"] = environment(spec.get("environment"), passthrough)
         if isinstance(spec.get("build"), dict) and "args" in spec["build"]:
             spec["build"]["args"] = environment(spec["build"]["args"])
         if "secrets" in spec:
@@ -236,6 +244,73 @@ def startup_order(model, targets, no_deps=False):
     return order
 
 
+# podman-compose 1.6.0's rec_merge_one rejects scalar type changes,
+# including a valid Compose null (pass-through environment variable) to
+# string override. Apply only this compatibility fix to the known repository
+# overlays, before interpolation, and let the native provider render AND run
+# the resulting input. Never change the user's source YAML.
+@contextmanager
+def compatible_files(files):
+    base_file = Path(__file__).resolve().parent / "compose.yaml"
+    builtin = {
+        base_file.parent / "compose.ai-managed.yaml",
+        base_file.parent / "postgres" / "compose.legacy-superuser.yaml",
+    }
+    if Path(files[0]).resolve() != base_file:
+        yield files
+        return
+    if not any(Path(file).resolve() in builtin for file in files[1:]):
+        yield files
+        return
+
+    with open(files[0], encoding="utf-8") as stream:
+        base = mapping(yaml.safe_load(stream))
+    services = mapping(base.get("services"))
+    changed = False
+    # For these shipped overlays an explicit scalar replacing a null has
+    # exactly the intended precedence. Keep all other keys and interpolation
+    # unchanged. Do not attempt to implement general Compose merge semantics.
+    for file in files[1:]:
+        if Path(file).resolve() not in builtin:
+            continue
+        with open(file, encoding="utf-8") as stream:
+            overlay = mapping(yaml.safe_load(stream))
+        for name, value in mapping(overlay.get("services")).items():
+            if name not in services:
+                continue
+            later = mapping(mapping(value).get("environment"))
+            earlier = mapping(mapping(services[name]).get("environment"))
+            overlap = [key for key, val in later.items()
+                       if key in earlier and earlier[key] is None
+                       and isinstance(val, (str, int, float, bool))]
+            if not overlap:
+                continue
+            # YAML anchors can share the same mapping between services.
+            # Copy before editing so only the overridden service changes.
+            service = dict(services[name])
+            service["environment"] = {k: v for k, v in earlier.items() if k not in overlap}
+            services[name] = service
+            changed = True
+    if not changed:
+        yield files
+        return
+
+    # The first file's parent defines all Compose relative paths. A private
+    # sibling preserves bind/build/secret path resolution and is removed on
+    # both success and failure. It contains no interpolated model or values.
+    temp = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8",
+                prefix=".compose-native-", suffix=".yaml",
+                dir=Path(files[0]).parent, delete=False) as stream:
+            temp = stream.name
+            yaml.safe_dump(base, stream, sort_keys=False)
+        yield [temp] + list(files[1:])
+    finally:
+        if temp is not None:
+            Path(temp).unlink(missing_ok=True)
+
+
 class Native:
     def __init__(self, engine, args):
         self.engine = engine
@@ -251,9 +326,11 @@ class Native:
         require(project_dir is None or os.path.abspath(project_dir) == base,
                 "native project directory must match the first Compose file")
         self.base = base
+        self.files = files
         env_file = os.path.abspath(env_file) if env_file else os.path.join(base, ".env")
         env = dict(dotenv_values(env_file)) if os.path.isfile(env_file) else {}
         env.update(os.environ)
+        self.environment = env
         # The repository's first file declares a literal project name. Force
         # the same validated name into EVERY provider call, so the private
         # model and label-based inspections cannot disagree on project scope.
@@ -280,6 +357,17 @@ class Native:
     def call(self, args, **kwargs):
         return execute(self.prefix + list(args), **kwargs)
 
+    @contextmanager
+    def compatibility_inputs(self):
+        original = self.prefix
+        with compatible_files(self.files) as files:
+            replacements = dict(zip(self.files, files))
+            self.prefix = [replacements.get(arg, arg) for arg in original]
+            try:
+                yield
+            finally:
+                self.prefix = original
+
     def model(self):
         if self._model is None:
             value = self.call(["config"], capture=True, private=True)
@@ -287,7 +375,7 @@ class Native:
                 raw = yaml.safe_load(value)
             except yaml.YAMLError:
                 raise Refusal("native provider returned invalid YAML") from None
-            self._model = normalize_model(raw, self.project, self.base)
+            self._model = normalize_model(raw, self.project, self.base, self.environment)
         return self._model
 
     def engine_call(self, args, **kwargs):
@@ -337,6 +425,7 @@ class Native:
         quiet = "-q" in args or "--quiet" in args
         services = "--services" in args
         fmt = None
+        status_filter = None
         names = []
         while args:
             arg = args.pop(0)
@@ -345,15 +434,20 @@ class Native:
             if arg in ("--format", "-f"):
                 require(args, "missing ps format")
                 fmt = args.pop(0)
+            elif arg == "--status":
+                require(args and args[0] == "running", "native ps supports --status running")
+                status_filter = args.pop(0)
             else:
                 require(SERVICE_RE.fullmatch(arg), "unsupported ps argument")
                 names.append(arg)
         require(fmt in (None, "json"), "native ps supports only JSON format")
-        if not quiet and not services and fmt is None and not names:
+        if not quiet and not services and fmt is None and not names and status_filter is None:
             self.engine_call(["ps"] + (["-a"] if all_states else []) +
                              ["--filter", "label=com.docker.compose.project=" + self.project])
             return
-        items = self.selected(names, not all_states, include_oneoffs=all_states)
+        items = self.selected(names, not all_states or status_filter == 'running', include_oneoffs=all_states)
+        if status_filter == 'running':
+            items = [x for x in items if x.get('State', {}).get('Status', '').lower() == 'running']
         if services:
             print("\n".join(sorted({self.service(x) for x in items if self.service(x)})))
         elif quiet:
@@ -567,7 +661,9 @@ def main(argv):
         require(options in ([], ["--short"]), "unsupported native version option")
         execute([engine, "compose", "version"] + options)
         return
-    Native(engine, args).dispatch()
+    adapter = Native(engine, args)
+    with adapter.compatibility_inputs():
+        adapter.dispatch()
 
 
 if __name__ == "__main__":

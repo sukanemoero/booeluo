@@ -53,6 +53,7 @@ coverage.*
 /deploy/config/providers.yaml
 /deploy/config/providers.yaml.*
 /deploy/compose.override.yaml
+/deploy/.compose-native-*.yaml
 # Topology recorded by `make bootstrap` (deploy/bootstrap.sh).
 /deploy/.bootstrap-state
 /deploy/.bootstrap-state.tmp.*

@@ -108,6 +108,57 @@ esac
             for step in ("CMP-001", "CMP-002", "CMP-003", "CMP-004"):
                 self.assertIn("[PASS] " + step, output)
 
+    def test_builtin_managed_overlay_null_to_scalar(self):
+        base = ROOT / "deploy/compose.yaml"
+        overlay = ROOT / "deploy/compose.ai-managed.yaml"
+        before = base.read_bytes()
+        source = native.yaml.safe_load(before)
+        self.assertIsNone(source["services"]["api"]["environment"]["BOOELUO_API_UPLOADS_DEFAULT_PLAN"])
+        with native.compatible_files([str(base), str(overlay)]) as files:
+            copy = Path(files[0])
+            self.assertNotEqual(copy, base)
+            self.assertEqual(copy.parent, base.parent)
+            self.assertEqual(copy.stat().st_mode & 0o777, 0o600)
+            rendered_base = native.yaml.safe_load(copy.read_text())
+            expected = native.yaml.safe_load(before)
+            del expected["services"]["api"]["environment"]["BOOELUO_API_UPLOADS_DEFAULT_PLAN"]
+            self.assertEqual(rendered_base, expected)
+            self.assertEqual(files[1], str(overlay))
+            self.assertEqual(base.read_bytes(), before)
+        self.assertFalse(copy.exists())
+        with native.compatible_files([str(base)]) as files:
+            self.assertEqual(files, [str(base)])
+
+    def test_builtin_legacy_overlay_null_to_scalar(self):
+        base = ROOT / "deploy/compose.yaml"
+        overlay = ROOT / "deploy/postgres/compose.legacy-superuser.yaml"
+        with native.compatible_files([str(base), str(overlay)]) as files:
+            source = native.yaml.safe_load(Path(files[0]).read_text())
+            self.assertNotIn("BOOELUO_POSTGRES_USER", source["services"]["api"]["environment"])
+            self.assertIn("BOOELUO_POSTGRES_USER", source["services"]["worker-ingestion"]["environment"])
+
+    def test_rendered_bare_environment_uses_effective_dotenv_and_shell(self):
+        m = native.normalize_model({"services": {"api": {
+            "environment": {"BOOELUO_POSTGRES_HOST": None, "OVERRIDE": "explicit",
+                            "MISSING": None, "EMPTY": None}}}},
+            "test", "/tmp", {"BOOELUO_POSTGRES_HOST": "db.example.invalid",
+                            "OVERRIDE": "ignored", "EMPTY": ""})
+        self.assertEqual(m["services"]["api"]["environment"], {
+            "BOOELUO_POSTGRES_HOST": "db.example.invalid", "OVERRIDE": "explicit",
+            "MISSING": None, "EMPTY": ""})
+        with self.assertRaises(native.Refusal):
+            native.environment({"VALUE": None}, {"VALUE": None})
+
+    def test_status_running_filter(self):
+        adapter = self.adapter()
+        adapter.command = "ps"
+        adapter.args = ["--status", "running", "-q", "postgres"]
+        with patch.object(adapter, "selected", return_value=[record("postgres", "running")]) as select, \
+             patch("builtins.print") as output:
+            adapter.ps()
+            select.assert_called_once_with(["postgres"], True, include_oneoffs=False)
+            output.assert_called_once_with("a" * 64)
+
     def test_model_normalization(self):
         m = model()
         self.assertEqual(m["name"], "booeluo-test")

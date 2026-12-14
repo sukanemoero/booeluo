@@ -581,11 +581,11 @@ if [ "$PG" -ge 1 ] && [ "$RECOVER" = 1 ]; then
     echo "recovering local Processing database roles (db-provision, no ownership adoption)"
     # Override only the selected local server and deny an inherited adoption
     # request, including one in an override. Never provision an external DB.
-    COMPOSE_PROFILES="$PROFILES" "${COMPOSE_CMD[@]}" run --rm --no-deps -T -e PROVISION_HOST=postgres -e PROVISION_PORT=5432 -e PROVISION_ADOPT_OWNER= db-provision apply ||
+    COMPOSE_PROFILES="${PROFILES:+$PROFILES,}provision" "${COMPOSE_CMD[@]}" run --rm --no-deps -T -e PROVISION_HOST=postgres -e PROVISION_PORT=5432 -e PROVISION_ADOPT_OWNER= db-provision apply ||
         die "recovery provisioning failed; state not recorded. Inspect the database error; keep existing secrets and volumes"
 elif [ "$PG" -ge 1 ] && [ "${VOL[$V_PG]}" = absent ]; then
 	echo "provisioning the Processing database roles on the new server (db-provision)"
-	COMPOSE_PROFILES="$PROFILES" "${COMPOSE_CMD[@]}" run --rm --no-deps -T db-provision apply ||
+	COMPOSE_PROFILES="${PROFILES:+$PROFILES,}provision" "${COMPOSE_CMD[@]}" run --rm --no-deps -T db-provision apply ||
 		die "provisioning the Processing database roles failed; state not recorded. Fix the cause and run make processing-db-provision (idempotent), then make bootstrap again"
 elif [ "$PG" -ge 1 ]; then
 	PROVISION_HINT="existing postgres volume $V_PG: database roles are not provisioned implicitly; run make processing-db-provision (an installation from before the least-privilege roles needs ADOPT_OWNER=$PG_ADMIN_USER; docs/operations.md#adopting-an-existing-installation)"

@@ -50,14 +50,14 @@ processing-db-provision:
 	@$(MAKE) processing-db-secrets
 	@$(SECRET_FILES) prepare '$(SECRETS_DIR)' postgres_password $(PROCESSING_DB_SECRETS)
 	@test -e '$(SECRETS_DIR)/postgres_password' || { echo "$(SECRETS_DIR)/postgres_password (administrator) is missing"; exit 1; }
-	COMPOSE_PROFILES=$(COMPOSE_PROFILES) BOOELUO_PROVISION_ADOPT_OWNER='$(ADOPT_OWNER)' \
+	COMPOSE_PROFILES='$(COMPOSE_PROFILES)$(if $(COMPOSE_PROFILES),$(comma))provision' BOOELUO_PROVISION_ADOPT_OWNER='$(ADOPT_OWNER)' \
 	  $(CORE_COMPOSE) run --rm --no-deps -T db-provision apply
 endif
 
 processing-db-check:
 	@COMPOSE_PROFILES='$(COMPOSE_PROFILES)$(if $(COMPOSE_PROFILES),$(comma))provision' $(BIND_FILES) db-provision -- $(CORE_COMPOSE)
 	@$(SECRET_FILES) prepare '$(SECRETS_DIR)' postgres_password $(PROCESSING_DB_SECRETS)
-	COMPOSE_PROFILES=$(COMPOSE_PROFILES) $(CORE_COMPOSE) run --rm --no-deps -T db-provision check
+	COMPOSE_PROFILES='$(COMPOSE_PROFILES)$(if $(COMPOSE_PROFILES),$(comma))provision' $(CORE_COMPOSE) run --rm --no-deps -T db-provision check
 
 # Added to `make compose-config`: renders the provisioning service and the
 # legacy overlay too (nothing is read or started).
@@ -85,7 +85,7 @@ processing-db-preflight:
 	fi; \
 	$(SECRET_FILES) prepare '$(SECRETS_DIR)' postgres_password $(PROCESSING_DB_SECRETS) || exit 1; \
 	echo "processing-db-preflight: postgres is running; checking the Processing database roles (read-only)"; \
-	out="$$(COMPOSE_PROFILES=$(COMPOSE_PROFILES) $(CORE_COMPOSE) run --rm --no-deps -T db-provision check 2>&1)" || { \
+	out="$$(COMPOSE_PROFILES='$(COMPOSE_PROFILES)$(if $(COMPOSE_PROFILES),$(comma))provision' $(CORE_COMPOSE) run --rm --no-deps -T db-provision check 2>&1)" || { \
 	  printf '%s\n' "$$out" | grep -E 'FAILED|ERROR|HINT' | sed 's/^/  /'; \
 	  echo "processing-db-preflight: the Processing database roles are not provisioned (or the installation is not adopted); no application role was started or recreated."; \
 	  echo "  run:  make processing-db-provision    (an installation from before the least-privilege roles: ADOPT_OWNER=booeluo_processing)"; \
