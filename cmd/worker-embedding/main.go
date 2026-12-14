@@ -265,6 +265,7 @@ func serve(ctx context.Context, cfg *config.Config, log *slog.Logger) (err error
 		}
 		if p2 != nil {
 			defer p2.close()
+			if p2.managed!=nil{tasks=append(tasks,lifecycle.Task{Name:"managed-client-maintenance",Run:p2.managed.RunMaintenance},lifecycle.Task{Name:"managed-observation",Run:p2.managed.Observe(string(cfg.Role),instanceID)})}
 			tasks = append(tasks, lifecycle.Task{Name: "embed-image-runtime", Run: p2.embed.Run},
 				lifecycle.Task{Name: "index-runtime", Run: p2.index.Run})
 			for _, rep := range p2.representations {
@@ -296,13 +297,17 @@ func serve(ctx context.Context, cfg *config.Config, log *slog.Logger) (err error
 	live := []corehealth.Checker{corehealth.Progress("worker_slots", rt.OldestSlotProgress, workerLiveness(cfg.Worker), nil)}
 	if p2 != nil {
 		// A second profile check needs its own name (check names are unique).
-		p2check := postgres.NewProfileCheck(profiles, p2.profile)
-		ready = append(ready, corehealth.Registration{Checker: corehealth.CheckFunc("p2_embedding_profile", p2check.Check), Required: true})
+		if p2.profile.ID!=""{
+			p2check := postgres.NewProfileCheck(profiles, p2.profile)
+			ready = append(ready, corehealth.Registration{Checker: corehealth.CheckFunc("p2_embedding_profile", p2check.Check), Required: true})
+		}
 		live = append(live, corehealth.Progress("embed_image_slots", p2.embed.OldestSlotProgress, workerLiveness(cfg.Worker), nil),
 			corehealth.Progress("index_slots", p2.index.OldestSlotProgress, workerLiveness(cfg.Worker), nil))
 		for _, rep := range p2.representations {
-			check := postgres.NewProfileCheck(profiles, rep.profile)
-			ready = append(ready, corehealth.Registration{Checker: corehealth.CheckFunc("representation_"+rep.name+"_profile", check.Check), Required: true})
+			if rep.profile.ID!=""{
+				check := postgres.NewProfileCheck(profiles, rep.profile)
+				ready = append(ready, corehealth.Registration{Checker: corehealth.CheckFunc("representation_"+rep.name+"_profile", check.Check), Required: true})
+			}
 			live = append(live, corehealth.Progress("embed_"+rep.name+"_slots", rep.runtime.OldestSlotProgress, workerLiveness(cfg.Worker), nil))
 		}
 	}

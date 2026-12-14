@@ -1288,3 +1288,36 @@ the API's Booru service key. See [deployment and verification](writeback.md).
 ## Local engine and mount compatibility
 
 `CONTAINER_ENGINE` selects `docker` or `podman` in the invoking shell. Make exports the same absolute `BOOELUO_SECRETS_DIR` to Compose that secret generation uses. Do not set this path only in `.env`. `BOOELUO_SELINUX_SUDO=1` explicitly permits sudo for targeted relabeling of managed secrets and built-in shared read-only bind sources only; default is 0. Bind paths must be dedicated to the installation; missing bind paths now fail rather than creating directories. Local override files remain the operator's responsibility. See [SELinux](operations.md#selinux).
+
+## Dynamic AI management (feature branch)
+
+Managed Mode uses the shared application policy `providers.managed` for
+approved destinations, upstreams, credential authority and native budgets.
+The earlier `api.ai_management` block is a compatibility path, not the
+normal shared Managed Runtime. Live definitions/credentials/releases are
+PostgreSQL-owned; the provider-file tables above apply to Legacy Mode or
+the initial import source.
+
+Set `BOOELUO_AI_ENABLED=true`, `BOOELUO_AI_MODE=managed`, and when using
+API keys set `BOOELUO_AI_MASTER_KEY_FILE=/run/secrets/ai-managed/master.key`.
+A guarded fresh standard install initializes this key create-only; for an
+existing empty registry use explicit `make ai-managed-key-init`. A configured
+missing/invalid key must be restored, never silently replaced. Empty
+destination allowlists deny all; private endpoints and unauthenticated
+literal-loopback HTTP require explicit policy. First-release v2 import is
+requested with the invocation-local Make argument `IMPORT_AI=1` (default
+0), not dotenv. The former `BOOELUO_AI_IMPORT_ON_INIT` is ignored; remove it
+from local dotenv files. Existing active releases bypass legacy YAML entirely.
+Keep `p1-storage-v2` until the desired AI plan has actually become available.
+
+`make up` starts the whole library; `make ai-up` includes preflight,
+migration and role startup. Add `IMPORT_AI=1` only to initial install-plan /
+install / up / ai-up when the legacy source should bootstrap the first release.
+Subsequent startup and code updates omit it. Managed definitions and
+credentials are updated through the Registry, not by syncing provider YAML.
+`make ai-import` on a running managed stack completes the first release
+without a mandatory review ID; preview and draft-only are optional.
+`make ai-status` reports active/draft, role observations and budget page;
+`AI_STATUS_BUDGET_ONLY=1` retains the detailed native ledger output.
+See [Unified Managed AI lifecycle](dynamic-ai-provider-management.md#unified-managed-ai-lifecycle-and-legacy-yaml-import).
+Publication never grants transfer approval or proves inference readiness.

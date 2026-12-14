@@ -7,11 +7,12 @@ TMP=$(mktemp -d)
 trap 'rm -rf -- "$TMP"' EXIT
 mkdir "$TMP/bin" "$TMP/project"
 cd "$TMP/project"
-mkdir -p deploy/nats deploy/postgres deploy/config deploy/secrets/ai testdata/fixtures
+mkdir -p deploy/nats deploy/postgres deploy/config deploy/secrets/ai deploy/secrets/ai-managed testdata/fixtures
 printf 'config\n' > deploy/nats/nats-server.conf
 printf 'provision\n' > deploy/postgres/provision.sh
 printf 'provider\n' > deploy/config/providers.yaml
 printf 'private-fixture-value\n' > deploy/secrets/ai/key
+printf 'private-fixture-value\n' > deploy/secrets/ai-managed/master.key
 printf 'external\n' > "$TMP/external.conf"
 export PATH="$TMP/bin:$PATH" LABEL_LOG="$TMP/labels" MODEL="$TMP/model.json"
 export SELINUX_STATE=Enforcing CONTAINER_ENGINE=podman
@@ -54,7 +55,8 @@ jq -n --arg root "$PWD" --arg external "$TMP/external.conf" '
   nats:{volumes:[(bind($root+"/deploy/nats/nats-server.conf";"/etc/nats/booeluo/nats-server.conf")|del(.bind.selinux))]},
   "db-provision":{volumes:[bind($root+"/deploy/postgres";"/opt/booeluo/provision")]},
   api:{volumes:[bind($root+"/deploy/config/providers.yaml";"/etc/booeluo/providers.yaml"),bind($root+"/deploy/secrets/ai";"/run/secrets/ai"),bind($external;"/custom")]},
-  external:{volumes:[bind($external;"/etc/nats/booeluo/nats-server.conf"),(bind($root+"/deploy/nats/nats-server.conf";"/ignored")|.read_only=false)]}
+  importer:{volumes:[bind($root+"/deploy/config/providers.yaml";"/etc/booeluo/import/providers.yaml"),bind($root+"/deploy/secrets/ai-managed";"/run/secrets/ai-managed")]},
+  external:{volumes:[bind($external;"/etc/booeluo/import/providers.yaml"),bind($external;"/etc/nats/booeluo/nats-server.conf"),(bind($root+"/deploy/nats/nats-server.conf";"/ignored")|.read_only=false)]}
  },environment:{secret:"private-fixture-value"}}' >"$MODEL"
 run() { bash "$SCRIPT" "$@" -- fake-compose; }
 bad() { if run "$@" >"$TMP/error" 2>&1; then echo "unexpected success: $*" >&2; exit 1; fi; }
@@ -67,6 +69,15 @@ grep -Fxq "$PWD/deploy/postgres/provision.sh" "$LABEL_LOG"
 if grep -q providers.yaml "$LABEL_LOG"; then echo 'unexpected label or private content' >&2; exit 1; fi
 run nats db-provision
 [ "$(wc -l <"$LABEL_LOG")" = 3 ]
+# Importer-only mounts must work on an unlabelled fresh checkout, without a
+# legacy ai-check ever having mounted providers.yaml.
+run importer
+grep -Fxq "$PWD/deploy/config/providers.yaml" "$LABEL_LOG"
+grep -Fxq "$PWD/deploy/secrets/ai-managed" "$LABEL_LOG"
+grep -Fxq "$PWD/deploy/secrets/ai-managed/master.key" "$LABEL_LOG"
+[ "$(wc -l <"$LABEL_LOG")" = 6 ]
+run importer
+[ "$(wc -l <"$LABEL_LOG")" = 6 ]
 run >"$TMP/output" 2>&1
 grep -Fxq "$PWD/deploy/secrets/ai/key" "$LABEL_LOG"
 if grep -Fxq "$TMP/external.conf" "$LABEL_LOG"; then echo 'unexpected label or private content' >&2; exit 1; fi

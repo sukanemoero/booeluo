@@ -73,7 +73,9 @@ func (s *Service) searchAdaptiveText(ctx context.Context, v knowledge.Viewer, re
 		return zero, fmt.Errorf("%w: adaptive store is not configured", knowledge.ErrCapabilityUnavailable)
 	}
 	var catalog []knowledge.AdaptiveTarget
-	if port, ok := s.emb.(AdaptiveCatalog); ok {
+	if port,ok:=s.emb.(interface{AdaptiveTargetsContext(context.Context)[]knowledge.AdaptiveTarget});ok{
+        catalog=port.AdaptiveTargetsContext(ctx)
+    }else if port, ok := s.emb.(AdaptiveCatalog); ok {
 		catalog = port.AdaptiveTargets()
 	}
 	p, err := queryplan.Resolve(req.Text, *req.Adaptive, catalog, k, nil)

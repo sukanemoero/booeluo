@@ -208,7 +208,7 @@ func (h *DetectHandler) Handle(ctx context.Context, t worker.Task) (worker.Commi
 			Upstream: h.o.Upstream, EstimatedUSD: h.o.Detector.(Estimator).Estimate(img.Width, img.Height),
 			InputDigest:  providerstep.InputDigest(d.Artifact.ID, hex.EncodeToString(d.Artifact.SHA256[:])),
 			InputSummary: map[string]any{"images": 1, "width": img.Width, "height": img.Height, "bytes": len(img.Data)},
-			Purpose:      "region detection step", Price: h.o.Price, Bounds: h.o.Bounds, Task: t,
+			Purpose:      "region detection step", Price: h.o.Price, Bounds: h.o.Bounds, Task: t, Transfer: h.o.Transfer, AssetIDs: []string{ref.AssetID},
 		}, func(ctx context.Context) (provider.CallInfo, json.RawMessage, error) {
 			r, err := h.o.Detector.Detect(ctx, req)
 			if err != nil {

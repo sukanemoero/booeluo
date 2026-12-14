@@ -350,7 +350,7 @@ func (h *PairHandler) Handle(ctx context.Context, t worker.Task) (worker.Commit,
 		Upstream: h.o.Upstream, EstimatedUSD: h.o.Comparer.Estimate(ia.Width, ia.Height, ib.Width, ib.Height),
 		InputDigest:  providerstep.InputDigest(pair.ID, da.Artifact.ID, db.Artifact.ID),
 		InputSummary: map[string]any{"images": 2, "bytes": len(ia.Data) + len(ib.Data)},
-		Purpose:      "acg comparison step", Price: h.o.Price, Bounds: h.o.Bounds, Task: t,
+		Purpose:      "acg comparison step", Price: h.o.Price, Bounds: h.o.Bounds, Task: t, Transfer: h.o.Transfer, AssetIDs: []string{pair.A.AssetID, pair.B.AssetID},
 	}, func(ctx context.Context) (provider.CallInfo, json.RawMessage, error) {
 		r, err := h.o.Comparer.Compare(ctx, comparison.Request{A: ia, B: ib})
 		if err != nil {

@@ -119,7 +119,7 @@ func (h *Handler) Handle(ctx context.Context, t worker.Task) (worker.Commit, err
 		Routing: h.o.Routing, Upstream: h.o.Upstream, EstimatedUSD: h.o.Recognizer.Estimate(img.Width, img.Height),
 		InputDigest:  providerstep.InputDigest(d.Artifact.ID, hex.EncodeToString(d.Artifact.SHA256[:])),
 		InputSummary: map[string]any{"images": 1, "width": img.Width, "height": img.Height, "bytes": len(img.Data)},
-		Purpose:      "content rating step", Price: h.o.Price, Bounds: h.o.Bounds, Task: t,
+		Purpose:      "content rating step", Price: h.o.Price, Bounds: h.o.Bounds, Task: t, Transfer: h.o.Transfer, AssetIDs: []string{ref.AssetID},
 	}, func(ctx context.Context) (provider.CallInfo, json.RawMessage, error) {
 		r, err := h.o.Recognizer.Classify(ctx, img)
 		if err != nil {

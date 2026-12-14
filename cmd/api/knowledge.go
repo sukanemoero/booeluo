@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sukanemoero/booeluo/internal/core/config"
+	"github.com/sukanemoero/booeluo/internal/infrastructure/postgres"
 	"github.com/sukanemoero/booeluo/internal/infrastructure/providers"
 	"github.com/sukanemoero/booeluo/internal/modules/aiwire"
 	"github.com/sukanemoero/booeluo/internal/modules/graph"
@@ -23,9 +24,9 @@ import (
 	"github.com/sukanemoero/booeluo/internal/modules/semantic"
 )
 
-func knowledgeService(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool, log *slog.Logger) (*knowledgesvc.Facade, error) {
+func knowledgeService(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool, log *slog.Logger, managed ...*aiwire.ManagedRuntime) (*knowledgesvc.Facade, error) {
 	var ports knowledgesvc.Ports
-	if cfg.ProvidersEnabled() {
+	if cfg.ProvidersEnabled() && (!cfg.Providers.Managed.Enabled || cfg.Providers.ConfigFile!="") {
 		// The API opens only the connections of the capabilities it calls
 		// itself (query embedding, text rerank), so it reads only their keys.
 		prov, err := aiwire.Open(ctx, cfg.Providers, aiwire.PostgresDeps(pool, log), providers.ProfileEmbedding, providers.ProfileRerank)
@@ -43,5 +44,11 @@ func knowledgeService(ctx context.Context, cfg *config.Config, pool *pgxpool.Poo
 	} else {
 		log.Info("knowledge provider ports disabled (AI is disabled): text search unavailable, reranks fall back")
 	}
-	return knowledgesvc.NewPostgres(pool, ports, semantic.DefaultPolicy(), graph.Options{})
+	if len(managed)>0&&managed[0]!=nil{
+        legacyEmbed,_:=ports.QueryEmbedder.(*aiwire.QueryEmbedder)
+        legacyRerank,_:=ports.Reranker.(*aiwire.TextReranker)
+        search:=&aiwire.ManagedSearch{Runtime:managed[0],LegacyEmbed:legacyEmbed,LegacyRerank:legacyRerank,Transfers:postgres.NewTransferStore(pool)}
+        ports.QueryEmbedder,ports.Reranker=search,search
+    }
+    return knowledgesvc.NewPostgres(pool, ports, semantic.DefaultPolicy(), graph.Options{})
 }

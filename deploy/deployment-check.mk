@@ -18,6 +18,15 @@ $(error CHECK=1 unsupported for $(filter-out $(DEPLOY_CHECK_GOALS),$(MAKECMDGOAL
 endif
 endif
 
+# IMPORT_AI is invocation-scoped. Validate the mode before starting
+# anything; updates/restarts are separate from first initialization.
+define check-ai-import-mode
+$(if $(filter 1,$(IMPORT_AI)),@test '$(AI_ON):$(AI_MODE)' = 'true:managed' || { echo 'IMPORT_AI=1 requires enabled Managed AI (BOOELUO_AI_ENABLED=true, BOOELUO_AI_MODE=managed).' >&2; exit 1; })
+endef
+define reject-ai-import-update
+$(if $(filter 1,$(IMPORT_AI)),@echo 'IMPORT_AI=1 is for initial install/up/ai-up, not rebuild/restart/upgrade. Initialize separately with make ai-up IMPORT_AI=1.' >&2; exit 1)
+endef
+
 # env accepts the existing Compose prefix, including Booru's env assignments,
 # without eval. Use the exact profile/overlay family selected by the operation.
 define deploy-gate
@@ -57,7 +66,14 @@ help:
 	@printf '%s\n' 'booeluo deployment and operations' \
 	  '  check / test-deployment / test-deployment-live / test-deployment-stack' \
 	  '  doctor / install-plan / install / up / down / restart / upgrade' \
+	  '  install-plan IMPORT_AI=1; install INSTALL_CONFIRM=1 IMPORT_AI=1 (first managed import)' \
+	  '  up IMPORT_AI=1 / ai-up IMPORT_AI=1 (explicit initial managed import on an existing library)' \
+	  '  redeploy / upgrade UPGRADE_CONFIRM=1 (checked-out revision; no Git fetch or import)' \
 	  '  bootstrap / compose-up / booru-up / ingestion-up / metadata-up / ai-up' \
+	  '  ai-up / ai-status / ai-down (AI-only lifecycle on an installed library)' \
+	  '  ai-import (initial release; optional AI_IMPORT_DRAFT_ONLY=1 or AI_IMPORT_REVIEW=...)' \
+	  '  ai-import-check (mounted source/authority and candidate preflight; no inference)' \
+	  '  ai-import-preview (optional read-only preview)' \
 	  '  start / stop / restart SERVICE=name / rebuild / redeploy' \
 	  '  reset CHECK=1 / cleanup CHECK=1 (destructive apply intentionally unavailable)' \
 	  '  status [FORMAT=json] / logs [SERVICE=name] / stats / verify' \
@@ -71,6 +87,7 @@ bootstrap bootstrap-recover:
 	$(check-complete)
 
 compose-up core-up:
+	$(if $(filter compose-up,$@),$(check-ai-import-mode))
 	$(GATE_CORE)
 	$(if $(BOOTSTRAP_RECORDED),@$(MAKE) CHECK=0 bootstrap-check)
 	$(call require-secret-files,$(CORE_REQUIRED_SECRETS))
@@ -79,10 +96,12 @@ compose-up core-up:
 	$(check-complete)
 
 ai-start-configured ai-up ai-recreate semantic-up:
+	$(check-ai-import-mode)
 	@$(MAKE) CHECK=0 ai-require-enabled ai-require-file
 	$(GATE_AI)
 	$(call require-secret-files,$(CORE_REQUIRED_SECRETS) $(DEPLOY_APP_SECRETS))
-	@test -d '$(AI_SECRETS_HOST)' || { echo '[FAIL] AI-001 Provider key directory missing.' >&2; exit 1; }
+	$(if $(filter legacy,$(AI_MODE)),@test -d '$(AI_SECRETS_HOST)' || { echo '[FAIL] AI-001 Provider key directory missing.' >&2; exit 1; })
+	$(if $(filter managed,$(AI_MODE)),@$(MAKE) CHECK=0 ai-managed-key-check)
 	$(if $(BOOTSTRAP_RECORDED),@$(MAKE) CHECK=0 bootstrap-check)
 	$(check-complete)
 
@@ -141,12 +160,14 @@ install:
 	$(check-complete)
 
 up upgrade redeploy:
+	$(if $(filter up,$@),$(check-ai-import-mode),$(reject-ai-import-update))
 	$(if $(filter redeploy,$@),$(require-library-scope))
 	$(GATE_LIBRARY)
 	@$(MAKE) CHECK=0 library-existing-plan
 	$(if $(AI_ON),$(GATE_AI))
 	$(if $(AI_ON),@$(MAKE) CHECK=0 ai-require-file)
-	$(if $(AI_ON),@test -d '$(AI_SECRETS_HOST)' || { echo '[FAIL] AI-001 Provider key directory missing.' >&2; exit 1; })
+	$(if $(and $(AI_ON),$(filter legacy,$(AI_MODE))),@test -d '$(AI_SECRETS_HOST)' || { echo '[FAIL] AI-001 Provider key directory missing.' >&2; exit 1; })
+	$(if $(and $(filter up,$@),$(filter 1,$(IMPORT_AI))),@echo 'Initial import will check the actual active pointer after startup; legacy source is needed only if active=0.')
 	$(if $(filter up,$@),@$(MAKE) CHECK=0 booru-image-check)
 	$(check-complete)
 
@@ -156,6 +177,7 @@ down:
 	$(check-complete)
 
 start stop restart:
+	$(if $(filter restart,$@),$(reject-ai-import-update))
 	$(GATE_CONTROL)
 	@$(MAKE) CHECK=0 library-guard GUARD_MODE=scope
 	$(if $(and $(filter restart,$@),$(if $(SERVICE),,1)),@$(MAKE) CHECK=0 library-existing-plan,@bash deploy/lifecycle-control.sh plan-$(if $(filter restart,$@),restart,$@) '$(SERVICE)' '$(AI_ENABLED)' -- env $(LIBRARY_COMPOSE))

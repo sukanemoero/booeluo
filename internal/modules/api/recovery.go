@@ -65,9 +65,18 @@ func (s *Server) submitReprocess(w http.ResponseWriter,r *http.Request,p *princi
 	// applying current configuration. It must match the original intent.
 	_,err:=s.st.Jobs.FindByKey(r.Context(),p.name,jobs.ReprocessScope,key)
 	if errors.Is(err,jobs.ErrNotFound){
-		if _,e:=s.admissionPlan(version);e!=nil{s.writeError(w,r,e);return}
-	}else if err!=nil{s.storeError(w,r,"find reprocess request",err);return}
-	req.Bindings=s.opts.SemanticBindings
+        if s.opts.ManagedPlan!=nil&&req.SourceJobID!=""{
+            old,err:=s.st.Jobs.Get(r.Context(),req.SourceJobID)
+            if err!=nil{s.storeError(w,r,"find repair source",err);return}
+            bound,err:=jobs.BoundPlan(old)
+            if err!=nil{s.writeError(w,r,errPlanUnavailable);return}
+            req.Bindings=jobs.BindingsOf(bound)
+        }else{
+            plan,e:=s.admissionPlanContext(r.Context(),version,p.name,"");if e!=nil{s.writeError(w,r,e);return}
+            req.Bindings=jobs.BindingsOf(plan)
+        }
+    }else if err!=nil{s.storeError(w,r,"find reprocess request",err);return}
+    if s.opts.ManagedPlan==nil{req.Bindings=s.opts.SemanticBindings}
 	job,created,err:=port.CreateReprocess(r.Context(),req)
 	switch {
 	case errors.Is(err,jobs.ErrConflict):s.conflict(w,r)

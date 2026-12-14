@@ -37,6 +37,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sukanemoero/booeluo/internal/core/airegistry"
 	"github.com/sukanemoero/booeluo/internal/core/booru"
 	"github.com/sukanemoero/booeluo/internal/core/events"
 	"github.com/sukanemoero/booeluo/internal/core/health"
@@ -157,6 +158,11 @@ type Stores struct {
 	System       SystemViewStore
 	// Catalog serves GET /v1/search/spaces (S7b; needs Knowledge too).
 	Catalog SearchCatalogStore
+	// AIDrafts is optional, admin-only offline draft management.
+	AIDrafts airegistry.DraftStore
+	AICredentials airegistry.CredentialManager
+	AITests airegistry.TestStore
+	AIConfigurations airegistry.ConfigurationManager
 }
 
 // PrincipalConfig declares one API caller.
@@ -236,6 +242,8 @@ type Options struct {
 	// with plan_unavailable. Jobs already accepted keep the bindings of
 	// their persisted plan document.
 	SemanticBindings jobs.SemanticBindings
+	// ManagedPlan replaces static binding resolution for new admissions only.
+	ManagedPlan func(context.Context,string,string,string)(jobs.Plan,error)
 	// PlanAvailable reports whether new jobs of a plan version may be
 	// admitted now, with an operator-facing reason when not (for example
 	// "AI is disabled on this server"). The reason is returned to the

@@ -131,7 +131,14 @@ func (s *Service) prepareTextRanking(ctx context.Context, req knowledge.TextSear
 	if err := checkScopes(req.Scopes); err != nil {
 		return textRankingPlan{}, err
 	}
-	sp, fp, err := s.verifiedSpace(ctx, req.Space.SpaceID)
+	if req.Space.SpaceID==""||req.Space.QueryProfileID==""{
+        if port,ok:=s.emb.(interface{ResolveQuerySpace(context.Context,string,string)(knowledge.SpaceRef,error)});ok{
+            resolved,err:=port.ResolveQuerySpace(ctx,req.Space.SpaceID,req.Space.QueryProfileID)
+            if err!=nil{return textRankingPlan{},err}
+            req.Space=resolved
+        }
+    }
+    sp, fp, err := s.verifiedSpace(ctx, req.Space.SpaceID)
 	if err != nil {
 		return textRankingPlan{}, err
 	}
@@ -339,7 +346,12 @@ func (s *Service) precheck(ctx context.Context, o *knowledge.RerankOptions, sear
 	if o == nil {
 		return nil
 	}
-	opts := *o
+	if o.ProfileID==""{
+        if port,ok:=s.rr.(interface{DefaultRerankProfile(context.Context)(string,error)});ok{
+            id,err:=port.DefaultRerankProfile(ctx);if err!=nil{return err};o.ProfileID=id
+        }
+    }
+    opts := *o
 	if opts.Strategy == knowledge.StrategyTextQuery && opts.Query == "" {
 		opts.Query = searchText
 	}
@@ -499,12 +511,15 @@ func (s *Service) withRerank(ctx context.Context, v knowledge.Viewer, set knowle
 		return res, err
 	}
 	in := make([]rerank.Input, len(mats))
+    transferIDs:=make([]string,0,len(mats)+1)
+    if opts.Strategy==knowledge.StrategyCaptionAssisted{transferIDs=append(transferIDs,set.OriginAssetID)}
 	for i, m := range mats {
+        transferIDs=append(transferIDs,m.Ref.AssetID)
 		ref := m.Ref
 		in[i] = rerank.Input{CandidateID: m.CandidateID, Text: m.Caption, Image: &ref, ArtifactID: m.ArtifactID}
 	}
 	rctx, cancel := rerankContext(ctx)
-	out, runErr := rerank.Run(rctx, s.rr, rerank.Plan{ProfileID: opts.ProfileID, Query: q, Candidates: in, TopN: opts.TopN,
+	out, runErr := rerank.Run(rctx, s.rr, rerank.Plan{TransferAssets:transferIDs,ProfileID: opts.ProfileID, Query: q, Candidates: in, TopN: opts.TopN,
 		Required: opts.Required, WithImages: opts.WithImages})
 	cancel()
 	if out.Status == "" {

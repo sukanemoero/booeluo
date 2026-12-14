@@ -174,7 +174,7 @@ func run(args []string) int {
 	// Refuse invalid effective AI routing before connecting to PostgreSQL
 	// or provisioning JetStream. Catalog is plan-only: no provider key or
 	// inference request. Verification-only migration retains its old scope.
-	if !*verify && cfg.ProvidersEnabled() {
+	if !*verify && cfg.ProvidersEnabled() && cfg.Providers.ConfigFile != "" {
 		if _, err := checkedAICatalog(cfg); err != nil {
 			log.Error("AI configuration check failed", "error", err)
 			return 1

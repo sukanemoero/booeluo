@@ -80,3 +80,54 @@ func TestProvidersAndVisionRole(t *testing.T) {
 		t.Fatalf("env ledger dir: %v", err)
 	}
 }
+
+// Match the managed Compose overlay: the empty values must clear YAML
+// defaults rather than silently retaining a legacy file or master key.
+func TestManagedProviderOptionalPathOverrides(t *testing.T) {
+	yaml := ingestionBase + `providers:
+  config_file: /etc/booeluo/legacy-providers.yaml
+  artifact_root: /var/lib/booeluo/artifacts
+  managed:
+    credential_key_file: /run/secrets/old-master.key
+`
+	for _, role := range []Role{RoleMigrate, RoleAPI, RoleWorkerVision, RoleWorkerEmbedding} {
+		t.Run(string(role), func(t *testing.T) {
+			env := fakeEnv{
+				"BOOELUO_PROVIDERS_ENABLED": "true",
+				"BOOELUO_PROVIDERS_MANAGED_ENABLED": "true",
+				"BOOELUO_PROVIDERS_CONFIG_FILE": "",
+				"BOOELUO_PROVIDERS_MANAGED_CREDENTIAL_KEY_FILE": "",
+			}
+			cfg, err := loadIngestion(role, yaml, env)
+			if err != nil {
+				t.Fatalf("managed empty-path overrides: %v", err)
+			}
+			if !cfg.ProvidersEnabled() || !cfg.Providers.Managed.Enabled ||
+				cfg.Providers.ConfigFile != "" || cfg.Providers.Managed.CredentialKeyFile != "" {
+				t.Fatal("managed optional paths were not cleared")
+			}
+			env["BOOELUO_PROVIDERS_MANAGED_CREDENTIAL_KEY_FILE"] = "/run/secrets/ai-managed/master.key"
+			cfg, err = loadIngestion(role, yaml, env)
+			if err != nil {
+				t.Fatalf("managed explicit key path: %v", err)
+			}
+			if cfg.Providers.Managed.CredentialKeyFile != env["BOOELUO_PROVIDERS_MANAGED_CREDENTIAL_KEY_FILE"] {
+				t.Fatal("nonempty key path was not preserved")
+			}
+		})
+	}
+
+	if _, err := loadIngestion(RoleAPI, ingestionBase+providersBlock, fakeEnv{
+		"BOOELUO_PROVIDERS_CONFIG_FILE": "",
+	}); err == nil || !strings.Contains(err.Error(), "BOOELUO_PROVIDERS_CONFIG_FILE is set but empty") {
+		t.Fatalf("legacy empty provider path must remain invalid: %v", err)
+	}
+	if _, err := loadIngestion(RoleMigrate, yaml, fakeEnv{
+		"BOOELUO_PROVIDERS_MANAGED_ENABLED": "true",
+		"BOOELUO_PROVIDERS_CONFIG_FILE": "",
+		"BOOELUO_PROVIDERS_MANAGED_CREDENTIAL_KEY_FILE": "",
+		"BOOELUO_POSTGRES_HOST": "",
+	}); err == nil || !strings.Contains(err.Error(), "BOOELUO_POSTGRES_HOST is set but empty") {
+		t.Fatalf("unrelated empty environment variable must remain invalid: %v", err)
+	}
+}

@@ -230,32 +230,28 @@ func serve(ctx context.Context, cfg *config.Config, log *slog.Logger) (err error
 	if err := m.Verify(startCtx); err != nil {
 		return fmt.Errorf("database schema not ready (run migrate): %w", err)
 	}
-	prov, err := aiwire.Open(startCtx, cfg.Providers, aiwire.PostgresDeps(pool, log),
-		providers.ProfileVision, providers.ProfileRegions, providers.ProfileCompare, providers.ProfileContentRating)
-	if err != nil {
-		return err
+	managed, err := aiwire.OpenManaged(cfg.Providers,pool,log)
+	if err!=nil{return err}
+	if managed!=nil{
+		defer managed.Close()
+		if err:=aiwire.CheckManagedRoutes(cfg);err!=nil{return err}
 	}
-	if err := aiwire.ValidateContentRatingRoute(cfg, prov); err != nil {
-		return err
-	}
-	if prov.Vision == nil {
-		return errors.New("the provider file configures no vision profile (profiles.vision)")
-	}
-	vis := prov.Vision
-	profile := vis.Profile
-	profiles := postgres.NewProfileStore(pool)
-	if err := verifyProfile(startCtx, profiles, profile); err != nil {
-		return err
+	var prov *aiwire.Runtime
+	profiles:=postgres.NewProfileStore(pool)
+	if cfg.Providers.ConfigFile!="" || managed==nil{
+		prov,err=aiwire.Open(startCtx,cfg.Providers,aiwire.PostgresDeps(pool,log),
+			providers.ProfileVision,providers.ProfileRegions,providers.ProfileCompare,providers.ProfileContentRating)
+		if err!=nil{return err}
+		if err:=aiwire.ValidateContentRatingRoute(cfg,prov);err!=nil{return err}
+		if managed==nil && prov.Vision==nil{return errors.New("the provider file configures no vision profile (profiles.vision)")}
+		for _,p:=range prov.Profiles(){if err:=verifyProfile(startCtx,profiles,p);err!=nil{return err}}
 	}
 	arts, err := artifactfs.Open(cfg.Providers.ArtifactRoot)
 	if err != nil {
 		return fmt.Errorf("open artifact root: %w", err)
 	}
 	defer arts.Close()
-	attrs := postgres.NewAttributesStore(pool)
-	log.Info("worker-vision starting", "worker_owner", owner, "profile_id", profile.ID, "model", profile.Model,
-		"connection", profile.Connection, "loopback_endpoint", vis.Conn.Loopback, "budget_account", vis.Conn.Spec.BudgetAccount,
-		"legacy_ledger", prov.Legacy())
+	log.Info("worker-vision starting","worker_owner",owner,"managed_runtime",managed!=nil)
 
 	plan, err := cfg.RoutePlan()
 	if err != nil {
@@ -272,47 +268,61 @@ func serve(ctx context.Context, cfg *config.Config, log *slog.Logger) (err error
 	if err := natsjs.NewProvisioner(conn.JetStream(), log).Verify(startCtx, natsjs.DefaultTopology()); err != nil {
 		return fmt.Errorf("jetstream topology not ready (run migrate -provision-nats): %w", err)
 	}
-	src, err := natsjs.NewPullConsumer(startCtx, conn.JetStream(), natsjs.JobsStream, natsjs.VisionConsumer)
-	if err != nil {
-		return err
-	}
-	vc := vis.Config
-	derivs := &derivatives.Source{Artifacts: attrs, Files: arts, Conditional: prov.Registry.AnalysisPreprocessing == content.AnalysisConditionalV2}
-	h, err := vision.New(vision.Options{
-		Profile: profile, Revisions: attrs, Profiles: profiles,
-		Derivatives: derivs,
-		Recognizer:  vis.Adapter, Commit: visionCommitter{postgres.NewSemanticStore(pool)},
-		Transfer: postgres.NewTransferStore(pool),
-		Routing:  vc.Routing, Upstream: vc.Routing.Upstream(), Price: vc.Prices.Snapshot,
-		Bounds: budget.FormatBounds("max_tokens", vc.MaxTokens), Guard: vis.Conn.Guard(), Log: log,
-	})
-	if err != nil {
-		return err
-	}
-	rt, err := worker.New(src, postgres.NewStepStore(pool), postgres.NewJobStore(pool), h, opts)
-	if err != nil {
-		return err
-	}
-	tasks := []lifecycle.Task{{Name: "worker-runtime", Run: rt.Run}, {Name: "nats-connection", Run: conn.Wait}}
-	progress := []corehealth.Checker{corehealth.Progress("worker_slots", rt.OldestSlotProgress,
-		w.FetchMaxWait+w.HandlerTimeout+4*w.StoreTimeout+90*time.Second, nil)}
-	s4, err := startS4(startCtx, cfg.Vision, s4Deps{pool: pool, conn: conn, prov: prov, profiles: profiles,
-		derivatives: derivs, opts: opts, log: log})
-	if err != nil {
-		return err
-	}
-	rating, err := startContentRating(startCtx, s4Deps{pool: pool, conn: conn, prov: prov, profiles: profiles,
-		derivatives: derivs, opts: opts, log: log})
-	if err != nil {
-		return err
-	}
-	if rating != nil {
-		s4 = append(s4, *rating)
-	}
-	for _, r := range s4 {
-		tasks = append(tasks, lifecycle.Task{Name: r.name, Run: r.rt.Run})
-		progress = append(progress, corehealth.Progress(r.health, r.rt.OldestSlotProgress,
-			w.FetchMaxWait+w.HandlerTimeout+4*w.StoreTimeout+90*time.Second, nil))
+	tasks:=[]lifecycle.Task{{Name:"nats-connection",Run:conn.Wait}}
+	var progress []corehealth.Checker
+	if managed!=nil{
+		runtimes,err:=managedVisionRuntimes(startCtx,cfg.Vision,pool,conn,arts,prov,managed,opts,log)
+		if err!=nil{return err}
+		tasks=append(tasks,lifecycle.Task{Name:"managed-client-maintenance",Run:managed.RunMaintenance},lifecycle.Task{Name:"managed-observation",Run:managed.Observe(string(cfg.Role),instanceID)})
+		for _,r:=range runtimes{
+			tasks=append(tasks,lifecycle.Task{Name:r.name,Run:r.rt.Run})
+			progress=append(progress,corehealth.Progress(r.health,r.rt.OldestSlotProgress,w.FetchMaxWait+w.HandlerTimeout+4*w.StoreTimeout+90*time.Second,nil))
+		}
+	}else{
+		vis:=prov.Vision
+		profile:=vis.Profile
+		attrs:=postgres.NewAttributesStore(pool)
+		src, err := natsjs.NewPullConsumer(startCtx, conn.JetStream(), natsjs.JobsStream, natsjs.VisionConsumer)
+		if err != nil {
+			return err
+		}
+		vc := vis.Config
+		derivs := &derivatives.Source{Artifacts: attrs, Files: arts, Conditional: prov.Registry.AnalysisPreprocessing == content.AnalysisConditionalV2}
+		h, err := vision.New(vision.Options{
+			Profile: profile, Revisions: attrs, Profiles: profiles,
+			Derivatives: derivs,
+			Recognizer:  vis.Adapter, Commit: visionCommitter{postgres.NewSemanticStore(pool)},
+			Transfer: postgres.NewTransferStore(pool),
+			Routing:  vc.Routing, Upstream: vc.Routing.Upstream(), Price: vc.Prices.Snapshot,
+			Bounds: budget.FormatBounds("max_tokens", vc.MaxTokens), Guard: vis.Conn.Guard(), Log: log,
+		})
+		if err != nil {
+			return err
+		}
+		rt, err := worker.New(src, postgres.NewStepStore(pool), postgres.NewJobStore(pool), h, opts)
+		if err != nil {
+			return err
+		}
+		tasks = append(tasks,lifecycle.Task{Name:"worker-runtime",Run:rt.Run})
+		progress = append(progress,corehealth.Progress("worker_slots",rt.OldestSlotProgress,w.FetchMaxWait+w.HandlerTimeout+4*w.StoreTimeout+90*time.Second,nil))
+		s4, err := startS4(startCtx, cfg.Vision, s4Deps{pool: pool, conn: conn, prov: prov, profiles: profiles,
+			derivatives: derivs, opts: opts, log: log})
+		if err != nil {
+			return err
+		}
+		rating, err := startContentRating(startCtx, s4Deps{pool: pool, conn: conn, prov: prov, profiles: profiles,
+			derivatives: derivs, opts: opts, log: log})
+		if err != nil {
+			return err
+		}
+		if rating != nil {
+			s4 = append(s4, *rating)
+		}
+		for _, r := range s4 {
+			tasks = append(tasks, lifecycle.Task{Name: r.name, Run: r.rt.Run})
+			progress = append(progress, corehealth.Progress(r.health, r.rt.OldestSlotProgress,
+				w.FetchMaxWait+w.HandlerTimeout+4*w.StoreTimeout+90*time.Second, nil))
+		}
 	}
 	schema, err := postgres.NewSchemaCheck(pool, cfg.Postgres.Schema)
 	if err != nil {
@@ -323,8 +333,8 @@ func serve(ctx context.Context, cfg *config.Config, log *slog.Logger) (err error
 		{Checker: schema, Required: true},
 		{Checker: natsjs.NewConnectionCheck(conn), Required: true},
 		{Checker: natsjs.NewTopologyCheck(conn, natsjs.DefaultTopology()), Required: true},
-		{Checker: postgres.NewProfileCheck(profiles, profile), Required: true},
 	}
+	if prov!=nil && prov.Vision!=nil { ready=append(ready,corehealth.Registration{Checker:postgres.NewProfileCheck(profiles,prov.Vision.Profile),Required:true}) }
 	liveAgg, readyAgg, err := health.RoleAggregators(log, progress, ready)
 	if err != nil {
 		return err

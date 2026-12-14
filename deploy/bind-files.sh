@@ -101,7 +101,7 @@ while IFS= read -r -d '' source && IFS= read -r -d '' target; do
       case "$source" in
         "$root/deploy/config/booeluo.compose.yaml"|"$root/deploy/config/booeluo.local.yaml"|"$root/deploy/moebooru/booeluo.booru.compose.yaml") kind=file;;
       esac;;
-    /etc/booeluo/providers.yaml)
+    /etc/booeluo/providers.yaml|/etc/booeluo/import/providers.yaml)
       [[ "$source" != "$root/deploy/config/providers.yaml" ]] || kind=file;;
     /etc/clamav/clamd.conf|/etc/clamav/freshclam.conf|/etc/clamav/reload-after-update.sh)
       [[ "$source" != "$root/deploy/clamav/${target##*/}" ]] || kind=file;;
@@ -111,6 +111,8 @@ while IFS= read -r -d '' source && IFS= read -r -d '' target; do
       [[ "$source" != "$root/testdata/fixtures" ]] || kind=dir;;
     /run/secrets/ai)
       [[ "$source" != "$root/deploy/secrets/ai" ]] || kind=dir;;
+    /run/secrets/ai-managed)
+      [[ "$source" != "$root/deploy/secrets/ai-managed" ]] || kind=dir;;
   esac
   if [[ -n "$kind" ]]; then
     prepare_source "$source" "$kind"

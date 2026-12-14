@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sukanemoero/booeluo/internal/core/jobs"
@@ -23,13 +24,22 @@ func NewProfileStore(pool *pgxpool.Pool) *ProfileStore { return &ProfileStore{po
 // is a no-op returning created=false; a different profile under an existing
 // ID returns jobs.ErrConflict. Rows are never updated.
 func (s *ProfileStore) Register(ctx context.Context, p jobs.Profile) (created bool, err error) {
+	return registerProfile(ctx, s.pool, p)
+}
+
+type profileRegistrar interface {
+	queryRower
+	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
+}
+
+func registerProfile(ctx context.Context, q profileRegistrar, p jobs.Profile) (created bool, err error) {
 	if err := p.Validate(); err != nil {
 		return false, err
 	}
 	fp := p.Fingerprint()
 	// dimension is NULL for non-embedding capabilities; connection,
 	// contract_version and params are NULL when unset (migration 0012).
-	tag, err := s.pool.Exec(ctx, `
+	tag, err := q.Exec(ctx, `
 		INSERT INTO provider_profiles
 		    (id, capability, provider, model, model_revision, dimension, preprocessing_fingerprint, fingerprint,
 		     connection, contract_version, params)
@@ -44,7 +54,7 @@ func (s *ProfileStore) Register(ctx context.Context, p jobs.Profile) (created bo
 		return true, nil
 	}
 	var existing []byte
-	if err := s.pool.QueryRow(ctx, "SELECT fingerprint FROM provider_profiles WHERE id = $1", p.ID).Scan(&existing); err != nil {
+	if err := q.QueryRow(ctx, "SELECT fingerprint FROM provider_profiles WHERE id = $1", p.ID).Scan(&existing); err != nil {
 		return false, wrapNotFound(err, "profile")
 	}
 	if string(existing) != string(fp[:]) {

@@ -59,7 +59,7 @@ With AI enabled, `make compose-down` also stops `worker-attributes` and `worker-
 
 See [Processing execution observation](processing-observability.md) for per-attempt phases, provider HTTP diagnostics, failure history and partial outcomes.
 
-Back up local settings before editing them with `vi`. For changes to the provider file or a key, run `make ai-check` and then `make ai-up` ([AI services](#ai-services)). For published ports, run `make compose-up`. For settings read from mounted YAML or TLS files, recreate the affected roles; simply editing a file does not reload it.
+Back up local settings before editing them with `vi`. For Legacy provider-file/key changes or Managed deployment-policy changes, run `make ai-up` (includes validation). Managed Registry changes use its admin API/UI ([AI services](#ai-services)). For published ports, run `make compose-up`. For settings read from mounted YAML or TLS files, recreate the affected roles; simply editing a file does not reload it.
 
 For an API-only change, use the same Compose overlays as the running stack:
 
@@ -88,7 +88,10 @@ The `compose-*` targets use Podman by default (`podman compose`, which delegates
 |---|---|
 | `make doctor` | Engine, Compose, Buildx (Docker), redacted effective project/topology; no container starts or builds |
 | `make install-plan` / `make install INSTALL_CONFIRM=1` | New bundled topology only; refuses recorded state, pre-existing project resources, custom Compose files or external databases |
-| `make up` | Recorded installed library, checks existing volumes and credentials; core, Booru, ingestion, metadata, then optional AI |
+| `make up` | Recorded installed library, checks existing volumes and credentials; core, Booru, ingestion, metadata, then optional AI; no automatic import |
+| `make install-plan IMPORT_AI=1` / `make install INSTALL_CONFIRM=1 IMPORT_AI=1` | Fresh Managed AI import; checks source paths and publishes first release after healthy startup |
+| `make up IMPORT_AI=1` / `make ai-up IMPORT_AI=1` | Explicit first-release import on a compatible installed library; existing active release retained |
+| `make redeploy` | Rebuild/restart compatible checked-out revision; preserve volumes and Registry |
 | `make down` / `make restart` | Stop API/schedulers and workers before removing the project containers; volumes kept; restart causes downtime |
 | `make status` / `make logs SERVICE=api LOG_TAIL=100` | All known profiles including stopped AI workers; logs may contain sensitive operational detail, redact before sharing |
 | `make verify` | Required role readiness, Booru HTTP and ingestion/metadata feature probes; AI role readiness if configured; no test upload or provider request |
@@ -368,13 +371,17 @@ Following a job: `GET /v1/jobs/<id>` shows a `metadata` object next to `storage`
 
 ## AI services
 
-AI is optional. The dev `.env.example` enables `BOOELUO_AI_ENABLED=true` when copied to `deploy/.env`; existing local files are not changed. A provider file and provider key files are still required; the first-time procedure is in [installation.md](installation.md#ai-providers) and every setting in [configuration.md](configuration.md#ai-providers). This section covers running it.
+**Managed Mode:** the [unified lifecycle](dynamic-ai-provider-management.md#unified-managed-ai-lifecycle-and-legacy-yaml-import) is authoritative. Use `make up` (whole library), `make ai-up` (AI-only), `make verify` and `make ai-status`. One-shot `IMPORT_AI=1` on install/up/ai-up requests import/publication of the first release after healthy role startup. It is not read from dotenv; remove the former `BOOELUO_AI_IMPORT_ON_INIT` line. Ordinary updates/restarts do not import. Direct `make ai-import` does the same; preview/review ID and draft-only are optional. An existing active release bypasses old files; ordinary admin registry edits do not require restarting roles. Import failures retain candidate/healthy roles; startup failures retain core recovery. The legacy YAML/key workflow below applies only to Legacy Mode or the initial import source.
+
+
+AI is optional. The dev `.env.example` enables `BOOELUO_AI_ENABLED=true` when copied to `deploy/.env`; existing local files are not changed. Legacy Mode and an explicit first Managed import require the appropriate source file and key files; ordinary Managed startup does not; the first-time procedure is in [installation.md](installation.md#ai-providers) and every setting in [configuration.md](configuration.md#ai-providers). This section covers running it.
 
 Which service does what:
 
 | Service | AI work | Reads provider keys |
 |---|---|---|
-| `migrate` (one-shot) | validates the provider file and registers its profiles, vector space and budget accounts on every run | never |
+| `migrate` (one-shot) | applies migrations and provisions configured native accounts; Legacy Mode also provisions YAML profiles/spaces | never |
+| Managed initial importer (one-shot) | reads reviewed v2 source only on explicit import, then validates/publishes first release | yes, confined source files |
 | `api` | embeds text search queries, reranks text results, decides which upload plans can run, serves `GET /v1/system/ai` | yes |
 | `worker-attributes` | prepares the reduced image copies (derivatives) that are sent; calls no provider | no |
 | `worker-vision` | vision, region detection and comparison calls | yes |
@@ -388,16 +395,16 @@ The analysis plans store the image first, so they also need Moebooru, `worker-in
 |---|---|---|
 | Validate the provider file | `make ai-check` | builds the current migrate image, then prints a non-secret summary or every problem; no database, no key, no provider call. Works with AI disabled too. |
 | Start with AI | `make compose-up` (with `BOOELUO_AI_ENABLED=true`) | preflight of the provider file, key directory and Moebooru service key; `migrate` provisions the AI state; `worker-attributes` and `worker-vision` start with the rest |
-| Apply a changed provider file or key | `make ai-check`, then `make ai-up` | `migrate` runs again, then `api`, `worker-embedding`, `worker-attributes` and `worker-vision` are recreated so they read the current file and keys |
+| Apply a changed Legacy provider file or key | `make ai-up` | `migrate` runs again, then `api`, `worker-embedding`, `worker-attributes` and `worker-vision` are recreated so they read the current file and keys |
 | Stop only the semantic workers | `make semantic-down` | stops `worker-attributes` and `worker-vision`; API and embedding keep their provider configuration |
 | Restore the core without AI | `make core-up` or `make ai-down` (when AI is enabled) | stops semantic workers and starts the base Processing model, without provider mounts or provider execution |
 | Disable AI persistently | set `BOOELUO_AI_ENABLED=false` in `deploy/.env`, then `make core-up` | keeps the base model on subsequent starts; preserves provider files, keys and database state |
 
-For a new deployment, complete [Installation](installation.md#4-installation). `make ai-up` is not a replacement for first installation: it does not start coordinator or outbox, Moebooru, ingestion or metadata. When enabling AI on an existing compatible library, configure the provider file and keys, enable the switch, verify that the full library is running, then run `make ai-check` and `make ai-up`. Verify ready instances and plan availability afterwards using [Getting Started](started.md).
+For a new deployment, complete [Installation](installation.md#4-installation). `make ai-up` is not a replacement for first installation: it does not start coordinator or outbox, Moebooru, ingestion or metadata. When enabling AI on an existing compatible library, prepare the selected mode and policy, enable the switch, verify the full library is running, and run `make ai-up`. For a first Managed import use `make ai-up IMPORT_AI=1`. Verify ready instances and plan availability afterwards using [Getting Started](started.md).
 
 For the multidimensional branch upgrade, take a verified backup, drain or settle jobs that reference profiles no longer served by the new config, merge the full provider template (do not overwrite existing local files), and use the full rebuild/upgrade procedure in [Installation](installation.md#upgrades-and-backups). In particular, apply migrations 0028--0030 and provision all new consumers; do not rely on `ai-up` alone to rebuild coordinator/outbox/other roles. Offline catalog readiness must include v5/v5-refresh and all five derived spaces; this does not prove actual upstream access. Named backends must route the enabled representation steps with worker-embedding; do not move an existing route revision in place. Preserve old vectors, budget history and approval state. A provider rollback does not undo schema migrations. v5 refresh cannot create new v3 subjects from old v1/v2 evidence. The adaptive request deadline, worker/provider timeouts and resource limits need live measurement. Keep test writeback off and use approved fixtures only.
 
-The provider file and the keys are read when a service starts. Editing the file changes nothing in a running service, so finish an ordinary provider/key change on the same binary/schema with `make ai-up`. `api` is restarted by `make ai-up`: browser sessions are kept in memory, and users sign in again.
+Legacy Mode reads the provider file and keys at startup, so apply a Legacy change on the same binary/schema with `make ai-up`. Managed Mode instead reads the Registry and exact-revision encrypted credentials; edit via admin API/UI. Static deployment policy changes require `make ai-up`. `api` is restarted by `make ai-up`: browser sessions are kept in memory, and users sign in again.
 
 With AI enabled, `make compose-up` checks the provider catalog before starting the AI-enabled stack. If the requested AI startup fails after core preflight, it attempts core-only recovery and still returns a nonzero exit status. `make ai-up` checks the catalog and applies migration/provider state before recreating the four affected roles with `--no-deps`; a failed precheck or provisioning step leaves running roles alone, and a failed role activation attempts core-only recovery. Inspect the reported error before retrying. The offline catalog check is not a provider connectivity or credential test.
 
@@ -407,7 +414,7 @@ After disabling AI, uploads that select an analysis plan are refused with `400 p
 
 ### AI status
 
-- `make ai-status` prints the budget accounts (below).
+- `make ai-status` prints the Managed release, observations and budget summary. Use `make ai-status AI_STATUS_BUDGET_ONLY=1` for the original detailed native ledger report in either mode.
 - `GET /v1/system/ai` (any signed-in principal) reports the capabilities, the plans that can run and the budget summary; the browser shows it under **System > AI** for administrators. A configured capability whose worker (`worker-vision`, or `worker-embedding` for embeddings) has no ready heartbeat is reported with `blocked_code` `worker_unavailable`.
 - `GET /v1/system/health` (admin) shows the heartbeats of `worker-attributes` and `worker-vision` like those of every other role.
 
@@ -416,11 +423,11 @@ After disabling AI, uploads that select an analysis plan are refused with `400 p
 Every provider call is reserved against a budget account in PostgreSQL before it is sent and settled afterwards ([configuration.md](configuration.md#budget)). Nothing here reads a key or contacts a provider.
 
 ```bash
-make ai-status        # cap, settled, reserved, unresolved, remaining, attempts per account
+make ai-status AI_STATUS_BUDGET_ONLY=1  # full native ledger in either mode
 make ai-unresolved    # reservations that hold money without a known outcome
 ```
 
-Reading `make ai-status`:
+Reading `make ai-status AI_STATUS_BUDGET_ONLY=1`:
 
 | Field | Meaning |
 |---|---|
@@ -1070,7 +1077,7 @@ rather than restarting a container with old settings. Rebuild and redeploy
 are whole-library operations and reject SERVICE. The previous
 whole-library restart behavior is retained. Rebuild builds images without
 restarting containers; redeploy rebuilds then uses the guarded down/up path,
-preserving data. Never use a different engine/context to manage the same
+preserving data. Git checkout/fetch is an explicit separate step. For a reviewed compatible fast-forward, use `git pull --ff-only`, `make redeploy`, `make verify`. A schema/cross-version upgrade instead requires backup/drain and `make upgrade UPGRADE_CONFIRM=1`. These update commands and restart reject `IMPORT_AI=1`; a first import may be requested separately after startup. No YAML-to-existing-Registry synchronization is supported. Never use a different engine/context to manage the same
 installation. A failed deployment is not automatically rolled back or
 cleaned up; inspect status/logs and recover according to the existing guide.
 
