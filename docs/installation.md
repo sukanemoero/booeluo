@@ -90,8 +90,8 @@ vi deploy/.env
 ```
 
 ```dotenv
-# Choose the engine for this installation (docker or podman).
-CONTAINER_ENGINE=docker
+# Keep the engine/provider pair selected in section 2.
+# CONTAINER_ENGINE and COMPOSE_PROVIDER already set above.
 BOOELUO_CONFIG_FILE=./config/booeluo.local.yaml
 
 # Published ports (loopback only)
@@ -102,14 +102,9 @@ BOOELUO_NATS_HOST_PORT=4222
 # For a separate bundled Moebooru PostgreSQL server
 #BOOELUO_BOORU_POSTGRES_HOST_PORT=5433
 
-# AI: enabled in the dev .env.example; keep true for the full v6 installation
-BOOELUO_AI_ENABLED=true
-BOOELUO_AI_MODE=managed
-BOOELUO_AI_MASTER_KEY_FILE=/run/secrets/ai-managed/master.key
-BOOELUO_API_UPLOADS_DEFAULT_PLAN=p1-storage-v2
 ```
 
-The copied dev `.env.example` now contains an active `BOOELUO_AI_ENABLED=true`; it does not create provider credentials or approve external transfers. For Managed Mode retain the storage plan until the initial release and v6 availability are verified. Legacy Mode can select v6 after validating its full provider configuration. Existing `.env` files are preserved by `cp -n`.
+Choose AI settings in [AI configuration and lifecycle](#ai-providers). Existing `.env` files are preserved by `cp -n`.
 
 Relative Compose paths are resolved against `deploy/`. See [the environment template](../deploy/.env.example) for additional options. The invoking environment can override supported values in this file.
 
@@ -120,12 +115,9 @@ By default, credentials live in `deploy/secrets/`. To use another directory, exp
 ```bash
 # Optional: export BOOELUO_SECRETS_DIR=/path/to/secrets
 SECRETS_DIR="${BOOELUO_SECRETS_DIR:-deploy/secrets}"
-AI_SECRETS_DIR="$SECRETS_DIR/ai"
 ```
 
-For a standard fresh install, do not initialize application, Moebooru, infrastructure or Managed AI secrets manually. The installer creates and validates them add-only. Only when preparing optional legacy provider files or following the granular procedure, run `make application-secrets-init` (and, for granular Moebooru setup, `make booru-secrets-init`).
-
-If you explicitly override `BOOELUO_AI_SECRETS_DIR`, create that directory with the required permissions and use its actual host path as `AI_SECRETS_DIR` in the examples below. Relative Compose paths are relative to `deploy/`.
+For a standard fresh install, the installer creates and validates its required secrets add-only. Do not initialize them manually except when preparing the optional [AI import source](#prepare-the-provider-source) or following the granular procedure.
 
 The installer creates missing credentials in the selected private secrets directory, preserves existing values, validates file permissions and prepares shared SELinux labels where active. External database and broker credentials must be supplied explicitly when using the advanced path. For an existing installation restore the original credentials (including Moebooru's service key and password salt) before running either initialization command. After restoring or replacing a managed file, use `make deployment-prepare`. Do not commit secrets or put their values in YAML or `.env`.
 
@@ -221,14 +213,368 @@ vi "$SECRETS_DIR/moebooru_db_admin_password"
 
 Processing and Moebooru use separate databases and roles, even on a shared PostgreSQL server. For existing collections, custom roles, external Booru connections and TLS, follow [Moebooru deployment](booru.md). Do not change an existing Booru instance ID.
 
-### AI providers (optional: skip for default empty Managed Registry)
+### Upload settings (optional)
 
-The default Managed setup does not require a provider YAML or external API keys. Skip all provider examples below unless explicitly preparing an initial YAML import, configuring Legacy Mode or adding approved endpoints. Retain the storage-only upload plan until a Managed Release is configured.
+Change upload limits only if needed. To select an AI processing plan, follow [AI readiness and upload-plan selection](#verify-ai-readiness-and-select-the-upload-plan).
 
-For Managed Mode follow the [unified Managed AI lifecycle](dynamic-ai-provider-management.md#unified-managed-ai-lifecycle-and-legacy-yaml-import). The guarded standard fresh installer initializes a configured standard master key create-only; existing libraries preserve their key and database. The invocation-only argument `IMPORT_AI=1` requests initial import/publication after healthy startup. Pass it to both `make install CHECK=1 IMPORT_AI=1` and `make install INSTALL_CONFIRM=1 IMPORT_AI=1`; never put it in `.env`. On a compatible existing library use `make up IMPORT_AI=1` or `make ai-up IMPORT_AI=1`. `make up` / `make ai-up` include static checks. Legacy YAML and secret-file instructions below apply only to Legacy Mode or preparing the one-time import source. Retain `p1-storage-v2` until the desired managed plan is available.
+```bash
+vi deploy/config/booeluo.local.yaml
+```
 
+```yaml
+api:
+  uploads:
+    # 16 MiB per image
+    max_bytes: 16777216
+    max_pixels: 16777216
+    allowed_formats: [png, jpeg, ppm]
+```
 
-For Legacy Mode with the full v6 provider configuration, keep `BOOELUO_AI_ENABLED=true` and `BOOELUO_API_UPLOADS_DEFAULT_PLAN=p2-semantic-v6` in `deploy/.env`. For Managed Mode configure the allowed destinations and standard master-key path and retain `p1-storage-v2` until the first release and plan availability are verified. Exported variables override this file. For intentional storage-only operation, set AI to `false`, use `p1-storage-v2` as the upload default and skip this section. AI enablement does not approve transfers.
+Adjust existing keys without duplicating YAML sections. When increasing limits, also review the security gate, scanner and worker limits in [Configuration](configuration.md).
+
+### TLS (optional)
+
+Skip custom TLS configuration for the default private, single-host API deployment. For AI provider certificates, see [Provider TLS](#provider-tls).
+
+To use your own API certificate, add the host directory to `deploy/.env`:
+
+```dotenv
+BOOELUO_TLS_DIR=/path/to/tls
+```
+
+```bash
+vi deploy/compose.override.yaml
+```
+
+```yaml
+services:
+  api:
+    volumes:
+      - "${BOOELUO_TLS_DIR}:/run/tls:ro"
+```
+
+Then merge the corresponding settings into `deploy/config/booeluo.local.yaml`:
+
+```yaml
+api:
+  tls:
+    cert_file: /run/tls/api.crt
+    key_file: /run/tls/api.key
+```
+
+For an external PostgreSQL or NATS server using a private CA, configure the relevant connection:
+
+```yaml
+postgres:
+  sslmode: verify-full
+  sslrootcert: /run/tls/postgres-ca.crt
+
+  # Mutual TLS
+  # sslcert: /run/tls/postgres-client.crt
+  # sslkey: /run/tls/postgres-client.key
+
+nats:
+  url: tls://nats.example.com:4222
+  tls:
+    ca_file: /run/tls/nats-ca.crt
+
+    # Mutual TLS
+    # cert_file: /run/tls/nats-client.crt
+    # key_file: /run/tls/nats-client.key
+```
+
+These paths require the corresponding read-only mounts in **every** role using the connection, not just the API. Follow [TLS in Compose](operations.md#tls-in-compose) for migration, provisioning, workers and external Moebooru. Do not disable verification to fix a certificate error.
+
+<a id="5-initialize-and-start-services"></a>
+<a id="quick-install"></a>
+
+## 4. Installation
+
+### Bootstrap choices
+
+The default standard local library uses one bundled PostgreSQL server (separate Processing and Moebooru databases) and one bundled NATS JetStream server. Use `POSTGRES_INSTANCES=2` for a separate local Moebooru PostgreSQL server. `POSTGRES_INSTANCES=0` or `NATS_INSTANCES=0` requires the granular guide and external credentials. Use the same counts, engine/Compose context, project, configuration and secrets directory throughout.
+
+### Standard local installation (short path)
+
+For a **new** bundled library using the standard Compose files, first choose an [AI mode](#choose-ai-mode). For storage-only, an empty Managed Registry, or a prepared Legacy configuration, run these two Make commands after configuring `deploy/.env`. If you want to import a provider configuration during the initial installation, prepare it and use the explicit [AI-enabled fresh installation](#fresh-installation-with-provider-import) commands instead (do not run both installation paths).
+
+~~~bash
+make install CHECK=1
+~~~
+
+Review the project, database endpoints, NATS endpoint, secret directory, volume/state checks and AI mode. Stop on any refusal or unexpected resource. Then apply the same plan:
+
+~~~bash
+make install INSTALL_CONFIRM=1
+~~~
+
+The default counts are `POSTGRES_INSTANCES=1 NATS_INSTANCES=1`. For two PostgreSQL servers append `POSTGRES_INSTANCES=2` to both commands.
+
+The installer validates the selected engine and Compose model, bootstraps PostgreSQL/NATS, initializes missing application/Booru credentials and the configured standard Managed master key, builds and provisions Moebooru, starts Processing, storage and metadata, starts optional AI, and runs live dependency verification. It retries verification for initializing dependencies (normally for `DEPLOY_WAIT_TIMEOUT` seconds; override with `INSTALL_VERIFY_TIMEOUT`, or 0 for a single attempt). Success records the completed installation. No separate `doctor`, `bootstrap`, secret initializer, `booru-up`, `ai-up` or `verify` is required after successful standard install. `make verify` remains available for subsequent diagnostics. A healthy deployment is not proof of a successful upload or live provider inference; follow [Verify installation](#5-verify-installation) and Getting Started for feature acceptance.
+
+For AI mode selection, provider preparation and first import, follow [AI configuration and lifecycle](#ai-providers). No additional AI startup command is required after a successful standard install; an empty Registry is not the same as a configured provider release.
+
+Fresh install refuses recorded topology, existing project resources, custom Compose overrides, external databases and nonstandard volume ownership. Do not remove data merely to pass a check.
+
+### Resume an interrupted standard installation
+
+The installer writes a private, forward-only journal next to the bootstrap state (`deploy/.bootstrap-state.install` by default). It records the effective project, engine selection, resolved Compose provider, paths, counts, AI mode/key path/import intent, bootstrap state fingerprint and highest attempted phase. Keep it, the original bootstrap state, volumes and secrets. Correct the reported error first, then:
+
+~~~bash
+make install RESUME=1 CHECK=1
+~~~
+
+Review the recorded phase and remaining work; if the plan passes:
+
+~~~bash
+make install RESUME=1 INSTALL_CONFIRM=1
+~~~
+
+Use the same settings and options as the original install (including nondefault counts and `IMPORT_AI=1`). Use the same engine connection; do not switch contexts or concurrently mutate the library. Resume repeats still-needed initialization/provisioning and the runtime startup/verification chain, never resets data or regenerates a previously initialized missing secret. A missing data volume after its first attempted start is ambiguous and is refused, even if that first start may not have created the volume. Restore or investigate with the granular recovery guide; never create a blank replacement. An interrupted bootstrap that did not record topology requires the documented explicit bootstrap recovery if resources already exist. Older/granular partial installs without this journal cannot be adopted automatically. Completed or pre-existing libraries use `make up`, not resume. Do not edit the journal or delete it as a workaround.
+
+### Granular installation / advanced topology
+
+This section is **advanced/recovery only**. Skip it when the standard installer completed. For a new granular local topology, first run `make bootstrap CHECK=1` with the chosen counts; continue only after reviewing a successful plan:
+
+```bash
+make bootstrap POSTGRES_INSTANCES=1 NATS_INSTANCES=1 &&
+make application-secrets-init &&
+make booru-secrets-init
+```
+
+Use the same counts in both commands. The topology is recorded in `deploy/.bootstrap-state`. Do not delete it to change the server layout. If the first bootstrap fails after creating volumes but before writing state, fix the reported cause and review the [interrupted first bootstrap recovery](operations.md#interrupted-first-bootstrap). The explicit `make bootstrap-recover` target restarts the selected local infrastructure and provisions missing Processing roles without resetting data or adopting a legacy owner.
+
+The infrastructure-only `bootstrap` command never creates or replaces an AI credential authority. For a genuinely new, empty Managed registry using the standard master-key path, run `make ai-managed-key-init` once before application startup, then protect a backup of that key. For an already installed local library use the [database-checked first-enable procedure](#existing-installation-first-enable-or-ai-configuration-changes); restore an original key if the authority was initialized. The guarded `make install` path above performs the new-library initialization automatically.
+
+External PostgreSQL requires explicit [Processing database provisioning](operations.md#processing-database-roles) before `make compose-up`, and the corresponding [Moebooru database provisioning](booru.md#database-provisioning-and-privileges) before starting Moebooru.
+
+### Start services (granular path only)
+
+Run these commands in order, stopping if any command fails. The standard installer already runs this sequence and verification; do not repeat it after a successful `make install`.
+
+```bash
+make core-up &&
+make booru-image &&
+make booru-plan
+```
+
+Verify the Booru database and administrator role in the plan, then continue:
+
+```bash
+make booru-provision &&
+make booru-up &&
+make ingestion-up &&
+make metadata-up
+```
+
+The first start downloads and builds images, applies database migrations, starts the required services and prepares the malware scanner. Do not skip bootstrap on a new local installation: `make core-up` runs `compose-up` with AI disabled for this invocation, checking the infrastructure credentials and the Processing database roles before starting application services. If a recorded local database was stopped, it restarts that database before the read-only role check. Docker's `make booru-image` uses Buildx with `--load` because the Moebooru services require a local image; a missing image is reported before provisioning or startup. Keep AI startup separate until Booru and storage workers are ready. Check the database target from `make booru-plan` before provisioning, especially with external databases. `make ai-up` is not a first-install command: it does not start the entire Processing and storage stack. Check [Operations](operations.md) if a command fails.
+
+After the storage workers start, verify the feature dependencies separately:
+
+```bash
+make ingestion-check &&
+make metadata-check
+```
+
+Only after those checks pass, follow [AI startup for a granular installation](#granular-installation-ai-startup) if AI is enabled. For an intentional storage-only installation, run `make verify` without `ai-up`.
+
+These read-only checks report degraded dependencies even when the worker containers are healthy. If the scanner is initializing or its signatures are unavailable, retry after resolving that condition; do not disable the upload security gate. Startup readiness waits default to 300 seconds and can be adjusted with `DEPLOY_WAIT_TIMEOUT` on the Make command line.
+
+### Standalone frontend (optional)
+
+The default Compose YAML and local example now enable the authenticated,
+read-only Booru BFF. For an existing custom backend YAML, merge (do not
+replace) these keys into the existing `api` section if needed:
+
+```yaml
+api:
+  booru:
+    enabled: true
+    edits: "off"
+```
+
+The base Compose file mounts `moebooru_service_api_key` with or without AI.
+No frontend-specific override is required. `make secrets-init` creates the
+service key add-only; supply/restore the matching key first for an existing
+or external Booru. No Booru administrator or database secret is mounted.
+Moebooru itself remains opt-in; until it is reachable the BFF may return
+`booru_unavailable`. Set `api.booru.enabled: false` in a custom YAML if the
+BFF is not wanted. Run `make compose-up` to apply the change.
+The standalone frontend uses a loopback bearer gateway: it does not require
+mkcert, TLS mounts, browser sessions, or the backend's embedded `web/` build.
+Follow that frontend repository's Live Mode instructions with the actual API
+URL and absolute token-file paths.
+
+<a id="ai-providers"></a>
+
+## 5. AI configuration and lifecycle (optional)
+
+AI is an optional layer on top of the complete Processing and storage library. This section owns the AI setup, provider configuration, first import, startup, validation and ongoing operations. For a new installation read the mode and provider preparation subsections **before** running section 4 if you intend to import during install. For an already installed compatible library choose the applicable existing-library path below; do not reinstall.
+
+### Choose AI mode
+
+| Mode | What it means |
+|---|---|
+| Storage only | AI disabled; image storage and metadata remain available |
+| Managed, empty Registry | AI roles enabled; no provider release yet; storage plan remains available |
+| Managed, configured Registry | A versioned provider release is published; plan availability depends on the configured capabilities and live role readiness |
+| Legacy | Runtime reads the v2 provider YAML and key files directly; no Managed import |
+
+For intentional storage-only operation, set these values in `deploy/.env`:
+
+~~~dotenv
+BOOELUO_AI_ENABLED=false
+BOOELUO_API_UPLOADS_DEFAULT_PLAN=p1-storage-v2
+~~~
+
+For Managed Mode (recommended for the dynamic Registry), set:
+
+~~~dotenv
+BOOELUO_AI_ENABLED=true
+BOOELUO_AI_MODE=managed
+BOOELUO_AI_MASTER_KEY_FILE=/run/secrets/ai-managed/master.key
+BOOELUO_API_UPLOADS_DEFAULT_PLAN=p1-storage-v2
+~~~
+
+The copied dev `.env.example` enables AI by default, but does not create a provider release or approve external transfers. An empty Managed Registry needs neither a provider YAML nor provider API keys. Keep the standard key path when importing authenticated providers; an explicitly empty key path is keyless and cannot store authenticated credentials. For Legacy Mode set `BOOELUO_AI_MODE=legacy`, keep AI enabled and prepare its provider source and key files; retain the storage default until the desired plan is verified. Exported variables override dotenv settings.
+
+### Prepare the provider source
+
+Skip preparation for storage-only or an intentionally empty Managed Registry. For a first Managed import or Legacy runtime configuration:
+
+1. Review the destination, allowed upstreams, billing policy and expected capabilities. For Managed Mode merge the exact approved destinations and any applicable native budget policy into the **selected application YAML** (normally `deploy/config/booeluo.local.yaml`).
+2. Prepare one reviewed v2 `deploy/config/providers.yaml` and the corresponding key files. Use the [OpenRouter example](#openrouter-full-development-example) or the [alternative endpoint example](#alternative-openai-compatible-endpoint) below, not both complete provider files. Set worker deadlines to cover the chosen provider timeouts.
+3. Keep secrets outside tracked files. The default provider key directory is `deploy/secrets/ai/` (or the `ai` child of the exported `BOOELUO_SECRETS_DIR`). If `BOOELUO_AI_SECRETS_DIR` is overridden, use its actual host directory in the examples. Preserve original keys on existing installations.
+
+For a new library preparing provider key files before install, initialize the application secret directory once:
+
+~~~bash
+make application-secrets-init
+~~~
+
+For an existing library, retain or restore its original application credentials and key directory rather than regenerating them. Set the host directory variable used by all provider examples:
+
+~~~bash
+AI_SECRETS_DIR="${BOOELUO_SECRETS_DIR:-deploy/secrets}/ai"
+~~~
+
+If you configured an alternate AI key directory, use that actual host path instead.
+
+A prepared provider file is only an import source in Managed Mode. It does not become the active Registry automatically. `IMPORT_AI=1` is an explicit, invocation-only Make option (default 0); never put it in dotenv or permanently export it. Follow [Managed AI lifecycle](dynamic-ai-provider-management.md#unified-managed-ai-lifecycle-and-legacy-yaml-import) for the full contract.
+
+### Apply AI: choose one installation path
+
+For each pair of commands below, stop if the `CHECK=1` command fails; review its plan before applying. `CHECK=1` does not create containers or initialize credentials.
+
+#### Fresh installation with provider import
+
+For a new standard bundled library with Managed Mode, the standard master-key path and a reviewed source prepared above:
+
+~~~bash
+make install CHECK=1 IMPORT_AI=1
+make install INSTALL_CONFIRM=1 IMPORT_AI=1
+~~~
+
+Use the same topology/settings on both invocations; execute the second command only if the check passes and the plan is correct. The installer initializes the standard key create-only, starts the complete library and requests publication of the first Managed release after startup. No subsequent `ai-up INIT_KEY=1` or duplicate import is required. Without `IMPORT_AI=1`, the standard install starts an empty Managed Registry (or the selected storage-only/Legacy mode). The standard install preflight refuses a malformed existing key, and storage-only never initializes a Managed key. Legacy Mode uses the ordinary section 4 install commands, not `IMPORT_AI=1`.
+
+<a id="existing-installation-first-enable-or-ai-configuration-changes"></a>
+
+#### Existing storage-only library: first enable Managed AI
+
+First confirm the complete compatible storage library is installed and running. Set the Managed dotenv values above and prepare the source if importing now. Choose **one** of the following pairs:
+
+With initial provider import:
+
+~~~bash
+make ai-up INIT_KEY=1 IMPORT_AI=1 CHECK=1
+make ai-up INIT_KEY=1 IMPORT_AI=1
+~~~
+
+Or start an empty Managed Registry without importing:
+
+~~~bash
+make ai-up INIT_KEY=1 CHECK=1
+make ai-up INIT_KEY=1
+~~~
+
+The `INIT_KEY=1` option checks the recorded library and queries the actual migrated Processing database before creating a missing key. `CHECK=1` validates static prerequisites and reports that the authoritative database probe is deferred to apply; it does not create a key or run a one-shot container. It refuses if the immutable credential authority, any credential (including revoked ones) or audit history exists, or if it cannot verify the database. Restore the original key in those cases; do not run the low-level initializer as a workaround. It preserves and validates an existing key. Back up the master key separately from the database. Ordinary `make ai-up` never generates a missing key. For advanced/external topologies verify authority and mounts through the granular procedure.
+
+#### Existing Managed AI: empty Registry, import providers now
+
+This is the recovery path when AI is enabled, `make ai-status` reports configuration revision 0, and the capability screen shows unconfigured providers or only `p1-storage-v2`. A validated master key, registered migration profiles or running AI workers alone do not create a Managed release.
+
+Prepare the destination policy, provider YAML and original key files above. Then run:
+
+~~~bash
+make ai-up CHECK=1 IMPORT_AI=1
+make ai-up IMPORT_AI=1
+~~~
+
+Do not initialize a new master key. If a nonzero active revision already exists, initial import preserves it and skips legacy import; update that Registry through its admin API/UI instead. An existing draft without an active release must pass the import candidate/revision checks before publication.
+
+For existing-library imports, the static `CHECK=1` phase validates deployment prerequisites, not the actual source/candidate or provider connectivity. Apply checks the authoritative active pointer after migrations, validates the mounted source, destination/upstream policy, credential authority/key files and candidate before recreating roles, and rechecks state before publishing. Initial import does not make inference requests; approval for actual external transfers remains separate. Normal restarts, redeploys and upgrades never reimport.
+
+#### Granular installation: AI startup
+
+Complete the granular storage start and dependency checks in section 4 first. For a genuinely fresh, empty Managed Registry using the standard path, initialize the key during the granular bootstrap preparation as described in section 4. Never use the low-level initializer to replace a lost key on an initialized library.
+
+With a prepared Managed import source:
+
+~~~bash
+make ai-up CHECK=1 IMPORT_AI=1
+make ai-up IMPORT_AI=1
+~~~
+
+For Legacy Mode or an intentionally empty Managed Registry:
+
+~~~bash
+make ai-up CHECK=1
+make ai-up
+~~~
+
+AI-only startup does not create the whole library; it does not start the coordinator, outbox, Moebooru, ingestion or metadata. If AI startup fails, keep the storage stack and original credentials, correct the reported problem and retry the appropriate AI command with the same import intent. A failed role recreation attempts core-only recovery and returns nonzero even if recovery succeeds. Do not rerun provisioning or overwrite credentials to retry AI.
+
+### Verify AI readiness and select the upload plan
+
+After applying an enabled-AI path (skip this subsection for storage-only mode):
+
+~~~bash
+make ai-status
+make verify
+~~~
+
+For a configured Managed Registry, confirm a nonzero active configuration revision, expected profiles, strategies and bindings, expected budget accounts (where configured), and current role observations. Revision 0 with empty definitions means no release has been published, not an upstream connectivity error. An intentionally empty Registry may remain at revision 0. `runtime_verified: false` in a status summary is not itself proof that a provider request failed.
+
+Check the actual API capability report with the client token (adjust the host port or trusted HTTPS endpoint as required):
+
+~~~bash
+BASE_URL=http://127.0.0.1:8080
+SECRETS_DIR="${BOOELUO_SECRETS_DIR:-deploy/secrets}"
+CLIENT_TOKEN=$(cat "$SECRETS_DIR/api_client_token")
+curl --fail-with-body -sS "$BASE_URL/v1/system/ai" \
+  -H "Authorization: Bearer $CLIENT_TOKEN" | jq .
+~~~
+
+Confirm `enabled: true`, the required ready roles and the desired available plan in the capability report. A provider release does not guarantee all eleven capabilities or all semantic plans will be available. Use the actual backend report rather than a plan name alone.
+
+Only after `p2-semantic-v6` is reported available, optionally change the upload default in `deploy/.env`:
+
+~~~dotenv
+BOOELUO_API_UPLOADS_DEFAULT_PLAN=p2-semantic-v6
+~~~
+
+Then apply the setting without importing again:
+
+~~~bash
+make ai-up CHECK=1
+make ai-up
+~~~
+
+Keep `p1-storage-v2` if the desired AI plan is unavailable. Continue to [Getting Started](started.md) for approved test uploads, processing progress, AI results and search. Readiness is not end-to-end inference acceptance; verify the upstream on authorized non-private, non-adult fixtures.
+
+### Provider examples
+
+The following examples are for a Legacy configuration or a reviewed first Managed import source, not for updating an active Managed release.
 
 #### OpenRouter (full development example)
 
@@ -250,9 +596,7 @@ For a new isolated development library, use the complete shipped provider file:
 ```bash
 cp -n deploy/config/providers.example.yaml deploy/config/providers.yaml
 vi deploy/config/providers.yaml
-make application-secrets-init
-AI_SECRETS_DIR="${BOOELUO_SECRETS_DIR:-deploy/secrets}/ai"
-# If BOOELUO_AI_SECRETS_DIR is overridden, use its actual host directory.
+# Use AI_SECRETS_DIR from the provider-source preparation above.
 # Create the key file only if it does not already exist; never overwrite a key.
 if [ ! -e "$AI_SECRETS_DIR/openrouter_api_key" ]; then
   (umask 077; set -C; : > "$AI_SECRETS_DIR/openrouter_api_key")
@@ -281,7 +625,7 @@ No Compose override is required for ordinary key-file authentication. With AI en
 
 #### Alternative OpenAI-compatible endpoint
 
-The following is a complete full-v5 example for an endpoint that actually supports all declared capabilities, including image-plus-text and image batches. Replace the example endpoint, model aliases, embedding dimensions and estimated prices with your service's verified values. Remove unsupported optional profiles and disable dependent representations; `p2-semantic-v5` will then be unavailable rather than silently substituting another modality. Use one complete provider file, not both examples. This alternative remains v5; to use v6, add a distinct compatible `profiles.content_rating` profile, keep ordinary Vision content rating off, and verify v6 availability before selecting it as the upload default. Otherwise set `BOOELUO_API_UPLOADS_DEFAULT_PLAN=p2-semantic-v5` explicitly.
+Save the following complete full-v5 example in `deploy/config/providers.yaml` (or the selected provider-source path) for an endpoint that actually supports all declared capabilities, including image-plus-text and image batches. Replace the example endpoint, model aliases, embedding dimensions and estimated prices with your service's verified values. Remove unsupported optional profiles and disable dependent representations; `p2-semantic-v5` will then be unavailable rather than silently substituting another modality. Use one complete provider file, not both examples. This alternative remains v5; to use v6, add a distinct compatible `profiles.content_rating` profile, keep ordinary Vision content rating off, and verify v6 availability before selecting it as the upload default. Otherwise set `BOOELUO_API_UPLOADS_DEFAULT_PLAN=p2-semantic-v5` explicitly.
 
 ```yaml
 version: 2
@@ -380,6 +724,9 @@ representations:
 #### Authentication
 
 ```bash
+if [ ! -e "$AI_SECRETS_DIR/primary_api_key" ]; then
+  (umask 077; set -C; : > "$AI_SECRETS_DIR/primary_api_key")
+fi
 vi "$AI_SECRETS_DIR/primary_api_key"
 chmod 644 deploy/config/providers.yaml "$AI_SECRETS_DIR/primary_api_key"
 ```
@@ -430,80 +777,7 @@ Both connections use the same cumulative budget. Use a different account under `
 - Estimated costs are not a guarantee of the provider's final bill. Keep provider-side spending controls as well. Budget history is stored in PostgreSQL and survives restarts and key rotation.
 - OpenRouter requires its own routing settings. See [provider examples](configuration.md#provider-examples) for other configurations and [AI reference](configuration.md#ai-providers) for every supported field.
 
-### Upload settings (optional)
-
-Change the default processing plan or upload limits only if needed:
-
-```bash
-vi deploy/config/booeluo.local.yaml
-```
-
-```yaml
-api:
-  uploads:
-    # Full AI pipeline (requires the v6 provider configuration)
-    default_plan: p2-semantic-v6
-
-    # 16 MiB per image
-    max_bytes: 16777216
-    max_pixels: 16777216
-    allowed_formats: [png, jpeg, ppm]
-```
-
-Adjust existing keys without duplicating YAML sections. When increasing limits, also review the security gate, scanner and worker limits in [Configuration](configuration.md).
-
-### TLS (optional)
-
-Skip custom TLS configuration for the default private, single-host API deployment. External provider connections still require certificate verification.
-
-To use your own API certificate, add the host directory to `deploy/.env`:
-
-```dotenv
-BOOELUO_TLS_DIR=/path/to/tls
-```
-
-```bash
-vi deploy/compose.override.yaml
-```
-
-```yaml
-services:
-  api:
-    volumes:
-      - "${BOOELUO_TLS_DIR}:/run/tls:ro"
-```
-
-Then merge the corresponding settings into `deploy/config/booeluo.local.yaml`:
-
-```yaml
-api:
-  tls:
-    cert_file: /run/tls/api.crt
-    key_file: /run/tls/api.key
-```
-
-For an external PostgreSQL or NATS server using a private CA, configure the relevant connection:
-
-```yaml
-postgres:
-  sslmode: verify-full
-  sslrootcert: /run/tls/postgres-ca.crt
-
-  # Mutual TLS
-  # sslcert: /run/tls/postgres-client.crt
-  # sslkey: /run/tls/postgres-client.key
-
-nats:
-  url: tls://nats.example.com:4222
-  tls:
-    ca_file: /run/tls/nats-ca.crt
-
-    # Mutual TLS
-    # cert_file: /run/tls/nats-client.crt
-    # key_file: /run/tls/nats-client.key
-```
-
-These paths require the corresponding read-only mounts in **every** role using the connection, not just the API. Follow [TLS in Compose](operations.md#tls-in-compose) for migration, provisioning, workers and external Moebooru. Do not disable verification to fix a certificate error.
+#### Provider TLS
 
 For a provider's private CA, add the following to its connection in `providers.yaml` and place the referenced files in the selected AI key directory:
 
@@ -518,88 +792,9 @@ For a provider's private CA, add the following to its connection in `providers.y
 
 Keep private keys in protected host directories and make them readable only as required by their container users. See [TLS configuration](configuration.md#tls).
 
-<a id="5-initialize-and-start-services"></a>
-<a id="quick-install"></a>
+### Advanced AI diagnostics and acceptance tuning
 
-## 4. Installation
-
-### Bootstrap choices
-
-The default standard local library uses one bundled PostgreSQL server (separate Processing and Moebooru databases) and one bundled NATS JetStream server. Use `POSTGRES_INSTANCES=2` for a separate local Moebooru PostgreSQL server. `POSTGRES_INSTANCES=0` or `NATS_INSTANCES=0` requires the granular guide and external credentials. Use the same counts, engine/Compose context, project, configuration and secrets directory throughout.
-
-### Standard local installation (short path)
-
-For a **new** bundled library using the standard Compose files, run only these two Make commands after configuring `deploy/.env`:
-
-~~~bash
-make install CHECK=1
-~~~
-
-Review the project, database endpoints, NATS endpoint, secret directory, volume/state checks and AI mode. Stop on any refusal or unexpected resource. Then apply the same plan:
-
-~~~bash
-make install INSTALL_CONFIRM=1
-~~~
-
-The default counts are `POSTGRES_INSTANCES=1 NATS_INSTANCES=1`. For two PostgreSQL servers append `POSTGRES_INSTANCES=2` to both commands.
-
-The installer validates the selected engine and Compose model, bootstraps PostgreSQL/NATS, initializes missing application/Booru credentials and the configured standard Managed master key, builds and provisions Moebooru, starts Processing, storage and metadata, starts optional AI, and runs live dependency verification. It retries verification for initializing dependencies (normally for `DEPLOY_WAIT_TIMEOUT` seconds; override with `INSTALL_VERIFY_TIMEOUT`, or 0 for a single attempt). Success records the completed installation. No separate `doctor`, `bootstrap`, secret initializer, `booru-up`, `ai-up` or `verify` is required after successful standard install. `make verify` remains available for subsequent diagnostics. A healthy deployment is not proof of a successful upload or live provider inference; follow section 5 and Getting Started for feature acceptance.
-
-For Managed Mode with a reviewed v2 YAML and key files prepared, append `IMPORT_AI=1` to both commands. No legacy provider YAML or keys are needed for an empty Managed Registry. The installer initializes a configured standard master key create-only even without import, refuses a malformed existing key before bootstrap, and never creates a key for intentional storage-only mode. An explicitly empty key path is keyless and cannot store authenticated provider credentials. Initial import validates the mounted source, destination/upstream policy, credential files and candidate compatibility before role recreation, then publishes only the initial release after healthy startup. Ordinary restarts, redeploys and upgrades never reimport. Retain `p1-storage-v2` until the desired plan is available.
-
-Fresh install refuses recorded topology, existing project resources, custom Compose overrides, external databases and nonstandard volume ownership. Do not remove data merely to pass a check.
-
-### Resume an interrupted standard installation
-
-The installer writes a private, forward-only journal next to the bootstrap state (`deploy/.bootstrap-state.install` by default). It records the effective project, engine selection, resolved Compose provider, paths, counts, AI mode/key path/import intent, bootstrap state fingerprint and highest attempted phase. Keep it, the original bootstrap state, volumes and secrets. Correct the reported error first, then:
-
-~~~bash
-make install RESUME=1 CHECK=1
-~~~
-
-Review the recorded phase and remaining work; if the plan passes:
-
-~~~bash
-make install RESUME=1 INSTALL_CONFIRM=1
-~~~
-
-Use the same settings and options as the original install (including nondefault counts and `IMPORT_AI=1`). Use the same engine connection; do not switch contexts or concurrently mutate the library. Resume repeats still-needed initialization/provisioning and the runtime startup/verification chain, never resets data or regenerates a previously initialized missing secret. A missing data volume after its first attempted start is ambiguous and is refused, even if that first start may not have created the volume. Restore or investigate with the granular recovery guide; never create a blank replacement. An interrupted bootstrap that did not record topology requires the documented explicit bootstrap recovery if resources already exist. Older/granular partial installs without this journal cannot be adopted automatically. Completed or pre-existing libraries use `make up`, not resume. Do not edit the journal or delete it as a workaround.
-
-### Granular installation / advanced topology
-
-This section is **advanced/recovery only**. Skip it when the standard installer completed. For a new granular local topology, first run `make bootstrap CHECK=1` with the chosen counts; continue only after reviewing a successful plan:
-
-```bash
-make bootstrap POSTGRES_INSTANCES=1 NATS_INSTANCES=1 &&
-make application-secrets-init &&
-make booru-secrets-init
-```
-
-Use the same counts in both commands. The topology is recorded in `deploy/.bootstrap-state`. Do not delete it to change the server layout. If the first bootstrap fails after creating volumes but before writing state, fix the reported cause and review the [interrupted first bootstrap recovery](operations.md#interrupted-first-bootstrap). The explicit `make bootstrap-recover` target restarts the selected local infrastructure and provisions missing Processing roles without resetting data or adopting a legacy owner.
-
-The infrastructure-only `bootstrap` command never creates or replaces an AI credential authority. For a genuinely new, empty Managed registry using the standard master-key path, run `make ai-managed-key-init` once before application startup, then protect a backup of that key. For an already installed local library use the database-checked first-enable procedure below; restore an original key if the authority was initialized. The guarded `make install` path above performs the new-library initialization automatically.
-
-External PostgreSQL requires explicit [Processing database provisioning](operations.md#processing-database-roles) before `make compose-up`, and the corresponding [Moebooru database provisioning](booru.md#database-provisioning-and-privileges) before starting Moebooru.
-
-### Existing installation: first enable or AI configuration changes
-
-Skip this subsection during the granular first installation; complete the storage chain below first. AI startup runs its static precheck automatically; `make ai-check` remains an optional diagnostic. This section is for an already installed, compatible and running storage stack, not a second step after the standard installer.
-
-To enable Managed AI for the first time after a storage-only installation, set `BOOELUO_AI_ENABLED=true`, `BOOELUO_AI_MODE=managed`, `BOOELUO_AI_MASTER_KEY_FILE=/run/secrets/ai-managed/master.key` and `BOOELUO_API_UPLOADS_DEFAULT_PLAN=p1-storage-v2` in `deploy/.env`. Then run:
-
-```bash
-make ai-up INIT_KEY=1 CHECK=1
-```
-
-Review the first-enable plan; then apply:
-
-```bash
-make ai-up INIT_KEY=1
-```
-
-The `INIT_KEY=1` option checks the recorded library and queries the actual migrated Processing database before creating a missing key. `CHECK=1` validates static prerequisites and reports that the authoritative database probe is deferred to apply; it does not create a key or run a one-shot container. It refuses if the immutable credential authority, any credential (including revoked ones) or audit history exists, or if it cannot verify the database. Restore the original key in those cases; do not run the low-level initializer as a workaround. It preserves and validates an existing key. Back up the master key separately from the database. Ordinary `make ai-up` never generates a missing key; use `make ai-up CHECK=1` and then `make ai-up` for routine configuration changes when the key is already valid. Add `IMPORT_AI=1` to both first-enable commands if explicitly importing a reviewed initial YAML. Run `make verify` whenever full library dependency probes are needed. For advanced/external topologies verify authority and mounts through the granular procedure.
-
-The `make ai-check` target builds the current migrate image before checking the provider file, including on a fresh installation or after an update. `"ok": true` means the file can be loaded; for the full example also require `plans["p2-semantic-v5"].available == true`, `plans["p2-semantic-v5-refresh"].available == true` and five distinct `representation_spaces` (`semantic`, `affective`, `subject`, `region`, `enriched`) in addition to the visual space. The check validates enabled representation routes with the base embedding worker's routes; on a named backend, move the enabled steps together and increase the route revision when changing its meaning. For v6 also confirm the independent content-rating profile is listed. The offline summary currently enumerates plans only through v5, so verify v6 in authenticated `GET /v1/system/ai` after the full stack starts. The `make ai-check` step is an offline configuration check, not endpoint connectivity or a credential test, and sends no provider request. The `make ai-up` step applies the configuration only after the check succeeds.
+The optional `make ai-check` target builds the current migrate image and performs an offline configuration check. In Managed Mode its success is not proof that a Registry release exists or that providers are ready; use `make ai-status` and the live capability endpoint in [Verify AI readiness](#verify-ai-readiness-and-select-the-upload-plan). `make ai-import-check` performs the mounted-source, credential-authority and candidate checks on a compatible migrated database without publishing a release or making provider requests. In Legacy Mode `"ok": true` means the provider file can be loaded; for the full example also require `plans["p2-semantic-v5"].available == true`, `plans["p2-semantic-v5-refresh"].available == true` and five distinct `representation_spaces` (`semantic`, `affective`, `subject`, `region`, `enriched`) in addition to the visual space. The check validates enabled representation routes with the base embedding worker's routes; on a named backend, move the enabled steps together and increase the route revision when changing its meaning. For v6 also confirm the independent content-rating profile is listed. The offline summary currently enumerates plans only through v5, so verify v6 in authenticated `GET /v1/system/ai` after the full stack starts. The `make ai-check` step is an offline configuration check, not endpoint connectivity or a credential test, and sends no provider request. The `make ai-up` step applies the configuration only after the check succeeds.
 
 For isolated adaptive-search acceptance, merge the following settings into your existing local application YAML (do not duplicate its sections):
 
@@ -616,73 +811,32 @@ vision:
 
 The base API deadline is only 10s; up to six sequential query embeddings, exact distance completion and optional rerank share it. 120s is the current API request-timeout maximum and may still be insufficient for a slow provider. Measure latency; reduce roles/window or adjust verified provider timeouts before retrying. The ordinary defaults and resource limits are intentionally unchanged. Keep the paid-call budget and per-asset approval checks. For isolated uploads choose `?plan=p2-semantic-v6&external_transfer=approve&writeback=false` explicitly on an authorized non-private, non-adult fixture (see [Getting Started](started.md)). No transfer approval is implied by the configured v6 default or by installing the provider file.
 
-### Start services (granular path only)
+<a id="ai-usage"></a>
 
-Run these commands in order, stopping if any command fails. The standard installer already runs this sequence and verification; do not repeat it after a successful `make install`.
+### AI operations and updates
 
-```bash
-make core-up &&
-make booru-image &&
-make booru-plan
-```
+For ordinary startup or a compatible deployment-policy change, after the key already exists:
 
-Verify the Booru database and administrator role in the plan, then continue:
+~~~bash
+make ai-up CHECK=1
+make ai-up
+~~~
 
-```bash
-make booru-provision &&
-make booru-up &&
-make ingestion-up &&
-make metadata-up
-```
+For a running library, `make ai-down` restores the core-only runtime without deleting Registry data. To retain storage-only mode on future full starts, also set the storage-only dotenv values under [Choose AI mode](#choose-ai-mode). Keep the original master key and database; do not regenerate credentials.
 
-The first start downloads and builds images, applies database migrations, starts the required services and prepares the malware scanner. Do not skip bootstrap on a new local installation: `make core-up` runs `compose-up` with AI disabled for this invocation, checking the infrastructure credentials and the Processing database roles before starting application services. If a recorded local database was stopped, it restarts that database before the read-only role check. Docker's `make booru-image` uses Buildx with `--load` because the Moebooru services require a local image; a missing image is reported before provisioning or startup. Keep AI startup separate until Booru and storage workers are ready. Check the database target from `make booru-plan` before provisioning, especially with external databases. `make ai-up` is not a first-install command: it does not start the entire Processing and storage stack. Check [Operations](operations.md) if a command fails.
+~~~bash
+# Registry, role observations and budget status
+make ai-status
 
-After the storage workers start, verify the feature dependencies separately:
+# Unresolved reservations
+make ai-unresolved
+~~~
 
-```bash
-make ingestion-check &&
-make metadata-check
-```
+For Managed Mode the provider file is a one-time source, not a sync mechanism. To change connections/models/profiles/strategies or bindings, use versioned Registry administration and validate/activate the exact candidate; rotate credentials via generation CAS. A deployment policy change uses `make ai-up` on a compatible running library. Legacy Mode still applies provider YAML or file-key edits with `make ai-up`. See [Operations](operations.md#apply-a-local-setting-change). Keep the original master key and budget ledger; back up the master key separately from the database. See [AI services](operations.md#ai-services) and [Managed AI lifecycle](dynamic-ai-provider-management.md#unified-managed-ai-lifecycle-and-legacy-yaml-import). For code/schema changes, follow [Upgrades and backups](#upgrades-and-backups).
 
-Only after those checks pass, if AI is enabled, run:
+<a id="5-verify-installation"></a>
 
-```bash
-make ai-up &&
-make verify
-```
-
-For an intentional storage-only installation run `make verify` without `ai-up`. For a granular Managed installation importing a reviewed v2 source, substitute `make ai-up IMPORT_AI=1` for the first `ai-up` only. Import checks the active pointer, mounted authority and source, then publishes only the initial release. Do not repeat it during routine startup.
-
-If AI startup fails, keep the storage stack and original credentials, correct the reported problem and retry `make ai-up`. A failed role recreation attempts core-only recovery and returns nonzero even if recovery succeeds. Do not rerun provisioning or overwrite credentials just to retry AI.
-
-These read-only checks report degraded dependencies even when the worker containers are healthy. If the scanner is initializing or its signatures are unavailable, retry after resolving that condition; do not disable the upload security gate. Startup readiness waits default to 300 seconds and can be adjusted with `DEPLOY_WAIT_TIMEOUT` on the Make command line.
-
-### Standalone frontend (optional)
-
-The default Compose YAML and local example now enable the authenticated,
-read-only Booru BFF. For an existing custom backend YAML, merge (do not
-replace) these keys into the existing `api` section if needed:
-
-```yaml
-api:
-  booru:
-    enabled: true
-    edits: "off"
-```
-
-The base Compose file mounts `moebooru_service_api_key` with or without AI.
-No frontend-specific override is required. `make secrets-init` creates the
-service key add-only; supply/restore the matching key first for an existing
-or external Booru. No Booru administrator or database secret is mounted.
-Moebooru itself remains opt-in; until it is reachable the BFF may return
-`booru_unavailable`. Set `api.booru.enabled: false` in a custom YAML if the
-BFF is not wanted. Run `make compose-up` to apply the change.
-The standalone frontend uses a loopback bearer gateway: it does not require
-mkcert, TLS mounts, browser sessions, or the backend's embedded `web/` build.
-Follow that frontend repository's Live Mode instructions with the actual API
-URL and absolute token-file paths.
-
-## 5. Verify installation
+## 6. Verify installation
 
 Set the API address to the configured host port. For HTTPS, use a trusted certificate or `curl --cacert`; do not disable verification.
 
@@ -696,18 +850,18 @@ curl --fail-with-body -sS "$BASE_URL/v1/system/health" \
   -H "Authorization: Bearer $ADMIN_TOKEN"
 ```
 
-The API readiness endpoint must succeed. In the system health response, verify that `api`, `coordinator`, `outbox`, `worker-embedding`, `worker-ingestion` and `worker-metadata` each have at least one ready instance. With AI enabled, also verify `worker-attributes` and `worker-vision`. Check that Moebooru and ClamAV are running and healthy using the selected engine:
+The API readiness endpoint must succeed. In the system health response, verify that `api`, `coordinator`, `outbox`, `worker-embedding`, `worker-ingestion` and `worker-metadata` each have at least one ready instance. With AI enabled, also verify `worker-attributes` and `worker-vision` and follow [Verify AI readiness](#verify-ai-readiness-and-select-the-upload-plan). Check that Moebooru and ClamAV are running and healthy using the selected engine:
 
 ```bash
 ENGINE=$(make -s --no-print-directory container-engine) || exit 1
 "$ENGINE" ps -a --filter name=booeluo
 ```
 
-Use your actual Compose project name instead of `booeluo` if customized. The one-shot migration and setup containers can exit successfully; the long-running services must remain running. A role marked `ok` with zero ready instances is not proof that it is running. If any required service is missing, follow [Operations](operations.md#recovery) before uploading.
+Use your actual Compose project name instead of `booeluo` if customized. The one-shot migration and setup containers can exit successfully; the long-running services must remain running. A role marked `ok` with zero ready instances is not proof that it is running. If any required service is missing, follow [Operations](operations.md#recovery) before uploading. Once the required services are ready, continue to [Getting Started](started.md) for feature acceptance.
 
-With AI enabled, query authenticated `GET /v1/system/ai` with the client token and confirm `enabled: true` and `plans[]` containing the available v6 plan before submitting a v6 job. For Managed Mode, first verify an active release (`make ai-status`); keep the storage default until the desired plan is available. Only then optionally set `BOOELUO_API_UPLOADS_DEFAULT_PLAN=p2-semantic-v6` and run `make ai-up` to apply the default. Continue to [Getting Started](started.md) for upload, processing progress, AI results and search. A successful readiness check alone does not prove an end-to-end upload or provider request works.
+<a id="6-operations"></a>
 
-## 6. Operations
+## 7. Operations
 
 ### Start and stop
 
@@ -743,31 +897,15 @@ the selected release/migrations and drain incompatible work, then use
 redeploy or ai-up to bypass a required upgrade. No update command imports
 YAML; `IMPORT_AI=1` is rejected on redeploy/upgrade/restart.
 
-For Managed Mode update provider/model/profile/bindings via admin Registry
-and validate/activate; rotate credentials via generation CAS. A deployment
-policy change uses `make ai-up` on a compatible running library. Legacy
-Mode still applies provider YAML or file-key edits with `make ai-up`.
-See [Operations](operations.md#apply-a-local-setting-change).
-
-### AI usage
-
-```bash
-# Budget status
-make ai-status
-
-# Unresolved reservations
-make ai-unresolved
-```
-
-To enable AI on an existing installation or disable it cleanly, see [AI services](operations.md#ai-services).
-
 ### Upgrades and backups
 
 Before upgrading, back up the databases, original images, local configuration and secrets. Provider configuration and provider key files need a separate protected backup. See [Backup and restore](operations.md#backup-and-restore). Do not use `down -v`, volume removal or secret regeneration to troubleshoot a failed start.
 
 For the current dev revision, verify migrations 0028 through 0036 and the JetStream consumer on a disposable populated copy before upgrading any real library. See [Image deduplication, relationships, and job recovery](image-dedup-job-recovery.md) for migrations 0033–0036. Stop/drain older Processing roles before migrating; mixed-version workers are unsupported, especially across the exact-upload identity and receipt lifecycle changes. Settle/drain incompatible in-flight jobs before changing their served profile definitions. Keep old local settings and secrets, merge relevant new settings (the provider YAML is not a Managed Registry update), then use `make upgrade UPGRADE_CONFIRM=1` for a compatible recorded local installation or the full granular rebuild sequence for custom topologies, followed by `make verify`. The new migrate binary must provision the profiles/spaces and JetStream consumers before API/worker admission. `make ai-up` is for Legacy provider/key or Managed deployment-policy changes on an already compatible running stack, not a replacement for a cross-version upgrade. Refresh v5 uses existing v3 vision evidence and derivatives; it does not rerun Vision or upgrade historical v1/v2 snapshots. Use a supported new analysis/recovery path after verifying its prerequisites, not blind duplicate uploads. See [Testing](testing.md) for the separate live acceptance gates.
 
-## 7. Documentation
+<a id="7-documentation"></a>
+
+## 8. Documentation
 
 | Document | Purpose |
 |---|---|

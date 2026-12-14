@@ -233,8 +233,21 @@ make install CHECK=1 IMPORT_AI=1
 make install INSTALL_CONFIRM=1 IMPORT_AI=1
 ```
 
-Use the same selected topology and paths for both commands. On an existing
-compatible library, use `make ai-up IMPORT_AI=1` (or `make up IMPORT_AI=1`).
+Use the same selected topology and paths for both commands. For a complete, compatible storage-only library enabling Managed AI for the first time with a reviewed import source:
+
+```sh
+make ai-up INIT_KEY=1 IMPORT_AI=1 CHECK=1
+make ai-up INIT_KEY=1 IMPORT_AI=1
+```
+
+For an already enabled Managed runtime with no active release (configuration revision 0) and a valid key:
+
+```sh
+make ai-up CHECK=1 IMPORT_AI=1
+make ai-up IMPORT_AI=1
+```
+
+Run the apply command only after reviewing a passing check, then `make ai-status` and `make verify` and confirm the desired plan is available through the live capability API. A static check is not the mounted-source/candidate check performed during apply. `INIT_KEY=1` alone does not import a source; an existing nonzero active release is preserved rather than overwritten. See the consolidated [AI configuration and lifecycle](installation.md#ai-providers) guide for the complete procedure. On an existing compatible library `make up IMPORT_AI=1` is also supported.
 The invocation-local form `IMPORT_AI=1 make ai-up` is equivalent; do not
 export it permanently. The option requires enabled Managed AI; invalid
 values/modes fail rather than silently doing nothing. Core-only recovery
