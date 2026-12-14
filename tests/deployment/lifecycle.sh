@@ -6,7 +6,7 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/booeluo-lifecycle-unit.XXXXXX")
 trap 'rm -rf -- "$work"' EXIT
 cd "$work"
 mkdir deploy secrets
-cp "$root/deploy/lifecycle.mk" "$root/deploy/lifecycle-guard.sh" "$root/deploy/secret-files.sh" "$root/deploy/deployment-check.mk" "$root/deploy/deployment-check.sh" "$root/deploy/lifecycle-control.sh" deploy/
+cp "$root/deploy/lifecycle.mk" "$root/deploy/lifecycle-guard.sh" "$root/deploy/secret-files.sh" "$root/deploy/deployment-check.mk" "$root/deploy/deployment-check.sh" "$root/deploy/lifecycle-control.sh" "$root/deploy/compose-model.sh" deploy/
 cp "$root/go.mod" "$root/go.sum" "$root/Dockerfile" .
 chmod 700 secrets
 for n in postgres_password postgres_migrator_password postgres_app_password nats_password api_admin_token api_client_token moebooru_service_api_key moebooru_owner_password; do
@@ -70,6 +70,13 @@ bad install
 no_targets
 ok install-plan
 seq_targets 'bootstrap-plan booru-plan'
+[[ ! -e odel ]] || fail 'Compose model escaped private temporary file'
+ok cleanup CHECK=1
+grep -Fxq 'Project: booeluo-lifecycle-unit' output || fail 'cleanup plan did not read the private Compose model'
+grep -Fxq 'Volume: booeluo-lifecycle-unit_staging (review ownership; protected)' output || fail 'cleanup plan omitted staging volume'
+[[ ! -e odel ]] || fail 'cleanup plan leaked Compose model into the working directory'
+no_targets
+! grep -Eq '^engine (compose (down|stop|rm)|volume rm)' log || fail 'cleanup plan changed resources'
 FAKE_RESOURCES=occupied bad install INSTALL_CONFIRM=1
 no_targets
 FAKE_INSPECT_ERROR=1 bad install INSTALL_CONFIRM=1
