@@ -1,6 +1,6 @@
 # Installation
 
-Install and configure booeluo with Docker or Podman. This `dev` guide covers the current alpha development preview, including permanent image storage and the AI-enabled v6 pipeline. The reviewed `main` baseline (`v0.1.0-alpha.1`) has its own installation guide. Neither is a production-stable release. For an existing installation, read [Upgrades and backups](#upgrades-and-backups) first.
+Install and configure booeluo with Docker or Podman. This guide targets `main`, the default installation branch, including permanent image storage and the AI-enabled v6 pipeline. This is an alpha preview; full live acceptance remains pending and it is not a production-stable release. For an existing installation, read [Upgrades and backups](#upgrades-and-backups) first.
 
 ## 1. Requirements
 
@@ -13,9 +13,11 @@ PostgreSQL, NATS JetStream and Moebooru are provided by the container stack. A s
 ## 2. Download
 
 ```bash
-git clone -b dev https://github.com/sukanemoero/booeluo.git
+git clone -b main https://github.com/sukanemoero/booeluo.git
 cd booeluo
 ```
+
+For development or integration testing only, select `dev` instead of `main` in the clone command and follow the documentation at that revision. Do not switch an installed library between branches without reviewing schema and runtime compatibility.
 
 Choose one engine/provider pair for this deployment. The deployment CI matrix includes all three combinations. The Makefile defaults to Podman and `COMPOSE_PROVIDER=auto`. A Make command-line assignment overrides the shell, which overrides `deploy/.env`. No repeated shell export or change to global Podman configuration is required when the provider is selected explicitly.
 
@@ -436,7 +438,7 @@ BOOELUO_AI_MASTER_KEY_FILE=/run/secrets/ai-managed/master.key
 BOOELUO_API_UPLOADS_DEFAULT_PLAN=p1-storage-v2
 ~~~
 
-The copied dev `.env.example` enables AI by default, but does not create a provider release or approve external transfers. An empty Managed Registry needs neither a provider YAML nor provider API keys. Keep the standard key path when importing authenticated providers; an explicitly empty key path is keyless and cannot store authenticated credentials. For Legacy Mode set `BOOELUO_AI_MODE=legacy`, keep AI enabled and prepare its provider source and key files; retain the storage default until the desired plan is verified. Exported variables override dotenv settings.
+The copied `.env.example` enables AI by default, but does not create a provider release or approve external transfers. An empty Managed Registry needs neither a provider YAML nor provider API keys. Keep the standard key path when importing authenticated providers; an explicitly empty key path is keyless and cannot store authenticated credentials. For Legacy Mode set `BOOELUO_AI_MODE=legacy`, keep AI enabled and prepare its provider source and key files; retain the storage default until the desired plan is verified. Exported variables override dotenv settings.
 
 ### Prepare the provider source
 
@@ -891,7 +893,7 @@ YAML; nonzero import policies are rejected on redeploy/upgrade/restart.
 
 Before upgrading, back up the databases, original images, local configuration and secrets. Provider configuration and provider key files need a separate protected backup. See [Backup and restore](operations.md#backup-and-restore). Do not use `down -v`, volume removal or secret regeneration to troubleshoot a failed start.
 
-For the current dev revision, verify migrations 0028 through 0036 and the JetStream consumer on a disposable populated copy before upgrading any real library. See [Image deduplication, relationships, and job recovery](image-dedup-job-recovery.md) for migrations 0033–0036. Stop/drain older Processing roles before migrating; mixed-version workers are unsupported, especially across the exact-upload identity and receipt lifecycle changes. Settle/drain incompatible in-flight jobs before changing their served profile definitions. Keep old local settings and secrets, merge relevant new settings (the provider YAML is not a Managed Registry update), then use `make upgrade UPGRADE_CONFIRM=1` for a compatible recorded local installation or the full granular rebuild sequence for custom topologies, followed by `make verify`. The new migrate binary must provision the profiles/spaces and JetStream consumers before API/worker admission. `make ai-up` is for Legacy provider/key or Managed deployment-policy changes on an already compatible running stack, not a replacement for a cross-version upgrade. Refresh v5 uses existing v3 vision evidence and derivatives; it does not rerun Vision or upgrade historical v1/v2 snapshots. Use a supported new analysis/recovery path after verifying its prerequisites, not blind duplicate uploads. See [Testing](testing.md) for the separate live acceptance gates.
+Before upgrading to this revision, verify migrations 0028 through 0036 and the JetStream consumer on a disposable populated copy before upgrading any real library. See [Image deduplication, relationships, and job recovery](image-dedup-job-recovery.md) for migrations 0033–0036. Stop/drain older Processing roles before migrating; mixed-version workers are unsupported, especially across the exact-upload identity and receipt lifecycle changes. Settle/drain incompatible in-flight jobs before changing their served profile definitions. Keep old local settings and secrets, merge relevant new settings (the provider YAML is not a Managed Registry update), then use `make upgrade UPGRADE_CONFIRM=1` for a compatible recorded local installation or the full granular rebuild sequence for custom topologies, followed by `make verify`. The new migrate binary must provision the profiles/spaces and JetStream consumers before API/worker admission. `make ai-up` is for Legacy provider/key or Managed deployment-policy changes on an already compatible running stack, not a replacement for a cross-version upgrade. Refresh v5 uses existing v3 vision evidence and derivatives; it does not rerun Vision or upgrade historical v1/v2 snapshots. Use a supported new analysis/recovery path after verifying its prerequisites, not blind duplicate uploads. See [Testing](testing.md) for the separate live acceptance gates.
 
 <a id="7-documentation"></a>
 
