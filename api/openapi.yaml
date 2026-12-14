@@ -1903,6 +1903,14 @@ paths:
       operationId: getAssetRelationships
       tags: [assets]
       summary: Current revision image relationship candidates and evidence
+      description: |
+        Only authorized current endpoints. Graph-generated visual similarity is
+        filtered by its space's effective maximum raw distance before pagination.
+        Results are grouped by algorithm (including embedding space) and sorted
+        by raw distance within each space, then ID. Fingerprint relations retain
+        their original acceptance criteria. The after cursor identifies a row
+        in the current result ordering; refresh from the first page if a
+        generation or visibility change invalidates it.
       parameters:
         - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
         - {name: after, in: query, schema: {type: string, format: uuid}}
@@ -1910,7 +1918,7 @@ paths:
         - {name: type, in: query, schema: {type: string}}
       responses:
         '200':
-          description: Only authorized, current revision candidates; a candidate never causes deduplication.
+          description: Only authorized, current revision candidates; a candidate never causes deduplication. Graph evidence includes space_id, metric, raw_score, score_kind, rank and max_distance.
           content:
             application/json:
               schema:

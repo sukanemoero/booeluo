@@ -927,8 +927,8 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Rebuild and activate the directed top-K similarity generation of a space (admin)
-         * @description Bounded; human edges are never touched; the previous generation is retired atomically.
+         * Rebuild and activate the thresholded directed top-K similarity generation of a space (admin)
+         * @description Bounded; only neighbors with raw distance <= max_distance are retained. Omitted max_distance preserves the active space cutoff or uses a metric-appropriate default; human edges are never touched.
          */
         post: operations["rebuildSimilarity"];
         delete?: never;
@@ -5184,6 +5184,8 @@ export interface operations {
                 "application/json": {
                     space_id: string;
                     k: number;
+                    /** @description Maximum raw distance for this space; persisted with the generation. Negative values may be valid for inner product. */
+                    max_distance?: number;
                 };
             };
         };
