@@ -85,7 +85,7 @@ func (f *fakeKnowledge) RebuildSnapshot(context.Context, knowledge.Viewer, strin
 	return knowledge.RebuildResult{Snapshot: knowledge.SnapshotView{Content: []byte(`{}`)}}, f.err
 }
 
-func (f *fakeKnowledge) BuildSimilarity(context.Context, string, int) (string, int, error) {
+func (f *fakeKnowledge) BuildSimilarityWithDistance(context.Context, string, int, *float64) (string, int, error) {
 	return runID, 3, f.err
 }
 

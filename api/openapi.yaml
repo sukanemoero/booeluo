@@ -1453,8 +1453,13 @@ paths:
     post:
       tags: [knowledge]
       operationId: rebuildSimilarity
-      summary: Rebuild and activate the directed top-K similarity generation of a space (admin)
-      description: Bounded; human edges are never touched; the previous generation is retired atomically.
+      summary: Rebuild and activate the thresholded directed top-K similarity generation of a space (admin)
+      description: |
+        Bounded; only neighbors with raw distance <= max_distance are retained.
+        Omitted max_distance preserves the active space cutoff, or uses the
+        provisional cosine default 0.30 (equivalent unit-vector L2/inner-product
+        defaults). Unnormalized L2/inner-product require an explicit cutoff.
+        Human edges are never touched; the previous generation is retired atomically.
       requestBody:
         required: true
         content:
@@ -1466,6 +1471,9 @@ paths:
               properties:
                 space_id: {type: string}
                 k: {type: integer, minimum: 1, maximum: 50}
+                max_distance:
+                  type: number
+                  description: Maximum raw distance for this space; persisted with the generation. Negative values may be valid for inner product.
       responses:
         '200':
           description: Activated generation.

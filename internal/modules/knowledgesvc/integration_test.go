@@ -754,12 +754,13 @@ func TestGraphGenerationsNeighborhoodAndAtlas(t *testing.T) {
 		VALUES ($1, $2, 'user_related', 'human', 'admin') RETURNING id::text`, n0, n3).Scan(&human); err != nil {
 		t.Fatal(err)
 	}
-	g1, edges, err := e.facade.BuildSimilarity(e.ctx, "s4", 2)
+	wide := 2.0
+	g1, edges, err := e.facade.BuildSimilarityWithDistance(e.ctx, "s4", 2, &wide)
 	if err != nil || edges != 10 {
 		t.Fatalf("generation 1: %d %v", edges, err)
 	}
-	g2, _, err := e.facade.BuildSimilarity(e.ctx, "s4", 2)
-	if err != nil || g2 == g1 {
+	g2, preserved, err := e.facade.BuildSimilarity(e.ctx, "s4", 2)
+	if err != nil || g2 == g1 || preserved != edges {
 		t.Fatal(err)
 	}
 	var st1, st2, hs string
