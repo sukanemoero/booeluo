@@ -55,6 +55,59 @@ class NativeContract(unittest.TestCase):
         a.args = []
         return a
 
+    def test_version_with_make_global_options(self):
+        prefix = ["podman", "--env-file", "/dev/null",
+                  "-f", "deploy/compose.yaml", "-f", "deploy/compose.booru.yaml"]
+        for flags in ([], ["--short"]):
+            with patch.object(native, "execute") as execute, \
+                 patch.object(native, "Native") as adapter:
+                native.main(prefix + ["version"] + flags)
+                execute.assert_called_once_with(["podman", "compose", "version"] + flags)
+                adapter.assert_not_called()
+        with patch.object(native, "execute") as execute:
+            native.main(["podman", "version"])
+            execute.assert_called_once_with(["podman", "compose", "version"])
+
+    def test_deployment_gate_with_native_provider(self):
+        # Exercise the actual shell wrapper, Python CLI and preflight
+        # together. In particular, the gate appends version to the complete
+        # Compose prefix; the provider-only diagnostic does not exercise it.
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            engine = work / "podman"
+            engine.write_text("""#!/bin/sh
+case "$1" in
+  version|info|ps) exit 0 ;;
+  compose)
+    shift
+    case " $* " in
+      *" version "*) echo 'podman-compose version 1.6.0' ;;
+      *" config "*) printf 'name: booeluo-test\\nservices:\\n  api:\\n    image: test\\n' ;;
+      *) exit 99 ;;
+    esac
+    ;;
+  *) exit 99 ;;
+esac
+""")
+            engine.chmod(0o755)
+            provider = work / "podman-compose"
+            provider.write_text("#!/bin/sh\nexit 99\n")
+            provider.chmod(0o755)
+            compose = work / "compose.yaml"
+            compose.write_text("name: booeluo-test\nservices:\n  api:\n    image: test\n")
+            env = {"PATH": str(work) + os.pathsep + os.environ["PATH"],
+                   "HOME": str(work), "COMPOSE_PROVIDER": "podman-compose"}
+            result = subprocess.run(
+                ["bash", str(ROOT / "deploy/deployment-check.sh"),
+                 "native-regression", str(engine), "go", "none", "wait", "--",
+                 "bash", str(ROOT / "deploy/compose-compat.sh"), str(engine), "compose",
+                 "--env-file", "/dev/null", "-f", str(compose)],
+                env=env, cwd=ROOT, text=True, capture_output=True, timeout=30)
+            output = result.stdout + result.stderr
+            self.assertEqual(result.returncode, 0, output)
+            for step in ("CMP-001", "CMP-002", "CMP-003", "CMP-004"):
+                self.assertIn("[PASS] " + step, output)
+
     def test_model_normalization(self):
         m = model()
         self.assertEqual(m["name"], "booeluo-test")

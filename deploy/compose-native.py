@@ -560,8 +560,12 @@ class Native:
 def main(argv):
     require(len(argv) >= 2, "missing engine or Compose arguments")
     engine, args = argv[0], argv[1:]
-    if args in (["version"], ["version", "--short"]):
-        execute([engine, "compose"] + args)
+    # Make always includes global --env-file/-f options, even for the
+    # read-only version probe. Version needs no project or rendered model.
+    *_, command, options = split_global(args)
+    if command == "version":
+        require(options in ([], ["--short"]), "unsupported native version option")
+        execute([engine, "compose", "version"] + options)
         return
     Native(engine, args).dispatch()
 
