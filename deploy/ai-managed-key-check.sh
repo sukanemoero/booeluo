@@ -5,11 +5,19 @@ set -euo pipefail
 set +x
 export LC_ALL=C
 fail() { printf 'ai: managed master key: %s\n' "$*" >&2; exit 1; }
-[[ $# == 2 ]] || fail 'expected host key directory and configured container key path'
+[[ $# == 2 || $# == 3 ]] || fail 'expected host key directory, configured container key path and optional fresh-plan'
 dir=$1
 configured=$2
-# Keyless empty-registry startup remains valid.
-[[ -n "$configured" ]] || exit 0
+mode=${3:-check}
+case "$mode" in check|fresh-plan) ;; *) fail 'invalid validation mode';; esac
+# A deliberately keyless empty registry can start, but cannot store keys.
+if [[ -z "$configured" ]]; then
+  [[ $mode != fresh-plan ]] || echo 'install-plan: Managed AI is keyless; authenticated provider credentials cannot be stored.'
+  exit 0
+fi
+if [[ $mode == fresh-plan && $configured != /run/secrets/ai-managed/master.key ]]; then
+  fail 'guarded fresh install requires the standard master-key path (or explicit keyless mode); use the granular guide for a custom credential authority'
+fi
 case "$configured" in
   /run/secrets/ai-managed/*) name=${configured#/run/secrets/ai-managed/};;
   *)
@@ -20,9 +28,22 @@ esac
 # dedicated directory. Do not traverse links or arbitrary host paths.
 [[ "$name" =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]*$ ]] || fail 'expected a single filename under /run/secrets/ai-managed'
 key="$dir/$name"
-[[ -d "$dir" && ! -L "$dir" ]] || fail 'missing or symlinked managed key directory; run make ai-managed-key-init for a new registry'
+parent=$(dirname -- "$dir")
+[[ ! -L "$parent" && ! -L "$dir" ]] || fail 'symlinked secrets or managed key directory is not supported'
+if [[ -e "$parent" && ! -d "$parent" ]]; then fail 'secrets path is not a directory'; fi
+if [[ -e "$dir" && ! -d "$dir" ]]; then fail 'managed key path is not a directory'; fi
+if [[ $mode == fresh-plan && ! -e "$key" && ! -L "$key" ]]; then
+  command -v openssl >/dev/null || fail 'openssl is required to initialize a new master key'
+  if [[ -d "$dir" ]]; then
+    perms=$(stat -c %a -- "$dir")
+    (( (8#$perms & 0001) != 0 )) && [[ -w "$dir" && -x "$dir" ]] || fail 'managed key directory must be writable and traversable (normally mode 755)'
+  fi
+  echo 'install-plan: standard managed master key will be initialized create-only during guarded fresh install.'
+  exit 0
+fi
+[[ -d "$dir" ]] || fail 'missing managed key directory; restore the original key, or use make ai-managed-key-init-existing for a verified empty installed registry'
 [[ -f "$key" && ! -L "$key" && -s "$key" && -r "$key" ]] ||
-  fail 'missing, empty, unreadable or non-regular file; restore the original key or run make ai-managed-key-init for a new registry'
+  fail 'missing, empty, unreadable or non-regular file; restore the original key, or use make ai-managed-key-init-existing for a verified empty installed registry'
 mode=$(stat -c %a -- "$dir")
 (( (8#$mode & 0001) != 0 )) || fail 'key directory must be traversable by the container user (normally mode 755)'
 mode=$(stat -c %a -- "$key")

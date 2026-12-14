@@ -200,7 +200,7 @@ test-deployment: test-deployment-unit
 	BOOELUO_BOOTSTRAP_TEST_ENGINE=$(CONTAINER_ENGINE) $(GO) test -count=1 ./tests/bootstrap/...
 	$(MAKE) compose-config
 
-# Full local-library lifecycle and verified upload; Docker gate for now.
+# Full local-library lifecycle and verified upload; both supported engines.
 test-deployment-stack:
 	CONTAINER_ENGINE=$(CONTAINER_ENGINE) bash tests/deployment/live-stack.sh
 
@@ -501,7 +501,7 @@ ai-preflight:
 	  [ -n "$$(find "$$f" -maxdepth 0 -perm -004)" ] || echo "ai: warning: $$f is not readable by the container user (UID 65532): chmod 644 '$$f'" >&2; \
 	done; fi
 
-.PHONY: ai-managed-directory ai-managed-key-init ai-managed-key-check
+.PHONY: ai-managed-directory ai-managed-key-init ai-managed-key-check ai-managed-key-init-existing
 ai-managed-directory:
 	@d='$(SECRETS_DIR)/ai-managed'; test ! -L "$$d" || { echo 'Refusing symlinked managed key directory' >&2; exit 1; }; if [ ! -d "$$d" ]; then mkdir "$$d" && chmod 755 "$$d"; fi
 
@@ -514,6 +514,7 @@ ai-managed-key-init: application-secrets-init
 	  umask 077; tmp=$$(mktemp "$$d/.key.XXXXXX"); trap 'rm -f "$$tmp"' EXIT HUP INT TERM; \
 	  openssl rand -base64 32 > "$$tmp"; chmod 444 "$$tmp"; ln -T -- "$$tmp" "$$f"; \
 	  echo 'created managed master key; store a protected backup before use'
+	@bash deploy/ai-managed-key-check.sh '$(SECRETS_DIR)/ai-managed' /run/secrets/ai-managed/master.key
 
 # The migrate role deliberately does not mount the credential authority.
 # Check the standard host bind before replacing any execution role.
@@ -521,6 +522,27 @@ ai-managed-key-check:
 ifeq ($(AI_MODE),managed)
 	@bash deploy/ai-managed-key-check.sh '$(SECRETS_DIR)/ai-managed' '$(AI_MASTER_KEY_PATH)'
 endif
+
+# Explicit first enable on an already installed, compatible local library.
+# Check the actual application database, not merely the active release pointer.
+# Never infer that missing ciphertext authority can be replaced. The one-shot
+# process neither starts workers nor calls providers. A lost key fails closed.
+ai-managed-key-init-existing: ai-require-enabled
+	@test '$(AI_MODE)' = managed && test '$(AI_MASTER_KEY_PATH)' = /run/secrets/ai-managed/master.key || { echo 'ai: first enable requires Managed mode and the standard master-key path' >&2; exit 1; }
+	$(GATE_AI)
+	@test -f '$(BOOTSTRAP_STATE)' || { echo 'ai: use guarded install for a fresh library; recorded installed library required here' >&2; exit 1; }
+	@$(MAKE) library-guard GUARD_MODE=existing
+	@$(MAKE) bootstrap-check
+	@$(MAKE) ai-require-secrets
+	@$(MAKE) ai-managed-directory
+	@set -eu; key='$(SECRETS_DIR)/ai-managed/master.key'; \
+	  if [ -e "$$key" ] || [ -L "$$key" ]; then $(MAKE) ai-managed-key-check; \
+	  else \
+	    COMPOSE_PROFILES='$(UP_PROFILES)' $(BIND_FILES) api -- $(COMPOSE); \
+	    state=$$(COMPOSE_PROFILES='$(UP_PROFILES)' $(COMPOSE) run --build --rm --no-deps -T -e BOOELUO_PROVIDERS_MANAGED_CREDENTIAL_KEY_FILE= api -ai-import=key-init-check); \
+	    test "$$state" = uninitialized || { echo 'ai: cannot prove unused credential authority; refusing initialization' >&2; exit 1; }; \
+	    $(MAKE) ai-managed-key-init; \
+	  fi
 
 ai-check: ai-require-file ai-require-secrets ai-managed-key-check
 	@COMPOSE_PROFILES='$(UP_PROFILES)' $(BIND_FILES) migrate -- $(AI_COMPOSE)
@@ -608,6 +630,7 @@ ai-up: ai-require-enabled
 	$(check-ai-import-mode)
 	$(GATE_AI)
 	$(if $(BOOTSTRAP_RECORDED),@$(MAKE) bootstrap-check)
+	@$(MAKE) ai-managed-key-check
 	@$(MAKE) ai-preflight
 	@$(MAKE) ai-check
 	# Apply AI state explicitly on the running infrastructure, before recreating roles.

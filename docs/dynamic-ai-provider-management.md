@@ -86,10 +86,11 @@ For an existing **disposable** complete Processing/Booru deployment:
    commented example in deploy/config/booeluo.compose.yaml shows the shape.
    Deny all destinations by default. Review exact approved upstreams.
 3. Optional for unauthenticated allowed providers: no credential key file.
-   For authenticated providers, explicitly run make ai-managed-key-init,
-   securely back up its key, and set
-   BOOELUO_AI_MASTER_KEY_FILE=/run/secrets/ai-managed/master.key in .env.
-   This command never replaces an existing key. Losing that key makes
+   For authenticated providers, set
+   BOOELUO_AI_MASTER_KEY_FILE=/run/secrets/ai-managed/master.key in .env,
+   explicitly run `make ai-managed-key-init-existing` on the installed local
+   library, and securely back up its key. This command verifies unused DB
+   credential authority before generating a missing key and never replaces an existing key. Losing that key makes
    encrypted credentials unrecoverable. Never include it in ordinary
    configuration exports, logs or an unprotected backup.
 4. Run `make ai-up` (or `make up` for the complete installed library). It invokes the static `ai-check` internally. If a master-key path in the standard
@@ -99,8 +100,9 @@ For an existing **disposable** complete Processing/Booru deployment:
    A custom mount/path remains the operator's responsibility; no host check
    proves container UID, SELinux or actual mount access. Startup applies
    additive migrations/accounts and recreates the roles.
-   For a fresh full deployment, complete the existing bootstrap and
-   storage/Booru prerequisites first, then make compose-up.
+   For a fresh bundled deployment use the standard `make install` procedure
+   in installation.md; it initializes the configured standard key and starts
+   storage before AI.
 5. With an admin credential, create Connection, Model, Profile and optional
    Strategy drafts. Set credentials through the write-only credential route.
    Validate, then PATCH bindings/defaults, validate the candidate revision,
@@ -186,13 +188,15 @@ Initial import is an invocation-scoped Make option, `IMPORT_AI=1` (default
 `IMPORT_AI` is not read from dotenv either. Retain the original `deploy/config/providers.yaml` and
 the key files under `deploy/secrets/ai/` (or their existing overridden paths).
 The Managed dotenv template enables the standard master-key path. The guarded
-fresh installer requires it when `IMPORT_AI=1` and initializes it create-only.
-A missing path fails the read-only plan before bootstrap; a malformed existing
-key is never replaced. For an existing empty
-registry, initialize the key explicitly once with `make ai-managed-key-init`
-and back it up. Never regenerate a missing key for an existing credential
-authority; restore the original. Existing-library preflight checks the key
-before planned downtime.
+fresh installer requires it when `IMPORT_AI=1` and initializes a configured standard key create-only even without import.
+The read-only plan refuses malformed existing keys before bootstrap. Explicit
+keyless mode is supported only without import and cannot store authenticated
+provider credentials. For an already installed compatible local library,
+`make ai-managed-key-init-existing` queries the effective migrated database
+and initializes only if credential authority, credential and audit tables are
+empty; then run `make ai-up`. Keep a protected backup. Never regenerate a lost
+key for an initialized authority; restore the original. Existing-library
+preflight checks the key before planned downtime.
 
 | Command | Operator contract |
 |---|---|
@@ -201,7 +205,8 @@ before planned downtime.
 | `make up IMPORT_AI=1` / `make ai-up IMPORT_AI=1` | Explicit initial v2 import after matching Managed roles start |
 | `make redeploy` | Rebuild/restart compatible recorded library without removing volumes |
 | `make upgrade UPGRADE_CONFIRM=1` | Reviewed cross-version upgrade after backup/drain |
-| `make ai-up` | Targeted AI preflight, migration and recreation; includes static check |
+| `make ai-managed-key-init-existing` | Explicit first enable on a recorded local library; verifies no credential authority/history before creating a missing standard key; preserves and validates existing key |
+| `make ai-up` | Targeted AI preflight, migration and recreation; includes static check; never initializes a missing key |
 | `make ai-import-check` | Read-only check of the mounted source, credential authority, exact import plan and candidate compatibility on a compatible migrated database; no provider requests |
 | `make ai-import` | On a running matching managed stack, create/resume the initial candidate and publish it |
 | `make ai-status` | DB-owned active/draft, current role observations and first 100 native budget accounts; cursor if more |

@@ -73,6 +73,7 @@ help:
 	  '  redeploy / upgrade UPGRADE_CONFIRM=1 (checked-out revision; no Git fetch or import)' \
 	  '  bootstrap / compose-up / booru-up / ingestion-up / metadata-up / ai-up' \
 	  '  ai-up / ai-status / ai-down (AI-only lifecycle on an installed library)' \
+	  '  ai-managed-key-init-existing (explicit first enable after storage-only installation; DB authority check)' \
 	  '  ai-import (initial release; optional AI_IMPORT_DRAFT_ONLY=1 or AI_IMPORT_REVIEW=...)' \
 	  '  ai-import-check (mounted source/authority and candidate preflight; no inference)' \
 	  '  ai-import-preview (optional read-only preview)' \

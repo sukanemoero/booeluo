@@ -27,11 +27,18 @@ const legacyImportSecrets="/run/secrets/ai"
 // workers, provider clients, migrations or background provider tests.
 func runLegacyImport(ctx context.Context,cfg *config.Config,mode,review string,out io.Writer)error{
 	if !cfg.ProvidersEnabled()||!cfg.Providers.Managed.Enabled{return errors.New("managed AI must be enabled")}
-	if (mode=="check"||mode=="preview"||mode=="state"||mode=="status")&&review!=""{return errors.New("review ID is import-only")}
+	if (mode=="check"||mode=="preview"||mode=="state"||mode=="status"||mode=="key-init-check")&&review!=""{return errors.New("review ID is import-only")}
 	ctx,cancel:=context.WithTimeout(ctx,3*time.Minute);defer cancel()
 	pc,err:=postgres.PoolConfig(cfg.Postgres,"booeluo-ai-import")
 	if err!=nil{return errors.New("database configuration unavailable")}
 	pool,err:=pgxpool.NewWithConfig(ctx,pc);if err!=nil{return errors.New("database connection unavailable")};defer pool.Close()
+	if mode=="key-init-check" {
+		unused,err:=postgres.AIRegistryCredentialAuthorityUnused(ctx,pool)
+		if err!=nil{return errors.New("cannot verify credential authority state; check database connectivity and migrations")}
+		if !unused{return errors.New("credential authority has been initialized; restore the original master key")}
+		_,err=fmt.Fprintln(out,"uninitialized")
+		return err
+	}
 	enc:=json.NewEncoder(out);enc.SetIndent("","  ")
 	if mode=="state"||mode=="status"{
 		store:=postgres.NewAIRegistryReleaseStore(pool)

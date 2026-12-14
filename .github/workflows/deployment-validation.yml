@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
   push:
     branches: [dev, fix/deployment-stability]
-    paths: ['Makefile', 'Dockerfile', '.dockerignore', 'go.mod', 'go.sum', 'cmd/**', 'internal/**', 'deploy/**', 'tests/**', 'testdata/**', 'api/**', '.github/workflows/deployment-validation.yml']
+    paths: ['Makefile', 'Dockerfile', '.dockerignore', 'go.mod', 'go.sum', 'cmd/**', 'internal/**', 'deploy/**', 'tests/**', 'testdata/**', 'api/**', 'docs/installation.md', 'docs/dynamic-ai-provider-management.md', '.github/workflows/deployment-validation.yml']
   pull_request:
-    paths: ['Makefile', 'Dockerfile', '.dockerignore', 'go.mod', 'go.sum', 'cmd/**', 'internal/**', 'deploy/**', 'tests/**', 'testdata/**', 'api/**', '.github/workflows/deployment-validation.yml']
+    paths: ['Makefile', 'Dockerfile', '.dockerignore', 'go.mod', 'go.sum', 'cmd/**', 'internal/**', 'deploy/**', 'tests/**', 'testdata/**', 'api/**', 'docs/installation.md', 'docs/dynamic-ai-provider-management.md', '.github/workflows/deployment-validation.yml']
 
 permissions:
   contents: read
@@ -69,24 +69,66 @@ jobs:
         run: make test-deployment-live
       # Ubuntu hosted runners are not SELinux Enforcing evidence.
 
-  docker-stack:
-    name: Docker full library lifecycle
+  library-stack:
+    name: ${{ matrix.engine }} / ${{ matrix.scenario }} / PG${{ matrix.pg }}
     runs-on: ubuntu-24.04
     timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - engine: docker
+            scenario: storage-to-managed
+            pg: '1'
+          - engine: podman
+            scenario: storage-to-managed
+            pg: '1'
+          - engine: docker
+            scenario: managed
+            pg: '1'
+          - engine: podman
+            scenario: managed
+            pg: '1'
+          - engine: docker
+            scenario: managed
+            pg: '2'
+          - engine: podman
+            scenario: managed
+            pg: '2'
     env:
-      CONTAINER_ENGINE: docker
-      BOOELUO_AI_ENABLED: 'false'
+      CONTAINER_ENGINE: ${{ matrix.engine }}
+      DEPLOY_LIVE_AI_SCENARIO: ${{ matrix.scenario }}
+      DEPLOY_LIVE_POSTGRES_INSTANCES: ${{ matrix.pg }}
       GIT_DEFAULT_HASH: sha256
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Verify Docker Compose and Buildx
+      - name: Prepare rootless Podman and its Compose provider
+        if: matrix.engine == 'podman'
+        shell: bash
         run: |
-          docker version
-          docker compose version
-          docker buildx version
-          command -v jq curl python3
-      - name: Build, install, scan/store fixture, verify metadata and restart
-        run: make test-deployment-stack CONTAINER_ENGINE=docker
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y podman uidmap slirp4netns fuse-overlayfs
+          uid=$(id -u)
+          sudo loginctl enable-linger "$USER"
+          sudo systemctl start "user@$uid.service"
+          export XDG_RUNTIME_DIR="/run/user/$uid"
+          export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+          systemctl --user enable --now podman.socket
+          provider=$(docker info --format '{{json .ClientInfo.Plugins}}' | jq -er '.[] | select(.Name == "compose") | .Path')
+          test -x "$provider"
+          export PODMAN_COMPOSE_PROVIDER="$provider"
+          test "$(podman info --format '{{.Host.Security.Rootless}}')" = true
+          printf 'XDG_RUNTIME_DIR=%s\nDBUS_SESSION_BUS_ADDRESS=%s\nPODMAN_COMPOSE_PROVIDER=%s\n' "$XDG_RUNTIME_DIR" "$DBUS_SESSION_BUS_ADDRESS" "$provider" >> "$GITHUB_ENV"
+      - name: Verify selected engine and Compose provider
+        run: |
+          "$CONTAINER_ENGINE" version
+          "$CONTAINER_ENGINE" info >/dev/null
+          "$CONTAINER_ENGINE" compose version
+          if [ "$CONTAINER_ENGINE" = docker ]; then docker buildx version; fi
+          command -v jq curl python3 openssl
+      - name: Doctor, install plan, install, scan/store, AI key lifecycle and restart
+        run: make test-deployment-stack
       # Paid providers, backup/restore and SELinux acceptance remain separate.

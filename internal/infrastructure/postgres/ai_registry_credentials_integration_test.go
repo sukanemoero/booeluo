@@ -13,6 +13,9 @@ import (
 func TestIntegrationAIRegistryCredentials(t *testing.T){
 	pool:=migratedPool(t)
 	ctx:=testCtx(t)
+	if unused, err := AIRegistryCredentialAuthorityUnused(ctx, pool); err != nil || !unused {
+		t.Fatalf("new authority: unused=%v err=%v", unused, err)
+	}
 	if _,err:=pool.Exec(ctx,"INSERT INTO budget_accounts(id,cap_usd,smoke_cap_usd,max_attempts) VALUES('test-key',0,0,1)");err!=nil{t.Fatal(err)}
 	d:=NewAIRegistryDraftStore(pool)
 	m:=airegistry.Mutation{Actor:"admin",RequestID:"test-request"}
@@ -35,4 +38,7 @@ func TestIntegrationAIRegistryCredentials(t *testing.T){
 	if _,err:=s.RevokeCredential(ctx,ref,2,m);err!=nil{t.Fatal(err)}
 	if _,_,err:=s.ResolveCredential(ctx,ref);!errors.Is(err,airegistry.ErrCredentialRevoked){t.Fatalf("revoked resolve: %v",err)}
 	if err:=d.DeleteDraft(ctx,airegistry.Connections,ref.ID,1,m);err!=nil{t.Fatal(err)}
+	if unused, err := AIRegistryCredentialAuthorityUnused(ctx, pool); err != nil || unused {
+		t.Fatalf("revoked authority must remain initialized: unused=%v err=%v", unused, err)
+	}
 }

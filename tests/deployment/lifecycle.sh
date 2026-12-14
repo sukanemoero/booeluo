@@ -6,7 +6,7 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/booeluo-lifecycle-unit.XXXXXX")
 trap 'rm -rf -- "$work"' EXIT
 cd "$work"
 mkdir deploy secrets
-cp "$root/deploy/lifecycle.mk" "$root/deploy/lifecycle-guard.sh" "$root/deploy/secret-files.sh" "$root/deploy/deployment-check.mk" "$root/deploy/deployment-check.sh" "$root/deploy/lifecycle-control.sh" "$root/deploy/compose-model.sh" deploy/
+cp "$root/deploy/lifecycle.mk" "$root/deploy/lifecycle-guard.sh" "$root/deploy/secret-files.sh" "$root/deploy/deployment-check.mk" "$root/deploy/deployment-check.sh" "$root/deploy/lifecycle-control.sh" "$root/deploy/compose-model.sh" "$root/deploy/ai-managed-key-check.sh" deploy/
 cp "$root/go.mod" "$root/go.sum" "$root/Dockerfile" .
 chmod 700 secrets
 for n in postgres_password postgres_migrator_password postgres_app_password nats_password api_admin_token api_client_token moebooru_service_api_key moebooru_owner_password; do
@@ -41,14 +41,15 @@ RECORDED_PROFILES := $(shell if test -f state; then sed -n 's/^profiles=//p' sta
 COMPOSE_PROFILES := $(RECORDED_PROFILES)
 BOORU_DB_SERVER ?= postgres
 BOORU_COMPOSE = $(CONTAINER_ENGINE) compose
+COMPOSE = $(CONTAINER_ENGINE) compose
 SECRET_FILES = bash deploy/secret-files.sh
 CORE_REQUIRED_SECRETS = postgres_password postgres_migrator_password postgres_app_password nats_password
 DEPLOY_APP_SECRETS = api_admin_token api_client_token moebooru_service_api_key
 BOORU_SECRETS = moebooru_service_api_key moebooru_owner_password
 comma := ,
 IMPORT_AI ?= 0
-.PHONY: ai-import-source-check ai-managed-key-init ai-managed-key-check ai-status
-ai-import-source-check ai-managed-key-init ai-managed-key-check ai-status:
+.PHONY: ai-import-source-check ai-managed-key-init ai-managed-key-check ai-status ai-require-file
+ai-import-source-check ai-managed-key-init ai-managed-key-check ai-status ai-require-file:
 	@printf 'target %s\n' '$@' >> "$$FAKE_LOG"
 .PHONY: bootstrap bootstrap-plan booru-plan application-secrets-init booru-secrets-init booru-image booru-provision core-up booru-up ingestion-up metadata-up ai-up bootstrap-check booru-image-check ingestion-check metadata-check
 bootstrap bootstrap-plan booru-plan application-secrets-init booru-secrets-init booru-image booru-provision core-up booru-up ingestion-up metadata-up ai-up bootstrap-check booru-image-check ingestion-check metadata-check:
@@ -92,6 +93,23 @@ jq '.volumes.staging.name="some-other-library"' good-model > "$FAKE_MODEL"
 bad install INSTALL_CONFIRM=1
 no_targets
 cp good-model "$FAKE_MODEL"
+standard_key=/run/secrets/ai-managed/master.key
+ok install-plan AI_ON=true AI_MODE=managed AI_MASTER_KEY_PATH="$standard_key"
+grep -Fq 'will be initialized create-only' output || fail 'missing normal managed key plan'
+[[ ! -e secrets/ai-managed ]] || fail 'read-only plan created key directory'
+ok -j4 install INSTALL_CONFIRM=1 AI_ON=true AI_MODE=managed AI_MASTER_KEY_PATH="$standard_key"
+seq_targets 'bootstrap-plan booru-plan bootstrap application-secrets-init ai-managed-key-init ai-managed-key-check booru-secrets-init booru-image booru-provision core-up booru-up ingestion-up metadata-up ai-up'
+mkdir -m 755 secrets/ai-managed
+printf 'invalid\n' >secrets/ai-managed/master.key
+chmod 444 secrets/ai-managed/master.key
+bad install-plan AI_ON=true AI_MODE=managed AI_MASTER_KEY_PATH="$standard_key"
+no_targets
+bad install INSTALL_CONFIRM=1 AI_ON=true AI_MODE=managed AI_MASTER_KEY_PATH="$standard_key"
+no_targets
+rm secrets/ai-managed/master.key
+rmdir secrets/ai-managed
+bad install-plan AI_ON=true AI_MODE=managed AI_MASTER_KEY_PATH=/custom/key
+no_targets
 ok -j4 install INSTALL_CONFIRM=1 AI_ON=true
 seq_targets 'bootstrap-plan booru-plan bootstrap application-secrets-init booru-secrets-init booru-image booru-provision core-up booru-up ingestion-up metadata-up ai-up'
 bad install INSTALL_CONFIRM=1 IMPORT_AI=1 AI_ON=true AI_MODE=legacy
@@ -104,7 +122,7 @@ no_targets
 ok install-plan IMPORT_AI=1 AI_ON=true AI_MODE=managed AI_MASTER_KEY_PATH=/run/secrets/ai-managed/master.key
 seq_targets 'ai-import-source-check bootstrap-plan booru-plan'
 ok install INSTALL_CONFIRM=1 IMPORT_AI=1 AI_ON=true AI_MODE=managed AI_MASTER_KEY_PATH=/run/secrets/ai-managed/master.key
-seq_targets 'ai-import-source-check bootstrap-plan booru-plan bootstrap application-secrets-init ai-managed-key-init booru-secrets-init booru-image booru-provision core-up booru-up ingestion-up metadata-up ai-up'
+seq_targets 'ai-import-source-check bootstrap-plan booru-plan bootstrap application-secrets-init ai-managed-key-init ai-managed-key-check booru-secrets-init booru-image booru-provision core-up booru-up ingestion-up metadata-up ai-up'
 grep -qx 'import core-up 0' log || fail 'import flag leaked into core startup'
 grep -qx 'import ai-up 1' log || fail 'import flag lost before AI startup'
 FAKE_FAIL_TARGET=booru-up bad install INSTALL_CONFIRM=1 AI_ON=true

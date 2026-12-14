@@ -27,9 +27,10 @@ cat > "$engine" <<'FAKE'
 set -eu
 # Read-only diagnostics are covered by deployment-check.sh; preserve the
 # operation log below for the original mutation/order assertions.
-case "$1" in version|info) exit 0;; esac
+case "$1" in version|info) exit 0;; volume) [[ "$2" == inspect ]]; exit;; esac
 case " $* " in
   *" version "*|*" config --quiet "*|*" ps -a "*) exit 0;;
+  *" config --format json "*) printf '%s\n' '{"name":"booeluo-runtime-unit","services":{},"volumes":{"staging":{"name":"booeluo-runtime-unit_staging"},"moebooru-data":{"name":"booeluo-runtime-unit_moebooru-data"}}}'; exit 0;;
   *" up --help "*) printf '%s\n' '  --wait   Wait' '  --wait-timeout int'; exit 0;;
 esac
 printf '%s profiles=%s\n' "$*" "${COMPOSE_PROFILES:-}" >> "$FAKE_LOG"
@@ -46,6 +47,10 @@ for arg in "$@"; do
       if [[ "$*" == *'migrate -ai-check' ]]; then
         [[ "$ai" == true ]] || exit 99
         [[ "${FAKE_CATALOG:-ok}" == ok ]] || { echo 'fake invalid provider catalog' >&2; exit 3; }
+      elif [[ "$*" == *'-ai-import=key-init-check'* ]]; then
+        [[ "$ai" == true && "$*" == *'BOOELUO_PROVIDERS_MANAGED_CREDENTIAL_KEY_FILE='* ]] || exit 99
+        [[ "${FAKE_KEY_STATE:-uninitialized}" != error ]] || exit 3
+        printf '%s\n' "${FAKE_KEY_STATE:-uninitialized}"
       elif [[ "$*" == *'-ai-import=state'* ]]; then
         [[ "$ai" == true && "$*" != *deploy/compose.ai-import.yaml* ]] || exit 99
         printf '%s\n' "${FAKE_REGISTRY:-active}"
@@ -92,7 +97,7 @@ mk() {
     FAKE_AI_UP="${FAKE_AI_UP:-ok}" FAKE_CORE_UP="${FAKE_CORE_UP:-ok}" \
     FAKE_STOP="${FAKE_STOP:-ok}" FAKE_FEATURE="${FAKE_FEATURE:-ok}" \
     FAKE_REGISTRY="${FAKE_REGISTRY:-active}" FAKE_IMPORT="${FAKE_IMPORT:-ok}" \
-    FAKE_IMPORT_CHECK="${FAKE_IMPORT_CHECK:-ok}" \
+    FAKE_IMPORT_CHECK="${FAKE_IMPORT_CHECK:-ok}" FAKE_KEY_STATE="${FAKE_KEY_STATE:-uninitialized}" \
     BOOELUO_SECRETS_DIR="$secrets" BOOELUO_BOOTSTRAP_STATE="$work/no-state" \
     BOOELUO_AI_ENABLED=true BOOELUO_AI_CONFIG_FILE="$provider" \
     COMPOSE_PROJECT_NAME=booeluo-runtime-unit \
@@ -237,5 +242,27 @@ absent 'compose.ai.yaml' "$log"
 FAKE_FEATURE=bad expect_failure metadata-check
 contains 'exec -T worker-metadata /app -feature-check' "$log"
 absent ' up ' "$log"
+# Existing-library first-enable uses an explicit authoritative probe, not the
+# active release pointer. The fake engine exercises success, refusal and a
+# database error; the integration test covers the real database query.
+key="$secrets/ai-managed/master.key"
+state="$work/state"
+printf 'version=1\nproject=booeluo-runtime-unit\nsecrets_dir=%s\nprofiles=bundled-postgres,bundled-nats\n' "$secrets" > "$state"
+key_args=(BOOELUO_AI_MODE=managed BOOELUO_AI_MASTER_KEY_FILE=/run/secrets/ai-managed/master.key "BOOELUO_BOOTSTRAP_STATE=$state" BOOTSTRAP=true)
+[[ ! -e "$key" ]] || fail 'keyless startup created a key'
+FAKE_KEY_STATE=initialized expect_failure ai-managed-key-init-existing "${key_args[@]}"
+contains '-ai-import=key-init-check' "$log"
+[[ ! -e "$key" ]] || fail 'initialized authority was given a new key'
+FAKE_KEY_STATE=error expect_failure ai-managed-key-init-existing "${key_args[@]}"
+[[ ! -e "$key" ]] || fail 'database failure generated a key'
+expect_failure ai-up "${key_args[@]}"
+[[ ! -e "$key" ]] || fail 'ordinary AI startup generated a key'
+expect_success ai-managed-key-init-existing "${key_args[@]}"
+contains '-ai-import=key-init-check' "$log"
+[[ -s "$key" && $(stat -c %a "$key") == 444 ]] || fail 'first enable did not initialize valid key'
+key_hash=$(sha256sum <"$key")
+FAKE_KEY_STATE=error expect_success ai-managed-key-init-existing "${key_args[@]}"
+absent '-ai-import=key-init-check' "$log"
+[[ $(sha256sum <"$key") == "$key_hash" ]] || fail 'first enable replaced existing key'
 [[ $(digest) == "$before" ]] || fail 'a credential changed'
 printf '%s\n' 'runtime-startup: all orchestration checks passed (fake engine; no containers started)'

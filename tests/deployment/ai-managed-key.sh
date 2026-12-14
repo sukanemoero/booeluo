@@ -25,6 +25,8 @@ reject() {
 }
 reject
 mk ai-managed-key-check BOOELUO_AI_MASTER_KEY_FILE=
+bash deploy/ai-managed-key-check.sh "$secrets/ai-managed" /run/secrets/ai-managed/master.key fresh-plan
+[[ ! -e "$secrets" ]]
 mk ai-managed-key-init
 [[ -s "$key" && $(stat -c %a "$key") == 444 && $(stat -c %s "$key") == 45 ]]
 [[ $(stat -c %a "$secrets") == 700 ]]
@@ -41,8 +43,9 @@ chmod 644 "$key"
 printf 'invalid\n' > "$key"
 chmod 444 "$key"
 reject
-mk ai-managed-key-init
+if mk ai-managed-key-init > "$work/error" 2>&1; then echo 'invalid existing key accepted by initializer' >&2; exit 1; fi
 reject
+if bash deploy/ai-managed-key-check.sh "$secrets/ai-managed" /run/secrets/ai-managed/master.key fresh-plan; then echo 'invalid existing key accepted by fresh plan' >&2; exit 1; fi
 # A symlink is not a valid built-in key source.
 rm -- "$key"
 ln -s "$work/original" "$key"

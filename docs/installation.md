@@ -6,7 +6,7 @@ Install and configure booeluo with Docker or Podman. This `dev` guide covers the
 
 - Linux x86_64, approximately 8 GB of RAM or more, and sufficient disk space for images and containers.
 - Docker with Docker Compose v2.20.2 or later and Buildx, or Podman with Docker Compose v2.20.2 or later as the Compose provider.
-- Git, GNU Make, Bash 4+, curl, jq and vi. The API examples in [Getting Started](started.md) additionally use file; use curl 7.76 or later for `--fail-with-body`. The lifecycle commands use jq to inspect the effective Compose model without printing it.
+- Git, GNU Make, Bash 4+, curl, jq, OpenSSL and vi. The API examples in [Getting Started](started.md) additionally use file; use curl 7.76 or later for `--fail-with-body`. The lifecycle commands use jq to inspect the effective Compose model without printing it.
 
 PostgreSQL, NATS JetStream and Moebooru are provided by the container stack. A separate database installation, Go, Python and frontend build tools are not required for this guide.
 
@@ -527,12 +527,19 @@ For a **new** project using the bundled PostgreSQL and NATS servers, a local Moe
 
 ```bash
 # Use the engine already selected in deploy/.env (or an explicit override).
-make doctor
+make doctor POSTGRES_INSTANCES=1 NATS_INSTANCES=1 &&
 make install-plan POSTGRES_INSTANCES=1 NATS_INSTANCES=1
-# Only after reviewing the plan (same environment, project and counts):
-make install INSTALL_CONFIRM=1 POSTGRES_INSTANCES=1 NATS_INSTANCES=1
+```
+
+Stop on any error. Only after reviewing a successful plan (same environment,
+project and counts), run:
+
+```bash
+make install INSTALL_CONFIRM=1 POSTGRES_INSTANCES=1 NATS_INSTANCES=1 &&
 make verify
 ```
+
+For the default Managed Mode, no legacy provider YAML or provider key files are needed to start an empty Registry. `doctor` and `install-plan` report the effective AI mode and credential-authority prerequisite. The standard configured master key is initialized and validated automatically during a guarded fresh install, even without `IMPORT_AI=1`; an invalid existing key is refused before bootstrap. An intentionally empty master-key path is keyless and cannot store authenticated provider credentials. Storage-only installs do not initialize the AI key. Do not run the granular steps or `make ai-up` again after a successful standard install.
 
 For Managed Mode with a reviewed v2 YAML and key files prepared, add
 `IMPORT_AI=1` to both `install-plan` and `install` above. The read-only plan checks source-path presence and the standard master-key path;
@@ -543,7 +550,7 @@ compatibility without provider requests or registry writes. Publication follows
 healthy role startup. Without the argument an empty Registry stays unconfigured.
 Do not repeat the argument for ordinary restarts/redeploys/upgrades.
 
-Use `POSTGRES_INSTANCES=2` in both commands for separate local database servers. The installer requires a new project, no recorded state or existing project resources, the standard local Booru database configuration and project-owned volumes. It explicitly provisions the two databases, creates missing credentials add-only, builds the images and starts the storage chain before optional AI. For the recommended v6 setup, keep AI enabled after preparing the provider file and keys. The installer starts the core/storage chain before AI; an intentional storage-only smoke test must use the storage-only default and no transfer approval. A scanner with unavailable/stale signatures can make `make verify` fail while the worker process stays healthy; resolve it without weakening the upload gate.
+Use `POSTGRES_INSTANCES=2` in both commands for separate local database servers. The installer requires a new project, no recorded state or existing project resources, the standard local Booru database configuration and project-owned volumes. It explicitly provisions the two databases, creates missing credentials add-only, builds the images and starts the storage chain before optional AI. For Managed Mode an empty registry needs no provider source; prepare a reviewed provider file and keys only for explicit initial import or Legacy Mode. The installer starts the core/storage chain before AI; an intentional storage-only smoke test must use the storage-only default and no transfer approval. A scanner with unavailable/stale signatures can make `make verify` fail while the worker process stays healthy; resolve it without weakening the upload gate.
 
 If any step fails, preserve the state, volumes and secrets and use the granular recovery procedure; do not rerun `install` over the resulting partial installation. For external services, custom Compose commands/overrides, legacy role adoption or other advanced topologies use the granular instructions. Never run multiple lifecycle mutations concurrently. Select a dedicated secrets directory for each project. `make up` is the subsequent startup command for a fully installed, recorded library; it never creates database roles.
 
@@ -557,17 +564,23 @@ make bootstrap POSTGRES_INSTANCES=1 NATS_INSTANCES=1
 
 Use the same counts in both commands. The topology is recorded in `deploy/.bootstrap-state`. Do not delete it to change the server layout. If the first bootstrap fails after creating volumes but before writing state, fix the reported cause and review the [interrupted first bootstrap recovery](operations.md#interrupted-first-bootstrap). The explicit `make bootstrap-recover` target restarts the selected local infrastructure and provisions missing Processing roles without resetting data or adopting a legacy owner.
 
-The infrastructure-only `bootstrap` command never creates or replaces an AI credential authority. For a genuinely new, empty Managed registry using the standard master-key path, run `make ai-managed-key-init` once before application startup, then protect a backup of that key. For an existing registry restore the original key if missing; never initialize a replacement. The guarded `make install` path above performs the new-library initialization automatically.
+The infrastructure-only `bootstrap` command never creates or replaces an AI credential authority. For a genuinely new, empty Managed registry using the standard master-key path, run `make ai-managed-key-init` once before application startup, then protect a backup of that key. For an already installed local library use the database-checked first-enable procedure below; restore an original key if the authority was initialized. The guarded `make install` path above performs the new-library initialization automatically.
 
 External PostgreSQL requires explicit [Processing database provisioning](operations.md#processing-database-roles) before `make compose-up`, and the corresponding [Moebooru database provisioning](booru.md#database-provisioning-and-privileges) before starting Moebooru.
 
-### AI configuration check
+### Existing installation: first enable or AI configuration changes
 
-AI startup runs its static precheck automatically; `make ai-check` remains an optional diagnostic. On an already installed, compatible and running stack, check and apply the AI configuration:
+Skip this subsection during the granular first installation; complete the storage chain below first. AI startup runs its static precheck automatically; `make ai-check` remains an optional diagnostic. This section is for an already installed, compatible and running storage stack, not a second step after the standard installer.
+
+To enable Managed AI for the first time after a storage-only installation, set `BOOELUO_AI_ENABLED=true`, `BOOELUO_AI_MODE=managed`, `BOOELUO_AI_MASTER_KEY_FILE=/run/secrets/ai-managed/master.key` and `BOOELUO_API_UPLOADS_DEFAULT_PLAN=p1-storage-v2` in `deploy/.env`. Then run:
 
 ```bash
-make ai-up
+make ai-managed-key-init-existing &&
+make ai-up &&
+make verify
 ```
+
+The explicit initializer checks the recorded library and queries the actual migrated Processing database before creating a missing key. It refuses if the immutable credential authority, any credential (including revoked ones) or audit history exists, or if it cannot verify the database. Restore the original key in those cases; do not run the low-level initializer as a workaround. It preserves and validates an existing key. Back up the master key separately from the database. Ordinary `make ai-up` never generates a missing key; use it alone for routine configuration changes when the key is already valid. For advanced/external topologies verify authority and mounts through the granular procedure.
 
 The `make ai-check` target builds the current migrate image before checking the provider file, including on a fresh installation or after an update. `"ok": true` means the file can be loaded; for the full example also require `plans["p2-semantic-v5"].available == true`, `plans["p2-semantic-v5-refresh"].available == true` and five distinct `representation_spaces` (`semantic`, `affective`, `subject`, `region`, `enriched`) in addition to the visual space. The check validates enabled representation routes with the base embedding worker's routes; on a named backend, move the enabled steps together and increase the route revision when changing its meaning. For v6 also confirm the independent content-rating profile is listed. The offline summary currently enumerates plans only through v5, so verify v6 in authenticated `GET /v1/system/ai` after the full stack starts. The `make ai-check` step is an offline configuration check, not endpoint connectivity or a credential test, and sends no provider request. The `make ai-up` step applies the configuration only after the check succeeds.
 
@@ -586,12 +599,12 @@ vision:
 
 The base API deadline is only 10s; up to six sequential query embeddings, exact distance completion and optional rerank share it. 120s is the current API request-timeout maximum and may still be insufficient for a slow provider. Measure latency; reduce roles/window or adjust verified provider timeouts before retrying. The ordinary defaults and resource limits are intentionally unchanged. Keep the paid-call budget and per-asset approval checks. For isolated uploads choose `?plan=p2-semantic-v6&external_transfer=approve&writeback=false` explicitly on an authorized non-private, non-adult fixture (see [Getting Started](started.md)). No transfer approval is implied by the configured v6 default or by installing the provider file.
 
-### Start services
+### Start services (granular path only)
 
-Run these commands in order, stopping if any command fails:
+Run these commands in order, stopping if any command fails. The standard installer already runs this sequence; do not repeat it after a successful `make install`.
 
 ```bash
-make compose-up &&
+make core-up &&
 make booru-image &&
 make booru-plan
 ```
@@ -605,18 +618,25 @@ make ingestion-up &&
 make metadata-up
 ```
 
-The first start downloads and builds images, applies database migrations, starts the required services and prepares the malware scanner. Do not skip bootstrap on a new local installation: `make compose-up` checks the infrastructure credentials and the Processing database roles before starting application services. If a recorded local database was stopped, it restarts that database before the read-only role check. Docker's `make booru-image` uses Buildx with `--load` because the Moebooru services require a local image; a missing image is reported before provisioning or startup. With AI enabled, `make compose-up` also starts the semantic workers. Check the database target from `make booru-plan` before provisioning, especially with external databases. `make ai-up` is not a first-install command: it does not start the entire Processing and storage stack. Check [Operations](operations.md) if a command fails.
-
-If AI startup fails, `make compose-up` attempts to recover the base Processing stack without AI, but returns nonzero even if recovery succeeds. Correct the provider configuration before retrying `make ai-up` on a running core, or use `make core-up` explicitly and set `BOOELUO_AI_ENABLED=false` to keep AI disabled on subsequent starts. Start the Booru and storage chain separately as above. This does not rewrite pending jobs, change models or enable an unavailable AI plan.
-
-For a granular Managed installation, after storage and metadata are healthy, run `make ai-up IMPORT_AI=1` once if importing the reviewed v2 configuration. This checks the active pointer, mounted authority and source, then publishes only the initial release. Do not pass the import option to routine startup. The standard installer already does this sequence.
+The first start downloads and builds images, applies database migrations, starts the required services and prepares the malware scanner. Do not skip bootstrap on a new local installation: `make core-up` runs `compose-up` with AI disabled for this invocation, checking the infrastructure credentials and the Processing database roles before starting application services. If a recorded local database was stopped, it restarts that database before the read-only role check. Docker's `make booru-image` uses Buildx with `--load` because the Moebooru services require a local image; a missing image is reported before provisioning or startup. Keep AI startup separate until Booru and storage workers are ready. Check the database target from `make booru-plan` before provisioning, especially with external databases. `make ai-up` is not a first-install command: it does not start the entire Processing and storage stack. Check [Operations](operations.md) if a command fails.
 
 After the storage workers start, verify the feature dependencies separately:
 
 ```bash
-make ingestion-check
+make ingestion-check &&
 make metadata-check
 ```
+
+Only after those checks pass, if AI is enabled, run:
+
+```bash
+make ai-up &&
+make verify
+```
+
+For an intentional storage-only installation run `make verify` without `ai-up`. For a granular Managed installation importing a reviewed v2 source, substitute `make ai-up IMPORT_AI=1` for the first `ai-up` only. Import checks the active pointer, mounted authority and source, then publishes only the initial release. Do not repeat it during routine startup.
+
+If AI startup fails, keep the storage stack and original credentials, correct the reported problem and retry `make ai-up`. A failed role recreation attempts core-only recovery and returns nonzero even if recovery succeeds. Do not rerun provisioning or overwrite credentials just to retry AI.
 
 These read-only checks report degraded dependencies even when the worker containers are healthy. If the scanner is initializing or its signatures are unavailable, retry after resolving that condition; do not disable the upload security gate. Startup readiness waits default to 300 seconds and can be adjusted with `DEPLOY_WAIT_TIMEOUT` on the Make command line.
 

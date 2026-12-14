@@ -34,26 +34,21 @@ After finishing the [installation guide](installation.md), keep the same project
 
 ```bash
 # Use the engine selected in deploy/.env (or an explicit override).
-make compose-up
-make booru-up
-make ingestion-up
-make metadata-up
+make up &&
+make verify
 ```
 
-With `BOOELUO_AI_ENABLED=true` in `deploy/.env`, `make compose-up` also starts the AI workers ([AI services](#ai-services)).
+For a standard recorded library, `make up` starts core, Booru, ingestion and metadata before optional AI. If enabling Managed AI for the first time after a storage-only installation, use the [first-enable procedure](installation.md#existing-installation-first-enable-or-ai-configuration-changes) first. Advanced topologies can use the individual service targets.
 
 The default API address is http://127.0.0.1:8080, or HTTPS if API TLS is configured. An optional browser session may require signing in again after an API restart. Do not repeat bootstrap or database provisioning just to restart.
 
 ### Stop without losing images
 
 ```bash
-make metadata-down
-make ingestion-down
-make booru-down
-make compose-down
+make down
 ```
 
-With AI enabled, `make compose-down` also stops `worker-attributes` and `worker-vision`. If you started them explicitly with `make semantic-up` while AI was disabled, stop them first with `make semantic-down`. These commands keep all data volumes and credentials. Do not run a volume prune or use `down -v` unless you deliberately intend to erase the library.
+For a standard recorded library, `make down` stops and removes project containers and networks while keeping all data volumes and credentials. Advanced topologies can stop the individual services explicitly. Do not run a volume prune or use `down -v` unless you deliberately intend to erase the library.
 
 ### Apply a local setting change
 
@@ -86,11 +81,12 @@ The `compose-*` and other Make deployment targets resolve the container CLI from
 
 | Command | Scope / safety |
 |---|---|
-| `make doctor` | Engine, Compose, Buildx (Docker), redacted effective project/topology; no container starts or builds |
-| `make install-plan` / `make install INSTALL_CONFIRM=1` | New bundled topology only; refuses recorded state, pre-existing project resources, custom Compose files or external databases |
+| `make doctor` | Engine, Compose, Buildx (Docker), redacted effective project/topology and configured AI prerequisites; no container starts or builds |
+| `make install-plan` / `make install INSTALL_CONFIRM=1` | New bundled topology only; validates the configured AI key before provisioning; refuses recorded state, pre-existing project resources, custom Compose files or external databases |
 | `make up` | Recorded installed library, checks existing volumes and credentials; core, Booru, ingestion, metadata, then optional AI; no automatic import |
 | `make install-plan IMPORT_AI=1` / `make install INSTALL_CONFIRM=1 IMPORT_AI=1` | Fresh Managed AI import; checks source paths and publishes first release after healthy startup |
 | `make up IMPORT_AI=1` / `make ai-up IMPORT_AI=1` | Explicit first-release import on a compatible installed library; existing active release retained |
+| `make ai-managed-key-init-existing` | Explicit first enable on an installed compatible local library; verifies unused DB credential authority before creating a missing standard key; restore the original if already initialized |
 | `make redeploy` | Rebuild/restart compatible checked-out revision; preserve volumes and Registry |
 | `make down` / `make restart` | Stop API/schedulers and workers before removing the project containers; volumes kept; restart causes downtime |
 | `make status` / `make logs SERVICE=api LOG_TAIL=100` | All known profiles including stopped AI workers; logs may contain sensitive operational detail, redact before sharing |

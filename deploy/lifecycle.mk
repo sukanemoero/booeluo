@@ -6,6 +6,7 @@ LIBRARY_COMPOSE = COMPOSE_PROFILES='$(LIBRARY_PROFILES)' $(BOORU_PROVISION_ENV) 
 INSTALL_PG = $(or $(POSTGRES_INSTANCES),1)
 INSTALL_NATS = $(or $(NATS_INSTANCES),1)
 INSTALL_SERVER = $(if $(filter 2,$(INSTALL_PG)),postgres-booru,postgres)
+INSTALL_AI_PROFILES = bundled-postgres$(if $(filter 2,$(INSTALL_PG)),$(comma)bundled-postgres-booru)$(comma)bundled-nats$(comma)semantic
 LOG_TAIL ?= 100
 
 # The rendered model can contain private settings. Never print it or store it
@@ -19,14 +20,17 @@ library-guard:
 
 library-install-options:
 	$(check-ai-import-mode)
+	@echo 'install-plan: effective AI enabled=$(if $(AI_ON),true,false) mode=$(AI_MODE)'
 	$(if $(filter 1,$(IMPORT_AI)),@test '$(AI_MASTER_KEY_PATH)' = /run/secrets/ai-managed/master.key || { echo 'install: IMPORT_AI=1 requires BOOELUO_AI_MASTER_KEY_FILE=/run/secrets/ai-managed/master.key in deploy/.env for the guarded fresh installer. For a custom credential authority use the granular guide.' >&2; exit 1; })
 	$(if $(filter 1,$(IMPORT_AI)),@$(MAKE) ai-import-source-check)
-	$(if $(filter 1,$(IMPORT_AI)),@if [ -e '$(SECRETS_DIR)/ai-managed/master.key' ] || [ -L '$(SECRETS_DIR)/ai-managed/master.key' ]; then $(MAKE) ai-managed-key-check; else echo 'install-plan: standard managed master key will be initialized create-only during fresh install.'; fi)
+	$(if $(and $(AI_ON),$(filter managed,$(AI_MODE))),@bash deploy/ai-managed-key-check.sh '$(SECRETS_DIR)/ai-managed' '$(AI_MASTER_KEY_PATH)' fresh-plan)
+	$(if $(and $(AI_ON),$(filter legacy,$(AI_MODE))),@$(MAKE) ai-require-file)
 	@case '$(INSTALL_PG):$(INSTALL_NATS)' in 1:1|2:1) ;; *) echo 'install: use the granular installation guide for external PostgreSQL/NATS' >&2; exit 1;; esac
 	@if [ '$(origin COMPOSE)' = 'command line' ] || [ '$(origin COMPOSE)' = environment ]; then echo 'install: custom COMPOSE commands require the granular guide' >&2; exit 1; fi
 	@test -z '$(COMPOSE_OVERRIDE)' || { echo 'install: local Compose overrides require the granular installation guide' >&2; exit 1; }
 	@test '$(BOOELUO_LEGACY_SUPERUSER)' != 1 && test '$(BOOTSTRAP_TRANSITION)' != 1 && test '$(BOOTSTRAP_RECOVER)' != 1 || { echo 'install: legacy, transition and recovery modes require the granular guide' >&2; exit 1; }
 	@test '$(PROCESSING_DB_PREFLIGHT)' != 0 || { echo 'install: do not bypass the database preflight' >&2; exit 1; }
+	$(if $(AI_ON),@COMPOSE_PROFILES='$(INSTALL_AI_PROFILES)' bash deploy/compose-model.sh render -- $(COMPOSE) >/dev/null)
 	@if [ '$(origin BOORU_DB_SERVER)' = 'command line' ] || [ '$(origin BOORU_DB_SERVER)' = environment ]; then \
 	  test '$(BOORU_DB_SERVER)' = '$(INSTALL_SERVER)' || { echo 'install: Booru must use the selected local database' >&2; exit 1; }; fi
 
@@ -64,10 +68,14 @@ library-start:
 # Read-only diagnostics: no builds, pulls, secrets initialization or provider calls.
 doctor:
 	$(GATE_LIBRARY)
+	$(if $(AI_ON),$(GATE_AI))
 	@command -v jq >/dev/null || { echo 'doctor: jq is required for deployment diagnostics' >&2; exit 1; }
 	@$(MAKE) library-guard GUARD_MODE=scope
 	@$(MAKE) bootstrap-plan
-	@$(MAKE) booru-plan
+	@$(MAKE) booru-plan $(if $(wildcard $(BOOTSTRAP_STATE)),,BOORU_DB_SERVER='$(INSTALL_SERVER)')
+	@echo 'doctor: effective AI enabled=$(if $(AI_ON),true,false) mode=$(AI_MODE)'
+	$(if $(and $(AI_ON),$(filter managed,$(AI_MODE))),@if [ -e '$(BOOTSTRAP_STATE)' ] || [ -L '$(BOOTSTRAP_STATE)' ]; then $(MAKE) ai-managed-key-check; else bash deploy/ai-managed-key-check.sh '$(SECRETS_DIR)/ai-managed' '$(AI_MASTER_KEY_PATH)' fresh-plan; fi)
+	$(if $(and $(AI_ON),$(filter legacy,$(AI_MODE))),@$(MAKE) ai-require-file)
 	@echo 'doctor: model and topology checks passed; this does not prove container or feature readiness.'
 
 install-plan: library-fresh
@@ -84,6 +92,7 @@ install:
 	@$(MAKE) bootstrap BOOTSTRAP_FRESH_ONLY=1 POSTGRES_INSTANCES='$(INSTALL_PG)' NATS_INSTANCES='$(INSTALL_NATS)'
 	@$(MAKE) application-secrets-init
 	$(if $(and $(AI_ON),$(filter managed,$(AI_MODE)),$(filter /run/secrets/ai-managed/master.key,$(AI_MASTER_KEY_PATH))),@$(MAKE) ai-managed-key-init)
+	$(if $(and $(AI_ON),$(filter managed,$(AI_MODE))),@$(MAKE) ai-managed-key-check)
 	@$(MAKE) booru-secrets-init BOORU_DB_SERVER='$(INSTALL_SERVER)'
 	@$(MAKE) booru-image
 	@$(MAKE) booru-provision BOORU_DB_SERVER='$(INSTALL_SERVER)'

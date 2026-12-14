@@ -26,6 +26,17 @@ func NewAICredentialStore(pool *pgxpool.Pool,cipher *aicredentials.Cipher)*AICre
 var _ airegistry.CredentialManager=(*AICredentialStore)(nil)
 var _ airegistry.CredentialReader=(*AICredentialStore)(nil)
 
+// AIRegistryCredentialAuthorityUnused is a read-only first-initialization gate.
+// Revoked credentials and the immutable authority still prohibit replacement.
+// Missing tables, denied access and connectivity errors fail closed.
+func AIRegistryCredentialAuthorityUnused(ctx context.Context, pool *pgxpool.Pool) (bool, error) {
+	var unused bool
+	err := pool.QueryRow(ctx, `SELECT NOT EXISTS (SELECT 1 FROM ai_registry_credential_authority)
+		AND NOT EXISTS (SELECT 1 FROM ai_registry_credentials)
+		AND NOT EXISTS (SELECT 1 FROM ai_registry_credential_audit)`).Scan(&unused)
+	return unused, err
+}
+
 func validCredentialRef(ref airegistry.Ref)bool{
 	return ref.Valid()&&airegistry.ValidID(airegistry.Connections,ref.ID)
 }
