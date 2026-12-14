@@ -202,6 +202,7 @@ before planned downtime.
 | `make redeploy` | Rebuild/restart compatible recorded library without removing volumes |
 | `make upgrade UPGRADE_CONFIRM=1` | Reviewed cross-version upgrade after backup/drain |
 | `make ai-up` | Targeted AI preflight, migration and recreation; includes static check |
+| `make ai-import-check` | Read-only check of the mounted source, credential authority, exact import plan and candidate compatibility on a compatible migrated database; no provider requests |
 | `make ai-import` | On a running matching managed stack, create/resume the initial candidate and publish it |
 | `make ai-status` | DB-owned active/draft, current role observations and first 100 native budget accounts; cursor if more |
 | `make verify` | Role and feature checks plus Managed AI summary; not live inference acceptance |

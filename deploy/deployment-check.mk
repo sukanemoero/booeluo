@@ -72,6 +72,7 @@ help:
 	  '  bootstrap / compose-up / booru-up / ingestion-up / metadata-up / ai-up' \
 	  '  ai-up / ai-status / ai-down (AI-only lifecycle on an installed library)' \
 	  '  ai-import (initial release; optional AI_IMPORT_DRAFT_ONLY=1 or AI_IMPORT_REVIEW=...)' \
+	  '  ai-import-check (mounted source/authority and candidate preflight; no inference)' \
 	  '  ai-import-preview (optional read-only preview)' \
 	  '  start / stop / restart SERVICE=name / rebuild / redeploy' \
 	  '  reset CHECK=1 / cleanup CHECK=1 (destructive apply intentionally unavailable)' \

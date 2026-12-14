@@ -554,6 +554,8 @@ make bootstrap POSTGRES_INSTANCES=1 NATS_INSTANCES=1
 
 Use the same counts in both commands. The topology is recorded in `deploy/.bootstrap-state`. Do not delete it to change the server layout. If the first bootstrap fails after creating volumes but before writing state, fix the reported cause and review the [interrupted first bootstrap recovery](operations.md#interrupted-first-bootstrap). The explicit `make bootstrap-recover` target restarts the selected local infrastructure and provisions missing Processing roles without resetting data or adopting a legacy owner.
 
+The infrastructure-only `bootstrap` command never creates or replaces an AI credential authority. For a genuinely new, empty Managed registry using the standard master-key path, run `make ai-managed-key-init` once before application startup, then protect a backup of that key. For an existing registry restore the original key if missing; never initialize a replacement. The guarded `make install` path above performs the new-library initialization automatically.
+
 External PostgreSQL requires explicit [Processing database provisioning](operations.md#processing-database-roles) before `make compose-up`, and the corresponding [Moebooru database provisioning](booru.md#database-provisioning-and-privileges) before starting Moebooru.
 
 ### AI configuration check
@@ -603,6 +605,8 @@ make metadata-up
 The first start downloads and builds images, applies database migrations, starts the required services and prepares the malware scanner. Do not skip bootstrap on a new local installation: `make compose-up` checks the infrastructure credentials and the Processing database roles before starting application services. If a recorded local database was stopped, it restarts that database before the read-only role check. Docker's `make booru-image` uses Buildx with `--load` because the Moebooru services require a local image; a missing image is reported before provisioning or startup. With AI enabled, `make compose-up` also starts the semantic workers. Check the database target from `make booru-plan` before provisioning, especially with external databases. `make ai-up` is not a first-install command: it does not start the entire Processing and storage stack. Check [Operations](operations.md) if a command fails.
 
 If AI startup fails, `make compose-up` attempts to recover the base Processing stack without AI, but returns nonzero even if recovery succeeds. Correct the provider configuration before retrying `make ai-up` on a running core, or use `make core-up` explicitly and set `BOOELUO_AI_ENABLED=false` to keep AI disabled on subsequent starts. Start the Booru and storage chain separately as above. This does not rewrite pending jobs, change models or enable an unavailable AI plan.
+
+For a granular Managed installation, after storage and metadata are healthy, run `make ai-up IMPORT_AI=1` once if importing the reviewed v2 configuration. This checks the active pointer, mounted authority and source, then publishes only the initial release. Do not pass the import option to routine startup. The standard installer already does this sequence.
 
 After the storage workers start, verify the feature dependencies separately:
 
@@ -661,7 +665,7 @@ ENGINE=${CONTAINER_ENGINE:-podman}
 
 Use your actual Compose project name instead of `booeluo` if customized. The one-shot migration and setup containers can exit successfully; the long-running services must remain running. A role marked `ok` with zero ready instances is not proof that it is running. If any required service is missing, follow [Operations](operations.md#recovery) before uploading.
 
-With AI enabled, query authenticated `GET /v1/system/ai` with the client token and confirm `enabled: true`, `default_plan: p2-semantic-v6` and `plans[]` containing the available v6 plan before submitting a v6 job. Continue to [Getting Started](started.md) for upload, processing progress, AI results and search. A successful readiness check alone does not prove an end-to-end upload or provider request works.
+With AI enabled, query authenticated `GET /v1/system/ai` with the client token and confirm `enabled: true` and `plans[]` containing the available v6 plan before submitting a v6 job. For Managed Mode, first verify an active release (`make ai-status`); keep the storage default until the desired plan is available. Only then optionally set `BOOELUO_API_UPLOADS_DEFAULT_PLAN=p2-semantic-v6` and run `make ai-up` to apply the default. Continue to [Getting Started](started.md) for upload, processing progress, AI results and search. A successful readiness check alone does not prove an end-to-end upload or provider request works.
 
 ## 6. Operations
 
