@@ -296,7 +296,7 @@ The default standard local library uses one bundled PostgreSQL server (separate 
 
 ### Standard local installation (short path)
 
-For a **new** bundled library using the standard Compose files, first choose an [AI mode](#choose-ai-mode). For storage-only, an empty Managed Registry, or a prepared Legacy configuration, run these two Make commands after configuring `deploy/.env`. If you want to import a provider configuration during the initial installation, prepare it and use the explicit [AI-enabled fresh installation](#fresh-installation-with-provider-import) commands instead (do not run both installation paths).
+For a **new** bundled library using the standard Compose files, first choose an [AI mode](#choose-ai-mode) and, if wanted, [prepare the provider source](#prepare-the-provider-source). Then run the same two commands for every mode. Enabled Managed AI automatically attempts a first import if the selected provider YAML exists; otherwise it starts an empty Registry. For exceptions see [Optional arguments](#optional-arguments).
 
 ~~~bash
 make install CHECK=1
@@ -330,7 +330,7 @@ Review the recorded phase and remaining work; if the plan passes:
 make install RESUME=1 INSTALL_CONFIRM=1
 ~~~
 
-Use the same settings and options as the original install (including nondefault counts and `IMPORT_AI=1`). Use the same engine connection; do not switch contexts or concurrently mutate the library. Resume repeats still-needed initialization/provisioning and the runtime startup/verification chain, never resets data or regenerates a previously initialized missing secret. A missing data volume after its first attempted start is ambiguous and is refused, even if that first start may not have created the volume. Restore or investigate with the granular recovery guide; never create a blank replacement. An interrupted bootstrap that did not record topology requires the documented explicit bootstrap recovery if resources already exist. Older/granular partial installs without this journal cannot be adopted automatically. Completed or pre-existing libraries use `make up`, not resume. Do not edit the journal or delete it as a workaround.
+Use the same settings and options as the original install (including nondefault counts and the resolved import choice, shown as `initial import=0` or `1` in the plan). If the source appeared or disappeared since the initial install, append `IMPORT_AI=0` or `IMPORT_AI=1` matching the recorded choice to both resume commands. Restore a missing source if the journal requires import; do not change the journal. Use the same engine connection; do not switch contexts or concurrently mutate the library. Resume repeats still-needed initialization/provisioning and the runtime startup/verification chain, never resets data or regenerates a previously initialized missing secret. A missing data volume after its first attempted start is ambiguous and is refused, even if that first start may not have created the volume. Restore or investigate with the granular recovery guide; never create a blank replacement. An interrupted bootstrap that did not record topology requires the documented explicit bootstrap recovery if resources already exist. Older/granular partial installs without this journal cannot be adopted automatically. Completed or pre-existing libraries use `make up`, not resume. Do not edit the journal or delete it as a workaround.
 
 ### Granular installation / advanced topology
 
@@ -460,79 +460,69 @@ AI_SECRETS_DIR="${BOOELUO_SECRETS_DIR:-deploy/secrets}/ai"
 
 If you configured an alternate AI key directory, use that actual host path instead.
 
-A prepared provider file is only an import source in Managed Mode. It does not become the active Registry automatically. `IMPORT_AI=1` is an explicit, invocation-only Make option (default 0); never put it in dotenv or permanently export it. Follow [Managed AI lifecycle](dynamic-ai-provider-management.md#unified-managed-ai-lifecycle-and-legacy-yaml-import) for the full contract.
+A prepared provider file is only a first-release source in Managed Mode. The default `make install` and `make ai-up` detect the selected path (`BOOELUO_AI_CONFIG_FILE`, default `deploy/config/providers.yaml`). If it exists, apply checks the authoritative Registry and validates the source before first publication; an active release always takes precedence. An invalid or unreadable source, missing required keys, disallowed destination or conflicting draft fails a pending import rather than silently starting an empty Registry. If there is no source, the Registry remains unchanged. See [Managed AI lifecycle](dynamic-ai-provider-management.md#unified-managed-ai-lifecycle-and-legacy-yaml-import) for the full contract.
 
-### Apply AI: choose one installation path
+### Apply AI
 
-For each pair of commands below, stop if the `CHECK=1` command fails; review its plan before applying. `CHECK=1` does not create containers or initialize credentials.
+For every command pair, stop if `CHECK=1` fails. Review the plan before apply. The check does not start containers, initialize credentials or publish a release; the typed source, key, destination and candidate checks are performed during apply against the migrated database.
 
 #### Fresh installation with provider import
 
-For a new standard bundled library with Managed Mode, the standard master-key path and a reviewed source prepared above:
+Use the standard install in section 4 after preparing the optional source:
 
 ~~~bash
-make install CHECK=1 IMPORT_AI=1
-make install INSTALL_CONFIRM=1 IMPORT_AI=1
+make install CHECK=1
+make install INSTALL_CONFIRM=1
 ~~~
 
-Use the same topology/settings on both invocations; execute the second command only if the check passes and the plan is correct. The installer initializes the standard key create-only, starts the complete library and requests publication of the first Managed release after startup. No subsequent `ai-up INIT_KEY=1` or duplicate import is required. Without `IMPORT_AI=1`, the standard install starts an empty Managed Registry (or the selected storage-only/Legacy mode). The standard install preflight refuses a malformed existing key, and storage-only never initializes a Managed key. Legacy Mode uses the ordinary section 4 install commands, not `IMPORT_AI=1`.
+The installer initializes the configured standard Managed key create-only, starts the library and imports the prepared source if present. No separate AI startup or import is needed after success.
 
 <a id="existing-installation-first-enable-or-ai-configuration-changes"></a>
+<a id="existing-storage-only-library-first-enable-managed-ai"></a>
 
-#### Existing storage-only library: first enable Managed AI
+#### Existing library: start or configure AI
 
-First confirm the complete compatible storage library is installed and running. Set the Managed dotenv values above and prepare the source if importing now. Choose **one** of the following pairs:
-
-With initial provider import:
-
-~~~bash
-make ai-up INIT_KEY=1 IMPORT_AI=1 CHECK=1
-make ai-up INIT_KEY=1 IMPORT_AI=1
-~~~
-
-Or start an empty Managed Registry without importing:
-
-~~~bash
-make ai-up INIT_KEY=1 CHECK=1
-make ai-up INIT_KEY=1
-~~~
-
-The `INIT_KEY=1` option checks the recorded library and queries the actual migrated Processing database before creating a missing key. `CHECK=1` validates static prerequisites and reports that the authoritative database probe is deferred to apply; it does not create a key or run a one-shot container. It refuses if the immutable credential authority, any credential (including revoked ones) or audit history exists, or if it cannot verify the database. Restore the original key in those cases; do not run the low-level initializer as a workaround. It preserves and validates an existing key. Back up the master key separately from the database. Ordinary `make ai-up` never generates a missing key. For advanced/external topologies verify authority and mounts through the granular procedure.
-
-#### Existing Managed AI: empty Registry, import providers now
-
-This is the recovery path when AI is enabled, `make ai-status` reports configuration revision 0, and the capability screen shows unconfigured providers or only `p1-storage-v2`. A validated master key, registered migration profiles or running AI workers alone do not create a Managed release.
-
-Prepare the destination policy, provider YAML and original key files above. Then run:
-
-~~~bash
-make ai-up CHECK=1 IMPORT_AI=1
-make ai-up IMPORT_AI=1
-~~~
-
-Do not initialize a new master key. If a nonzero active revision already exists, initial import preserves it and skips legacy import; update that Registry through its admin API/UI instead. An existing draft without an active release must pass the import candidate/revision checks before publication.
-
-For existing-library imports, the static `CHECK=1` phase validates deployment prerequisites, not the actual source/candidate or provider connectivity. Apply checks the authoritative active pointer after migrations, validates the mounted source, destination/upstream policy, credential authority/key files and candidate before recreating roles, and rechecks state before publishing. Initial import does not make inference requests; approval for actual external transfers remains separate. Normal restarts, redeploys and upgrades never reimport.
-
-#### Granular installation: AI startup
-
-Complete the granular storage start and dependency checks in section 4 first. For a genuinely fresh, empty Managed Registry using the standard path, initialize the key during the granular bootstrap preparation as described in section 4. Never use the low-level initializer to replace a lost key on an initialized library.
-
-With a prepared Managed import source:
-
-~~~bash
-make ai-up CHECK=1 IMPORT_AI=1
-make ai-up IMPORT_AI=1
-~~~
-
-For Legacy Mode or an intentionally empty Managed Registry:
+Confirm the complete compatible library is running and the selected AI settings are enabled. Prepare the optional source and run:
 
 ~~~bash
 make ai-up CHECK=1
 make ai-up
 ~~~
 
-AI-only startup does not create the whole library; it does not start the coordinator, outbox, Moebooru, ingestion or metadata. If AI startup fails, keep the storage stack and original credentials, correct the reported problem and retry the appropriate AI command with the same import intent. A failed role recreation attempts core-only recovery and returns nonzero even if recovery succeeds. Do not rerun provisioning or overwrite credentials to retry AI.
+This also handles an existing Managed Registry with revision 0: a present source is validated and imported; an active release is retained without mounting the old YAML. Legacy Mode reads its provider file directly.
+
+<a id="existing-managed-ai-empty-registry-import-providers-now"></a>
+
+### Optional arguments
+
+Append the same arguments to the check and apply commands unless noted.
+
+| Situation | Argument | Effect |
+|---|---|---|
+| Normal first install or explicit AI start | none (`IMPORT_AI=auto`) | Import a present source only when Managed AI has no active release |
+| Intentionally start an empty Registry even if a source exists, or never import | `IMPORT_AI=0` | Skip the import entirely |
+| Require first-release import | `IMPORT_AI=1` | If no active release exists, the source must be present and valid; never overwrite an active release |
+| First Managed enable after a complete storage-only install, with no initialized key authority | `INIT_KEY=1` | Database-checked create-only standard key initialization on `ai-up`; import remains automatic |
+| Resume interrupted installation | `RESUME=1` | Use recorded topology and resolved import choice; see section 4 |
+
+For first enable on an installed library with no initialized credential authority:
+
+~~~bash
+make ai-up INIT_KEY=1 CHECK=1
+make ai-up INIT_KEY=1
+~~~
+
+To explicitly require a source for that same first enable, add `IMPORT_AI=1`; to skip import even if a source exists, add `IMPORT_AI=0`.
+
+The `INIT_KEY=1` option checks the recorded library and queries the actual migrated Processing database before creating a missing key. `CHECK=1` validates static prerequisites and reports that the authoritative database probe is deferred to apply; it does not create a key or run a one-shot container. It refuses if the immutable credential authority, any credential (including revoked ones) or audit history exists, or if it cannot verify the database. Restore the original key in those cases; do not run the low-level initializer as a workaround. It preserves and validates an existing key. Back up the master key separately from the database. Ordinary `make ai-up` never generates a missing key. For advanced/external topologies verify authority and mounts through the granular procedure.
+
+The import options are invocation-local Make arguments, not dotenv variables. Do not permanently export them. Explicit `IMPORT_AI=1` requires enabled Managed AI. Ordinary `make up`, restart, redeploy and upgrade do not automatically import. A compatible running library can explicitly request first import with `make up IMPORT_AI=1` (or `IMPORT_AI=auto`); update commands reject nonzero import policies. A different draft must not be replaced. Actual external transfer approval and provider inference readiness remain separate.
+
+#### Granular installation: AI startup
+
+Complete the granular storage start and dependency checks in section 4 first. For a genuinely fresh, empty Managed Registry, initialize the standard key during granular bootstrap preparation. Never replace a lost key on an initialized library. Run the same `make ai-up CHECK=1` / `make ai-up` pair above, with optional arguments only as needed.
+
+AI-only startup does not create the whole library; it does not start the coordinator, outbox, Moebooru, ingestion or metadata. If AI startup fails, keep the storage stack and original credentials, correct the reported problem and retry. Failed role recreation attempts core-only recovery and returns nonzero even if recovery succeeds. Do not rerun provisioning or overwrite credentials to retry AI.
 
 ### Verify AI readiness and select the upload plan
 
@@ -895,7 +885,7 @@ For a cross-version/schema change, first take and verify a backup, review
 the selected release/migrations and drain incompatible work, then use
 `make upgrade UPGRADE_CONFIRM=1` followed by `make verify`. Do not use
 redeploy or ai-up to bypass a required upgrade. No update command imports
-YAML; `IMPORT_AI=1` is rejected on redeploy/upgrade/restart.
+YAML; nonzero import policies are rejected on redeploy/upgrade/restart.
 
 ### Upgrades and backups
 

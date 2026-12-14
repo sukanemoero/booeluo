@@ -44,7 +44,7 @@ The normal limit is 16 MiB and 16,777,216 pixels. The API upload limit, security
 
 ### Example: enable or disable AI
 
-The library works without AI. A fresh copy of the dev `.env.example` enables `BOOELUO_AI_ENABLED=true`; the Makefile fallback without an explicit setting is still false. In Managed Mode, the enable switch starts the AI runtime but does not configure a provider release. An empty Registry needs no provider YAML or API key. For a first import, prepare a reviewed v2 provider source and key files, explicitly configure approved destinations in the selected application YAML, and use the initial-import command. Legacy Mode continues to read the provider file and key files directly. The configuration procedure is in [installation.md](installation.md#ai-providers); for an existing library follow [AI services](operations.md#ai-services). Environment values override the relevant `.env` settings. Export an absolute `BOOELUO_SECRETS_DIR` in the shell, not just in `.env`; the default AI key directory follows it. Every AI setting is described under [AI providers](#ai-providers).
+The library works without AI. A fresh copy of the dev `.env.example` enables `BOOELUO_AI_ENABLED=true`; the Makefile fallback without an explicit setting is still false. In Managed Mode, the enable switch starts the AI runtime but does not configure a provider release. An empty Registry needs no provider YAML or API key. For a first import, prepare a reviewed v2 provider source and key files, explicitly configure approved destinations in the selected application YAML, and run the standard `make install` or `make ai-up` pair. Legacy Mode continues to read the provider file and key files directly. The configuration procedure is in [installation.md](installation.md#ai-providers); for an existing library follow [AI services](operations.md#ai-services). Environment values override the relevant `.env` settings. Export an absolute `BOOELUO_SECRETS_DIR` in the shell, not just in `.env`; the default AI key directory follows it. Every AI setting is described under [AI providers](#ai-providers).
 
 Enabling AI does not by itself spend money or send an image anywhere: paid calls reserve an estimate against the configured budget before dispatch, and an image is sent to a provider only when external transfer was approved for it. New eligible semantic work inherits automatic additive writeback. Guard v2 is mandatory in every environment, independently of external AI transfer approval. See [Automatic tag writeback](writeback.md).
 
@@ -1301,19 +1301,20 @@ the initial import source.
 Set `BOOELUO_AI_ENABLED=true`, `BOOELUO_AI_MODE=managed`, and when using
 API keys set `BOOELUO_AI_MASTER_KEY_FILE=/run/secrets/ai-managed/master.key`.
 A guarded fresh standard install initializes this key create-only; for an
-existing empty registry use explicit `make ai-managed-key-init`. A configured
-missing/invalid key must be restored, never silently replaced. Empty
+existing complete library with a genuinely unused credential authority use explicit `make ai-up INIT_KEY=1`. A configured missing/invalid key for an initialized authority must be restored, never silently replaced. Empty
 destination allowlists deny all; private endpoints and unauthenticated
-literal-loopback HTTP require explicit policy. First-release v2 import is
-requested with the invocation-local Make argument `IMPORT_AI=1` (default
-0), not dotenv. The former `BOOELUO_AI_IMPORT_ON_INIT` is ignored; remove it
-from local dotenv files. Existing active releases bypass legacy YAML entirely.
+literal-loopback HTTP require explicit policy. First-release v2 import defaults to
+`IMPORT_AI=auto` on explicit `make install` and `make ai-up`: a present source
+selects the guarded first-import path. `IMPORT_AI=0` skips; `IMPORT_AI=1`
+requires the source if publication is pending. These are invocation-local Make
+arguments, not dotenv. The former `BOOELUO_AI_IMPORT_ON_INIT` is ignored.
+Existing active releases bypass legacy YAML entirely.
 Keep `p1-storage-v2` until the desired AI plan has actually become available.
 
-`make up` starts the whole library; `make ai-up` includes preflight,
-migration and role startup. Add `IMPORT_AI=1` only to initial install CHECK=1 /
-install / up / ai-up when the legacy source should bootstrap the first release.
-Subsequent startup and code updates omit it. Managed definitions and
+`make up` starts the whole library without automatic import; `make ai-up`
+includes preflight, migration, role startup and guarded automatic first import.
+For the normal commands and exceptional arguments see [Installation](installation.md#optional-arguments).
+Code updates never import. Managed definitions and
 credentials are updated through the Registry, not by syncing provider YAML.
 `make ai-import` on a running managed stack completes the first release
 without a mandatory review ID; preview and draft-only are optional.

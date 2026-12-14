@@ -9,6 +9,7 @@ action=$1 resume=$2 state=$3 engine=$4 secrets=$5 pg=$6 nats=$7 ai=$8 mode=$9
 key=${10} import=${11} wait=${12} server=${13}; shift 13
 [[ $1 == -- && $# -ge 2 ]] || fail 'missing recursive Make command'; shift
 make_cmd=("$@")
+[[ $import == 0 || $import == 1 ]] || fail 'invalid resolved import policy'
 case "$action:$resume" in plan:0|plan:1|apply:0|apply:1) ;; *) fail 'invalid action or RESUME (expected 0 or 1)';; esac
 case "$pg:$nats" in 1:1|2:1) ;; *) fail 'guarded install requires bundled infrastructure';; esac
 [[ $wait =~ ^[0-9]{1,5}$ ]] || fail 'INSTALL_VERIFY_TIMEOUT must be an integer from 0 to 99999 seconds'
@@ -19,7 +20,7 @@ secrets=$(realpath -ms -- "$secrets")
 journal="$state.install"
 parent=$(dirname -- "$journal")
 [[ -d $parent && ! -L $state && ! -L $journal ]] || fail 'invalid state directory or symlinked state file'
-mk() { "${make_cmd[@]}" --no-print-directory CHECK=0 POSTGRES_INSTANCES="$pg" NATS_INSTANCES="$nats" "$@" 9>&-; }
+mk() { "${make_cmd[@]}" --no-print-directory CHECK=0 POSTGRES_INSTANCES="$pg" NATS_INSTANCES="$nats" IMPORT_AI="$import" "$@" 9>&-; }
 # Apply holds a nonblocking per-state lock through every recursive step. Plan
 # creates no lock or journal. Other lifecycle mutations must not run concurrently.
 if [[ $action == apply ]]; then
@@ -58,7 +59,7 @@ mk library-install-options
 if [[ -e $journal ]]; then
   [[ -f $journal && -r $journal && $(stat -c %a -- "$journal") == 600 ]] || fail 'invalid installation journal'
   [[ $resume == 1 ]] || fail 'installation journal exists; use make install RESUME=1 CHECK=1 for an interrupted install, or make up for a complete library'
-  jq -e --argjson context "$context" '.version == 1 and (.context == $context or (.context.provider == null and $context.provider == "docker-compose" and .context == ($context | del(.provider)))) and (.phase | type == "number" and floor == . and . >= 0 and . <= 10) and (.bootstrap_sha256 | type == "string" and test("^([0-9a-f]{64})?$"))' "$journal" >/dev/null || fail 'journal does not match the selected installation; use the original project, counts, settings and paths'
+  jq -e --argjson context "$context" '.version == 1 and (.context == $context or (.context.provider == null and $context.provider == "docker-compose" and .context == ($context | del(.provider)))) and (.phase | type == "number" and floor == . and . >= 0 and . <= 10) and (.bootstrap_sha256 | type == "string" and test("^([0-9a-f]{64})?$"))' "$journal" >/dev/null || fail 'journal does not match the selected installation; use the original project, counts, settings, paths and resolved IMPORT_AI (0 or 1)'
   phase=$(jq -r .phase "$journal")
   bootstrap_hash=$(jq -r .bootstrap_sha256 "$journal")
   (( phase < 10 )) || fail 'installation is complete; use make up'

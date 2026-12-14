@@ -182,10 +182,12 @@ BOOELUO_AI_MASTER_KEY_FILE=/run/secrets/ai-managed/master.key
 BOOELUO_API_UPLOADS_DEFAULT_PLAN=p1-storage-v2
 ```
 
-Initial import is an invocation-scoped Make option, `IMPORT_AI=1` (default
-0), not a deployment setting. Remove the former
-`BOOELUO_AI_IMPORT_ON_INIT` line from any local dotenv; it is no longer read.
-`IMPORT_AI` is not read from dotenv either. Retain the original `deploy/config/providers.yaml` and
+Initial import is an invocation-scoped Make policy: `IMPORT_AI=auto` is the default
+for explicit `make install` and `make ai-up`, while ordinary `make up` and
+maintenance default to 0. Auto detects the selected provider source; if present,
+it selects the guarded first-release path. `IMPORT_AI=0` skips; `IMPORT_AI=1`
+requires the source if publication is pending. Neither `IMPORT_AI` nor the former
+`BOOELUO_AI_IMPORT_ON_INIT` is read from dotenv. Retain the original `deploy/config/providers.yaml` and
 the key files under `deploy/secrets/ai/` (or their existing overridden paths).
 The Managed dotenv template enables the standard master-key path. The guarded
 fresh installer requires it when `IMPORT_AI=1` and initializes a configured standard key create-only even without import.
@@ -200,20 +202,20 @@ preflight checks the key before planned downtime.
 
 | Command | Operator contract |
 |---|---|
-| `make install CHECK=1 IMPORT_AI=1` / `make install INSTALL_CONFIRM=1 IMPORT_AI=1` | Guarded fresh installation with initial v2 import; plan checks source paths and standard authority configuration before provisioning |
+| `make install CHECK=1` / `make install INSTALL_CONFIRM=1` | Guarded fresh installation; automatic first-import selection, source path and standard authority checks when applicable |
 | `make up` | Complete recorded library: core, Booru, ingestion, metadata, optional AI; no import |
 | `make up IMPORT_AI=1` / `make ai-up IMPORT_AI=1` | Explicit initial v2 import after matching Managed roles start |
 | `make redeploy` | Rebuild/restart compatible recorded library without removing volumes |
 | `make upgrade UPGRADE_CONFIRM=1` | Reviewed cross-version upgrade after backup/drain |
 | `make ai-up INIT_KEY=1 CHECK=1` / `make ai-up INIT_KEY=1` | Explicit first enable on a complete recorded local library; apply verifies no credential authority/history before creating a missing standard key; preserves existing key and starts AI |
-| `make ai-up` | Targeted AI preflight, migration and recreation; includes static check; never initializes a missing key |
+| `make ai-up` | Targeted AI preflight, migration and recreation; auto first import if a source exists; never implicitly initializes a missing key |
 | `make ai-import-check` | Read-only check of the mounted source, credential authority, exact import plan and candidate compatibility on a compatible migrated database; no provider requests |
 | `make ai-import` | On a running matching managed stack, create/resume the initial candidate and publish it |
 | `make ai-status` | DB-owned active/draft, current role observations and first 100 native budget accounts; cursor if more |
 | `make verify` | Role and feature checks plus Managed AI summary; not live inference acceptance |
 | `make ai-down` | Recover/restore core-only runtime; does not delete registry |
 
-With `IMPORT_AI=1`, the complete library and targeted `ai-up` check the actual
+With explicit or automatically resolved `IMPORT_AI=1`, the complete library and targeted `ai-up` check the actual
 active pointer after migrations and before recreating AI roles. A pending registry
 runs the mounted `ai-import=check` preflight (typed import plan, destination policy,
 credential authority and legacy key files, candidate compatibility; no registry
@@ -226,34 +228,9 @@ one-shot operator container mounts the old provider file and key directory
 read-only, never in the ordinary Managed AI API/worker containers. It uses
 the deployed image tag; run startup/upgrade with the matching backend first.
 
-For a fresh standard library that will import the supplied v2 configuration:
+Use the standard commands and [optional arguments](installation.md#optional-arguments) in the consolidated installation guide. For a new library, prepare the source and run `make install CHECK=1` / `make install INSTALL_CONFIRM=1`. For an installed library, run `make ai-up CHECK=1` / `make ai-up`. Only first enable with unused authority adds `INIT_KEY=1`; the source is still detected automatically. To deliberately skip or require import, add `IMPORT_AI=0` or `IMPORT_AI=1` to both commands.
 
-```sh
-make install CHECK=1 IMPORT_AI=1
-make install INSTALL_CONFIRM=1 IMPORT_AI=1
-```
-
-Use the same selected topology and paths for both commands. For a complete, compatible storage-only library enabling Managed AI for the first time with a reviewed import source:
-
-```sh
-make ai-up INIT_KEY=1 IMPORT_AI=1 CHECK=1
-make ai-up INIT_KEY=1 IMPORT_AI=1
-```
-
-For an already enabled Managed runtime with no active release (configuration revision 0) and a valid key:
-
-```sh
-make ai-up CHECK=1 IMPORT_AI=1
-make ai-up IMPORT_AI=1
-```
-
-Run the apply command only after reviewing a passing check, then `make ai-status` and `make verify` and confirm the desired plan is available through the live capability API. A static check is not the mounted-source/candidate check performed during apply. `INIT_KEY=1` alone does not import a source; an existing nonzero active release is preserved rather than overwritten. See the consolidated [AI configuration and lifecycle](installation.md#ai-providers) guide for the complete procedure. On an existing compatible library `make up IMPORT_AI=1` is also supported.
-The invocation-local form `IMPORT_AI=1 make ai-up` is equivalent; do not
-export it permanently. The option requires enabled Managed AI; invalid
-values/modes fail rather than silently doing nothing. Core-only recovery
-clears the option. Ordinary `make up`, `make ai-up` and updates never
-initialize implicitly; only explicit `INIT_KEY=1` enables the existing-library key initialization procedure. `redeploy`, `upgrade` and `restart` reject
-`IMPORT_AI=1`; initialize separately after the update if necessary.
+Static CHECK reports the import decision without querying the database or validating the mounted source. Apply retains the original authoritative active-pointer, candidate, key and destination checks. A present invalid source on a pending Registry fails rather than silently skipping. A missing source in auto mode leaves the Registry unchanged. The install journal stores the resolved 0/1 choice; resume must use the same choice. Core-only recovery clears import. Ordinary updates/restarts reject nonzero policies; direct `make up IMPORT_AI=1` remains an explicit supported first-import path on compatible libraries. No command replaces an existing active release or implicitly regenerates a missing initialized master key.
 
 ### Updates are not imports
 

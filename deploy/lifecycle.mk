@@ -97,7 +97,7 @@ library-start:
 	@$(MAKE) booru-up
 	@$(MAKE) ingestion-up
 	@$(MAKE) metadata-up
-	$(if $(AI_ON),@$(MAKE) ai-up)
+	$(if $(AI_ON),@$(MAKE) IMPORT_AI='$(IMPORT_AI)' ai-up)
 	@$(MAKE) status
 	@echo 'library: startup complete; run make verify for feature dependencies and the separate upload acceptance test.'
 
@@ -117,7 +117,8 @@ doctor:
 
 # The public CHECK=1 entry and the compatibility alias use the same planner.
 define run-install
-	+@bash deploy/install-lifecycle.sh '$(1)' '$(RESUME)' '$(BOOTSTRAP_STATE)' '$(CONTAINER_ENGINE)' '$(SECRETS_DIR)' '$(INSTALL_PG)' '$(INSTALL_NATS)' '$(if $(AI_ON),true,false)' '$(AI_MODE)' '$(AI_MASTER_KEY_PATH)' '$(IMPORT_AI)' '$(INSTALL_VERIFY_TIMEOUT)' '$(INSTALL_SERVER)' -- $(MAKE)
+	+@set -eu; $(resolve-ai-import); \
+	  bash deploy/install-lifecycle.sh '$(1)' '$(RESUME)' '$(BOOTSTRAP_STATE)' '$(CONTAINER_ENGINE)' '$(SECRETS_DIR)' '$(INSTALL_PG)' '$(INSTALL_NATS)' '$(if $(AI_ON),true,false)' '$(AI_MODE)' '$(AI_MASTER_KEY_PATH)' "$$import" '$(INSTALL_VERIFY_TIMEOUT)' '$(INSTALL_SERVER)' -- $(MAKE)
 endef
 install-plan:
 	$(GATE_LIBRARY)

@@ -47,7 +47,8 @@ CORE_REQUIRED_SECRETS = postgres_password postgres_migrator_password postgres_ap
 DEPLOY_APP_SECRETS = api_admin_token api_client_token moebooru_service_api_key
 BOORU_SECRETS = moebooru_service_api_key moebooru_owner_password
 comma := ,
-IMPORT_AI ?= 0
+IMPORT_AI ?= $(if $(filter install install-plan ai-up,$(MAKECMDGOALS)),auto,0)
+AI_CONFIG_HOST := $(CURDIR)/deploy/providers.yaml
 INSTALL_VERIFY_TIMEOUT := 0
 .PHONY: ai-import-source-check ai-managed-key-init ai-managed-key-check ai-status ai-require-file
 ai-import-source-check ai-managed-key-init ai-managed-key-check ai-status ai-require-file:
@@ -129,12 +130,18 @@ no_targets
 grep -Fq 'requires BOOELUO_AI_MASTER_KEY_FILE' output || fail 'missing master key path diagnostic'
 bad install INSTALL_CONFIRM=1 IMPORT_AI=1 AI_ON=true AI_MODE=managed
 no_targets
-ok install-plan IMPORT_AI=1 AI_ON=true AI_MODE=managed AI_MASTER_KEY_PATH=/run/secrets/ai-managed/master.key
+printf 'version: 2\n' > deploy/providers.yaml
+ok install CHECK=1 AI_ON=true AI_MODE=managed AI_MASTER_KEY_PATH="$standard_key"
 seq_targets 'ai-import-source-check bootstrap-plan booru-plan'
-ok install INSTALL_CONFIRM=1 IMPORT_AI=1 AI_ON=true AI_MODE=managed AI_MASTER_KEY_PATH=/run/secrets/ai-managed/master.key
+grep -Fq 'initial import=1' output || fail 'auto install did not select import'
+ok install CHECK=1 IMPORT_AI=0 AI_ON=true AI_MODE=managed AI_MASTER_KEY_PATH="$standard_key"
+seq_targets 'bootstrap-plan booru-plan'
+ok install INSTALL_CONFIRM=1 AI_ON=true AI_MODE=managed AI_MASTER_KEY_PATH="$standard_key"
 seq_targets 'ai-import-source-check bootstrap-plan booru-plan bootstrap application-secrets-init ai-managed-key-init ai-managed-key-check booru-secrets-init booru-image booru-provision core-up booru-up ingestion-up metadata-up ai-up ingestion-check metadata-check ai-status'
 grep -qx 'import core-up 0' log || fail 'import flag leaked into core startup'
 grep -qx 'import ai-up 1' log || fail 'import flag lost before AI startup'
+[[ $(jq -r .context.import state.install) == 1 ]] || fail 'journal did not record resolved import policy'
+rm deploy/providers.yaml
 reset_fixture_install
 FAKE_FAIL_TARGET=booru-up bad install INSTALL_CONFIRM=1 AI_ON=true
 seq_targets 'bootstrap-plan booru-plan bootstrap application-secrets-init booru-secrets-init booru-image booru-provision core-up booru-up'
@@ -164,6 +171,7 @@ bad up
 printf 'restored\n' >secrets/moebooru_owner_password; chmod 644 secrets/moebooru_owner_password
 ok up AI_ON=true
 seq_targets 'bootstrap-check booru-image-check core-up booru-up ingestion-up metadata-up ai-up'
+grep -qx 'import ai-up 0' log || fail 'ordinary up enabled automatic import'
 ok down
 [[ $(tail -n1 log) == 'engine compose down --timeout 60' ]] || fail 'down was not volume-preserving'
 ok status

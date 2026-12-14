@@ -56,6 +56,7 @@ isolated() {
   env -i PATH="$PATH" HOME="$HOME" "${engine_env[@]}" \
     COMPOSE_PROJECT_NAME="$project" BOOELUO_BOOTSTRAP_STATE="$work/state" \
     BOOELUO_SECRETS_DIR="$work/secrets" BOOELUO_CONFIG_FILE="$work/config.yaml" \
+    BOOELUO_AI_CONFIG_FILE="$work/absent-providers.yaml" BOOELUO_AI_SECRETS_DIR="$work/secrets/ai" \
     BOOELUO_AI_ENABLED="$ai_enabled" BOOELUO_AI_MODE=managed BOOELUO_AI_MASTER_KEY_FILE=/run/secrets/ai-managed/master.key BOOELUO_API_UPLOADS_DEFAULT_PLAN=p1-storage-v2 BOOELUO_SELINUX_SUDO="${BOOELUO_SELINUX_SUDO:-0}" BOOELUO_IMAGE_TAG="$tag" BOOELUO_MOEBOORU_IMAGE_TAG="$tag" \
     BOOELUO_API_HOST_PORT="$api_port" BOOELUO_POSTGRES_HOST_PORT="$pg_port" \
     BOOELUO_NATS_HOST_PORT="$nats_port" BOOELUO_BOORU_POSTGRES_HOST_PORT="$pg2_port" "$@"

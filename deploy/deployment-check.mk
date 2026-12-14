@@ -21,12 +21,31 @@ endif
 # IMPORT_AI is invocation-scoped. Validate the mode before starting
 # anything; updates/restarts are separate from first initialization.
 define check-ai-import-mode
+$(if $(and $(filter auto,$(IMPORT_AI)),$(filter compose-up,$@)),@echo 'IMPORT_AI=auto is for install/up/ai-up; use make ai-up for automatic first import.' >&2; exit 1)
 $(if $(filter 1,$(IMPORT_AI)),@test '$(AI_ON):$(AI_MODE)' = 'true:managed' || { echo 'IMPORT_AI=1 requires enabled Managed AI (BOOELUO_AI_ENABLED=true, BOOELUO_AI_MODE=managed).' >&2; exit 1; })
 endef
+# Resolve the optional source exactly once at an explicit install or ai-up
+# entry. Presence is not validation: the existing DB-owned active/candidate
+# checks and mounted-source validation are mandatory before publication.
+# A dangling symlink or a directory at the source path is not "absent".
+define resolve-ai-import
+import='$(IMPORT_AI)'; \
+if [ "$$import" = auto ]; then \
+  import=0; \
+  if [ '$(AI_ON):$(AI_MODE)' = true:managed ]; then \
+    if [ -e '$(AI_CONFIG_HOST)' ] || [ -L '$(AI_CONFIG_HOST)' ]; then \
+      import=1; echo 'ai-import: auto selected first-release check (source present).' >&2; \
+    else \
+      echo 'ai-import: no provider source; Registry unchanged.' >&2; \
+    fi; \
+  fi; \
+fi
+endef
+
 # Keep the diagnostic in a shell conditional: a literal comma inside a Make
 # if-function argument splits its branches even when shell-quoted.
 define reject-ai-import-update
-@if [ '$(IMPORT_AI)' = 1 ]; then echo 'IMPORT_AI=1 is for initial install/up/ai-up, not rebuild/restart/upgrade. Initialize separately with make ai-up IMPORT_AI=1.' >&2; exit 1; fi
+@if [ '$(IMPORT_AI)' != 0 ]; then echo 'IMPORT_AI=$(IMPORT_AI) is for initial install/up/ai-up, not rebuild/restart/upgrade. Initialize separately with make ai-up.' >&2; exit 1; fi
 endef
 
 # env accepts the existing Compose prefix, including Booru's env assignments,
@@ -75,7 +94,7 @@ help:
 	  '  make status / logs SERVICE=api / verify      status, logs, dependency probes' \
 	  '  make ai-up / ai-down / ai-status             AI-only lifecycle' \
 	  '  make ai-up INIT_KEY=1                        first enable on installed library' \
-	  '  make ai-up IMPORT_AI=1                       explicit initial legacy import' \
+	  '  IMPORT_AI=auto|0|1                           auto on install/ai-up; skip or require first import' \
 	  '  make backup / restore                       separate data-protection operations' \
 	  '  CHECK=1                                     read-only plan for supported operations' \
 	  '  POSTGRES_INSTANCES=1|2 NATS_INSTANCES=1       bundled install topology' \
@@ -120,6 +139,7 @@ ai-start-configured ai-up ai-recreate semantic-up:
 	$(if $(filter legacy,$(AI_MODE)),@test -d '$(AI_SECRETS_HOST)' || { echo '[FAIL] AI-001 Provider key directory missing.' >&2; exit 1; })
 	$(if $(filter 1,$(INIT_KEY)),@$(MAKE) CHECK=0 INIT_KEY=0 ai-managed-key-init-plan,$(if $(filter managed,$(AI_MODE)),@$(MAKE) CHECK=0 INIT_KEY=0 ai-managed-key-check))
 	$(if $(BOOTSTRAP_RECORDED),@$(MAKE) CHECK=0 INIT_KEY=0 bootstrap-check)
+	$(if $(filter ai-up,$@),@set -eu; $(resolve-ai-import); if [ "$$import" = 1 ]; then echo 'ai-import: apply will inspect the active Registry and validate the source only if initial import is pending.'; else echo 'ai-import: no initial import planned.'; fi)
 	$(check-complete)
 
 ai-down core-stop-semantic semantic-down compose-down:
@@ -171,7 +191,7 @@ metadata-down:
 	$(check-complete)
 
 install:
-	@$(MAKE) CHECK=0 install-plan
+	@$(MAKE) CHECK=0 IMPORT_AI='$(IMPORT_AI)' install-plan
 	$(check-complete)
 
 backup restore:
@@ -186,7 +206,7 @@ up upgrade redeploy:
 	$(if $(AI_ON),$(GATE_AI))
 	$(if $(AI_ON),@$(MAKE) CHECK=0 ai-require-file)
 	$(if $(and $(AI_ON),$(filter legacy,$(AI_MODE))),@test -d '$(AI_SECRETS_HOST)' || { echo '[FAIL] AI-001 Provider key directory missing.' >&2; exit 1; })
-	$(if $(and $(filter up,$@),$(filter 1,$(IMPORT_AI))),@echo 'Initial import will check the actual active pointer after startup; legacy source is needed only if active=0.')
+	$(if $(and $(filter up,$@),$(filter auto 1,$(IMPORT_AI))),@set -eu; $(resolve-ai-import); if [ "$$import" = 1 ]; then echo 'Initial import will check the actual active pointer after migrations; legacy source is needed only if active=0.'; fi)
 	$(if $(filter up,$@),@$(MAKE) CHECK=0 booru-image-check)
 	$(check-complete)
 

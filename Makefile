@@ -74,13 +74,15 @@ AI_MODE := $(or $(BOOELUO_AI_MODE),$(call dotenv,BOOELUO_AI_MODE),legacy)
 ifeq ($(filter $(AI_MODE),legacy managed),)
 $(error BOOELUO_AI_MODE must be legacy or managed)
 endif
-# One-shot operator intent, never read from deploy/.env. A command-line
-# assignment (or invocation-local environment) propagates to recursive make.
-# Normal startup/updates retain the Registry. The former dotenv flag is ignored.
-IMPORT_AI ?= 0
+# Initial import policy is invocation-local, never read from deploy/.env.
+# Only explicit install/ai-up default to auto. Internal and maintenance
+# invocations pass the policy explicitly where needed.
+IMPORT_AI ?= $(if $(filter 1,$(words $(MAKECMDGOALS))),$(if $(filter install install-plan ai-up,$(MAKECMDGOALS)),auto,0),0)
+ifneq ($(IMPORT_AI),auto)
 ifneq ($(IMPORT_AI),0)
 ifneq ($(IMPORT_AI),1)
-$(error IMPORT_AI must be 0 or 1)
+$(error IMPORT_AI must be auto, 0 or 1)
+endif
 endif
 endif
 INIT_KEY ?= 0
@@ -412,7 +414,7 @@ compose-up:
 	@$(PREPARE_OPTIONAL_SECRETS)
 ifeq ($(AI_ENABLED),true)
 	@if $(MAKE) ai-start-configured; then :; else $(AI_RECOVER); fi
-	@$(MAKE) ai-ensure-initial-release
+	@$(MAKE) IMPORT_AI='$(IMPORT_AI)' ai-ensure-initial-release
 else
 	@$(MAKE) core-stop-semantic
 	COMPOSE_PROFILES=$(CORE_PROFILES) $(CORE_COMPOSE) up -d --build $(DEPLOY_WAIT)
@@ -486,7 +488,7 @@ AI_COMPOSE = $(if $(AI_ON),$(COMPOSE),$(if $(and $(COMPOSE_OVERRIDE),$(findstrin
 ifeq ($(AI_MODE),managed)
 AI_HOWTO = { echo "Managed AI is not enabled. Set BOOELUO_AI_ENABLED=true and BOOELUO_AI_MODE=managed in deploy/.env."; \
   echo "Review the destination policy and credential authority in docs/dynamic-ai-provider-management.md."; \
-  echo "For initial YAML migration run make up IMPORT_AI=1 (whole library) or make ai-up IMPORT_AI=1 (existing running core)."; }
+  echo "For initial YAML import, prepare the source and keys, then run make ai-up (existing running core); see docs/installation.md."; }
 else
 AI_HOWTO = { echo "AI is not enabled (BOOELUO_AI_ENABLED=$(AI_ENABLED)). To enable it:"; \
   echo "  1. cp deploy/config/providers.example.yaml deploy/config/providers.yaml   and edit it"; \
@@ -670,11 +672,15 @@ ai-unresolved: ai-require-enabled ai-require-file ai-require-secrets
 	COMPOSE_PROFILES=$(UP_PROFILES) $(COMPOSE) run --rm --no-deps migrate -budget-unresolved
 
 ifneq ($(CHECK),1)
-ifeq ($(INIT_KEY),1)
+ifeq ($(IMPORT_AI),auto)
+ai-up: ai-require-enabled
+	@set -eu; $(resolve-ai-import); \
+	  $(MAKE) IMPORT_AI="$$import" ai-up
+else ifeq ($(INIT_KEY),1)
 ai-up: ai-require-enabled
 	$(check-ai-import-mode)
 	@$(MAKE) INIT_KEY=0 ai-managed-key-init-existing
-	@$(MAKE) INIT_KEY=0 ai-up
+	@$(MAKE) INIT_KEY=0 IMPORT_AI='$(IMPORT_AI)' ai-up
 else
 ai-up: ai-require-enabled
 	$(check-ai-import-mode)
@@ -685,9 +691,9 @@ ai-up: ai-require-enabled
 	@$(MAKE) ai-check
 	# Apply AI state explicitly on the running infrastructure, before recreating roles.
 	COMPOSE_PROFILES=$(UP_PROFILES) $(COMPOSE) run --rm --no-deps -T migrate
-	@$(MAKE) ai-check-initial-import
+	@$(MAKE) IMPORT_AI='$(IMPORT_AI)' ai-check-initial-import
 	@if $(MAKE) ai-recreate; then :; else $(AI_RECOVER); fi
-	@$(MAKE) ai-ensure-initial-release
+	@$(MAKE) IMPORT_AI='$(IMPORT_AI)' ai-ensure-initial-release
 endif
 endif
 
