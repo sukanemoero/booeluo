@@ -46,6 +46,12 @@ for arg in "$@"; do
       if [[ "$*" == *'migrate -ai-check' ]]; then
         [[ "$ai" == true ]] || exit 99
         [[ "${FAKE_CATALOG:-ok}" == ok ]] || { echo 'fake invalid provider catalog' >&2; exit 3; }
+      elif [[ "$*" == *'-ai-import=state'* ]]; then
+        [[ "$ai" == true && "$*" != *deploy/compose.ai-import.yaml* ]] || exit 99
+        printf '%s\n' "${FAKE_REGISTRY:-active}"
+      elif [[ "$*" == *'-ai-import=check'* ]]; then
+        [[ "$ai" == true && "$*" == *deploy/compose.ai-import.yaml* ]] || exit 99
+        [[ "${FAKE_IMPORT_CHECK:-ok}" == ok ]] || { echo 'fake import preflight failure' >&2; exit 3; }
       elif [[ "$*" == *'-ai-import=status'* ]]; then
         [[ "$ai" == true && "$*" != *deploy/compose.ai-import.yaml* ]] || exit 99
       elif [[ "$*" == *'-ai-import=apply'* || "$*" == *'-ai-import=draft'* ]]; then
@@ -86,6 +92,7 @@ mk() {
     FAKE_AI_UP="${FAKE_AI_UP:-ok}" FAKE_CORE_UP="${FAKE_CORE_UP:-ok}" \
     FAKE_STOP="${FAKE_STOP:-ok}" FAKE_FEATURE="${FAKE_FEATURE:-ok}" \
     FAKE_REGISTRY="${FAKE_REGISTRY:-active}" FAKE_IMPORT="${FAKE_IMPORT:-ok}" \
+    FAKE_IMPORT_CHECK="${FAKE_IMPORT_CHECK:-ok}" \
     BOOELUO_SECRETS_DIR="$secrets" BOOELUO_BOOTSTRAP_STATE="$work/no-state" \
     BOOELUO_AI_ENABLED=true BOOELUO_AI_CONFIG_FILE="$provider" \
     COMPOSE_PROJECT_NAME=booeluo-runtime-unit \
@@ -178,14 +185,28 @@ absent 'compose.ai-import.yaml' "$log"
 expect_success ai-import BOOELUO_AI_MODE=managed AI_IMPORT_DRAFT_ONLY=1
 contains '-ai-import=draft' "$log"
 FAKE_REGISTRY=pending expect_success ai-up BOOELUO_AI_MODE=managed IMPORT_AI=1
+contains 'run --build --rm --no-deps -T api -ai-import=state' "$log"
+contains '-ai-import=check' "$log"
 contains 'exec -T api /app -ai-import=state' "$log"
+contains '-ai-import=apply' "$log"
+check_line=$(grep -n -- '-ai-import=check' "$log" | cut -d: -f1)
+up_line=$(grep -n -- '--force-recreate api worker-embedding' "$log" | cut -d: -f1)
+apply_line=$(grep -n -- '-ai-import=apply' "$log" | cut -d: -f1)
+[[ $check_line -lt $up_line && $up_line -lt $apply_line ]] || fail 'import preflight/publication order'
+FAKE_REGISTRY=pending FAKE_IMPORT_CHECK=bad expect_failure ai-up BOOELUO_AI_MODE=managed IMPORT_AI=1
+contains 'fake import preflight failure' "$out"
+absent ' up ' "$log"
+absent ' stop ' "$log"
+absent '-ai-import=apply' "$log"
+FAKE_REGISTRY=pending expect_success ai-up BOOELUO_AI_MODE=managed IMPORT_AI=1
 contains '-ai-import=apply' "$log"
 absent 'stop worker-attributes' "$log"
 FAKE_REGISTRY=pending expect_success ai-up BOOELUO_AI_MODE=managed
 absent '-ai-import=' "$log"
 FAKE_AI_UP=bad expect_failure ai-up BOOELUO_AI_MODE=managed IMPORT_AI=1
 assert_core
-absent '-ai-import=' "$log"
+absent '-ai-import=apply' "$log"
+absent 'compose.ai-import.yaml' "$log"
 FAKE_REGISTRY=pending FAKE_IMPORT=bad expect_failure ai-up BOOELUO_AI_MODE=managed IMPORT_AI=1
 contains 'fake import failure' "$out"
 absent 'stop worker-attributes' "$log"

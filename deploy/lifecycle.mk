@@ -19,7 +19,9 @@ library-guard:
 
 library-install-options:
 	$(check-ai-import-mode)
+	$(if $(filter 1,$(IMPORT_AI)),@test '$(AI_MASTER_KEY_PATH)' = /run/secrets/ai-managed/master.key || { echo 'install: IMPORT_AI=1 requires BOOELUO_AI_MASTER_KEY_FILE=/run/secrets/ai-managed/master.key in deploy/.env for the guarded fresh installer. For a custom credential authority use the granular guide.' >&2; exit 1; })
 	$(if $(filter 1,$(IMPORT_AI)),@$(MAKE) ai-import-source-check)
+	$(if $(filter 1,$(IMPORT_AI)),@if [ -e '$(SECRETS_DIR)/ai-managed/master.key' ] || [ -L '$(SECRETS_DIR)/ai-managed/master.key' ]; then $(MAKE) ai-managed-key-check; else echo 'install-plan: standard managed master key will be initialized create-only during fresh install.'; fi)
 	@case '$(INSTALL_PG):$(INSTALL_NATS)' in 1:1|2:1) ;; *) echo 'install: use the granular installation guide for external PostgreSQL/NATS' >&2; exit 1;; esac
 	@if [ '$(origin COMPOSE)' = 'command line' ] || [ '$(origin COMPOSE)' = environment ]; then echo 'install: custom COMPOSE commands require the granular guide' >&2; exit 1; fi
 	@test -z '$(COMPOSE_OVERRIDE)' || { echo 'install: local Compose overrides require the granular installation guide' >&2; exit 1; }
@@ -72,7 +74,7 @@ install-plan: library-fresh
 	@$(MAKE) bootstrap-plan POSTGRES_INSTANCES='$(INSTALL_PG)' NATS_INSTANCES='$(INSTALL_NATS)'
 	@$(MAKE) booru-plan BOORU_DB_SERVER='$(INSTALL_SERVER)'
 	@echo 'install-plan: review the local database targets and project above; make install INSTALL_CONFIRM=1$(if $(filter 1,$(IMPORT_AI)), IMPORT_AI=1) applies this fresh-only plan.'
-	@echo 'install-plan: initial Managed AI import $(if $(filter 1,$(IMPORT_AI)),requested (source paths checked; publication follows healthy startup),not requested).'
+	@echo 'install-plan: initial Managed AI import $(if $(filter 1,$(IMPORT_AI)),requested (source paths and standard key configuration checked; import preflight precedes AI role recreation; publication follows healthy startup),not requested).'
 
 ifneq ($(CHECK),1)
 install:

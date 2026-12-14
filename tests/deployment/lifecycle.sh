@@ -89,7 +89,12 @@ ok -j4 install INSTALL_CONFIRM=1 AI_ON=true
 seq_targets 'bootstrap-plan booru-plan bootstrap application-secrets-init booru-secrets-init booru-image booru-provision core-up booru-up ingestion-up metadata-up ai-up'
 bad install INSTALL_CONFIRM=1 IMPORT_AI=1 AI_ON=true AI_MODE=legacy
 no_targets
-ok install-plan IMPORT_AI=1 AI_ON=true AI_MODE=managed
+bad install-plan IMPORT_AI=1 AI_ON=true AI_MODE=managed
+no_targets
+grep -Fq 'requires BOOELUO_AI_MASTER_KEY_FILE' output || fail 'missing master key path diagnostic'
+bad install INSTALL_CONFIRM=1 IMPORT_AI=1 AI_ON=true AI_MODE=managed
+no_targets
+ok install-plan IMPORT_AI=1 AI_ON=true AI_MODE=managed AI_MASTER_KEY_PATH=/run/secrets/ai-managed/master.key
 seq_targets 'ai-import-source-check bootstrap-plan booru-plan'
 ok install INSTALL_CONFIRM=1 IMPORT_AI=1 AI_ON=true AI_MODE=managed AI_MASTER_KEY_PATH=/run/secrets/ai-managed/master.key
 seq_targets 'ai-import-source-check bootstrap-plan booru-plan bootstrap application-secrets-init ai-managed-key-init booru-secrets-init booru-image booru-provision core-up booru-up ingestion-up metadata-up ai-up'

@@ -518,7 +518,7 @@ endif
 # The original v2 YAML and its credential directory are visible only to
 # these one-shot import commands, never the ordinary managed containers.
 AI_IMPORT_COMPOSE = $(if $(and $(COMPOSE_OVERRIDE),$(findstring -f $(COMPOSE_OVERRIDE),$(COMPOSE))),$(subst -f $(COMPOSE_OVERRIDE),-f deploy/compose.ai-import.yaml -f $(COMPOSE_OVERRIDE),$(COMPOSE)),$(COMPOSE) -f deploy/compose.ai-import.yaml)
-.PHONY: ai-import-source-check ai-import-require ai-import-preview ai-import ai-ensure-initial-release
+.PHONY: ai-import-source-check ai-import-require ai-import-preview ai-import-check ai-import ai-check-initial-import ai-ensure-initial-release
 AI_IMPORT_DRAFT_ONLY ?= 0
 ifneq ($(AI_IMPORT_DRAFT_ONLY),0)
 ifneq ($(AI_IMPORT_DRAFT_ONLY),1)
@@ -538,6 +538,20 @@ ifeq ($(AI_MODE):$(IMPORT_AI),managed:1)
 	    *) echo 'ai: unexpected registry state; refusing bootstrap import' >&2; exit 1 ;; \
 	  esac
 endif
+# Check the authoritative pointer after migrations, before replacing any AI
+# role. Use the matching built API image; never mount legacy files for an
+# already-published registry. The post-start gate still rechecks state and
+# performs the real import/publication with the normal CAS.
+ai-check-initial-import:
+ifeq ($(AI_MODE):$(IMPORT_AI),managed:1)
+	@set -eu; state=$$(COMPOSE_PROFILES=$(UP_PROFILES) $(COMPOSE) run --build --rm --no-deps -T api -ai-import=state); \
+	  case "$$state" in \
+	    active) echo 'ai: existing active release retained; import preflight skipped' ;; \
+	    pending) $(MAKE) ai-import-check ;; \
+	    *) echo 'ai: unexpected registry state; refusing bootstrap import' >&2; exit 1 ;; \
+	  esac
+endif
+
 # Read-only source check: fresh install-plan can validate presence before
 # privileged provisioning. Existing startup checks only after active=0.
 ai-import-source-check:
@@ -552,6 +566,10 @@ ai-import-require: ai-require-enabled
 ai-import-preview: ai-import-require
 	@COMPOSE_PROFILES='$(UP_PROFILES)' $(BIND_FILES) api -- $(AI_IMPORT_COMPOSE)
 	COMPOSE_PROFILES=$(UP_PROFILES) $(AI_IMPORT_COMPOSE) run --rm --no-deps -T api -ai-import=preview
+
+ai-import-check: ai-import-require
+	@COMPOSE_PROFILES='$(UP_PROFILES)' $(BIND_FILES) api -- $(AI_IMPORT_COMPOSE)
+	COMPOSE_PROFILES=$(UP_PROFILES) $(AI_IMPORT_COMPOSE) run --rm --no-deps -T api -ai-import=check
 
 ai-import: ai-import-require
 	@COMPOSE_PROFILES='$(UP_PROFILES)' $(BIND_FILES) api -- $(AI_IMPORT_COMPOSE)
@@ -570,6 +588,7 @@ ai-up: ai-require-enabled
 	@$(MAKE) ai-check
 	# Apply AI state explicitly on the running infrastructure, before recreating roles.
 	COMPOSE_PROFILES=$(UP_PROFILES) $(COMPOSE) run --rm --no-deps -T migrate
+	@$(MAKE) ai-check-initial-import
 	@if $(MAKE) ai-recreate; then :; else $(AI_RECOVER); fi
 	@$(MAKE) ai-ensure-initial-release
 endif
