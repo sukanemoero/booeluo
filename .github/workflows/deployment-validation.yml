@@ -17,18 +17,25 @@ concurrency:
 
 jobs:
   deployment:
-    name: ${{ matrix.engine }} deployment
+    name: ${{ matrix.engine }} / ${{ matrix.provider }} deployment
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        engine: [docker, podman]
+        include:
+          - engine: docker
+            provider: docker-compose
+          - engine: podman
+            provider: docker-compose
+          - engine: podman
+            provider: podman-compose
     env:
       GIT_DEFAULT_HASH: sha256
       CONTAINER_ENGINE: ${{ matrix.engine }}
+      COMPOSE_PROVIDER: ${{ matrix.provider }}
       BOOELUO_AI_ENABLED: 'false'
-      BOOELUO_BOOTSTRAP_LIVE_PROJECT: booeluo-ci-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.engine }}
+      BOOELUO_BOOTSTRAP_LIVE_PROJECT: booeluo-ci-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.engine }}-${{ matrix.provider }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -37,6 +44,17 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install adapter and native provider test dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install PyYAML python-dotenv
+          if [ "$COMPOSE_PROVIDER" = podman-compose ]; then
+            python -m pip install podman-compose==1.6.0
+          fi
       - name: Prepare rootless Podman and its Compose provider
         if: matrix.engine == 'podman'
         shell: bash
@@ -50,7 +68,11 @@ jobs:
           export XDG_RUNTIME_DIR="/run/user/$uid"
           export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
           systemctl --user enable --now podman.socket
-          provider=$(docker info --format '{{json .ClientInfo.Plugins}}' | jq -er '.[] | select(.Name == "compose") | .Path')
+          if [ "$COMPOSE_PROVIDER" = podman-compose ]; then
+            provider=$(command -v podman-compose)
+          else
+            provider=$(docker info --format '{{json .ClientInfo.Plugins}}' | jq -er '.[] | select(.Name == "compose") | .Path')
+          fi
           test -x "$provider"
           export PODMAN_COMPOSE_PROVIDER="$provider"
           test "$(podman info --format '{{.Host.Security.Rootless}}')" = true
@@ -59,6 +81,7 @@ jobs:
         run: |
           "$CONTAINER_ENGINE" version
           "$CONTAINER_ENGINE" info >/dev/null
+          make compose-provider
           "$CONTAINER_ENGINE" compose version
       - name: Host tests, Compose model and simulated bootstrap
         run: make test-deployment
@@ -70,7 +93,7 @@ jobs:
       # Ubuntu hosted runners are not SELinux Enforcing evidence.
 
   library-stack:
-    name: ${{ matrix.engine }} / ${{ matrix.scenario }} / PG${{ matrix.pg }}
+    name: ${{ matrix.engine }} / ${{ matrix.provider }} / ${{ matrix.scenario }} / PG${{ matrix.pg }}
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     strategy:
@@ -78,25 +101,44 @@ jobs:
       matrix:
         include:
           - engine: docker
+            provider: docker-compose
             scenario: storage-to-managed
             pg: '1'
           - engine: podman
+            provider: docker-compose
+            scenario: storage-to-managed
+            pg: '1'
+          - engine: podman
+            provider: podman-compose
             scenario: storage-to-managed
             pg: '1'
           - engine: docker
+            provider: docker-compose
             scenario: managed
             pg: '1'
           - engine: podman
+            provider: docker-compose
+            scenario: managed
+            pg: '1'
+          - engine: podman
+            provider: podman-compose
             scenario: managed
             pg: '1'
           - engine: docker
+            provider: docker-compose
             scenario: managed
             pg: '2'
           - engine: podman
+            provider: docker-compose
+            scenario: managed
+            pg: '2'
+          - engine: podman
+            provider: podman-compose
             scenario: managed
             pg: '2'
     env:
       CONTAINER_ENGINE: ${{ matrix.engine }}
+      COMPOSE_PROVIDER: ${{ matrix.provider }}
       DEPLOY_LIVE_AI_SCENARIO: ${{ matrix.scenario }}
       DEPLOY_LIVE_POSTGRES_INSTANCES: ${{ matrix.pg }}
       GIT_DEFAULT_HASH: sha256
@@ -104,6 +146,17 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install adapter and native provider test dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install PyYAML python-dotenv
+          if [ "$COMPOSE_PROVIDER" = podman-compose ]; then
+            python -m pip install podman-compose==1.6.0
+          fi
       - name: Prepare rootless Podman and its Compose provider
         if: matrix.engine == 'podman'
         shell: bash
@@ -117,7 +170,11 @@ jobs:
           export XDG_RUNTIME_DIR="/run/user/$uid"
           export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
           systemctl --user enable --now podman.socket
-          provider=$(docker info --format '{{json .ClientInfo.Plugins}}' | jq -er '.[] | select(.Name == "compose") | .Path')
+          if [ "$COMPOSE_PROVIDER" = podman-compose ]; then
+            provider=$(command -v podman-compose)
+          else
+            provider=$(docker info --format '{{json .ClientInfo.Plugins}}' | jq -er '.[] | select(.Name == "compose") | .Path')
+          fi
           test -x "$provider"
           export PODMAN_COMPOSE_PROVIDER="$provider"
           test "$(podman info --format '{{.Host.Security.Rootless}}')" = true
@@ -126,6 +183,7 @@ jobs:
         run: |
           "$CONTAINER_ENGINE" version
           "$CONTAINER_ENGINE" info >/dev/null
+          make compose-provider
           "$CONTAINER_ENGINE" compose version
           if [ "$CONTAINER_ENGINE" = docker ]; then docker buildx version; fi
           command -v jq curl python3 openssl

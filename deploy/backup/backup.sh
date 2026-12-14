@@ -162,11 +162,12 @@ while IFS=$'\t' read -r id svc status _ _; do
 done <<<"$CONTAINERS"
 
 VOLUMES=()
+volume_rows=$(project_volumes "$PROJECT") || die "cannot enumerate project volumes safely"
 while IFS=$'\t' read -r vname vkey; do
 	[ -n "$vname" ] || continue
 	in_list "$vkey" "$BK_SKIP_VOLUMES" && continue
 	VOLUMES+=("$vname:$vkey")
-done < <(project_volumes "$PROJECT")
+done <<< "$volume_rows"
 
 SERVERS=("postgres:$PG_MAIN")
 [ -z "$PG_BOORU" ] || SERVERS+=("postgres-booru:$PG_BOORU")

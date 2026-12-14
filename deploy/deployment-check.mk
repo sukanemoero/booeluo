@@ -80,6 +80,8 @@ help:
 	  '  CHECK=1                                     read-only plan for supported operations' \
 	  '  POSTGRES_INSTANCES=1|2 NATS_INSTANCES=1       bundled install topology' \
 	  '  CONTAINER_ENGINE=podman|docker               make > shell > deploy/.env > podman' \
+	  '  COMPOSE_PROVIDER=auto|docker-compose|podman-compose (Podman only for native)' \
+	  '  make compose-provider                       show selected provider family' \
 	  '  make help-advanced                          component, recovery and developer targets'
 
 help-advanced:

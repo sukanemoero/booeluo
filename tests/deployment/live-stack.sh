@@ -50,7 +50,7 @@ fi
 isolated() {
   local -a engine_env=()
   local name
-  for name in DOCKER_HOST DOCKER_CONTEXT DOCKER_CONFIG DOCKER_TLS_VERIFY DOCKER_CERT_PATH XDG_RUNTIME_DIR DBUS_SESSION_BUS_ADDRESS PODMAN_COMPOSE_PROVIDER CONTAINER_HOST CONTAINER_CONNECTION; do
+  for name in DOCKER_HOST DOCKER_CONTEXT DOCKER_CONFIG DOCKER_TLS_VERIFY DOCKER_CERT_PATH XDG_RUNTIME_DIR DBUS_SESSION_BUS_ADDRESS PODMAN_COMPOSE_PROVIDER COMPOSE_PROVIDER CONTAINER_HOST CONTAINER_CONNECTION; do
     if [[ -v $name ]]; then engine_env+=("$name=${!name}"); fi
   done
   env -i PATH="$PATH" HOME="$HOME" "${engine_env[@]}" \
@@ -62,7 +62,7 @@ isolated() {
 }
 mk() { isolated make --no-print-directory CONTAINER_ENGINE="$engine" COMPOSE_OVERRIDE= \
   "COMPOSE_ENV_FILE=$work/compose.env" "DOTENV_FILE=$work/compose.env" "$@"; }
-dc() { isolated "$engine" compose --env-file "$work/compose.env" -p "$project" \
+dc() { isolated bash deploy/compose-compat.sh "$engine" compose --env-file "$work/compose.env" -p "$project" \
   -f deploy/compose.yaml -f deploy/compose.booru.yaml -f deploy/compose.ai-managed.yaml --profile '*' "$@"; }
 fail() { echo "live-stack: $*" >&2; exit 1; }
 

@@ -14,8 +14,8 @@ INSTALL_VERIFY_TIMEOUT ?= $(or $(DEPLOY_WAIT_TIMEOUT),300)
 # The rendered model can contain private settings. Never print it or store it
 # in an artifact. mktemp creates a private file; cleanup also on failure.
 # The guard inspects the exact effective project and volume names.
-.PHONY: library-guard library-existing library-existing-plan library-start library-fresh library-install-options library-destructive-plan library-install-project library-install-complete library-install-secrets
-library-guard:
+.PHONY: library-guard library-existing library-existing-plan library-start library-fresh library-install-options library-destructive-plan library-install-project library-install-provider library-provider-guard library-install-complete library-install-secrets
+library-guard: library-provider-guard
 	@set -eu; umask 077; model=$$(mktemp); trap 'rm -f -- "$$model"' EXIT; \
 	  bash deploy/compose-model.sh render -- env $(LIBRARY_COMPOSE) >"$$model"; \
 	  bash deploy/lifecycle-guard.sh '$(GUARD_MODE)' '$(CONTAINER_ENGINE)' '$(BOOTSTRAP_STATE)' '$(SECRETS_DIR)' '$(INSTALL_PG)' "$$model"
@@ -26,6 +26,19 @@ library-install-project:
 	  bash deploy/compose-model.sh render -- env $(LIBRARY_COMPOSE) >"$$model"; \
 	  jq -er '.name | select(type == "string" and test("^[a-z0-9][a-z0-9_-]*$$"))' "$$model"
 
+library-install-provider:
+	$(if $(filter podman,$(notdir $(CONTAINER_ENGINE))),@bash deploy/compose-compat.sh $(CONTAINER_ENGINE) compose provider,@printf '%s\n' docker-compose)
+
+# Bind the new journal to its provider even for stop/status/scope operations.
+library-provider-guard:
+	@set -eu; f='$(BOOTSTRAP_STATE).install'; \
+	  if [ -e "$$f" ] || [ -L "$$f" ]; then \
+	    test -f "$$f" && test ! -L "$$f" && jq -e '.version == 1 and (.context | type == "object")' "$$f" >/dev/null || { echo 'library: invalid installation journal' >&2; exit 1; }; \
+	    recorded=$$(jq -r '.context.provider // "docker-compose"' "$$f"); \
+	    current=$$($(MAKE) -s --no-print-directory library-install-provider); \
+	    test "$$current" = "$$recorded" || { echo 'library: Compose provider differs from the installation journal; select the original provider' >&2; exit 1; }; \
+	  fi
+
 # An older, fully installed library may have only bootstrap state. Never
 # let an incomplete new installer journal be treated as an installed library.
 library-install-complete:
@@ -33,6 +46,9 @@ library-install-complete:
 	  if [ -e "$$f" ] || [ -L "$$f" ]; then \
 	    test -f "$$f" && test ! -L "$$f" && jq -e '.version == 1 and .phase == 10' "$$f" >/dev/null || \
 	      { echo 'library: installation incomplete or journal invalid; review make install RESUME=1 CHECK=1' >&2; exit 1; }; \
+	    recorded=$$(jq -r '.context.provider // "docker-compose"' "$$f"); \
+	    current=$$($(MAKE) -s --no-print-directory library-install-provider); \
+	    test "$$current" = "$$recorded" || { echo 'library: Compose provider differs from the installation journal; select the original provider' >&2; exit 1; }; \
 	  fi
 
 library-install-secrets:

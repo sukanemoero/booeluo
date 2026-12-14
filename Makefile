@@ -39,6 +39,27 @@ ifeq ($(strip $(CONTAINER_ENGINE)),)
 $(error CONTAINER_ENGINE must not be empty)
 endif
 export CONTAINER_ENGINE
+# Provider is independent of the engine. Explicit selection applies only to
+# this invocation (no global Podman config edits). Auto uses Podman's own
+# discovery and existing PODMAN_COMPOSE_PROVIDER override.
+ifeq ($(origin COMPOSE_PROVIDER),undefined)
+COMPOSE_PROVIDER := $(or $(call dotenv,COMPOSE_PROVIDER),auto)
+endif
+ifeq ($(filter auto docker-compose podman-compose,$(COMPOSE_PROVIDER)),)
+$(error COMPOSE_PROVIDER must be auto, docker-compose or podman-compose)
+endif
+ifneq ($(words $(COMPOSE_PROVIDER)),1)
+$(error COMPOSE_PROVIDER must select exactly one provider)
+endif
+ifeq ($(notdir $(CONTAINER_ENGINE)),docker)
+ifeq ($(COMPOSE_PROVIDER),podman-compose)
+$(error podman-compose requires CONTAINER_ENGINE=podman)
+endif
+endif
+export COMPOSE_PROVIDER
+# Keep custom test/advanced engine commands intact; only real Podman needs
+# adaptation. Docker retains the direct official Compose plugin path.
+COMPOSE_CLI = $(if $(filter podman,$(notdir $(CONTAINER_ENGINE))),bash deploy/compose-compat.sh $(CONTAINER_ENGINE) compose,$(CONTAINER_ENGINE) compose)
 
 AI_ENABLED := $(or $(BOOELUO_AI_ENABLED),$(call dotenv,BOOELUO_AI_ENABLED),false)
 ifneq ($(AI_ENABLED),true)
@@ -73,7 +94,7 @@ endif
 endif
 AI_OVERLAY := $(if $(filter managed,$(AI_MODE)),deploy/compose.ai-managed.yaml,deploy/compose.ai.yaml)
 COMPOSE_ENV_FILE := $(if $(wildcard deploy/.env),deploy/.env,/dev/null)
-COMPOSE          ?= $(CONTAINER_ENGINE) compose --env-file $(COMPOSE_ENV_FILE) -f deploy/compose.yaml $(if $(AI_ON),-f $(AI_OVERLAY) )$(if $(COMPOSE_OVERRIDE),-f $(COMPOSE_OVERRIDE))
+COMPOSE          ?= $(COMPOSE_CLI) --env-file $(COMPOSE_ENV_FILE) -f deploy/compose.yaml $(if $(AI_ON),-f $(AI_OVERLAY) )$(if $(COMPOSE_OVERRIDE),-f $(COMPOSE_OVERRIDE))
 # Secret files (git-ignored). BOOELUO_SECRETS_DIR (absolute) selects another
 # directory, e.g. for a disposable test project; Compose reads the same
 # variable (deploy/compose.yaml).
@@ -152,9 +173,13 @@ BOOTSTRAP = COMPOSE='$(CORE_COMPOSE)' CONTAINER_ENGINE='$(CONTAINER_ENGINE)' \
 all: check
 
 # Read the effective host CLI without invoking any container engine.
-.PHONY: container-engine
+.PHONY: container-engine compose-provider
 container-engine:
 	@printf '%s\n' '$(CONTAINER_ENGINE)'
+
+# Query actual selection for diagnostics/journals, not just the requested mode.
+compose-provider:
+	$(if $(filter podman,$(notdir $(CONTAINER_ENGINE))),@$(COMPOSE_CLI) provider,@printf '%s\n' docker-compose)
 
 # The read-only commands never compile tools, pull images, or initialize state.
 # Host Go is one way for developers to build the CLI in advance.
@@ -202,6 +227,7 @@ test-deployment-unit:
 	bash tests/deployment/clamav-reload.sh
 	bash tests/deployment/deployment-check.sh
 	bash tests/deployment/compose-model.sh
+	python3 tests/deployment/compose-native.py
 
 # Both engines use the same Compose/model tests; a missing provider fails here.
 test-deployment: test-deployment-unit
@@ -215,7 +241,7 @@ test-deployment-stack:
 
 # Live infrastructure test: unique disposable project, never the real stack.
 test-deployment-live:
-	$(CONTAINER_ENGINE) compose version
+	$(COMPOSE_CLI) version
 	$(CONTAINER_ENGINE) info >/dev/null
 	@test -n "$${BOOELUO_BOOTSTRAP_LIVE_PROJECT}" || { echo "Set BOOELUO_BOOTSTRAP_LIVE_PROJECT=booeluo-<unique-test-name>" >&2; exit 1; }
 	BOOELUO_BOOTSTRAP_LIVE=1 BOOELUO_BOOTSTRAP_TEST_ENGINE=$(CONTAINER_ENGINE) $(GO) test -count=1 -v -run '^TestBootstrapLive$$' ./tests/bootstrap/
@@ -300,7 +326,7 @@ compose-config:
 	COMPOSE_PROFILES=bundled,booru,ingestion,metadata,semantic BOOELUO_SECRETS_DIR=/nonexistent/booeluo-secrets \
 	  BOOELUO_AI_CONFIG_FILE=/nonexistent/booeluo-providers.yaml BOOELUO_AI_SECRETS_DIR=/nonexistent/booeluo-ai-keys \
 	  $(COMPOSE) -f deploy/compose.ai.yaml -f deploy/compose.booru.yaml config --quiet
-	COMPOSE_PROFILES=bundled $(CONTAINER_ENGINE) compose --env-file deploy/.env.example -f deploy/compose.yaml \
+	COMPOSE_PROFILES=bundled $(COMPOSE_CLI) --env-file deploy/.env.example -f deploy/compose.yaml \
 	  -f deploy/compose.override.example.yaml config --quiet
 	COMPOSE_PROFILES=bundled BOOELUO_ACC_SECRETS_DIR=/nonexistent/booeluo-acc BOOELUO_ACC_PG_PORT=55450 \
 	  BOOELUO_ACC_NATS_PORT=54240 BOOELUO_ACC_NATS_MON_PORT=54241 BOOELUO_ACC_API_PORT=18090 \

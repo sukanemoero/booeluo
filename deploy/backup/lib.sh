@@ -53,10 +53,19 @@ project_containers() {
 
 # project_volumes PROJECT -> lines "volume-name<TAB>compose-volume-key"
 project_volumes() {
-	local names n key
+	local names n key native
 	names="$("$ENGINE" volume ls -q --filter "label=com.docker.compose.project=$1")" || return 1
 	for n in $names; do
-		key="$("$ENGINE" volume inspect --format '{{index .Labels "com.docker.compose.volume"}}' "$n")"
+		key="$("$ENGINE" volume inspect --format '{{index .Labels "com.docker.compose.volume"}}' "$n")" || return 1
+		if [[ -z $key || $key == '<no value>' ]]; then
+			# Native podman-compose labels project ownership but omits the
+			# Compose volume key. Accept only project-owned standard names.
+			native="$("$ENGINE" volume inspect --format '{{index .Labels "io.podman.compose.project"}}' "$n")" || return 1
+			[[ $native == "$1" && $n == "$1"_* ]] || die "volume $n has no verified Compose volume key"
+			key=${n#"$1"_}
+			in_list "$key" "postgres-data postgres-booru-data nats-data staging artifacts clamav-db moebooru-data" ||
+				die "unrecognized native volume $n; review backup topology"
+		fi
 		printf '%s\t%s\n' "$n" "$key"
 	done
 }

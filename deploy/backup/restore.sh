@@ -69,7 +69,7 @@ valid_project_name "$P" || refuse "invalid project name '$P'"
 ENV_STAGE="$(mktemp -d "${TMPDIR:-/tmp}/booeluo-restore-env.XXXXXX")"
 trap 'rm -rf -- "$ENV_STAGE" "${RESTORE_STAGE:-}"' EXIT
 : >"$ENV_STAGE/empty.env"
-COMPOSE_CORE="$ENGINE compose --env-file $ENV_STAGE/empty.env -f deploy/compose.yaml"
+COMPOSE_CORE="bash deploy/compose-compat.sh $ENGINE compose --env-file $ENV_STAGE/empty.env -f deploy/compose.yaml"
 COMPOSE_BASE="$COMPOSE_CORE -f deploy/compose.booru.yaml"
 for f in deploy/.env deploy/compose.override.yaml; do
 	[ ! -e "$ROOT/$f" ] || log "note: $f exists in this checkout and is NOT used by the restore (pass settings as BOOELUO_* variables)"

@@ -45,12 +45,12 @@ func secretAt(doc map[string]any, svc, target string) string {
 
 func renderFiles(t *testing.T, e *env, profiles string, files ...string) map[string]any {
 	t.Helper()
-	args := []string{"compose"}
+	args := []string{"deploy/compose-compat.sh", testEngine(), "compose", "--env-file", "/dev/null"}
 	for _, f := range files {
 		args = append(args, "-f", f)
 	}
 	args = append(args, "config", "--format", "json")
-	cmd := exec.Command(testEngine(), args...)
+	cmd := exec.Command("bash", args...)
 	cmd.Dir = e.root
 	cmd.Env = append(e.environ(nil), "COMPOSE_PROFILES="+profiles)
 	var stderr bytes.Buffer

@@ -5,10 +5,10 @@ Install and configure booeluo with Docker or Podman. This `dev` guide covers the
 ## 1. Requirements
 
 - Linux x86_64, approximately 8 GB of RAM or more, and sufficient disk space for images and containers.
-- Docker with Docker Compose v2.20.2 or later and Buildx, or Podman with Docker Compose v2.20.2 or later as the Compose provider.
+- One of: Docker with Docker Compose v2.20.2+ and Buildx; Podman with Docker Compose v2.20.2+ as its external provider; or local rootless Podman with native `podman-compose` v1.6.0+ and Python 3 (PyYAML and python-dotenv available to `python3`). The native adapter is a development compatibility candidate; see [Acceptance](acceptance.md#native-compose-provider-compatibility) for evidence.
 - Git, GNU Make, Bash 4+, curl, jq, OpenSSL, GNU coreutils, util-linux (`flock`) and vi. The API examples in [Getting Started](started.md) additionally use file; use curl 7.76 or later for `--fail-with-body`. The lifecycle commands use jq to inspect the effective Compose model without printing it.
 
-PostgreSQL, NATS JetStream and Moebooru are provided by the container stack. A separate database installation, Go, Python and frontend build tools are not required for this guide.
+PostgreSQL, NATS JetStream and Moebooru are provided by the container stack. A separate database installation, Go and frontend build tools are not required for this guide. Python is required only for the native Podman Compose adapter (and developer tests).
 
 ## 2. Download
 
@@ -17,7 +17,7 @@ git clone -b dev https://github.com/sukanemoero/booeluo.git
 cd booeluo
 ```
 
-Choose one engine for this deployment. Docker and rootless Podman with the Docker Compose provider are exercised by deployment CI; see [recorded acceptance results](acceptance.md#deployment-compatibility-candidate) for tested revisions and remaining gaps. The Makefile defaults to Podman. Set `CONTAINER_ENGINE=docker` (or `CONTAINER_ENGINE=podman`) in the local `deploy/.env` after copying the template below. No repeated shell export is needed. A Make command-line assignment overrides the shell, which overrides `deploy/.env`.
+Choose one engine/provider pair for this deployment. The deployment CI matrix includes all three combinations. The Makefile defaults to Podman and `COMPOSE_PROVIDER=auto`. A Make command-line assignment overrides the shell, which overrides `deploy/.env`. No repeated shell export or change to global Podman configuration is required when the provider is selected explicitly.
 
 <a id="3-create-local-configuration-files"></a>
 <a id="step-2-choose-your-settings"></a>
@@ -29,7 +29,22 @@ cp -n deploy/.env.example deploy/.env
 cp -n deploy/config/booeluo.compose.yaml deploy/config/booeluo.local.yaml
 ```
 
-Edit `deploy/.env` and set `CONTAINER_ENGINE=docker` for a Docker deployment, or `CONTAINER_ENGINE=podman` for Podman. Preserve the engine already used by an existing installation. Unset any conflicting shell override (`unset CONTAINER_ENGINE`).
+Edit `deploy/.env` and select exactly one pair:
+
+| Engine | Provider | Local settings |
+|---|---|---|
+| Docker | Docker Compose | `CONTAINER_ENGINE=docker`, `COMPOSE_PROVIDER=docker-compose` |
+| Podman | Docker Compose | `CONTAINER_ENGINE=podman`, `COMPOSE_PROVIDER=docker-compose` |
+| Podman | native podman-compose | `CONTAINER_ENGINE=podman`, `COMPOSE_PROVIDER=podman-compose` |
+
+For native Podman, install podman-compose 1.6.0 or newer and make sure the provider executable is on PATH. Install PyYAML and python-dotenv using your distribution's packages or a virtual environment that supplies both `python3` and `podman-compose`. Docker Compose is not required for this pair. For example:
+
+~~~dotenv
+CONTAINER_ENGINE=podman
+COMPOSE_PROVIDER=podman-compose
+~~~
+
+`COMPOSE_PROVIDER=auto` preserves the engine's normal provider discovery (including the existing `PODMAN_COMPOSE_PROVIDER` override for Podman); explicit selection applies to booeluo's own Compose calls. Docker cannot use native podman-compose. Preserve the engine **and provider** used by an existing library. Unset conflicting shell overrides (`unset CONTAINER_ENGINE COMPOSE_PROVIDER`) when using the file settings.
 
 Run the remaining commands from the repository root. Preserve existing local configuration. With rootless Podman, use a normal logged-in systemd user session rather than mixing rootless and sudo commands. Verify the selected engine before creating data. Use `make install CHECK=1` after configuring the deployment to validate the complete fresh-install plan. `make doctor` remains an optional advanced diagnostic, not a required installation step. Deployment targets also run the mandatory preflight automatically. See [Deployment validation and lifecycle](operations.md#deployment-validation-and-lifecycle).
 
@@ -38,14 +53,15 @@ Optional engine diagnostics (the standard installer checks these automatically):
 ```bash
 ENGINE=$(make -s --no-print-directory container-engine) || exit 1
 "$ENGINE" info >/dev/null
-"$ENGINE" compose version
+make compose-provider
+# make install CHECK=1 also validates the selected provider capabilities.
 # Docker only: verify the builder used by make booru-image.
 if [ "$ENGINE" = docker ]; then docker buildx version; fi
 ```
 
-Do not switch an existing deployment from one engine to the other merely by changing this variable: their volumes and containers are separate. Use a verified backup/restore into a new project if migrating engines.
+Do not switch an existing deployment's engine or provider merely by changing these settings. New installation journals record the resolved provider family; a mismatch is refused. Older journals without a provider field are treated as Docker Compose installations. Use a reviewed migration procedure and verified backup before changing either component.
 
-For Podman, keep Docker Compose as the external provider. `PODMAN_COMPOSE_PROVIDER` selects the provider, not the container engine. If an override selects `podman-compose`, unset it or set it to the installed Docker Compose executable. Bootstrap, lifecycle guards and bind preparation require `compose config --format json`; providers without this capability (including podman-compose 1.6.0) are not supported for this deployment. Do not work around this by supplying database endpoints or changing volumes. The bundled application configuration supplies the default PostgreSQL/NATS endpoints; relative application bind paths are resolved against the Compose project directory, not the shell working directory. A missing bind file or unsupported model now fails explicitly before mutation.
+The shared deployment adapter preserves the Docker Compose path and normalizes native podman-compose's rendered YAML into the internal JSON inspection contract. Native startup explicitly orders dependencies and verifies each service's readiness or successful one-shot exit. It also adapts status and stop/start operations; normal down keeps every named volume. The native candidate targets the bundled, local, single-host library with the documented Compose files, not arbitrary Compose extensions, external/remote engines, or every advanced developer acceptance runner. Use `make install CHECK=1` to check the selected configuration before applying; it does not build, start or initialize resources. Relative application bind paths are resolved against the Compose project directory.
 
 On SELinux hosts keep Enforcing enabled. The deployment commands explicitly prepare and verify individual file-backed secrets and the built-in shared read-only bind sources before startup, rather than relying on Compose to apply the labels. If the normal user cannot set the labels, explicitly allow only the labeling command to use sudo in your shell:
 
@@ -535,7 +551,7 @@ Fresh install refuses recorded topology, existing project resources, custom Comp
 
 ### Resume an interrupted standard installation
 
-The installer writes a private, forward-only journal next to the bootstrap state (`deploy/.bootstrap-state.install` by default). It records the effective project, engine selection, paths, counts, AI mode/key path/import intent, bootstrap state fingerprint and highest attempted phase. Keep it, the original bootstrap state, volumes and secrets. Correct the reported error first, then:
+The installer writes a private, forward-only journal next to the bootstrap state (`deploy/.bootstrap-state.install` by default). It records the effective project, engine selection, resolved Compose provider, paths, counts, AI mode/key path/import intent, bootstrap state fingerprint and highest attempted phase. Keep it, the original bootstrap state, volumes and secrets. Correct the reported error first, then:
 
 ~~~bash
 make install RESUME=1 CHECK=1

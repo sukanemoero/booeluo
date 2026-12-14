@@ -120,7 +120,7 @@ fi
 export BOOELUO_SECRETS_DIR="$SECRETS_DIR"
 
 # ------------------------------------------------------- effective configuration
-read -r -a COMPOSE_CMD <<<"${COMPOSE:-podman compose -f deploy/compose.yaml}"
+read -r -a COMPOSE_CMD <<<"${COMPOSE:-bash deploy/compose-compat.sh ${CONTAINER_ENGINE:-podman} compose --env-file /dev/null -f deploy/compose.yaml}"
 read -r -a ENGINE_CMD <<<"${CONTAINER_ENGINE:-podman}"
 
 # Flattens the application YAML into path=value lines for its documented

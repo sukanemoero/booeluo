@@ -8,7 +8,7 @@ cd "$root"
 cp --parents Makefile deploy/postgres/processing.mk deploy/moebooru/booru.mk \
   deploy/backup/backup.mk deploy/lifecycle.mk deploy/deployment-check.mk "$work"
 cd "$work"
-unset CONTAINER_ENGINE COMPOSE DOTENV_FILE MAKEFLAGS GNUMAKEFLAGS MFLAGS MAKEOVERRIDES MAKELEVEL
+unset CONTAINER_ENGINE COMPOSE COMPOSE_PROVIDER DOTENV_FILE MAKEFLAGS GNUMAKEFLAGS MFLAGS MAKEOVERRIDES MAKELEVEL
 unset BOOELUO_LEGACY_SUPERUSER AI_IMPORT_DRAFT_ONLY
 export BOOELUO_AI_ENABLED=false BOOELUO_AI_MODE=legacy IMPORT_AI=0 CHECK=0
 export BOOELUO_SECRETS_DIR="$work/secrets" BOOELUO_BOOTSTRAP_STATE="$work/state"
@@ -35,7 +35,7 @@ printf 'CONTAINER_ENGINE=docker\n' > .env
 check podman "$(probe container-engine)" root-dotenv-ignored
 printf 'CONTAINER_ENGINE=docker\n' > deploy/.env
 check 'docker|docker|docker' "$(probe probe-engine)" dotenv
-check 'podman|podman|podman' "$(CONTAINER_ENGINE=podman probe probe-engine)" shell-override
+check 'podman|bash|podman' "$(CONTAINER_ENGINE=podman probe probe-engine)" shell-override
 check 'docker|docker|docker' "$(CONTAINER_ENGINE=podman probe CONTAINER_ENGINE=docker probe-engine)" command-line-override
 printf 'CONTAINER_ENGINE=podman\n' > other.env
 check 'docker|docker|docker' "$(probe probe-recursive)" recursive
@@ -58,3 +58,14 @@ echo 'PASS empty override'
 printf 'CONTAINER_ENGINE=\n' > deploy/.env
 check podman "$(probe container-engine)" empty-dotenv-default
 check /tmp/mock-engine "$(probe CONTAINER_ENGINE=/tmp/mock-engine container-engine)" custom-cli
+
+# Provider selection is independent and never contacts the engine at parse time.
+printf 'CONTAINER_ENGINE=podman\nCOMPOSE_PROVIDER=podman-compose\n' > deploy/.env
+check podman "$(probe container-engine)" native-dotenv-engine
+if probe CONTAINER_ENGINE=docker container-engine > result 2>&1; then
+  echo 'FAIL Docker accepted native Podman provider' >&2; exit 1
+fi
+check docker "$(probe CONTAINER_ENGINE=docker COMPOSE_PROVIDER=docker-compose container-engine)" explicit-provider-override
+if probe COMPOSE_PROVIDER=invalid container-engine >result 2>&1; then
+  echo 'FAIL invalid Compose provider accepted' >&2; exit 1
+fi

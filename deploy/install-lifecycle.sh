@@ -29,7 +29,10 @@ if [[ $action == apply ]]; then
 fi
 project=$(mk -s library-install-project BOORU_DB_SERVER="$server")
 [[ $project =~ ^[a-z0-9][a-z0-9_-]*$ ]] || fail 'invalid effective project'
-context=$(jq -cn --arg root "$(pwd -P)" --arg project "$project" --arg engine "$engine" --arg state "$state" --arg secrets "$secrets" --arg pg "$pg" --arg nats "$nats" --arg ai "$ai" --arg mode "$mode" --arg key "$key" --arg import "$import" '$ARGS.named')
+provider=$(mk -s library-install-provider)
+[[ $provider == docker-compose || $provider == podman-compose ]] || fail 'invalid resolved provider'
+printf 'install: Compose provider=%s\n' "$provider"
+context=$(jq -cn --arg provider "$provider" --arg root "$(pwd -P)" --arg project "$project" --arg engine "$engine" --arg state "$state" --arg secrets "$secrets" --arg pg "$pg" --arg nats "$nats" --arg ai "$ai" --arg mode "$mode" --arg key "$key" --arg import "$import" '$ARGS.named')
 steps=(bootstrap secrets build provision core booru ingestion metadata ai verify complete)
 phase=0; bootstrap_hash=''; tmp=''
 trap 'if [[ -n $tmp ]]; then rm -f -- "$tmp"; fi' EXIT
@@ -55,7 +58,7 @@ mk library-install-options
 if [[ -e $journal ]]; then
   [[ -f $journal && -r $journal && $(stat -c %a -- "$journal") == 600 ]] || fail 'invalid installation journal'
   [[ $resume == 1 ]] || fail 'installation journal exists; use make install RESUME=1 CHECK=1 for an interrupted install, or make up for a complete library'
-  jq -e --argjson context "$context" '.version == 1 and .context == $context and (.phase | type == "number" and floor == . and . >= 0 and . <= 10) and (.bootstrap_sha256 | type == "string" and test("^([0-9a-f]{64})?$"))' "$journal" >/dev/null || fail 'journal does not match the selected installation; use the original project, counts, settings and paths'
+  jq -e --argjson context "$context" '.version == 1 and (.context == $context or (.context.provider == null and $context.provider == "docker-compose" and .context == ($context | del(.provider)))) and (.phase | type == "number" and floor == . and . >= 0 and . <= 10) and (.bootstrap_sha256 | type == "string" and test("^([0-9a-f]{64})?$"))' "$journal" >/dev/null || fail 'journal does not match the selected installation; use the original project, counts, settings and paths'
   phase=$(jq -r .phase "$journal")
   bootstrap_hash=$(jq -r .bootstrap_sha256 "$journal")
   (( phase < 10 )) || fail 'installation is complete; use make up'

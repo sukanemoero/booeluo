@@ -68,7 +68,7 @@ func (l *live) run(name string, args []string, extra ...string) (string, error) 
 
 func (l *live) make(target string, cli ...string) (string, error) {
 	args := append([]string{"-s", "--no-print-directory", "-C", l.root, target,
-		"CONTAINER_ENGINE=" + l.engine, "COMPOSE=" + l.engine + " compose -f deploy/compose.yaml"}, cli...)
+		"CONTAINER_ENGINE=" + l.engine, "COMPOSE=bash deploy/compose-compat.sh " + l.engine + " compose --env-file /dev/null -f deploy/compose.yaml"}, cli...)
 	return l.run("make", args)
 }
 
@@ -161,7 +161,7 @@ func TestBootstrapLive(t *testing.T) {
 				}
 			}
 			t.Cleanup(func() {
-				out, err := l.run(l.engine, []string{"compose", "-f", "deploy/compose.yaml", "down", "-v"},
+				out, err := l.run("bash", []string{"deploy/compose-compat.sh", l.engine, "compose", "--env-file", "/dev/null", "-f", "deploy/compose.yaml", "down", "-v"},
 					"COMPOSE_PROFILES=bundled-postgres,bundled-postgres-booru,bundled-nats")
 				if err != nil {
 					t.Errorf("cleanup of %s: %v\n%s", l.project, err, out)

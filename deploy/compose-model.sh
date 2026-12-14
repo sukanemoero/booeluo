@@ -14,10 +14,10 @@ case "$mode" in
     tmp=$(mktemp)
     trap 'rm -f -- "$tmp"' EXIT
     if ! "$@" config --format json >"$tmp" 2>/dev/null; then
-      fail 'config --format json failed. For Podman select Docker Compose as its provider (unset PODMAN_COMPOSE_PROVIDER or set it to the Docker Compose executable). podman-compose without JSON support is unsupported; also check the Compose configuration locally. No model was printed.'
+      fail 'config --format json failed. Use the repository Compose adapter for native podman-compose (COMPOSE_PROVIDER=podman-compose), or a supported Docker Compose provider; check the selected provider and configuration locally. No model was printed.'
     fi
     jq -es 'length == 1 and (.[0] | type == "object" and (.services | type == "object"))' "$tmp" >/dev/null 2>&1 ||
-      fail 'provider did not return a valid Compose JSON model; use a compatible Docker Compose provider. No model was printed.'
+      fail 'provider/adapter did not return a valid Compose JSON model. No model was printed.'
     cat "$tmp"
     ;;
   bind-path)

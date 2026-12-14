@@ -53,7 +53,7 @@ For the upgrade procedure and writeback controls, see [Automatic tag writeback](
 
 ## Deployment compatibility
 
-The Makefile and Compose model support Docker and rootless Podman as deployment targets, with `make install`, `make up`, `make down`, `make status`, `make verify` and `make upgrade` for the standard local library. The earlier release-baseline deployment compatibility check passed on Docker but failed rootless Podman bootstrap rerun/container-identity assertions for both database layouts. These historical results do not establish acceptance of the current `dev` head. See [Installation](docs/installation.md), [SELinux and recovery](docs/operations.md#selinux), and [Acceptance](docs/acceptance.md).
+The Makefile separates `CONTAINER_ENGINE` (docker or podman) from `COMPOSE_PROVIDER` (auto, docker-compose or podman-compose). Docker/Docker Compose and Podman/Docker Compose retain the existing path; Podman/podman-compose 1.6.0+ uses the new local-library compatibility adapter (development candidate). All three pairs use the same `make install`, `make up`, `make down`, `make status`, `make verify` and `make upgrade` interface. See the three-pair CI matrix and actual recorded acceptance before relying on native support for production data. The earlier release-baseline deployment compatibility check passed on Docker but failed rootless Podman bootstrap rerun/container-identity assertions for both database layouts. These historical results do not establish acceptance of the current `dev` head. See [Installation](docs/installation.md), [SELinux and recovery](docs/operations.md#selinux), and [Acceptance](docs/acceptance.md).
 
 ## Branches
 
