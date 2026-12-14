@@ -123,9 +123,8 @@ export BOOELUO_SECRETS_DIR="$SECRETS_DIR"
 read -r -a COMPOSE_CMD <<<"${COMPOSE:-podman compose -f deploy/compose.yaml}"
 read -r -a ENGINE_CMD <<<"${CONTAINER_ENGINE:-podman}"
 
-# Flattens block YAML (Compose output or a booeluo config file) into
-# path=value lines (list items are numbered). Comments and flow collections
-# are not interpreted; it is used only to read scalar settings.
+# Flattens the application YAML into path=value lines for its documented
+# scalar settings. Compose models are read structurally as JSON instead.
 flatten_yaml() {
 	awk '
 	function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); return s }
@@ -155,52 +154,48 @@ flatten_yaml() {
 yget() { local k; k="$(printf '%s' "$2" | sed 's/[.[\*^$/]/\\&/g')"; sed -n "/^$k=/{s/^$k=//;p;q;}" "$1"; }
 nonnull() { [ -n "$1" ] && [ "$1" != null ]; }
 
-render_compose() { # profiles -> $TMP/compose.yaml (stdout of compose config)
-	COMPOSE_PROFILES="$1" "${COMPOSE_CMD[@]}" config >"$TMP/compose.yaml" 2>"$TMP/compose.err" || {
-		sed 's/^/  /' "$TMP/compose.err" >&2
-		die "compose config failed for profiles '$1'"
-	}
-	flatten_yaml <"$TMP/compose.yaml" >"$TMP/compose.flat"
+# Use the same normalized JSON contract as the library lifecycle and bind
+# preparation. Never silently fall back to a provider-specific YAML layout.
+model_get() {
+	jq -r --arg path "$1" '
+		getpath($path | split(".") | map(if test("^[0-9]+$") then tonumber else . end)) |
+		if . == null then empty else tostring end
+	' "$TMP/compose.json"
+}
+render_compose() {
+	COMPOSE_PROFILES="$1" bash deploy/compose-model.sh render -- "${COMPOSE_CMD[@]}" >"$TMP/compose.json" ||
+		die "cannot read effective Compose model for profiles '$1'; nothing was changed"
 }
 render_compose "$PROFILES"
-PROJECT="$(yget "$TMP/compose.flat" name)"
+PROJECT="$(model_get name)"
 [ -n "$PROJECT" ] || die "cannot determine the Compose project name"
 
 for s in "${SERVICES[@]}"; do
-	grep -q "^services\.$s\.image=" "$TMP/compose.flat" || die "service $s is missing from the rendered Compose configuration"
+	nonnull "$(model_get "services.$s.image")" || die "service $s is missing from the rendered Compose configuration"
 done
 for s in postgres postgres-booru nats; do
 	case " ${SERVICES[*]} " in *" $s "*) ;; *)
-		! grep -q "^services\.$s\.image=" "$TMP/compose.flat" || die "service $s is rendered although it was not selected (check COMPOSE_PROFILES in an override)"
+		! nonnull "$(model_get "services.$s.image")" || die "service $s is rendered although it was not selected (check COMPOSE_PROFILES in an override)"
 		;;
 	esac
 done
 
-# Application config file mounted into the roles (host path from Compose).
-CONFIG_FILE=""
-i=0
-while :; do
-	t="$(yget "$TMP/compose.flat" "services.api.volumes.$i.target")"
-	[ -n "$t" ] || break
-	if [ "$t" = /etc/booeluo/config.yaml ]; then CONFIG_FILE="$(yget "$TMP/compose.flat" "services.api.volumes.$i.source")"; break; fi
-	i=$((i + 1))
-done
-if [ -n "$CONFIG_FILE" ] && [ -r "$CONFIG_FILE" ]; then
-	flatten_yaml <"$CONFIG_FILE" >"$TMP/config.flat"
-else
-	: >"$TMP/config.flat"
-fi
+# Resolve the actual application bind, not a guessed default. A missing or
+# unreadable file is a configuration error, not an unconfigured database.
+CONFIG_FILE="$(bash deploy/compose-model.sh bind-path "$TMP/compose.json" api /etc/booeluo/config.yaml -- "${COMPOSE_CMD[@]}")" ||
+	die "cannot read the application configuration; nothing was changed"
+flatten_yaml <"$CONFIG_FILE" >"$TMP/config.flat"
 
 REFUSALS=()
 WARNINGS=()
 refuse() { REFUSALS+=("$*"); }
 warn() { WARNINGS+=("$*"); }
 
-env_of() { local v; v="$(yget "$TMP/compose.flat" "services.$1.environment.$2")"; nonnull "$v" && printf '%s' "$v" || true; }
+env_of() { local v; v="$(model_get "services.$1.environment.$2")"; nonnull "$v" && printf '%s' "$v" || true; }
 cfg() { yget "$TMP/config.flat" "$1"; }
 # rendered: the service is part of the rendered stack (opt-in services such
 # as worker-ingestion and worker-metadata appear only with their profile).
-rendered() { [ "$1" = migrate ] || nonnull "$(yget "$TMP/compose.flat" "services.$1.image")"; }
+rendered() { [ "$1" = migrate ] || nonnull "$(model_get "services.$1.image")"; }
 
 # Hosts of a NATS URL list (user info removed).
 nats_hosts() { printf '%s\n' "$1" | tr ',' '\n' | sed -E 's#^[a-z]+://##; s#^[^@/]*@##; s#[:/].*$##'; }
@@ -313,30 +308,32 @@ esac
 
 # Published loopback ports of the selected servers and the api.
 declare -A PORT_OF=()
-port_of() { # service -> published host port of container port $2
-	local i=0 t
-	while :; do
-		t="$(yget "$TMP/compose.flat" "services.$1.ports.$i.target")"
-		[ -n "$t" ] || return 0
-		if [ "$t" = "$2" ]; then
-			printf '%s:%s' "$(yget "$TMP/compose.flat" "services.$1.ports.$i.host_ip")" "$(yget "$TMP/compose.flat" "services.$1.ports.$i.published")"
-			return 0
-		fi
-		i=$((i + 1))
-	done
-}
+# Docker Compose JSON normalizes short and long port declarations. Inspect
+# every mapping for a relevant target; never interpret unknown shapes as
+# "not published", or overlook a second mapping to a non-loopback address.
 declare -A SEEN_PORT=()
 for pair in postgres:5432 postgres-booru:5432 nats:4222 api:8080; do
 	svc="${pair%%:*}"; tp="${pair#*:}"
-	grep -q "^services\.$svc\.image=" "$TMP/compose.flat" || continue
-	hp="$(port_of "$svc" "$tp")"
-	PORT_OF[$svc]="${hp:-not published}"
-	[ -n "$hp" ] || continue
-	case "$hp" in 127.0.0.1:* | localhost:*) ;; *) refuse "$svc is published on '$hp', not on 127.0.0.1" ;; esac
-	if [ -n "${SEEN_PORT[$hp]:-}" ]; then
-		refuse "$svc and ${SEEN_PORT[$hp]} would both publish $hp (set distinct BOOELUO_*_HOST_PORT values)"
-	fi
-	SEEN_PORT[$hp]="$svc"
+	nonnull "$(model_get "services.$svc.image")" || continue
+	ports="$(jq -r --arg svc "$svc" --arg target "$tp" '
+		(.services[$svc].ports // []) |
+		if type != "array" or any(.[]; type != "object" or .target == null)
+		then error("unsupported port model")
+		else .[] | select((.target | tostring) == $target) | "\(.host_ip // ""):\(.published // "")"
+		end
+	' "$TMP/compose.json" 2>/dev/null)" || die "cannot inspect published ports for $svc"
+	PORT_OF[$svc]="not published"
+	[ -n "$ports" ] || continue
+	PORT_OF[$svc]=""
+	while IFS= read -r hp; do
+		PORT_OF[$svc]="${PORT_OF[$svc]:+${PORT_OF[$svc]}, }$hp"
+		case "$hp" in 127.0.0.1:* | localhost:*) ;; *) refuse "$svc is published on '$hp', not on 127.0.0.1" ;; esac
+		[[ ${hp##*:} =~ ^[0-9]+$ ]] || refuse "$svc has an unsupported published port mapping '$hp'"
+		if [ -n "${SEEN_PORT[$hp]:-}" ]; then
+			refuse "$svc and ${SEEN_PORT[$hp]} would both publish $hp (set distinct BOOELUO_*_HOST_PORT values)"
+		fi
+		SEEN_PORT[$hp]="$svc"
+	done <<<"$ports"
 done
 
 # ---------------------------------------------------------------- render action

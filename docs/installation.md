@@ -43,6 +43,8 @@ if [ "$ENGINE" = docker ]; then docker buildx version; fi
 
 Do not switch an existing deployment from one engine to the other merely by changing this variable: their volumes and containers are separate. Use a verified backup/restore into a new project if migrating engines.
 
+For Podman, keep Docker Compose as the external provider. `PODMAN_COMPOSE_PROVIDER` selects the provider, not the container engine. If an override selects `podman-compose`, unset it or set it to the installed Docker Compose executable. Bootstrap, lifecycle guards and bind preparation require `compose config --format json`; providers without this capability (including podman-compose 1.6.0) are not supported for this deployment. Do not work around this by supplying database endpoints or changing volumes. The bundled application configuration supplies the default PostgreSQL/NATS endpoints; relative application bind paths are resolved against the Compose project directory, not the shell working directory. A missing bind file or unsupported model now fails explicitly before mutation.
+
 On SELinux hosts keep Enforcing enabled. The deployment commands explicitly prepare and verify individual file-backed secrets and the built-in shared read-only bind sources before startup, rather than relying on Compose to apply the labels. If the normal user cannot set the labels, explicitly allow only the labeling command to use sudo in your shell:
 
 ```bash

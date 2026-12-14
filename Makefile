@@ -192,6 +192,7 @@ test-deployment-unit:
 	bash tests/deployment/lifecycle.sh
 	bash tests/deployment/clamav-reload.sh
 	bash tests/deployment/deployment-check.sh
+	bash tests/deployment/compose-model.sh
 
 # Both engines use the same Compose/model tests; a missing provider fails here.
 test-deployment: test-deployment-unit

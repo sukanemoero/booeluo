@@ -14,7 +14,7 @@ LOG_TAIL ?= 100
 .PHONY: library-guard library-existing library-existing-plan library-start library-fresh library-install-options library-destructive-plan
 library-guard:
 	@set -eu; umask 077; model=$$(mktemp); trap 'rm -f -- "$$model"' EXIT; \
-	  $(LIBRARY_COMPOSE) config --format json >"$$model"; \
+	  bash deploy/compose-model.sh render -- env $(LIBRARY_COMPOSE) >"$model"; \
 	  bash deploy/lifecycle-guard.sh '$(GUARD_MODE)' '$(CONTAINER_ENGINE)' '$(BOOTSTRAP_STATE)' '$(SECRETS_DIR)' '$(INSTALL_PG)' "$$model"
 
 library-install-options:
@@ -205,7 +205,7 @@ endif
 library-destructive-plan:
 	@$(MAKE) library-guard GUARD_MODE=scope
 	@set -eu; umask 077; model=$$(mktemp); trap 'rm -f -- "$$model"' EXIT; \
-	  $(LIBRARY_COMPOSE) config --format json >"$$model"; \
+	  bash deploy/compose-model.sh render -- env $(LIBRARY_COMPOSE) >"$model"; \
 	  jq -r '. as $$m | "Project: " + .name, (.volumes // {} | to_entries[] | "Volume: " + (.value.name // ($$m.name + "_" + .key)) + (if .value.external == true then " (external; protected)" else " (review ownership; protected)" end))' "$$model"
 	$(LIBRARY_COMPOSE) ps -a
 	@echo 'All volumes, secrets, external services and backups remain untouched.'

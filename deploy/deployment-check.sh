@@ -56,9 +56,9 @@ esac
 if step ENG-001 'Container CLI' 'Install the selected Docker or Podman executable.' command -v "$engine"; then
   step ENG-002 'Engine version' 'Check the selected engine/context and permissions.' "$engine" version || :
   if step ENG-003 'Engine available' 'Start the selected engine/session; check permissions and context.' "$engine" info; then
-    if step CMP-001 'Compose provider' 'Install a compatible Compose provider for the selected engine.' "${compose[@]}" version; then
+    if step CMP-001 'Compose provider' 'For Podman select Docker Compose as the provider; the deployment requires Compose JSON and readiness support.' "${compose[@]}" version; then
       if [[ $capability == wait ]]; then
-        step CMP-002 'Compose readiness flags' 'Use a Compose provider supporting up --wait and --wait-timeout.' wait_supported || :
+        step CMP-002 'Compose readiness flags' 'Use Docker Compose (also as the Podman provider) supporting up --wait and --wait-timeout.' wait_supported || :
       fi
       if step CMP-003 'Effective Compose configuration' 'Check profiles, overlays, .env and service dependencies; use make compose-config for local debugging.' "${compose[@]}" config --quiet; then
         step CMP-004 'Project containers accessible' 'Check the current engine/project and container permissions.' "${compose[@]}" ps -a || :

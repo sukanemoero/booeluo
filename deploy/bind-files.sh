@@ -37,7 +37,7 @@ esac
 root=$(pwd -P)
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
-model=$("$@" config --format json 2>/dev/null) ||
+model=$(bash "$(dirname -- "${BASH_SOURCE[0]}")/compose-model.sh" render -- "$@") ||
   fail 'cannot inspect effective Compose bind mounts; check compose config locally'
 jq -e '.services | type == "object"' <<<"$model" >/dev/null ||
   fail 'invalid Compose model'
