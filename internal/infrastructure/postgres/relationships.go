@@ -92,7 +92,7 @@ func(s *ViewStore) Relationships(ctx context.Context,v knowledge.Viewer,id,after
 				SELECT e.id,e.relation,CASE WHEN NOT e.directed THEN 'symmetric' WHEN e.a_asset_id=$1 THEN 'outgoing' ELSE 'incoming' END direction,
 					e.verdict,e.algorithm,CASE WHEN e.a_asset_id=$1 THEN e.b_asset_id ELSE e.a_asset_id END related,
 					CASE WHEN e.a_asset_id=$1 THEN e.b_revision ELSE e.a_revision END revision,
-					CASE WHEN e.a_asset_id=$1 THEN e.b_generation ELSE e.a_generation END generation,e.evidence,e.created_at,0::double precision sort_distance
+					CASE WHEN e.a_asset_id=$1 THEN e.b_generation ELSE e.a_generation END generation,e.evidence,e.created_at
 				FROM image_relationship_evidence e WHERE e.algorithm=$7 AND e.verdict NOT IN ('rejected','superseded')
 				AND ((e.a_asset_id=$1 AND e.a_revision=$2 AND e.a_generation=$3) OR(e.b_asset_id=$1 AND e.b_revision=$2 AND e.b_generation=$3))
 			), graph_rel AS (
@@ -100,15 +100,12 @@ func(s *ViewStore) Relationships(ctx context.Context,v knowledge.Viewer,id,after
 					CASE WHEN NOT e.directed THEN 'symmetric' WHEN n1.asset_id=$1 THEN 'outgoing' ELSE 'incoming' END direction,
 					'candidate'::text verdict,('visual-embedding:'||gg.space_id)::text algorithm,
 					oa.id related,oa.current_revision revision,oa.generation generation,
-					jsonb_build_object('score_kind',e.score_kind,'raw_score',e.raw_score,'rank',e.rank,'graph_generation',gg.id,
-						'space_id',gg.space_id,'metric',vs.metric,'max_distance',`+similarityLimitSQL+`) evidence,e.created_at,e.raw_score sort_distance
+					jsonb_build_object('score_kind',e.score_kind,'raw_score',e.raw_score,'rank',e.rank,'graph_generation',gg.id) evidence,e.created_at
 				FROM graph_edges e JOIN graph_generations gg ON gg.id=e.generation_id AND gg.status='active'
-				JOIN vector_spaces vs ON vs.id=gg.space_id
 				JOIN graph_nodes n1 ON n1.id=e.from_node AND n1.node_type='image'
 				JOIN graph_nodes n2 ON n2.id=e.to_node AND n2.node_type='image'
 				JOIN assets oa ON oa.id=CASE WHEN n1.asset_id=$1 THEN n2.asset_id ELSE n1.asset_id END
 				WHERE e.relation='similar_visual' AND e.status IN ('active','candidate')
-				AND (`+similarityEligibleSQL+`)
 				AND (n1.asset_id=$1 OR n2.asset_id=$1)
 				AND EXISTS(SELECT 1 FROM graph_edge_evidence ge JOIN embedding_vectors ev ON ev.id::text=ge.ref_id
 					JOIN asset_storage st ON st.asset_id=ev.asset_id AND st.asset_revision=ev.asset_revision AND st.stored_sha256=ev.source_sha256
@@ -124,8 +121,8 @@ func(s *ViewStore) Relationships(ctx context.Context,v knowledge.Viewer,id,after
 					AND ev.lifecycle='active' AND ev.space_id=gg.space_id AND ($4::text IS NULL OR j.principal=$4::text))
 			), combined AS (
 				SELECT * FROM local_rel UNION ALL SELECT * FROM graph_rel
-			), eligible AS (
-			SELECT e.*
+			)
+			SELECT e.id::text,e.relation,e.direction,e.verdict,e.algorithm,e.related::text,e.revision,e.evidence,e.created_at
 			FROM combined e JOIN assets a ON a.id=e.related AND a.current_revision=e.revision AND a.generation=e.generation
 			JOIN asset_revisions r ON r.asset_id=a.id AND r.revision=a.current_revision
 			JOIN asset_storage s ON s.asset_id=a.id AND s.asset_revision=r.revision
@@ -133,13 +130,8 @@ func(s *ViewStore) Relationships(ctx context.Context,v knowledge.Viewer,id,after
 			AND ($4::text IS NULL OR a.owner_principal=$4)
 			AND NOT EXISTS(SELECT 1 FROM asset_integrity ai WHERE ai.asset_id=a.id AND (ai.quarantined OR ai.status<>'active'))
 			AND NOT EXISTS(SELECT 1 FROM deletion_intents di WHERE di.asset_id=a.id AND di.state='requested')
-			AND ($6='' OR e.relation=$6)
-			)
-			SELECT e.id::text,e.relation,e.direction,e.verdict,e.algorithm,e.related::text,e.revision,e.evidence,e.created_at
-			FROM eligible e
-			WHERE ($5::uuid IS NULL OR (e.algorithm,e.sort_distance,e.id) >
-				(SELECT c.algorithm,c.sort_distance,c.id FROM eligible c WHERE c.id=$5::uuid))
-			ORDER BY e.algorithm,e.sort_distance,e.id LIMIT $8`,id,out.Revision,gen,ownerArg(v),cursor,kind,relationships.Algorithm,limit+1)
+			AND ($5::uuid IS NULL OR e.id>$5::uuid) AND ($6='' OR e.relation=$6)
+			ORDER BY e.id LIMIT $8`,id,out.Revision,gen,ownerArg(v),cursor,kind,relationships.Algorithm,limit+1)
 		if err!=nil{return err};defer rows.Close()
 		for rows.Next(){var e views.ImageRelationship;if err:=rows.Scan(&e.ID,&e.Relation,&e.Direction,&e.Verdict,&e.Algorithm,&e.RelatedAssetID,&e.RelatedRevision,&e.Evidence,&e.CreatedAt);err!=nil{return err};e.RelatedLink="/v1/assets/"+e.RelatedAssetID;out.Relationships=append(out.Relationships,e)}
 		if len(out.Relationships)>0{out.AnalysisState="available"}

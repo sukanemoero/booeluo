@@ -39,7 +39,6 @@ type Store interface {
 	Space(ctx context.Context, id string) (vectors.Space, [32]byte, error)
 	SpaceVectors(ctx context.Context, spaceID string, scopes []vectors.InputScope, limit int) ([]knowledge.SpaceVector, error)
 	NearestVisible(ctx context.Context, q vectors.Query, v knowledge.Viewer, fetch int) ([]vectors.Hit, error)
-	SimilarityLimit(ctx context.Context, spaceID string) (*float64, error)
 	SaveSimilarityGeneration(ctx context.Context, g knowledge.SimilarityGeneration) (string, error)
 	Nodes(ctx context.Context, v knowledge.Viewer, ids []string) ([]knowledge.Node, error)
 	MergedInto(ctx context.Context, id string, limit int) ([]string, error)
@@ -84,12 +83,6 @@ var ErrTooLarge = fmt.Errorf("%w: input exceeds the configured bound", jobs.ErrI
 // BuildSimilarity rebuilds the directed top-K similarity generation of a
 // space from its active full-image document vectors and activates it.
 func (s *Service) BuildSimilarity(ctx context.Context, spaceID string, k int) (string, int, error) {
-	return s.BuildSimilarityWithDistance(ctx, spaceID, k, nil)
-}
-
-// BuildSimilarityWithDistance optionally replaces the space's active cutoff.
-// Automatic indexing preserves it; policy changes are fenced at activation.
-func (s *Service) BuildSimilarityWithDistance(ctx context.Context, spaceID string, k int, maxDistance *float64) (string, int, error) {
 	if k < 1 || k > 50 {
 		return "", 0, fmt.Errorf("%w: k must be 1..50", jobs.ErrInvalidArgument)
 	}
@@ -100,23 +93,6 @@ func (s *Service) BuildSimilarityWithDistance(ctx context.Context, spaceID strin
 	if sp.Fingerprint() != fp {
 		return "", 0, fmt.Errorf("%w: space fingerprint does not verify", knowledge.ErrIncompatibleSpace)
 	}
-	var previous *float64
-	if maxDistance == nil {
-		previous, err = s.st.SimilarityLimit(ctx, spaceID)
-		if err != nil {
-			return "", 0, err
-		}
-	}
-	limit := maxDistance
-	if limit == nil {
-		limit = previous
-	}
-	if limit == nil {
-		limit = vectors.DefaultSimilarityLimit(sp)
-	}
-	if limit != nil && !vectors.ValidSimilarityLimit(sp, *limit) {
-		return "", 0, fmt.Errorf("%w: max_distance is invalid for space metric %q", jobs.ErrInvalidArgument, sp.Metric)
-	}
 	vs, err := s.st.SpaceVectors(ctx, spaceID, []vectors.InputScope{vectors.ScopeFull}, s.opts.MaxGenerationVectors)
 	if err != nil {
 		return "", 0, err
@@ -125,33 +101,22 @@ func (s *Service) BuildSimilarityWithDistance(ctx context.Context, spaceID strin
 		return "", 0, fmt.Errorf("%w: more than %d vectors in space %q", ErrTooLarge, s.opts.MaxGenerationVectors, spaceID)
 	}
 	gen := knowledge.SimilarityGeneration{SpaceID: spaceID, Relation: "similar_visual",
-		Params: map[string]any{"k": k, "metric": string(sp.Metric), "scope": "full", "algorithm": "threshold_topk.v2", "max_distance": limit},
-		PreserveLimit: maxDistance == nil, ExpectedLimit: previous}
+		Params: map[string]any{"k": k, "metric": string(sp.Metric), "scope": "full", "algorithm": "exact_topk.v1"}}
 	ids := make([]string, 0, len(vs))
 	admin := knowledge.Viewer{Admin: true}
 	for _, v := range vs {
 		ids = append(ids, v.EmbeddingID)
-		if limit == nil {
-			continue // No safe default for this unnormalized metric.
-		}
 		hits, err := s.st.NearestVisible(ctx, vectors.Query{SpaceID: spaceID, ProfileID: "graph-builder", Vector: v.Vector, TopK: k,
 			Scopes: []vectors.InputScope{vectors.ScopeFull}, ExcludeAssetID: v.AssetID}, admin, k)
 		if err != nil {
 			return "", 0, err
 		}
 		for i, h := range hits {
-			if !vectors.SimilarityEligible(sp, limit, h.Distance) {
-				continue
-			}
 			gen.Edges = append(gen.Edges, knowledge.SimilarityEdge{FromAsset: v.AssetID, ToAsset: h.AssetID,
 				FromEmbedding: v.EmbeddingID, ToEmbedding: h.EmbeddingID, Rank: i, Distance: h.Distance})
 		}
 	}
-	limitID := "unconfigured"
-	if limit != nil {
-		limitID = strconv.FormatFloat(*limit, 'g', -1, 64)
-	}
-	gen.InputDigest = jobs.RequestHash(append([]string{"similarity_input.v2", spaceID, strconv.Itoa(k), string(sp.Metric), limitID}, ids...)...)
+	gen.InputDigest = jobs.RequestHash(append([]string{"similarity_input.v1", spaceID, strconv.Itoa(k)}, ids...)...)
 	id, err := s.st.SaveSimilarityGeneration(ctx, gen)
 	return id, len(gen.Edges), err
 }

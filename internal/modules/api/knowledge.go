@@ -39,7 +39,7 @@ type KnowledgeService interface {
 	CurrentSnapshot(ctx context.Context, v knowledge.Viewer, assetID string, revision int) (knowledge.SnapshotView, error)
 	RebuildSnapshot(ctx context.Context, v knowledge.Viewer, assetID string, revision int) (knowledge.RebuildResult, error)
 
-	BuildSimilarityWithDistance(ctx context.Context, spaceID string, k int, maxDistance *float64) (string, int, error)
+	BuildSimilarity(ctx context.Context, spaceID string, k int) (string, int, error)
 	Neighborhood(ctx context.Context, v knowledge.Viewer, q knowledge.NeighborhoodQuery) (knowledge.Subgraph, error)
 	Project(ctx context.Context, v knowledge.Viewer, req knowledge.ProjectionRequest) (knowledge.Projection, error)
 	Projection(ctx context.Context, v knowledge.Viewer, id string) (knowledge.Projection, error)
@@ -765,7 +765,6 @@ func (s *Server) neighborhood(w http.ResponseWriter, r *http.Request, p *princip
 type similarityBody struct {
 	SpaceID string `json:"space_id"`
 	K       int    `json:"k"`
-	MaxDistance *float64 `json:"max_distance,omitempty"`
 }
 
 func (s *Server) rebuildSimilarity(w http.ResponseWriter, r *http.Request, p *principal) {
@@ -777,7 +776,7 @@ func (s *Server) rebuildSimilarity(w http.ResponseWriter, r *http.Request, p *pr
 		s.writeError(w, r, e)
 		return
 	}
-	id, n, err := s.st.Knowledge.BuildSimilarityWithDistance(r.Context(), b.SpaceID, b.K, b.MaxDistance)
+	id, n, err := s.st.Knowledge.BuildSimilarity(r.Context(), b.SpaceID, b.K)
 	if err != nil {
 		s.knowledgeError(w, r, "rebuild similarity", err)
 		return

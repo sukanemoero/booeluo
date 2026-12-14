@@ -62,43 +62,6 @@ func (g *GraphStore) SpaceVectors(ctx context.Context, spaceID string, scopes []
 	})
 }
 
-// SimilarityLimit reads the configured cutoff of the active generation.
-// A legacy generation or an unconfigured space returns nil.
-func (g *GraphStore) SimilarityLimit(ctx context.Context, spaceID string) (*float64, error) {
-	return readSimilarityLimit(ctx, g.pool, spaceID)
-}
-
-type similarityLimitReader interface {
-	QueryRow(context.Context, string, ...any) pgx.Row
-}
-
-func readSimilarityLimit(ctx context.Context, q similarityLimitReader, spaceID string) (*float64, error) {
-	var limit *float64
-	err := q.QueryRow(ctx, `SELECT (params->>'max_distance')::double precision
-		FROM graph_generations WHERE kind='similarity' AND space_id=$1 AND status='active'`, spaceID).Scan(&limit)
-	if err == pgx.ErrNoRows {
-		return nil, nil
-	}
-	return limit, err
-}
-
-func sameSimilarityLimit(a, b *float64) bool {
-	return a == nil && b == nil || a != nil && b != nil && *a == *b
-}
-
-// Keep this legacy fallback consistent with vectors.DefaultSimilarityLimit.
-// Applies only to AI generation distances, never fingerprint/human edges.
-const similarityLimitSQL = `COALESCE((gg.params->>'max_distance')::double precision,
-	CASE WHEN vs.metric='cosine' THEN 0.30::double precision
-	     WHEN vs.metric='l2' AND vs.normalization='l2' THEN sqrt(0.60::double precision)
-	     WHEN vs.metric='inner_product' AND vs.normalization='l2' THEN -0.70::double precision END)`
-
-const similarityEligibleSQL = `e.score_kind='distance'
-	AND e.raw_score > '-Infinity'::double precision AND e.raw_score < 'Infinity'::double precision
-	AND (vs.metric<>'cosine' OR e.raw_score BETWEEN 0 AND 2)
-	AND (vs.metric<>'l2' OR e.raw_score>=0)
-	AND e.raw_score <= ` + similarityLimitSQL
-
 // SaveSimilarityGeneration writes a complete similarity generation and
 // activates it in one transaction: image nodes are ensured, directed
 // top-K edges inserted with embedding evidence, the previous active
@@ -110,15 +73,6 @@ func (g *GraphStore) SaveSimilarityGeneration(ctx context.Context, gen knowledge
 	err := pgx.BeginFunc(ctx, g.pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('graph_generation:similarity:' || $1, 0))`, gen.SpaceID); err != nil {
 			return err
-		}
-		if gen.PreserveLimit {
-			current, err := readSimilarityLimit(ctx, tx, gen.SpaceID)
-			if err != nil {
-				return err
-			}
-			if !sameSimilarityLimit(current, gen.ExpectedLimit) {
-				return fmt.Errorf("%w: similarity cutoff changed during rebuild", jobs.ErrConflict)
-			}
 		}
 		if err := tx.QueryRow(ctx, `INSERT INTO graph_generations (kind, space_id, params, input_digest)
 			VALUES ('similarity', $1, $2, $3) RETURNING id::text`, gen.SpaceID, params, gen.InputDigest[:]).Scan(&id); err != nil {
@@ -217,11 +171,9 @@ func (g *GraphStore) Edges(ctx context.Context, nodes []string, relations []stri
 		SELECT e.id::text, e.from_node::text, e.to_node::text, e.relation, e.directed, e.origin, e.status,
 		       coalesce(e.generation_id::text, ''), coalesce(e.semantic_snapshot_id::text, ''), e.score_kind, e.raw_score, e.rank
 		FROM graph_edges e LEFT JOIN graph_generations gg ON gg.id = e.generation_id
-		LEFT JOIN vector_spaces vs ON vs.id=gg.space_id
 		WHERE (e.from_node = ANY ($1::uuid[]) OR e.to_node = ANY ($1::uuid[]))
 		  AND e.status IN ('active', 'candidate')
 		  AND (e.generation_id IS NULL OR gg.status = 'active')
-		  AND (e.generation_id IS NULL OR e.relation<>'similar_visual' OR (`+similarityEligibleSQL+`))
 		  AND (coalesce(cardinality($2::text[]), 0) = 0 OR e.relation = ANY ($2::text[]))
 		ORDER BY e.relation, e.rank NULLS LAST, e.id LIMIT $3`, nodes, relations, limit)
 	if err != nil {

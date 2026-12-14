@@ -754,13 +754,12 @@ func TestGraphGenerationsNeighborhoodAndAtlas(t *testing.T) {
 		VALUES ($1, $2, 'user_related', 'human', 'admin') RETURNING id::text`, n0, n3).Scan(&human); err != nil {
 		t.Fatal(err)
 	}
-	wide := 2.0
-	g1, edges, err := e.facade.BuildSimilarityWithDistance(e.ctx, "s4", 2, &wide)
+	g1, edges, err := e.facade.BuildSimilarity(e.ctx, "s4", 2)
 	if err != nil || edges != 10 {
 		t.Fatalf("generation 1: %d %v", edges, err)
 	}
-	g2, preserved, err := e.facade.BuildSimilarity(e.ctx, "s4", 2)
-	if err != nil || g2 == g1 || preserved != edges {
+	g2, _, err := e.facade.BuildSimilarity(e.ctx, "s4", 2)
+	if err != nil || g2 == g1 {
 		t.Fatal(err)
 	}
 	var st1, st2, hs string
@@ -842,43 +841,4 @@ func TestGraphGenerationsNeighborhoodAndAtlas(t *testing.T) {
 	if _, err := e.pool.Exec(e.ctx, `UPDATE atlas_points SET x = 0 WHERE projection_id = $1`, p2.ID); err == nil {
 		t.Fatal("atlas points are mutable")
 	}
-}
-
-func TestLegacyGraphDistanceReadAndPerSpacePolicy(t *testing.T) {
-	e := newEnv(t)
-	a, b, c := e.seedAsset("client"), e.seedAsset("client"), e.seedAsset("client")
-	ea := e.vector("s4", "emb-both", a, vectors.ScopeFull, "", 1, 0, 0, 0)
-	eb := e.vector("s4", "emb-both", b, vectors.ScopeFull, "", 0.9, 0.1, 0, 0)
-	ec := e.vector("s4", "emb-both", c, vectors.ScopeFull, "", 0, 1, 0, 0)
-	store := postgres.NewGraphStore(e.pool)
-	// Simulate an existing pre-threshold generation with one distant edge.
-	_, err := store.SaveSimilarityGeneration(e.ctx, knowledge.SimilarityGeneration{
-		SpaceID: "s4", Relation: "similar_visual", Params: map[string]any{"metric":"cosine","k":2,"algorithm":"exact_topk.v1"},
-		Edges: []knowledge.SimilarityEdge{
-			{FromAsset:a.AssetID,ToAsset:b.AssetID,FromEmbedding:ea,ToEmbedding:eb,Rank:0,Distance:0.01},
-			{FromAsset:a.AssetID,ToAsset:c.AssetID,FromEmbedding:ea,ToEmbedding:ec,Rank:1,Distance:1},
-		},
-	})
-	if err != nil { t.Fatal(err) }
-	node, err := e.sem.ImageNode(e.ctx, a.AssetID)
-	if err != nil { t.Fatal(err) }
-	edges, err := store.Edges(e.ctx, []string{node}, []string{"similar_visual"}, 1)
-	if err != nil || len(edges)!=1 || edges[0].RawScore==nil || *edges[0].RawScore!=0.01 {
-		t.Fatalf("legacy edge filtering before limit: %+v %v",edges,err)
-	}
-	edges, err = store.Edges(e.ctx, []string{node}, []string{"similar_visual"}, 10)
-	if err != nil || len(edges)!=1 { t.Fatalf("legacy far edge visible: %+v %v",edges,err) }
-	// The explicit cutoff is retained across automatic rebuilds, without
-	// changing another space or ordinary retrieval.
-	strict := 0.001
-	if _, n, err := e.facade.BuildSimilarityWithDistance(e.ctx,"s4",2,&strict); err!=nil || n!=0 {
-		t.Fatalf("strict cutoff: %d %v",n,err)
-	}
-	if _, n, err := e.facade.BuildSimilarity(e.ctx,"s4",2); err!=nil || n!=0 {
-		t.Fatalf("automatic cutoff retention: %d %v",n,err)
-	}
-	limit, err := store.SimilarityLimit(e.ctx,"s4")
-	if err!=nil || limit==nil || *limit!=strict { t.Fatalf("persisted cutoff: %v %v",limit,err) }
-	other, err := store.SimilarityLimit(e.ctx,"s4b")
-	if err!=nil || other!=nil { t.Fatalf("unrelated space cutoff: %v %v",other,err) }
 }

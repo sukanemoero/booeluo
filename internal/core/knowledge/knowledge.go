@@ -621,7 +621,4 @@ type SimilarityGeneration struct {
 	Params      map[string]any
 	InputDigest [32]byte
 	Edges       []SimilarityEdge
-	// Internal activation fence: automatic rebuilds cannot overwrite a concurrently changed cutoff.
-	PreserveLimit bool
-	ExpectedLimit *float64
 }
