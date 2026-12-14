@@ -81,6 +81,8 @@ type Document struct {
 
 // Request is a bounded rerank request.
 type Request struct {
+	// TransferAssets are trusted retrieval provenance, never sent upstream.
+	TransferAssets []string
 	ProfileID string
 	Query     string
 	Documents []Document
@@ -164,6 +166,7 @@ type Input struct {
 
 // Plan is a validated rerank invocation.
 type Plan struct {
+	TransferAssets []string
 	ProfileID  string
 	Query      Query
 	Candidates []Input
@@ -261,7 +264,7 @@ func Run(ctx context.Context, rr Reranker, p Plan) (Outcome, error) {
 		}
 		docs[i] = d
 	}
-	resp, err := rr.Rerank(ctx, Request{ProfileID: p.ProfileID, Query: p.Query.Text, Documents: docs, TopN: topN})
+	resp, err := rr.Rerank(ctx, Request{TransferAssets:p.TransferAssets,ProfileID: p.ProfileID, Query: p.Query.Text, Documents: docs, TopN: topN})
 	if err != nil {
 		code, class := classify(err)
 		return fail(code, class)

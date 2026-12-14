@@ -83,6 +83,10 @@ type CallSpec struct {
 	Price        string
 	Bounds       string
 	Task         worker.Task
+	// Transfer and AssetIDs identify all assets in this request. Managed
+	// dispatch rechecks these at the actual HTTP boundary, after reservation.
+	Transfer transfer.Checker
+	AssetIDs []string
 }
 
 // Run executes call under the gate, bound to the task's job/step/lease.
@@ -99,6 +103,7 @@ func (g Guard) Run(ctx context.Context, s CallSpec, call budget.Call) (budget.Se
 		EstimatedUSD: s.EstimatedUSD, InputDigest: s.InputDigest, InputSummary: summary,
 		JobID: t.Job.ID, StepID: t.Step.ID, Attempt: t.Lease.Attempt, FencingToken: t.Lease.FencingToken,
 	}
+	ctx = withTransferAuthorization(ctx, s.Transfer, s.AssetIDs)
 	return g.Gate.Execute(ctx, g.Recorder, budget.Spec{Record: rec, Upstream: s.Upstream, Purpose: s.Purpose,
 		PriceSnapshot: s.Price, Bounds: s.Bounds, Billing: g.Billing}, call)
 }

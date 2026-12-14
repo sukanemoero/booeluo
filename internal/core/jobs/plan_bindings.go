@@ -27,7 +27,7 @@ const (
 // the plan document and of the request hash, and an accepted job keeps the
 // document persisted with it (BindingsOf, BoundPlan), whatever is
 // configured later.
-type SemanticBindings struct{ Vision, Embedding, Detect, Compare, Semantic, Affective, Subject, RegionEmbedding, Enriched, ContentRating string }
+type SemanticBindings struct{ Vision, Embedding, Detect, Compare, Semantic, Affective, Subject, RegionEmbedding, Enriched, ContentRating string; ConfigurationRevision int64 }
 
 // DefaultSemanticBindings returns the pinned profile ids. Plans built with
 // them have the documents and request hashes the fixed plans always had.
@@ -55,6 +55,9 @@ func (b SemanticBindings) OrDefault() SemanticBindings {
 // for a plan without provider steps of the p2 family (and for an unknown
 // version). It depends only on the version, not on the receiver's values.
 func (SemanticBindings) Requires(version string) []string {
+	if target, ok := ReprocessTarget(version); ok {
+		return reprocessBindings(target)
+	}
 	switch version {
 	case P2ContentRatingRefreshPlanVersion:
 		return []string{BindingVision}
@@ -128,7 +131,13 @@ func (b SemanticBindings) Missing(version string) []string {
 // the capability, when a profile id the plan binds is empty or not a valid
 // profile id (a plan cannot be built for a capability with no configured
 // profile).
-func PlanWithBindings(version string, b SemanticBindings) (Plan, error) {
+func PlanWithBindings(version string,b SemanticBindings)(Plan,error){
+    p,err:=planWithBindings(version,b)
+    if err==nil{p.ConfigurationRevision=b.ConfigurationRevision}
+    return p,err
+}
+
+func planWithBindings(version string, b SemanticBindings) (Plan, error) {
 	for _, c := range b.Requires(version) {
 		switch id := b.get(c); {
 		case id == "":
@@ -136,6 +145,9 @@ func PlanWithBindings(version string, b SemanticBindings) (Plan, error) {
 		case !ValidProfileID(id):
 			return Plan{}, fmt.Errorf("%w: plan %s: capability %q: invalid profile id %q", ErrInvalidArgument, version, c, id)
 		}
+	}
+	if target, ok := ReprocessTarget(version); ok {
+		return reprocessPlan(target, b)
 	}
 	switch version {
 	case P2ContentRatingRefreshPlanVersion:
@@ -194,7 +206,7 @@ func PlanWithBindings(version string, b SemanticBindings) (Plan, error) {
 // vision, embed_image and region_detect, and of the compare_select child
 // template. A field is empty when the plan has no such bound step.
 func BindingsOf(p Plan) SemanticBindings {
-	var b SemanticBindings
+	b := SemanticBindings{ConfigurationRevision:p.ConfigurationRevision}
 	for _, s := range p.Steps {
 		switch s.Name {
 		case P2VisionStep:

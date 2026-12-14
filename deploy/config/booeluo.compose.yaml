@@ -168,6 +168,10 @@ booru:
 # set by compose.yaml); the host publishes it on 127.0.0.1 only. Tokens are
 # Compose secrets (`make secrets-init` creates them).
 api:
+  # Optional embedded Swagger UI (admin-only). Enable admin sessions explicitly.
+  docs:
+    enabled: false
+    try_it_out: false
   listen_address: 127.0.0.1:8080
   # Enable authenticated read-only Booru BFF; the Booru deployment remains opt-in.
   booru:
@@ -283,6 +287,20 @@ providers:
   # config_file: /etc/booeluo/providers.yaml
   # secrets_dir: /run/secrets/ai
   # artifact_root: /var/lib/booeluo/artifacts
+  # Managed mode starts empty. Operator policy (not provider definitions):
+  # managed:
+  #   enabled: true
+  #   destinations:
+  #     - base_url: https://openrouter.ai/api/v1
+  #       public: true
+  #       allowed_upstreams: [reviewed-upstream]
+  #       allow_free_billing: false
+  #   budget_accounts:
+  #     test-account:
+  #       cap_usd: "0.10"
+  #       max_attempts: 10
+  #       max_logical_attempts: 1
+  #       max_concurrent_paid: 1
 
 # Vision worker (role worker-vision, profile `semantic`): one provider call
 # per attempt; the handler timeout covers the provider request timeout and

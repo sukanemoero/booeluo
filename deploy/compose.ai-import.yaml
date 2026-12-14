@@ -1,0 +1,20 @@
+# One-shot operator import only. Never add this overlay to normal ai-up.
+# The API role uses its normal database credentials and managed master key;
+# the original provider file and dedicated legacy keys are mounted read-only.
+services:
+  api:
+    volumes:
+      - type: bind
+        source: ${BOOELUO_AI_CONFIG_FILE:-./config/providers.yaml}
+        target: /etc/booeluo/import/providers.yaml
+        read_only: true
+        bind:
+          create_host_path: false
+          selinux: z
+      - type: bind
+        source: ${BOOELUO_AI_SECRETS_DIR:-${BOOELUO_SECRETS_DIR:-./secrets}/ai}
+        target: /run/secrets/ai
+        read_only: true
+        bind:
+          create_host_path: false
+          selinux: z

@@ -41,7 +41,8 @@ func requireTools(t *testing.T) {
 			t.Skipf("%s not found", tool)
 		}
 	}
-	if err := exec.Command(testEngine(), "compose", "version").Run(); err != nil {
+	cmd := exec.Command("bash", filepath.Join(repoRoot(t), "deploy", "compose-compat.sh"), testEngine(), "compose", "version")
+	if err := cmd.Run(); err != nil {
 		t.Skipf("%s compose is unavailable (%v); set BOOELUO_BOOTSTRAP_TEST_ENGINE", testEngine(), err)
 	}
 }
@@ -60,12 +61,12 @@ compose)
   case " $* " in
     *" version "*) probe compose "$@"; exit 0 ;;
     *" up --help "*) probe compose "$@"; printf '%s\n' '  --wait  Wait' '  --wait-timeout int'; exit 0 ;;
-    *" config --quiet "*) probe compose "$@"; exec "$FAKE_REAL" compose "$@" ;;
+    *" config --quiet "*) probe compose "$@"; exec bash "$FAKE_ROOT/deploy/compose-compat.sh" "$FAKE_REAL" compose "$@" ;;
     *" ps -a "*) probe compose "$@"; exit 0 ;;
   esac
   for a in "$@"; do
     case "$a" in
-    config) echo "compose config" >>"$FAKE_LOG"; exec "$FAKE_REAL" compose "$@" ;;
+    config) echo "compose config" >>"$FAKE_LOG"; exec bash "$FAKE_ROOT/deploy/compose-compat.sh" "$FAKE_REAL" compose "$@" ;;
     up|down|stop|rm|start|restart|create|kill|pull|run)
       echo "compose $* profiles=$COMPOSE_PROFILES" >>"$FAKE_LOG"
       if [ "$a" = up ]; then
@@ -121,6 +122,11 @@ func newEnv(t *testing.T) *env {
 	if err := os.WriteFile(e.engine, []byte(fakeEngine), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	// The simulated engine never relabels real host files. SELinux behavior
+	// is exercised separately by the bind-file unit and live host tests.
+	if err := os.WriteFile(filepath.Join(dir, "getenforce"), []byte("#!/bin/sh\necho Disabled\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	return e
 }
 
@@ -130,7 +136,7 @@ func baseEnv() []string {
 	var out []string
 	for _, kv := range os.Environ() {
 		k := kv[:strings.IndexByte(kv, '=')]
-		if strings.HasPrefix(k, "BOOELUO_") || strings.HasPrefix(k, "COMPOSE_") || strings.HasPrefix(k, "BOOTSTRAP_") ||
+		if strings.HasPrefix(k, "BOOELUO_") || (strings.HasPrefix(k, "COMPOSE_") && k != "COMPOSE_PROVIDER") || strings.HasPrefix(k, "BOOTSTRAP_") ||
 			k == "POSTGRES_INSTANCES" || k == "NATS_INSTANCES" || k == "MAKEFLAGS" || k == "MFLAGS" ||
 			k == "MAKELEVEL" || k == "MAKEOVERRIDES" || k == "CONTAINER_ENGINE" || k == "COMPOSE" || k == "CHECK" {
 			continue
@@ -146,7 +152,14 @@ func (e *env) environ(extra map[string]string) []string {
 		e.t.Fatal(err)
 	}
 	vars := baseEnv()
+	for i, v := range vars {
+		if strings.HasPrefix(v, "PATH=") {
+			vars = append(vars[:i], vars[i+1:]...)
+			break
+		}
+	}
 	set := map[string]string{
+		"PATH": e.dir + string(os.PathListSeparator) + os.Getenv("PATH"),
 		"BOOELUO_BOOTSTRAP_STATE": e.state,
 		"BOOELUO_SECRETS_DIR":     e.secrets,
 		"COMPOSE_PROJECT_NAME":    e.project,
@@ -158,6 +171,7 @@ func (e *env) environ(extra map[string]string) []string {
 		"FAKE_LOG":                         e.log,
 		"FAKE_VOLUMES":                     e.volumes,
 		"FAKE_REAL":                        real,
+		"FAKE_ROOT":                        e.root,
 		"FAKE_PROJECT":                     e.project,
 	}
 	for k, v := range e.extraEnv {
@@ -258,7 +272,7 @@ func externals(pg, nats string) map[string]string {
 // with the given profiles and environment (the effective topology).
 func renderJSON(t *testing.T, e *env, profiles string, extra map[string]string) map[string]any {
 	t.Helper()
-	cmd := exec.Command(testEngine(), "compose", "-f", "deploy/compose.yaml", "config", "--format", "json")
+	cmd := exec.Command("bash", "deploy/compose-compat.sh", testEngine(), "compose", "--env-file", "/dev/null", "-f", "deploy/compose.yaml", "config", "--format", "json")
 	cmd.Dir = e.root
 	cmd.Env = append(e.environ(extra), "COMPOSE_PROFILES="+profiles)
 	var stderr bytes.Buffer

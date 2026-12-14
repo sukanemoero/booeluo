@@ -296,16 +296,40 @@ origins and suppressions as audit records, without activating old requests.
 
 ## Docker / Podman deployment matrix
 
-Run `make test-deployment-unit` first on a Linux host with Bash, GNU tools, make and jq; no Docker/Podman daemon or Go is needed. The secret, core startup, AI recovery and lifecycle tests use disposable files and fake engines. This verifies orchestration and refusal paths, not the actual Compose provider or real service startup.
+Run `make test-deployment-unit` first on a Linux host with Bash, GNU tools, make, jq, Python 3, PyYAML and python-dotenv; no Docker/Podman daemon or Go is needed. The secret, core startup, AI recovery and lifecycle tests use disposable files and fake engines. This verifies orchestration and refusal paths, not the actual Compose provider or real service startup.
 
-Run `make test-deployment CONTAINER_ENGINE=docker` and `make test-deployment CONTAINER_ENGINE=podman`. These require the selected Compose provider; the host-only secret-file tests simulate SELinux and exercise add-only generation, permissions, labeling failure and concurrency. For each engine, in a disposable project and normal networking/healthcheck environment, run `BOOELUO_BOOTSTRAP_LIVE_PROJECT=booeluo-deploy-test-<unique> make test-deployment-live CONTAINER_ENGINE=<engine>`. The test uses real PostgreSQL/NATS, verifies ordinary reruns, count-change refusal and explicit recovery, and tears down only its test projects. The CI matrix exercises both engines; the hosted runner is not evidence of SELinux Enforcing acceptance. See [Operations](operations.md#selinux).
+Run `make test-deployment CONTAINER_ENGINE=docker COMPOSE_PROVIDER=docker-compose`, `make test-deployment CONTAINER_ENGINE=podman COMPOSE_PROVIDER=docker-compose` and `make test-deployment CONTAINER_ENGINE=podman COMPOSE_PROVIDER=podman-compose`. These require the selected Compose provider; the host-only container-engine tests verify the default, deployment dotenv, shell and command-line precedence, recursive Make, and invalid inputs without invoking a container CLI. The host-only secret-file tests simulate SELinux and exercise add-only generation, permissions, labeling failure and concurrency. The bind-file tests simulate effective Compose mounts and verify service scoping, shared labels, idempotency, failure, symlink/hardlink refusal, custom-mount exclusion and remote Docker refusal. For each engine, in a disposable project and normal networking/healthcheck environment, run `BOOELUO_BOOTSTRAP_LIVE_PROJECT=booeluo-deploy-test-<unique> make test-deployment-live CONTAINER_ENGINE=<engine>`. The test uses real PostgreSQL/NATS, verifies ordinary reruns, count-change refusal and explicit recovery, and tears down only its test projects. The CI matrix exercises all three engine/provider pairs; the hosted runner is not evidence of SELinux Enforcing acceptance. See [Operations](operations.md#selinux).
 
-The full Docker lifecycle gate is separate:
+The full library lifecycle gate runs the documented `make install CHECK=1` / `make install INSTALL_CONFIRM=1` sequence (apply includes `verify` and records completion):
 
 ```bash
-make test-deployment-stack CONTAINER_ENGINE=docker
+make test-deployment-stack CONTAINER_ENGINE=docker COMPOSE_PROVIDER=docker-compose
+DEPLOY_LIVE_AI_SCENARIO=managed make test-deployment-stack CONTAINER_ENGINE=podman COMPOSE_PROVIDER=docker-compose
+DEPLOY_LIVE_AI_SCENARIO=managed make test-deployment-stack CONTAINER_ENGINE=podman COMPOSE_PROVIDER=podman-compose
 ```
 
-It needs Docker Compose, Buildx, jq, curl, Python 3, free loopback ports 18580/55480/54480 (override with `DEPLOY_LIVE_API_PORT`, `DEPLOY_LIVE_PG_PORT`, `DEPLOY_LIVE_NATS_PORT`) and enough RAM/disk for builds, Moebooru and ClamAV. It uses a randomly named disposable project, separate image tags, an empty Compose env file, private secrets and a test-only config with AI and writeback disabled. It checks install, real scanner/Booru/metadata readiness, a unique generated PNG through `p1-storage-v2`, stored bytes and metadata, original read-back, reinstall refusal, stop/start and durable job/original/credential preservation. Its cleanup is scoped to that test project; `DEPLOY_LIVE_KEEP=1` keeps the test stack for inspection. The production lifecycle never removes volumes. No real provider call is made. The workflow also triggers on role/build source changes, not just deployment files.
+The CI matrix exercises Docker/Docker Compose, Podman/Docker Compose and Podman/native podman-compose (pinned to 1.6.0), default Managed startup with no provider source on one and two PostgreSQL servers, and storage-only installation followed by explicit first enable. It checks static `INIT_KEY=1` planning, database-checked first enable, missing-key refusal and key preservation. Host lifecycle tests exercise the installation journal, interrupted startup, read-only resume planning, missing-volume refusal and verified completion. Fake-engine runtime tests cover auto source detection, explicit skip/require, existing-release preservation, missing/dangling source, rejected import preflight and CHECK without database or import side effects. The live empty-Registry matrix does not prove a real provider-file import. These jobs are acceptance gates, not a claim they have passed.
 
-Record actual results in [Acceptance](acceptance.md). A new test definition is not a passing test. Full Podman storage acceptance, Enforcing SELinux, external topology, scanner rejection/failed-upload recovery, real/mock AI, writeback and verified backup/restore drills remain separate gates. Never point destructive fault tests at a live collection.
+It needs the selected Compose provider, Buildx for Docker, jq, curl, Python 3, OpenSSL (and PyYAML/python-dotenv for the native adapter), free loopback ports 18580/55480/55481/54480 (override with `DEPLOY_LIVE_API_PORT`, `DEPLOY_LIVE_PG_PORT`, `DEPLOY_LIVE_BOORU_PG_PORT`, `DEPLOY_LIVE_NATS_PORT`) and enough RAM/disk for builds, Moebooru and ClamAV. It uses a randomly named disposable project, separate image tags, an isolated copy of the distributed dotenv template, private secrets and a test-only config with writeback disabled. The default local test is storage-only; the Managed scenarios leave the Registry empty and make no provider calls. It checks install, real scanner/Booru/metadata readiness, a unique generated PNG through `p1-storage-v2`, stored bytes and metadata, original read-back, reinstall refusal, stop/start and durable job/original/credential preservation. Its cleanup is scoped to that test project; `DEPLOY_LIVE_KEEP=1` keeps the test stack for inspection. The production lifecycle never removes volumes. No real provider call is made. The workflow also triggers on role/build source changes, not just deployment files.
+
+For Fedora Docker with SELinux Enforcing, use a fresh dedicated checkout
+(not an operator's library) and run the same full-stack acceptance with its
+explicit SELinux gate:
+
+~~~bash
+getenforce
+DEPLOY_LIVE_REQUIRE_SELINUX=1 BOOELUO_SELINUX_SUDO=1 make test-deployment-stack CONTAINER_ENGINE=docker
+~~~
+
+The gate refuses non-Enforcing hosts, Docker without SELinux integration and
+a previously prepared NATS configuration. It verifies the managed labels
+after the normal install, without disabling enforcement or bypassing scanning.
+Omit the sudo opt-in if the current user is allowed to label the files.
+A real Fedora run is required; the hosted Ubuntu CI and simulated tests
+are not substitutes.
+
+Record actual results in [Acceptance](acceptance.md). A new test definition is not a passing test. Successful full Podman storage acceptance still requires actual passing CI/host results. Enforcing SELinux, external topology, scanner rejection/failed-upload recovery, legacy YAML import and real/mock AI inference, writeback and verified backup/restore drills remain separate gates. Never point destructive fault tests at a live collection.
+
+### Native adapter boundary
+
+`tests/deployment/compose-native.py` exercises normalization, provider/project identity, optional dependencies, one-shot exit handling, readiness refusal and volume-preserving normal down without a daemon. The real-provider bootstrap render tests and full library acceptance are still required. The adapter is deliberately narrow: the documented local bundled model, single replicas, explicit Compose files, and the Make lifecycle verbs. Arbitrary Compose extensions and advanced scripts that invoke Compose directly are not implied by a passing local deployment matrix. Native backup/restore, SELinux Enforcing and real AI provider acceptance need dedicated live evidence.

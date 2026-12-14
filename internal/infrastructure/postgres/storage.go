@@ -409,6 +409,7 @@ func (s *StorageStore) MarkSending(ctx context.Context, l jobs.Lease, opID strin
 		if r.budget >= maxSends {
 			return fmt.Errorf("%w: %d of %d sends used", storage.ErrSendLimit, r.budget, maxSends)
 		}
+		if err:=claimUploadIdentity(ctx,tx,job,r.op,sr);err!=nil{return err}
 		r, err = scanOp(tx.QueryRow(ctx, `
 			UPDATE booru_upload_operations
 			SET state = 'sending', send_count = send_count + 1, sends_since_reconcile = sends_since_reconcile + 1,
@@ -643,6 +644,14 @@ func (s *StorageStore) Unresolved(ctx context.Context, l jobs.Lease, opID, code,
 // jobs.ErrInputInvalidated (nothing changes; the observed post stays on the
 // operation).
 func (s *StorageStore) CompleteStored(ctx context.Context, l jobs.Lease, opID string, c storage.StoredContent) (storage.Record, error) {
+	return s.completeStored(ctx,l,opID,c,nil)
+}
+
+func (s *StorageStore) CompleteExactReuse(ctx context.Context,l jobs.Lease,opID string,c storage.StoredContent, candidate storage.ExactCandidate)(storage.Record,error){
+	return s.completeStored(ctx,l,opID,c,&candidate)
+}
+
+func (s *StorageStore) completeStored(ctx context.Context, l jobs.Lease, opID string, c storage.StoredContent, exact *storage.ExactCandidate) (storage.Record, error) {
 	if err := validStored(c); err != nil {
 		return storage.Record{}, err
 	}
@@ -666,6 +675,16 @@ func (s *StorageStore) CompleteStored(ctx context.Context, l jobs.Lease, opID st
 		}
 		if sr.instance != r.op.Instance {
 			return fmt.Errorf("%w: storage record belongs to booru instance %s", jobs.ErrConflict, sr.instance)
+		}
+		if exact != nil {
+			if st.State == jobs.StateCancelRequested {outcome=jobs.ErrCanceled;return finishCanceled(ctx,tx,job,st)}
+			if sr.state==storage.StateStored || (r.op.State!=storage.OpPending&&r.op.State!=storage.OpFailed) || r.op.SendCount!=0 {
+				return jobs.ErrInvalidTransition
+			}
+			if err:=checkExactReuse(ctx,tx,job,r.op,sr,*exact,c);err!=nil{return err}
+			// The identified post has just been read back. Persist the
+			// observed binding atomically below, without a Booru send.
+			r.op.State,r.op.PostID,r.provenance=storage.OpUploaded,c.PostID,storage.ProvenanceDuplicate
 		}
 		replay := false
 		if sr.state != storage.StateStored {
@@ -769,6 +788,9 @@ func (s *StorageStore) CompleteStored(ctx context.Context, l jobs.Lease, opID st
 			}); err != nil {
 				return err
 			}
+			if exact != nil {
+				if err:=finishExactReuse(ctx,tx,job,*exact);err!=nil{return err}
+			}
 			if _, err := refreshJobState(ctx, tx, job.ID, job.State); err != nil {
 				return err
 			}
@@ -806,6 +828,7 @@ var recordSelect = `
 	        WHERE a.id = s.asset_id AND r.revision = s.asset_revision AND a.source_type = 'staged_upload'),
 	       s.verified_at, s.created_at, s.updated_at,
 	       coalesce(o.send_count, 0),
+	       er.job_id IS NOT NULL,coalesce(visible.canonical_asset_id::text,''),coalesce(visible.canonical_revision,0),
 	       EXISTS (SELECT 1 FROM jobs j JOIN job_steps st ON st.job_id = j.id
 	               WHERE j.asset_id = s.asset_id AND j.asset_revision = s.asset_revision
 	               AND j.plan_version IN (` + storagePlanSQLList + `)
@@ -815,6 +838,15 @@ var recordSelect = `
 	LEFT JOIN booru_upload_operations o
 	       ON o.asset_id = s.asset_id AND o.asset_revision = s.asset_revision AND o.booru_instance_id = s.booru_instance_id
 	LEFT JOIN booru_posts p ON p.id = s.booru_post_id
+	LEFT JOIN exact_upload_reuses er ON er.job_id=s.job_id
+	LEFT JOIN exact_upload_reuses visible ON visible.job_id=s.job_id AND EXISTS(
+		SELECT 1 FROM assets ca JOIN asset_revisions cr ON cr.asset_id=ca.id AND cr.revision=ca.current_revision
+		JOIN asset_storage cst ON cst.asset_id=ca.id AND cst.asset_revision=cr.revision
+		JOIN assets own ON own.id=s.asset_id
+		WHERE ca.id=visible.canonical_asset_id AND ca.current_revision=visible.canonical_revision AND ca.generation=visible.canonical_generation
+		AND ca.owner_principal=own.owner_principal AND ca.lifecycle='active' AND cr.lifecycle='active' AND cst.state='stored'
+		AND cst.stored_sha256=s.stored_sha256 AND NOT EXISTS(SELECT 1 FROM asset_integrity ai WHERE ai.asset_id=ca.id AND (ai.quarantined OR ai.status<>'active'))
+		AND NOT EXISTS(SELECT 1 FROM deletion_intents di WHERE di.asset_id=ca.id AND di.state='requested'))
 	WHERE s.asset_id = $1 AND s.asset_revision = $2`
 
 type recordRow struct {
@@ -830,7 +862,7 @@ func scanRecord(row pgx.Row) (recordRow, error) {
 	err := row.Scan(&r.rec.AssetID, &r.rec.AssetRevision, &r.rec.State, &r.rec.Instance, &r.rec.PostID,
 		&up, &r.rec.UploadSize, &r.rec.MediaType, &stored, &r.rec.StoredSize, &r.rec.BooruMD5,
 		&r.rec.Transformed, &r.rec.Provenance, &r.rec.UnresolvedReason, &r.rec.StagingReleased, &discarded, &r.rec.VerifiedAt,
-		&r.rec.CreatedAt, &r.rec.UpdatedAt, &r.sendCount, &r.jobActive)
+		&r.rec.CreatedAt, &r.rec.UpdatedAt, &r.sendCount, &r.rec.ExactReused,&r.rec.ResolvedAssetID,&r.rec.ResolvedRevision, &r.jobActive)
 	if err != nil {
 		return recordRow{}, wrapNotFound(err, "storage record")
 	}

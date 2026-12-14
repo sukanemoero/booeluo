@@ -161,6 +161,9 @@ func (s *AttributesStore) Complete(ctx context.Context, l jobs.Lease, r coreattr
 		if err != nil {
 			return StepResult{}, err
 		}
+		if r.Fingerprint!=nil {
+			if err:=commitImageRelationships(ctx,tx,job,st,m,*r.Fingerprint);err!=nil{return StepResult{},err}
+		}
 		c := r.Classification
 		c.MeasurementID = out.MeasurementID
 		if err := c.Validate(); err != nil {

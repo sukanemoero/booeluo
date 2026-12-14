@@ -50,6 +50,7 @@ func (s *Server) getAsset(w http.ResponseWriter, r *http.Request, p *principal) 
 	}
 	base := "/v1/assets/" + d.ID
 	links := map[string]string{"self": base, "regions": base + "/regions", "comparisons": base + "/comparisons",
+		"processing": base + "/processing", "relationships":base+"/relationships",
 		"snapshot": base + "/snapshot", "observations": base + "/observations", "transfer_approval": base + "/transfer-approval"}
 	if p.admin {
 		links["lifecycle"] = base + "/lifecycle"
@@ -84,6 +85,7 @@ func (s *Server) getAsset(w http.ResponseWriter, r *http.Request, p *principal) 
 }
 
 var assetRouteTable = []routeSpec{
+	{http.MethodGet, "/v1/assets/{id}/relationships",authClient,false,(*Server).getRelationships},
 	{http.MethodGet, "/v1/assets/{id}", authClient, false, (*Server).getAsset},
 }
 
@@ -158,7 +160,8 @@ func (s *Server) listReceipts(w http.ResponseWriter, r *http.Request, p *princip
 	}
 	for i := range out.Receipts {
 		rc := &out.Receipts[i]
-		rc.Links = map[string]string{"job": jobPath(rc.JobID), "asset": "/v1/assets/" + rc.AssetID}
+		rc.Links = map[string]string{"job": jobPath(rc.JobID)}
+		if rc.ResolvedAssetID!=""{rc.Links["asset"]="/v1/assets/"+rc.ResolvedAssetID}else if !rc.ExactReused{rc.Links["asset"]="/v1/assets/"+rc.AssetID}
 	}
 	if out.Receipts == nil {
 		out.Receipts = []views.Receipt{}

@@ -42,8 +42,8 @@ info:
       post's source metadata from the Booru (see the job's `metadata`
       object); `POST /v1/jobs/{id}/metadata/refresh` re-reads it on demand.
 servers:
-  - url: http://127.0.0.1:8080
-    description: Default loopback listener (TLS optional, off by default)
+  - url: /
+    description: Same-origin API listener (including reverse proxy)
 security:
   - bearerAuth: []
   - sessionCookie: []
@@ -172,6 +172,14 @@ paths:
         - name: state
           in: query
           schema: {$ref: '#/components/schemas/State'}
+        - name: asset_id
+          in: query
+          description: Filter by asset UUID within the caller's existing job visibility. Unknown or invisible history returns an empty page.
+          schema: {type: string, format: uuid}
+        - name: revision
+          in: query
+          description: Filter by asset revision; requires asset_id. Omit to include all revisions.
+          schema: {type: integer, minimum: 1, maximum: 2147483647}
       responses:
         '200':
           description: One page of jobs.
@@ -220,6 +228,9 @@ paths:
           (default 168h), so it can still be retried once the cause is
           fixed (`staging: discarded`; a retry is then
           `422 input_invalidated`).
+          A duplicate or ambiguous upstream result whose stored SHA-256 differs
+          from the submitted SHA-256 is unresolved (normalization conflict),
+          not a verified exact duplicate; the staged input is retained.
           No tags are sent to the Booru; `rating` and `source` are
           not supported yet (`400 unknown_parameter`). Requires the storage
           plan to be enabled on the server (`400 plan_unavailable`
@@ -242,7 +253,8 @@ paths:
         `Content-Type` `image/png`, `image/jpeg` or
         `image/x-portable-pixmap` (as allowed by
         `api.uploads.allowed_formats` and the plan). The only query
-        parameters are `plan`, `batch`, `external_transfer`, and `writeback`.
+        parameters are `plan`, `batch`, `external_transfer`, `writeback`, and `filename`.
+        `filename` is optional display metadata (UTF-8 basename, 255 bytes maximum), never a storage path or part of the content identity. Exact owner-visible reuse returns a receipt referring to a verified canonical asset.
 
         Limits and checks, in order (nothing is stored for a rejected
         request):
@@ -320,6 +332,7 @@ paths:
         outcome is unknown, left for replay or for the cleanup loop, which
         removes unregistered files after a grace period).
       parameters:
+        - {name: filename, in: query, schema: {type: string, maxLength: 255}, description: "Optional original basename, display metadata only."}
         - $ref: '#/components/parameters/IdempotencyKey'
         - $ref: '#/components/parameters/RequestId'
         - name: plan
@@ -1877,6 +1890,141 @@ paths:
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '503': {$ref: '#/components/responses/Unavailable'}
+  /v1/assets/{id}/relationships:
+    get:
+      operationId: getAssetRelationships
+      tags: [assets]
+      summary: Current revision image relationship candidates and evidence
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+        - {name: after, in: query, schema: {type: string, format: uuid}}
+        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 100}}
+        - {name: type, in: query, schema: {type: string}}
+      responses:
+        '200':
+          description: Only authorized, current revision candidates; a candidate never causes deduplication.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [asset_id, asset_revision, analysis_state, relationships]
+                properties:
+                  asset_id: {type: string, format: uuid}
+                  asset_revision: {type: integer}
+                  analysis_state: {type: string, enum: [available, not_computed, unavailable]}
+                  next_cursor: {type: string}
+                  relationships:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, relation, direction, verdict, algorithm, related_asset_id, related_asset_revision, evidence, created_at]
+                      properties:
+                        id: {type: string, format: uuid}
+                        relation: {type: string}
+                        direction: {type: string, enum: [symmetric, outgoing, incoming]}
+                        verdict: {type: string}
+                        algorithm: {type: string}
+                        related_asset_id: {type: string, format: uuid}
+                        related_asset_revision: {type: integer}
+                        related_asset_link: {type: string}
+                        evidence: {type: object}
+                        created_at: {$ref: '#/components/schemas/Timestamp'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /v1/assets/{id}/processing:
+    get:
+      operationId: getAssetProcessing
+      tags: [assets]
+      summary: Current revision processing stages and available recovery actions
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+      responses:
+        '200':
+          description: Current stage attempts and separately verified result availability. Unknown is not inferred success. Actions are rechecked on submission.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [asset_id, asset_revision, generation, storage_state, busy, stages]
+                properties:
+                  asset_id: {type: string, format: uuid}
+                  asset_revision: {type: integer}
+                  generation: {type: integer}
+                  storage_state: {type: string}
+                  busy: {type: boolean}
+                  blocked_reason: {type: string}
+                  stages:
+                    type: array
+                    items:
+                      type: object
+                      required: [capability, latest_execution, result_state, reprocess, retry]
+                      properties:
+                        capability: {type: string}
+                        latest_execution: {type: [object, 'null']}
+                        result_state: {type: string, enum: [available, missing, unknown, unavailable]}
+                        result_profile_id: {type: string}
+                        reprocess: {$ref: '#/components/schemas/RecoveryAction'}
+                        retry: {$ref: '#/components/schemas/RecoveryAction'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /v1/assets/{id}/reprocess:
+    post:
+      tags: [jobs]
+      operationId: reprocessAssetCapability
+      summary: Reprocess an allowlisted capability of a stored revision
+      description: New immutable job. Uses configured profiles; existing valid results are not erased at admission. The same key and intent return the original job. Provider reuse can avoid a redundant identical vector computation.
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+        - {name: Idempotency-Key, in: header, required: true, schema: {type: string, minLength: 1, maxLength: 128}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [capability, expected_asset_revision, expected_generation]
+              properties:
+                capability: {type: string, enum: [vision, content_rating, embed_image, embed_semantic, embed_affective, embed_subject, embed_enriched, region_detect, embed_region, compare_select, snapshot, image_relationships]}
+                expected_asset_revision: {type: integer, minimum: 1, maximum: 2147483647}
+                expected_generation: {type: integer, minimum: 1}
+      responses:
+        '200': {description: Replayed job, content: {application/json: {schema: {$ref: '#/components/schemas/JobSummary'}}}}
+        '202': {description: Accepted durable job, content: {application/json: {schema: {$ref: '#/components/schemas/JobSummary'}}}}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {description: Stale input, competing job, or conflicting idempotency key}
+        '422': {description: Missing prerequisite or invalid source}
+        '500': {$ref: '#/components/responses/Internal'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /v1/jobs/{id}/steps/{step_id}/retry:
+    post:
+      tags: [jobs]
+      operationId: retryJobStep
+      summary: Create a linked repair job for a failed capability
+      description: The source job may have succeeded with optional failures. Its immutable profile bindings are retained; a branch child is repaired at capability granularity. Storage, security, writeback and deletion are not general repair targets.
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+        - {name: step_id, in: path, required: true, schema: {type: string, format: uuid}}
+        - {name: Idempotency-Key, in: header, required: true, schema: {type: string, minLength: 1, maxLength: 128}}
+      responses:
+        '200': {description: Replayed repair job, content: {application/json: {schema: {$ref: '#/components/schemas/JobSummary'}}}}
+        '202': {description: Accepted durable repair job, content: {application/json: {schema: {$ref: '#/components/schemas/JobSummary'}}}}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {description: Source is ineligible, busy, stale, or key conflicts}
+        '422': {description: Missing prerequisite or invalid source}
+        '500': {$ref: '#/components/responses/Internal'}
+        '503': {$ref: '#/components/responses/Unavailable'}
   /v1/assets/{id}/analysis/refresh:
     post:
       tags: [jobs]
@@ -2820,6 +2968,1288 @@ paths:
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
   # ---- end of the S7a block
+  /v1/ai/connections:
+    get:
+      tags: [operations]
+      operationId: listAIConnections
+      summary: List saved connections drafts (admin only)
+      parameters:
+        - name: after
+          in: query
+          schema: {$ref: '#/components/schemas/AIRegistryID'}
+        - name: limit
+          in: query
+          schema: {type: integer, minimum: 1, maximum: 100}
+      responses:
+        '200':
+          description: Current non-deleted drafts.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AIDraftConnectionPage'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '500': {$ref: '#/components/responses/Internal'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+    post:
+      tags: [operations]
+      operationId: createAIConnection
+      summary: Save an offline connection draft (admin only)
+      description: No provider call, credential write, activation or physical execution identity is created.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [id, definition]
+              properties:
+                id: {$ref: '#/components/schemas/AIRegistryID'}
+                definition: {$ref: '#/components/schemas/AIDraftConnectionDefinition'}
+      responses:
+        '201':
+          description: Saved draft.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AIDraftConnection'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '500': {$ref: '#/components/responses/Internal'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+        '413': {$ref: '#/components/responses/TooLarge'}
+        '415': {$ref: '#/components/responses/UnsupportedMediaType'}
+  /v1/ai/connections/{id}:
+    get:
+      tags: [operations]
+      operationId: getAIConnection
+      summary: Read a saved connection draft or exact historical revision (admin only)
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: {$ref: '#/components/schemas/AIRegistryID'}
+        - name: revision
+          in: query
+          schema: {type: integer, format: int64, minimum: 1}
+      responses:
+        '200':
+          description: Saved draft revision.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AIDraftConnection'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '500': {$ref: '#/components/responses/Internal'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+    patch:
+      tags: [operations]
+      operationId: reviseAIConnection
+      summary: Replace a draft definition using compare-and-set (admin only)
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: {$ref: '#/components/schemas/AIRegistryID'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [expected_revision, definition]
+              properties:
+                expected_revision: {type: integer, format: int64, minimum: 1}
+                definition: {$ref: '#/components/schemas/AIDraftConnectionDefinition'}
+      responses:
+        '200':
+          description: New immutable draft revision.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AIDraftConnection'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '500': {$ref: '#/components/responses/Internal'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+        '413': {$ref: '#/components/responses/TooLarge'}
+        '415': {$ref: '#/components/responses/UnsupportedMediaType'}
+    delete:
+      tags: [operations]
+      operationId: deleteAIConnection
+      summary: Remove an unused draft from the catalog while retaining its history (admin only)
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: {$ref: '#/components/schemas/AIRegistryID'}
+        - name: expected_revision
+          in: query
+          required: true
+          schema: {type: integer, format: int64, minimum: 1}
+      responses:
+        '204':
+          description: Draft removed. ID and history retained.
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '500': {$ref: '#/components/responses/Internal'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /v1/ai/models:
+    get:
+      tags: [operations]
+      operationId: listAIModels
+      summary: List saved models drafts (admin only)
+      parameters:
+        - name: after
+          in: query
+          schema: {$ref: '#/components/schemas/AIRegistryID'}
+        - name: limit
+          in: query
+          schema: {type: integer, minimum: 1, maximum: 100}
+      responses:
+        '200':
+          description: Current non-deleted drafts.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AIDraftModelPage'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '500': {$ref: '#/components/responses/Internal'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+    post:
+      tags: [operations]
+      operationId: createAIModel
+      summary: Save an offline model draft (admin only)
+      description: No provider call, credential write, activation or physical execution identity is created.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [id, definition]
+              properties:
+                id: {$ref: '#/components/schemas/AIRegistryID'}
+                definition: {$ref: '#/components/schemas/AIDraftModelDefinition'}
+      responses:
+        '201':
+          description: Saved draft.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AIDraftModel'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '500': {$ref: '#/components/responses/Internal'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+        '413': {$ref: '#/components/responses/TooLarge'}
+        '415': {$ref: '#/components/responses/UnsupportedMediaType'}
+  /v1/ai/models/{id}:
+    get:
+      tags: [operations]
+      operationId: getAIModel
+      summary: Read a saved model draft or exact historical revision (admin only)
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: {$ref: '#/components/schemas/AIRegistryID'}
+        - name: revision
+          in: query
+          schema: {type: integer, format: int64, minimum: 1}
+      responses:
+        '200':
+          description: Saved draft revision.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AIDraftModel'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '500': {$ref: '#/components/responses/Internal'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+    patch:
+      tags: [operations]
+      operationId: reviseAIModel
+      summary: Replace a draft definition using compare-and-set (admin only)
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: {$ref: '#/components/schemas/AIRegistryID'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [expected_revision, definition]
+              properties:
+                expected_revision: {type: integer, format: int64, minimum: 1}
+                definition: {$ref: '#/components/schemas/AIDraftModelDefinition'}
+      responses:
+        '200':
+          description: New immutable draft revision.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AIDraftModel'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '500': {$ref: '#/components/responses/Internal'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+        '413': {$ref: '#/components/responses/TooLarge'}
+        '415': {$ref: '#/components/responses/UnsupportedMediaType'}
+    delete:
+      tags: [operations]
+      operationId: deleteAIModel
+      summary: Remove an unused draft from the catalog while retaining its history (admin only)
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: {$ref: '#/components/schemas/AIRegistryID'}
+        - name: expected_revision
+          in: query
+          required: true
+          schema: {type: integer, format: int64, minimum: 1}
+      responses:
+        '204':
+          description: Draft removed. ID and history retained.
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '500': {$ref: '#/components/responses/Internal'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /v1/ai/profiles:
+    get:
+      tags: [operations]
+      operationId: listAIProfiles
+      summary: List saved profiles drafts (admin only)
+      parameters:
+        - name: after
+          in: query
+          schema: {$ref: '#/components/schemas/AIRegistryID'}
+        - name: limit
+          in: query
+          schema: {type: integer, minimum: 1, maximum: 100}
+      responses:
+        '200':
+          description: Current non-deleted drafts.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AIDraftProfilePage'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '500': {$ref: '#/components/responses/Internal'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+    post:
+      tags: [operations]
+      operationId: createAIProfile
+      summary: Save an offline profile draft (admin only)
+      description: No provider call, credential write, activation or physical execution identity is created.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [id, definition]
+              properties:
+                id: {$ref: '#/components/schemas/AIRegistryID'}
+                definition: {$ref: '#/components/schemas/AIDraftProfileDefinition'}
+      responses:
+        '201':
+          description: Saved draft.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AIDraftProfile'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '500': {$ref: '#/components/responses/Internal'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+        '413': {$ref: '#/components/responses/TooLarge'}
+        '415': {$ref: '#/components/responses/UnsupportedMediaType'}
+  /v1/ai/profiles/{id}:
+    get:
+      tags: [operations]
+      operationId: getAIProfile
+      summary: Read a saved profile draft or exact historical revision (admin only)
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: {$ref: '#/components/schemas/AIRegistryID'}
+        - name: revision
+          in: query
+          schema: {type: integer, format: int64, minimum: 1}
+      responses:
+        '200':
+          description: Saved draft revision.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AIDraftProfile'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '500': {$ref: '#/components/responses/Internal'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+    patch:
+      tags: [operations]
+      operationId: reviseAIProfile
+      summary: Replace a draft definition using compare-and-set (admin only)
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: {$ref: '#/components/schemas/AIRegistryID'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [expected_revision, definition]
+              properties:
+                expected_revision: {type: integer, format: int64, minimum: 1}
+                definition: {$ref: '#/components/schemas/AIDraftProfileDefinition'}
+      responses:
+        '200':
+          description: New immutable draft revision.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AIDraftProfile'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '500': {$ref: '#/components/responses/Internal'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+        '413': {$ref: '#/components/responses/TooLarge'}
+        '415': {$ref: '#/components/responses/UnsupportedMediaType'}
+    delete:
+      tags: [operations]
+      operationId: deleteAIProfile
+      summary: Remove an unused draft from the catalog while retaining its history (admin only)
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: {$ref: '#/components/schemas/AIRegistryID'}
+        - name: expected_revision
+          in: query
+          required: true
+          schema: {type: integer, format: int64, minimum: 1}
+      responses:
+        '204':
+          description: Draft removed. ID and history retained.
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '500': {$ref: '#/components/responses/Internal'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /v1/ai/strategies:
+    get:
+      tags: [operations]
+      operationId: listAIStrategys
+      summary: List saved strategies drafts (admin only)
+      parameters:
+        - name: after
+          in: query
+          schema: {$ref: '#/components/schemas/AIRegistryID'}
+        - name: limit
+          in: query
+          schema: {type: integer, minimum: 1, maximum: 100}
+      responses:
+        '200':
+          description: Current non-deleted drafts.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AIDraftStrategyPage'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '500': {$ref: '#/components/responses/Internal'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+    post:
+      tags: [operations]
+      operationId: createAIStrategy
+      summary: Save an offline strategy draft (admin only)
+      description: No provider call, credential write, activation or physical execution identity is created.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [id, definition]
+              properties:
+                id: {$ref: '#/components/schemas/AIRegistryID'}
+                definition: {$ref: '#/components/schemas/AIDraftStrategyDefinition'}
+      responses:
+        '201':
+          description: Saved draft.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AIDraftStrategy'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '500': {$ref: '#/components/responses/Internal'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+        '413': {$ref: '#/components/responses/TooLarge'}
+        '415': {$ref: '#/components/responses/UnsupportedMediaType'}
+  /v1/ai/strategies/{id}:
+    get:
+      tags: [operations]
+      operationId: getAIStrategy
+      summary: Read a saved strategy draft or exact historical revision (admin only)
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: {$ref: '#/components/schemas/AIRegistryID'}
+        - name: revision
+          in: query
+          schema: {type: integer, format: int64, minimum: 1}
+      responses:
+        '200':
+          description: Saved draft revision.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AIDraftStrategy'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '500': {$ref: '#/components/responses/Internal'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+    patch:
+      tags: [operations]
+      operationId: reviseAIStrategy
+      summary: Replace a draft definition using compare-and-set (admin only)
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: {$ref: '#/components/schemas/AIRegistryID'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [expected_revision, definition]
+              properties:
+                expected_revision: {type: integer, format: int64, minimum: 1}
+                definition: {$ref: '#/components/schemas/AIDraftStrategyDefinition'}
+      responses:
+        '200':
+          description: New immutable draft revision.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AIDraftStrategy'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '500': {$ref: '#/components/responses/Internal'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+        '413': {$ref: '#/components/responses/TooLarge'}
+        '415': {$ref: '#/components/responses/UnsupportedMediaType'}
+    delete:
+      tags: [operations]
+      operationId: deleteAIStrategy
+      summary: Remove an unused draft from the catalog while retaining its history (admin only)
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: {$ref: '#/components/schemas/AIRegistryID'}
+        - name: expected_revision
+          in: query
+          required: true
+          schema: {type: integer, format: int64, minimum: 1}
+      responses:
+        '204':
+          description: Draft removed. ID and history retained.
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '500': {$ref: '#/components/responses/Internal'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /v1/ai/connections/{id}/credential:
+    get:
+      tags: [operations]
+      operationId: getAICredentialStatus
+      summary: Read safe credential status for an exact connection revision (admin only)
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: {type: string, pattern: '^[a-z][a-z0-9_-]{0,62}$'}
+        - name: revision
+          in: query
+          required: true
+          schema: {type: integer, format: int64, minimum: 1}
+      responses:
+        '200':
+          description: Credential status only, never the credential or ciphertext.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AICredentialStatus'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '500': {$ref: '#/components/responses/Internal'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+    put:
+      tags: [operations]
+      operationId: setAICredential
+      summary: Set or rotate a write-only credential (admin only)
+      description: Requires a deployment master key and an approved TLS destination. A new credential uses expected_generation zero; rotation uses the last observed generation.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: {type: string, pattern: '^[a-z][a-z0-9_-]{0,62}$'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [revision, expected_generation, api_key]
+              properties:
+                revision: {type: integer, format: int64, minimum: 1}
+                expected_generation: {type: integer, format: int64, minimum: 0}
+                api_key: {type: string, writeOnly: true, minLength: 1, maxLength: 4096}
+      responses:
+        '200':
+          description: Credential status only, never the credential or ciphertext.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AICredentialStatus'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '500': {$ref: '#/components/responses/Internal'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+        '413': {$ref: '#/components/responses/TooLarge'}
+        '415': {$ref: '#/components/responses/UnsupportedMediaType'}
+    delete:
+      tags: [operations]
+      operationId: revokeAICredential
+      summary: Revoke the credential for an exact connection revision (admin only)
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: {type: string, pattern: '^[a-z][a-z0-9_-]{0,62}$'}
+        - name: revision
+          in: query
+          required: true
+          schema: {type: integer, format: int64, minimum: 1}
+        - name: expected_generation
+          in: query
+          required: true
+          schema: {type: integer, format: int64, minimum: 1}
+      responses:
+        '200':
+          description: Credential status only, never the credential or ciphertext.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AICredentialStatus'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '500': {$ref: '#/components/responses/Internal'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+
+  /v1/ai/connections/{id}/test:
+    post:
+      tags: [operations]
+      operationId: testAIConnection
+      summary: Enqueue exact-revision test (admin only)
+      description: Static validation or explicitly authorized non-inference metadata probe. Inference is not supported in this increment.
+      parameters:
+        - {name: id, in: path, required: true, schema: {$ref: '#/components/schemas/AIRegistryID'}}
+        - {name: Idempotency-Key, in: header, required: true, schema: {type: string, minLength: 1, maxLength: 128}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/AITestRequest'}
+      responses:
+        '202':
+          description: Queued test.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AITestRecord'}
+        '200':
+          description: Existing idempotent test.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AITestRecord'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '500': {$ref: '#/components/responses/Internal'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+        '422': {description: Test mode unsupported}
+        '429': {description: Test capacity or rate limit reached}
+  /v1/ai/models/{id}/test:
+    post:
+      tags: [operations]
+      operationId: testAIModel
+      summary: Enqueue exact-revision test (admin only)
+      description: Static validation or explicitly authorized non-inference metadata probe. Inference is not supported in this increment.
+      parameters:
+        - {name: id, in: path, required: true, schema: {$ref: '#/components/schemas/AIRegistryID'}}
+        - {name: Idempotency-Key, in: header, required: true, schema: {type: string, minLength: 1, maxLength: 128}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/AITestRequest'}
+      responses:
+        '202':
+          description: Queued test.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AITestRecord'}
+        '200':
+          description: Existing idempotent test.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AITestRecord'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '500': {$ref: '#/components/responses/Internal'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+        '422': {description: Test mode unsupported}
+        '429': {description: Test capacity or rate limit reached}
+  /v1/ai/profiles/{id}/test:
+    post:
+      tags: [operations]
+      operationId: testAIProfile
+      summary: Enqueue exact-revision test (admin only)
+      description: Static validation or explicitly authorized non-inference metadata probe. Inference is not supported in this increment.
+      parameters:
+        - {name: id, in: path, required: true, schema: {$ref: '#/components/schemas/AIRegistryID'}}
+        - {name: Idempotency-Key, in: header, required: true, schema: {type: string, minLength: 1, maxLength: 128}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/AITestRequest'}
+      responses:
+        '202':
+          description: Queued test.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AITestRecord'}
+        '200':
+          description: Existing idempotent test.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AITestRecord'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '500': {$ref: '#/components/responses/Internal'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+        '422': {description: Test mode unsupported}
+        '429': {description: Test capacity or rate limit reached}
+  /v1/ai/strategies/{id}/test:
+    post:
+      tags: [operations]
+      operationId: testAIStrategy
+      summary: Enqueue exact-revision test (admin only)
+      description: Static validation or explicitly authorized non-inference metadata probe. Inference is not supported in this increment.
+      parameters:
+        - {name: id, in: path, required: true, schema: {$ref: '#/components/schemas/AIRegistryID'}}
+        - {name: Idempotency-Key, in: header, required: true, schema: {type: string, minLength: 1, maxLength: 128}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/AITestRequest'}
+      responses:
+        '202':
+          description: Queued test.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AITestRecord'}
+        '200':
+          description: Existing idempotent test.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AITestRecord'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '500': {$ref: '#/components/responses/Internal'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+        '422': {description: Test mode unsupported}
+        '429': {description: Test capacity or rate limit reached}
+  /v1/ai/connections/{id}/discover:
+    post:
+      tags: [operations]
+      operationId: discoverAIConnection
+      summary: Enqueue exact-revision discover (admin only)
+      description: Requires mode probe and allow_external true. Returns metadata candidates, not verified inference capabilities.
+      parameters:
+        - {name: id, in: path, required: true, schema: {$ref: '#/components/schemas/AIRegistryID'}}
+        - {name: Idempotency-Key, in: header, required: true, schema: {type: string, minLength: 1, maxLength: 128}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/AITestRequest'}
+      responses:
+        '202':
+          description: Queued test.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AITestRecord'}
+        '200':
+          description: Existing idempotent test.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AITestRecord'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '500': {$ref: '#/components/responses/Internal'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+        '422': {description: Test mode unsupported}
+        '429': {description: Test capacity or rate limit reached}
+  /v1/ai/tests:
+    get:
+      tags: [operations]
+      operationId: listAITests
+      summary: List management tests (admin only)
+      parameters:
+        - {name: before, in: query, schema: {type: integer, format: int64, minimum: 1}}
+        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 100}}
+      responses:
+        '200':
+          description: Test history.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AITestPage'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '500': {$ref: '#/components/responses/Internal'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /v1/ai/tests/{id}:
+    get:
+      tags: [operations]
+      operationId: getAITest
+      summary: Read safe test status (admin only)
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: integer, format: int64, minimum: 1}}
+      responses:
+        '200':
+          description: Test status.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AITestRecord'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '500': {$ref: '#/components/responses/Internal'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /v1/ai/tests/{id}/cancel:
+    post:
+      tags: [operations]
+      operationId: cancelAITest
+      summary: Cancel future dispatch (admin only)
+      description: Does not undo an already admitted network request.
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: integer, format: int64, minimum: 1}}
+      responses:
+        '200':
+          description: Current test status.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AITestRecord'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '500': {$ref: '#/components/responses/Internal'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /v1/ai/bindings:
+    get:
+      operationId: getAIBindings
+      tags: [operations]
+      summary: Read or replace the canonical sealed candidate, without activation.
+      responses:
+        '200':
+          description: Offline configuration result; not a runtime readiness claim.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AIConfiguration' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+    patch:
+      operationId: updateAIBindings
+      tags: [operations]
+      summary: Read or replace the canonical sealed candidate, without activation.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AIConfigurationEdit' }
+      responses:
+        '200':
+          description: Offline configuration result; not a runtime readiness claim.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AIConfiguration' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /v1/ai/defaults:
+    get:
+      operationId: getAIDefaults
+      tags: [operations]
+      summary: Read the canonical candidate or replace its default bindings only.
+      responses:
+        '200':
+          description: Offline configuration result; not a runtime readiness claim.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AIConfiguration' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+    patch:
+      operationId: updateAIDefaults
+      tags: [operations]
+      summary: Read the canonical candidate or replace its default bindings only.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AIConfigurationDefaultsEdit' }
+      responses:
+        '200':
+          description: Offline configuration result; not a runtime readiness claim.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AIConfiguration' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /v1/ai/configurations/validate:
+    post:
+      operationId: validateAIConfiguration
+      tags: [operations]
+      summary: Recompile an exact sealed candidate without provider requests.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AIConfigurationValidateRequest' }
+      responses:
+        '200':
+          description: Offline configuration result; not a runtime readiness claim.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AIConfigurationValidation' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /v1/ai/resolve:
+    post:
+      operationId: previewAIConfiguration
+      tags: [operations]
+      summary: Preview compatible static selection within a sealed candidate.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AIConfigurationPreview' }
+      responses:
+        '200':
+          description: Offline configuration result; not a runtime readiness claim.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AIConfigurationResolution' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /v1/ai/configurations/history:
+    get:
+      operationId: listAIConfigurations
+      tags: [operations]
+      summary: List sealed candidate snapshots (not active releases).
+      parameters:
+        - in: query
+          name: before
+          schema: { type: integer, format: int64, minimum: 1 }
+        - in: query
+          name: limit
+          schema: { type: integer, minimum: 1, maximum: 20 }
+      responses:
+        '200':
+          description: Offline configuration result; not a runtime readiness claim.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AIConfigurationPage' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+
+  /v1/ai/configurations/active:
+    get:
+      operationId: activeAIConfiguration
+      tags: [operations]
+      summary: Read the active immutable release and role observations.
+      responses:
+        '200':
+          description: Active configuration and fresh runtime observations (not provider verification).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AIActiveConfiguration' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /v1/ai/configurations/activate:
+    post:
+      operationId: activateAIConfiguration
+      tags: [operations]
+      summary: Activate an immutable release using compare-and-swap; never changes old job pins.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AIPublicationRequest' }
+      responses:
+        '200':
+          description: Newly published release.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AIPublication' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /v1/ai/configurations/rollback:
+    post:
+      operationId: rollbackAIConfiguration
+      tags: [operations]
+      summary: Rollback an immutable release using compare-and-swap; never changes old job pins.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AIPublicationRequest' }
+      responses:
+        '200':
+          description: Newly published release.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AIPublication' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+
+  /v1/ai/connections/{id}/revisions:
+    get:
+      operationId: listAIConnectionRevisions
+      tags: [operations]
+      summary: Read bounded revisions for a saved connection (admin only).
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string}}
+        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 100}}
+        - {name: before, in: query, schema: {type: integer, format: int64, minimum: 1}}
+      responses:
+        '200':
+          description: Safe immutable revision page.
+          content:
+            application/json:
+              schema: {type: object}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+  /v1/ai/connections/{id}/dependencies:
+    get:
+      operationId: getAIConnectionDependencies
+      tags: [operations]
+      summary: Read bounded dependencies for a saved connection (admin only).
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string}}
+        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 100}}
+      responses:
+        '200':
+          description: Current deletion eligibility and bounded references; deletion checks again transactionally.
+          content:
+            application/json:
+              schema: {type: object}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+  /v1/ai/models/{id}/revisions:
+    get:
+      operationId: listAIModelRevisions
+      tags: [operations]
+      summary: Read bounded revisions for a saved model (admin only).
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string}}
+        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 100}}
+        - {name: before, in: query, schema: {type: integer, format: int64, minimum: 1}}
+      responses:
+        '200':
+          description: Safe immutable revision page.
+          content:
+            application/json:
+              schema: {type: object}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+  /v1/ai/models/{id}/dependencies:
+    get:
+      operationId: getAIModelDependencies
+      tags: [operations]
+      summary: Read bounded dependencies for a saved model (admin only).
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string}}
+        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 100}}
+      responses:
+        '200':
+          description: Current deletion eligibility and bounded references; deletion checks again transactionally.
+          content:
+            application/json:
+              schema: {type: object}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+  /v1/ai/profiles/{id}/revisions:
+    get:
+      operationId: listAIProfileRevisions
+      tags: [operations]
+      summary: Read bounded revisions for a saved profile (admin only).
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string}}
+        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 100}}
+        - {name: before, in: query, schema: {type: integer, format: int64, minimum: 1}}
+      responses:
+        '200':
+          description: Safe immutable revision page.
+          content:
+            application/json:
+              schema: {type: object}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+  /v1/ai/profiles/{id}/dependencies:
+    get:
+      operationId: getAIProfileDependencies
+      tags: [operations]
+      summary: Read bounded dependencies for a saved profile (admin only).
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string}}
+        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 100}}
+      responses:
+        '200':
+          description: Current deletion eligibility and bounded references; deletion checks again transactionally.
+          content:
+            application/json:
+              schema: {type: object}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+  /v1/ai/strategies/{id}/revisions:
+    get:
+      operationId: listAIStrategieRevisions
+      tags: [operations]
+      summary: Read bounded revisions for a saved strategie (admin only).
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string}}
+        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 100}}
+        - {name: before, in: query, schema: {type: integer, format: int64, minimum: 1}}
+      responses:
+        '200':
+          description: Safe immutable revision page.
+          content:
+            application/json:
+              schema: {type: object}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+  /v1/ai/strategies/{id}/dependencies:
+    get:
+      operationId: getAIStrategieDependencies
+      tags: [operations]
+      summary: Read bounded dependencies for a saved strategie (admin only).
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string}}
+        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 100}}
+      responses:
+        '200':
+          description: Current deletion eligibility and bounded references; deletion checks again transactionally.
+          content:
+            application/json:
+              schema: {type: object}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+  /v1/ai/readiness:
+    get:
+      operationId: managedAIReadiness
+      tags: [operations]
+      summary: Read safe managed AI readiness without provider calls (admin only).
+      responses:
+        '200':
+          description: Read-only managed state.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AIStatus'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /v1/ai/runtime:
+    get:
+      operationId: managedAIRuntime
+      tags: [operations]
+      summary: Read safe managed AI runtime without provider calls (admin only).
+      responses:
+        '200':
+          description: Read-only managed state.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AIActiveConfiguration'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /v1/ai/runtime/clients:
+    get:
+      operationId: managedAIClientCounts
+      tags: [operations]
+      summary: Read safe managed AI runtime/clients without provider calls (admin only).
+      responses:
+        '200':
+          description: Read-only managed state.
+          content:
+            application/json:
+              schema: {type: object}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /v1/ai/usage:
+    get:
+      operationId: managedAIUsage
+      tags: [operations]
+      summary: Read safe managed AI usage without provider calls (admin only).
+      parameters:
+        - {name: after, in: query, schema: {type: string}}
+        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 100}}
+      responses:
+        '200':
+          description: Read-only managed state.
+          content:
+            application/json:
+              schema: {type: object}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+
 components:
   securitySchemes:
     sessionCookie:
@@ -3010,6 +4440,376 @@ components:
         image/gif: {schema: {type: string, format: binary}}
         image/webp: {schema: {type: string, format: binary}}
   schemas:
+    AIConfigurationProfile:
+      type: object
+      additionalProperties: false
+      required: [profile, priority]
+      properties:
+        profile: { $ref: '#/components/schemas/AIRegistryRef' }
+        priority: { type: integer, minimum: 0, maximum: 1000000 }
+    AIConfigurationBinding:
+      type: object
+      additionalProperties: false
+      required: [capability, auto_first_eligible]
+      properties:
+        capability: { type: string, enum: [vision, content_rating, regions, compare, embedding, semantic, affective, subject, region_embedding, enriched, rerank] }
+        default_profile: { $ref: '#/components/schemas/AIRegistryRef' }
+        default_strategy: { $ref: '#/components/schemas/AIRegistryRef' }
+        auto_first_eligible: { type: boolean }
+    AIConfiguration:
+      type: object
+      required: [revision, profiles, strategies, bindings]
+      properties:
+        revision: { type: integer, format: int64, minimum: 0 }
+        profiles: { type: array, items: { $ref: '#/components/schemas/AIConfigurationProfile' } }
+        strategies: { type: array, items: { $ref: '#/components/schemas/AIRegistryRef' } }
+        bindings: { type: array, items: { $ref: '#/components/schemas/AIConfigurationBinding' } }
+        actor: { type: string }
+        created_at: { type: string, format: date-time }
+    AIPublicationRequest:
+      type: object
+      additionalProperties: false
+      required: [source_revision, expected_active_revision]
+      properties:
+        source_revision: { type: integer, format: int64, minimum: 1 }
+        expected_active_revision: { type: integer, format: int64, minimum: 0 }
+    AIPublication:
+      type: object
+      required: [revision, source_revision, previous_revision, action, runtime_verified]
+      properties:
+        revision: { type: integer, format: int64, minimum: 1 }
+        source_revision: { type: integer, format: int64 }
+        previous_revision: { type: integer, format: int64 }
+        action: { type: string, enum: [activate, rollback] }
+        runtime_verified: { type: boolean }
+    AIActiveConfiguration:
+      type: object
+      required: [configuration, draft_revision, observations, runtime_verified]
+      properties:
+        configuration: { $ref: '#/components/schemas/AIConfiguration' }
+        draft_revision: { type: integer, format: int64 }
+        runtime_verified: { type: boolean }
+        observations:
+          type: array
+          items:
+            type: object
+            properties:
+              role: { type: string }
+              instance_id: { type: string }
+              observed_revision: { type: integer, format: int64 }
+              seen_at: { type: string, format: date-time }
+              clients: { type: object, additionalProperties: { type: integer } }
+    AIConfigurationEdit:
+      type: object
+      additionalProperties: false
+      required: [expected_revision, profiles, strategies, bindings]
+      properties:
+        expected_revision: { type: integer, format: int64, minimum: 0 }
+        profiles: { type: array, maxItems: 128, items: { $ref: '#/components/schemas/AIConfigurationProfile' } }
+        strategies: { type: array, maxItems: 128, items: { $ref: '#/components/schemas/AIRegistryRef' } }
+        bindings: { type: array, maxItems: 11, items: { $ref: '#/components/schemas/AIConfigurationBinding' } }
+    AIConfigurationDefaultsEdit:
+      type: object
+      additionalProperties: false
+      required: [expected_revision, bindings]
+      properties:
+        expected_revision: { type: integer, format: int64, minimum: 0 }
+        bindings: { type: array, maxItems: 11, items: { $ref: '#/components/schemas/AIConfigurationBinding' } }
+    AIConfigurationValidateRequest:
+      type: object
+      additionalProperties: false
+      required: [draft_revision]
+      properties:
+        draft_revision: { type: integer, format: int64, minimum: 1 }
+    AIConfigurationValidation:
+      type: object
+      required: [revision, valid, execution_profiles, runtime_verified]
+      properties:
+        revision: { type: integer, format: int64 }
+        valid: { type: boolean }
+        execution_profiles: { type: array, items: { type: string } }
+        runtime_verified: { type: boolean }
+    AIConfigurationPreview:
+      type: object
+      additionalProperties: false
+      required: [revision, requirement]
+      properties:
+        revision: { type: integer, format: int64, minimum: 1 }
+        requirement:
+          type: object
+          additionalProperties: false
+          required: [capability, contract]
+          properties:
+            capability: { type: string }
+            contract: { type: string }
+            space: { type: string }
+            scope: { type: string }
+            role: { type: string, enum: [query, document] }
+        requested:
+          type: object
+          additionalProperties: false
+          properties:
+            profile: { $ref: '#/components/schemas/AIRegistryRef' }
+            strategy: { $ref: '#/components/schemas/AIRegistryRef' }
+    AIConfigurationResolution:
+      type: object
+      required: [release, profile, execution_profile_id, strategy, source]
+      properties:
+        release: { type: integer, format: int64 }
+        profile: { $ref: '#/components/schemas/AIRegistryRef' }
+        execution_profile_id: { type: string }
+        strategy:
+          type: object
+          properties:
+            id: { type: string }
+            revision: { type: integer, format: int64, minimum: 0 }
+        source: { type: string, enum: [explicit, default, strategy, first_eligible] }
+    AIConfigurationPage:
+      type: object
+      required: [items]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/AIConfiguration' } }
+        next_before: { type: integer, format: int64 }
+    AITestRequest:
+      type: object
+      additionalProperties: false
+      required: [expected_revision, mode]
+      properties:
+        expected_revision: {type: integer, format: int64, minimum: 1}
+        mode: {type: string, enum: [validate, probe, inference]}
+        allow_external: {type: boolean, default: false}
+        fixture_id: {type: string, pattern: '^[a-z_]+-standard-v1$'}
+        allow_billable: {type: boolean, default: false}
+        test_profile: {$ref: '#/components/schemas/AIRegistryRef'}
+    AITestRecord:
+      type: object
+      required: [test_id, actor, resource_type, resource, connection, credential_generation, mode, allow_external, discovery, status, stale, created_at]
+      properties:
+        test_id: {type: integer, format: int64}
+        actor: {type: string}
+        resource_type: {type: string, enum: [connections, models, profiles, strategies]}
+        resource: {$ref: '#/components/schemas/AIRegistryRef'}
+        connection: {$ref: '#/components/schemas/AIRegistryRef'}
+        credential_generation: {type: integer, format: int64}
+        mode: {type: string, enum: [validate, probe, inference]}
+        allow_external: {type: boolean}
+        discovery: {type: boolean}
+        fixture_id: {type: string}
+        allow_billable: {type: boolean}
+        test_profile: {type: object}
+        provider_record_id: {type: string}
+        reservation_id: {type: string}
+        estimated_usd: {type: string}
+        cost_usd: {type: string}
+        cost_status: {type: string}
+        settlement: {type: string}
+        observed_model: {type: string}
+        duration_ms: {type: integer, format: int64}
+        status: {type: string, enum: [queued, running, passed, failed, inconclusive, canceled]}
+        code: {type: string}
+        models: {type: array, maxItems: 100, items: {type: string}}
+        stale: {type: boolean}
+        created_at: {type: string, format: date-time}
+        started_at: {type: string, format: date-time}
+        finished_at: {type: string, format: date-time}
+    AITestPage:
+      type: object
+      required: [items]
+      properties:
+        items: {type: array, items: {$ref: '#/components/schemas/AITestRecord'}}
+        next_before: {type: integer, format: int64}
+    AIDraftConnectionDefinition:
+      type: object
+      additionalProperties: false
+      required: [connection]
+      properties:
+        connection: {$ref: '#/components/schemas/AIConnectionDraftFields'}
+    AIDraftConnection:
+      type: object
+      required: [kind, id, revision, definition, updated_at]
+      properties:
+        kind: {type: string, const: connections}
+        id: {$ref: '#/components/schemas/AIRegistryID'}
+        revision: {type: integer, format: int64, minimum: 1}
+        definition: {$ref: '#/components/schemas/AIDraftConnectionDefinition'}
+        updated_at: {type: string, format: date-time}
+    AIDraftConnectionPage:
+      type: object
+      required: [items]
+      properties:
+        items: {type: array, items: {$ref: '#/components/schemas/AIDraftConnection'}}
+        next_after: {$ref: '#/components/schemas/AIRegistryID'}
+    AIDraftModelDefinition:
+      type: object
+      additionalProperties: false
+      required: [model]
+      properties:
+        model: {$ref: '#/components/schemas/AIModelDraftFields'}
+    AIDraftModel:
+      type: object
+      required: [kind, id, revision, definition, updated_at]
+      properties:
+        kind: {type: string, const: models}
+        id: {$ref: '#/components/schemas/AIRegistryID'}
+        revision: {type: integer, format: int64, minimum: 1}
+        definition: {$ref: '#/components/schemas/AIDraftModelDefinition'}
+        updated_at: {type: string, format: date-time}
+    AIDraftModelPage:
+      type: object
+      required: [items]
+      properties:
+        items: {type: array, items: {$ref: '#/components/schemas/AIDraftModel'}}
+        next_after: {$ref: '#/components/schemas/AIRegistryID'}
+    AIDraftProfileDefinition:
+      type: object
+      additionalProperties: false
+      required: [profile]
+      properties:
+        profile: {$ref: '#/components/schemas/AIProfileDraftFields'}
+    AIDraftProfile:
+      type: object
+      required: [kind, id, revision, definition, updated_at]
+      properties:
+        kind: {type: string, const: profiles}
+        id: {$ref: '#/components/schemas/AIRegistryID'}
+        revision: {type: integer, format: int64, minimum: 1}
+        definition: {$ref: '#/components/schemas/AIDraftProfileDefinition'}
+        updated_at: {type: string, format: date-time}
+    AIDraftProfilePage:
+      type: object
+      required: [items]
+      properties:
+        items: {type: array, items: {$ref: '#/components/schemas/AIDraftProfile'}}
+        next_after: {$ref: '#/components/schemas/AIRegistryID'}
+    AIDraftStrategyDefinition:
+      type: object
+      additionalProperties: false
+      required: [strategy]
+      properties:
+        strategy: {$ref: '#/components/schemas/AIStrategyDraftFields'}
+    AIDraftStrategy:
+      type: object
+      required: [kind, id, revision, definition, updated_at]
+      properties:
+        kind: {type: string, const: strategies}
+        id: {$ref: '#/components/schemas/AIRegistryID'}
+        revision: {type: integer, format: int64, minimum: 1}
+        definition: {$ref: '#/components/schemas/AIDraftStrategyDefinition'}
+        updated_at: {type: string, format: date-time}
+    AIDraftStrategyPage:
+      type: object
+      required: [items]
+      properties:
+        items: {type: array, items: {$ref: '#/components/schemas/AIDraftStrategy'}}
+        next_after: {$ref: '#/components/schemas/AIRegistryID'}
+    AIRegistryID:
+      type: string
+      pattern: '^[a-z0-9][a-z0-9._-]{0,63}$'
+    AIRegistryRef:
+      type: object
+      additionalProperties: false
+      required: [id, revision]
+      properties:
+        id: {$ref: '#/components/schemas/AIRegistryID'}
+        revision: {type: integer, format: int64, minimum: 1}
+    AIRegistryBinding:
+      type: string
+      enum: [vision, content_rating, embedding, regions, compare, semantic, affective, subject, region_embedding, enriched, rerank]
+    AIConnectionDraftFields:
+      type: object
+      additionalProperties: false
+      required: [dialect, target, base_url, auth, billing, budget_account_id]
+      properties:
+        dialect: {type: string, enum: [openrouter, openai_compatible]}
+        target: {type: string, enum: [openrouter, groq, litellm, ollama, vllm, openai, custom]}
+        base_url: {type: string, maxLength: 1024, description: Exact deployment-approved base URL}
+        auth: {type: string, enum: [api_key, none]}
+        billing: {type: string, enum: [reported, estimated, free]}
+        budget_account_id: {type: string, pattern: '^[a-z][a-z0-9_-]{0,62}$'}
+        connect_timeout_ms: {type: integer, minimum: 0, maximum: 600000}
+        request_timeout_ms: {type: integer, minimum: 0, maximum: 600000}
+        max_request_bytes: {type: integer, minimum: 0, maximum: 33554432}
+        max_response_bytes: {type: integer, minimum: 0, maximum: 67108864}
+    AIModelDraftFields:
+      type: object
+      additionalProperties: false
+      required: [connection, model_name, model_revision, bindings]
+      properties:
+        connection: {$ref: '#/components/schemas/AIRegistryRef'}
+        model_name: {type: string, minLength: 1, maxLength: 128}
+        model_revision: {type: string, minLength: 1, maxLength: 128}
+        bindings: {type: array, minItems: 1, maxItems: 11, uniqueItems: true, items: {$ref: '#/components/schemas/AIRegistryBinding'}}
+    AIProfileDraftFields:
+      type: object
+      additionalProperties: false
+      required: [model, binding]
+      properties:
+        model: {$ref: '#/components/schemas/AIRegistryRef'}
+        binding: {$ref: '#/components/schemas/AIRegistryBinding'}
+        routing_only: {type: array, maxItems: 4, uniqueItems: true, items: {type: string, maxLength: 259}}
+        prices:
+          type: object
+          additionalProperties: false
+          required: [snapshot]
+          properties:
+            prompt_per_m: {type: string}
+            completion_per_m: {type: string}
+            image_per_m: {type: string}
+            request_usd: {type: string}
+            snapshot: {type: string, minLength: 1, maxLength: 128}
+        vector_space_id: {$ref: '#/components/schemas/AIRegistryID'}
+        dimensions: {type: integer, minimum: 1, maximum: 16000}
+        temperature: {type: number, minimum: 0, maximum: 2}
+        max_output_tokens:
+          type: integer
+          minimum: 0
+          maximum: 65536
+          description: Vision permits up to 65536; other generative bindings permit at most 32768, with stricter adapter validation.
+        top_n: {type: integer, minimum: 1, maximum: 100}
+        adapter:
+          $ref: '#/components/schemas/AIProfileAdapterOptions'
+    AIProfileAdapterOptions:
+      type: object
+      additionalProperties: false
+      description: Bounded typed adapter settings; allowed fields depend on the binding. No arbitrary request body or transport override.
+      properties:
+        zdr: {type: boolean}
+        reasoning_effort: {type: string, enum: [none, low]}
+        max_long_side: {type: integer, minimum: 0, maximum: 8192}
+        max_image_bytes: {type: integer, minimum: 0, maximum: 33554432}
+        input_type: {type: string, maxLength: 64}
+        vision_validation_policy: {type: string, enum: [repair-understanding-v1, repair-vision-v1]}
+        vision_output_policy: {type: string, enum: [compact-v1]}
+        vision_content_rating: {type: boolean}
+        vision_completion_cap: {type: integer, minimum: 0, maximum: 65536}
+        vision_provider_max_tokens: {type: integer, minimum: 0, maximum: 10000000}
+        vision_provider_context_tokens: {type: integer, minimum: 0, maximum: 10000000}
+        rating_detail_contract: {type: string, enum: [v1, v2]}
+        max_regions: {type: integer, minimum: 0, maximum: 8}
+    AIStrategyDraftFields:
+      type: object
+      additionalProperties: false
+      required: [binding, primary_profile]
+      properties:
+        binding: {$ref: '#/components/schemas/AIRegistryBinding'}
+        primary_profile: {$ref: '#/components/schemas/AIRegistryRef'}
+    AICredentialStatus:
+      type: object
+      required: [connection, generation, configured, revoked]
+      properties:
+        connection: {$ref: '#/components/schemas/AIRegistryRef'}
+        generation: {type: integer, format: int64, minimum: 0}
+        configured: {type: boolean}
+        revoked: {type: boolean}
+        updated_at: {type: string, format: date-time}
+    RecoveryAction:
+      type: object
+      required: [supported, allowed]
+      properties:
+        supported: {type: boolean}
+        allowed: {type: boolean}
+        reason: {type: string}
+        affected_steps: {type: array, items: {type: string}}
     State:
       type: string
       enum: [pending, queued, running, retry_wait, cancel_requested, succeeded, failed, canceled, superseded]
@@ -3363,6 +5163,9 @@ components:
         administrators see both.
       required: [state, booru_instance, post_id, upload_sha256, stored_sha256, booru_md5, transformed, provenance, verified_at, staging, unresolved_reason]
       properties:
+        exact_reused: {type: boolean, description: Verified owner-visible exact byte reuse; not a new active image.}
+        resolved_asset_id: {type: string, format: uuid, description: Canonical asset when still active and visible.}
+        resolved_asset_revision: {type: integer, minimum: 1}
         state:
           type: string
           enum: [pending, uploading, uncertain, verification_pending, stored, failed, unresolved]
@@ -4588,6 +6391,10 @@ components:
       type: object
       required: [idempotency_key, job_id, state, asset_id, asset_revision, plan_version, created_at]
       properties:
+        original_filename: {type: string}
+        exact_reused: {type: boolean}
+        resolved_asset_id: {type: string, format: uuid}
+        resolved_asset_revision: {type: integer}
         idempotency_key: {type: string}
         batch: {type: [string, 'null']}
         job_id: {type: string, format: uuid}

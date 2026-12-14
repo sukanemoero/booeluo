@@ -44,6 +44,7 @@ func webWiring(cfg *config.Config, pool *pgxpool.Pool, bc *moebooru.Client, st *
 		}
 	}
 	a := cfg.API
+	opts.Docs = api.DocsOptions{Enabled: a.Docs.Enabled, TryItOut: a.Docs.TryItOut}
 	vs := postgres.NewViewStore(pool)
 	st.AssetDetails, st.Receipts, st.System, st.Media, st.Catalog = vs, vs, vs, vs, vs
 	opts.ProvidersEnabled = cfg.ProvidersEnabled()
@@ -102,6 +103,7 @@ func webWiring(cfg *config.Config, pool *pgxpool.Pool, bc *moebooru.Client, st *
 // open the embedding and rerank connections and stop startup when the
 // configuration, a key or the budget account cannot be used.
 func aiOptions(cfg *config.Config, pool *pgxpool.Pool, opts *api.Options, log *slog.Logger) {
+	if cfg.Providers.Managed.Enabled { return }
 	if !cfg.ProvidersEnabled() {
 		opts.PlanAvailable = aiwire.PlanAvailability(cfg.Providers, nil, "")
 		return

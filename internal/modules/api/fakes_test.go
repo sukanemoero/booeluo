@@ -172,6 +172,9 @@ func (f *fakeStore) List(_ context.Context, q jobs.JobListQuery) ([]jobs.Job, er
 		if q.Principal != "" && j.Principal != q.Principal || q.State != "" && j.State != q.State {
 			continue
 		}
+		if q.AssetID != "" && j.AssetID != q.AssetID || q.Revision != 0 && j.AssetRevision != q.Revision {
+			continue
+		}
 		if q.After != nil && !(j.CreatedAt.Before(q.After.CreatedAt) || j.CreatedAt.Equal(q.After.CreatedAt) && j.ID < q.After.ID) {
 			continue
 		}

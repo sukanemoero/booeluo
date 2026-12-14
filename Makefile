@@ -1,9 +1,8 @@
 # Reproducible developer commands for booeluo. Requires Go (see go.mod).
-# compose-* targets use Podman by default (`podman compose`, which delegates to
-# the installed compose provider). Use Docker with CONTAINER_ENGINE=docker.
+# Container engine: make command line > shell > deploy/.env > Podman.
+# Choose the engine that owns the library; never switch engines implicitly.
 
 GO               ?= go
-CONTAINER_ENGINE ?= podman
 # deploy/compose.override.yaml (git-ignored; template
 # deploy/compose.override.example.yaml) is added when it exists. Compose
 # explicitly reads deploy/.env (template deploy/.env.example); deploy/ is
@@ -24,6 +23,44 @@ hash := \#
 # $(call dotenv,NAME): the last NAME=value of $(DOTENV_FILE) without trailing
 # blanks, an inline comment or surrounding quotes; empty when absent.
 dotenv = $(if $(wildcard $(DOTENV_FILE)),$(shell sed -n 's/^$(1)=//p' '$(DOTENV_FILE)' | tail -n 1 | sed -e 's/[[:space:]]*$$//' -e 's/[[:space:]][[:space:]]*$(hash).*$$//' -e 's/^"\(.*\)"$$/\1/' -e "s/^'\(.*\)'\$$/\1/"))
+# Resolve the deployment CLI once; explicit shell/command-line values keep
+# their existing precedence (including custom executable paths for tests).
+# Dotenv accepts literal docker or podman, with an unset/empty value using
+# the historical Podman default. Export to keep recursive make consistent.
+ifeq ($(origin CONTAINER_ENGINE),undefined)
+CONTAINER_ENGINE := $(or $(call dotenv,CONTAINER_ENGINE),podman)
+ifneq ($(CONTAINER_ENGINE),docker)
+ifneq ($(CONTAINER_ENGINE),podman)
+$(error CONTAINER_ENGINE in $(DOTENV_FILE) must be docker or podman)
+endif
+endif
+endif
+ifeq ($(strip $(CONTAINER_ENGINE)),)
+$(error CONTAINER_ENGINE must not be empty)
+endif
+export CONTAINER_ENGINE
+# Provider is independent of the engine. Explicit selection applies only to
+# this invocation (no global Podman config edits). Auto uses Podman's own
+# discovery and existing PODMAN_COMPOSE_PROVIDER override.
+ifeq ($(origin COMPOSE_PROVIDER),undefined)
+COMPOSE_PROVIDER := $(or $(call dotenv,COMPOSE_PROVIDER),auto)
+endif
+ifeq ($(filter auto docker-compose podman-compose,$(COMPOSE_PROVIDER)),)
+$(error COMPOSE_PROVIDER must be auto, docker-compose or podman-compose)
+endif
+ifneq ($(words $(COMPOSE_PROVIDER)),1)
+$(error COMPOSE_PROVIDER must select exactly one provider)
+endif
+ifeq ($(notdir $(CONTAINER_ENGINE)),docker)
+ifeq ($(COMPOSE_PROVIDER),podman-compose)
+$(error podman-compose requires CONTAINER_ENGINE=podman)
+endif
+endif
+export COMPOSE_PROVIDER
+# Keep custom test/advanced engine commands intact; only real Podman needs
+# adaptation. Docker retains the direct official Compose plugin path.
+COMPOSE_CLI = $(if $(filter podman,$(notdir $(CONTAINER_ENGINE))),bash deploy/compose-compat.sh $(CONTAINER_ENGINE) compose,$(CONTAINER_ENGINE) compose)
+
 AI_ENABLED := $(or $(BOOELUO_AI_ENABLED),$(call dotenv,BOOELUO_AI_ENABLED),false)
 ifneq ($(AI_ENABLED),true)
 ifneq ($(AI_ENABLED),false)
@@ -31,8 +68,35 @@ $(error BOOELUO_AI_ENABLED must be true or false, not '$(AI_ENABLED)' (environme
 endif
 endif
 AI_ON := $(filter true,$(AI_ENABLED))
+# Existing deployments retain the YAML overlay until the operator selects
+# managed mode. Managed is the provider-YAML-free startup path.
+AI_MODE := $(or $(BOOELUO_AI_MODE),$(call dotenv,BOOELUO_AI_MODE),legacy)
+ifeq ($(filter $(AI_MODE),legacy managed),)
+$(error BOOELUO_AI_MODE must be legacy or managed)
+endif
+# Initial import policy is invocation-local, never read from deploy/.env.
+# Only explicit install/ai-up default to auto. Internal and maintenance
+# invocations pass the policy explicitly where needed.
+IMPORT_AI ?= $(if $(filter 1,$(words $(MAKECMDGOALS))),$(if $(filter install install-plan ai-up,$(MAKECMDGOALS)),auto,0),0)
+ifneq ($(IMPORT_AI),auto)
+ifneq ($(IMPORT_AI),0)
+ifneq ($(IMPORT_AI),1)
+$(error IMPORT_AI must be auto, 0 or 1)
+endif
+endif
+endif
+INIT_KEY ?= 0
+ifneq ($(INIT_KEY),0)
+ifneq ($(INIT_KEY),1)
+$(error INIT_KEY must be 0 or 1)
+endif
+ifneq ($(MAKECMDGOALS),ai-up)
+$(error INIT_KEY=1 is only supported with the single goal ai-up)
+endif
+endif
+AI_OVERLAY := $(if $(filter managed,$(AI_MODE)),deploy/compose.ai-managed.yaml,deploy/compose.ai.yaml)
 COMPOSE_ENV_FILE := $(if $(wildcard deploy/.env),deploy/.env,/dev/null)
-COMPOSE          ?= $(CONTAINER_ENGINE) compose --env-file $(COMPOSE_ENV_FILE) -f deploy/compose.yaml $(if $(AI_ON),-f deploy/compose.ai.yaml )$(if $(COMPOSE_OVERRIDE),-f $(COMPOSE_OVERRIDE))
+COMPOSE          ?= $(COMPOSE_CLI) --env-file $(COMPOSE_ENV_FILE) -f deploy/compose.yaml $(if $(AI_ON),-f $(AI_OVERLAY) )$(if $(COMPOSE_OVERRIDE),-f $(COMPOSE_OVERRIDE))
 # Secret files (git-ignored). BOOELUO_SECRETS_DIR (absolute) selects another
 # directory, e.g. for a disposable test project; Compose reads the same
 # variable (deploy/compose.yaml).
@@ -48,6 +112,7 @@ DEPLOY_APP_SECRETS := api_admin_token api_client_token moebooru_service_api_key
 DEPLOY_BASE_SECRETS := $(DEPLOY_INFRA_SECRETS) $(DEPLOY_APP_SECRETS)
 DEPLOY_EXTRA_SECRETS := booru_postgres_password moebooru_secret_key_base moebooru_password_salt moebooru_owner_password moebooru_app_password moebooru_admin_password
 SECRET_FILES = bash deploy/secret-files.sh
+BIND_FILES = CONTAINER_ENGINE='$(CONTAINER_ENGINE)' bash deploy/bind-files.sh
 PREPARE_SERVICE_KEY = $(SECRET_FILES) prepare '$(SECRETS_DIR)' moebooru_service_api_key
 PREPARE_OPTIONAL_SECRETS = $(SECRET_FILES) prepare-existing '$(SECRETS_DIR)' booru_postgres_password moebooru_service_api_key
 # Host paths of the provider file and the provider key directory, as seen
@@ -56,6 +121,8 @@ ai-host-path = $(if $(filter /%,$(1)),$(1),deploy/$(patsubst ./%,%,$(1)))
 AI_CONFIG_HOST  := $(call ai-host-path,$(or $(BOOELUO_AI_CONFIG_FILE),$(call dotenv,BOOELUO_AI_CONFIG_FILE),./config/providers.yaml))
 AI_SECRETS_RAW  := $(or $(BOOELUO_AI_SECRETS_DIR),$(call dotenv,BOOELUO_AI_SECRETS_DIR))
 AI_SECRETS_HOST := $(if $(AI_SECRETS_RAW),$(call ai-host-path,$(AI_SECRETS_RAW)),$(SECRETS_DIR)/ai)
+# Match Compose precedence, including an explicitly empty shell override.
+AI_MASTER_KEY_PATH := $(if $(filter undefined,$(origin BOOELUO_AI_MASTER_KEY_FILE)),$(call dotenv,BOOELUO_AI_MASTER_KEY_FILE),$(BOOELUO_AI_MASTER_KEY_FILE))
 # Topology recorded by `make bootstrap` (git-ignored; deploy/bootstrap.sh).
 # BOOELUO_BOOTSTRAP_STATE selects another file (relative to the repo root).
 BOOTSTRAP_STATE   := $(or $(BOOELUO_BOOTSTRAP_STATE),deploy/.bootstrap-state)
@@ -85,7 +152,7 @@ UP_PROFILES = $(COMPOSE_PROFILES)$(if $(AI_ON),$(if $(filter semantic,$(subst $(
 # the caller's project, env-file, TLS/local overlays and recorded infrastructure.
 empty :=
 space := $(empty) $(empty)
-CORE_COMPOSE = $(strip $(subst -f deploy/compose.ai.yaml,,$(COMPOSE)))
+CORE_COMPOSE = $(strip $(subst -f deploy/compose.ai-managed.yaml,,$(subst -f deploy/compose.ai.yaml,,$(COMPOSE))))
 CORE_PROFILES = $(subst $(space),$(comma),$(filter-out semantic,$(subst $(comma), ,$(COMPOSE_PROFILES))))
 CORE_INFRA_PROFILES = $(subst $(space),$(comma),$(filter bundled bundled-postgres bundled-postgres-booru bundled-nats,$(subst $(comma), ,$(COMPOSE_PROFILES))))
 CORE_SEMANTIC_PROFILES = $(CORE_PROFILES)$(if $(CORE_PROFILES),$(comma))semantic
@@ -106,6 +173,15 @@ BOOTSTRAP = COMPOSE='$(CORE_COMPOSE)' CONTAINER_ENGINE='$(CONTAINER_ENGINE)' \
 .PHONY: all check fmt fmt-check vet test test-race test-integration test-e2e test-acceptance test-storage-acceptance acceptance acceptance-isolated acceptance-topology acceptance-tlsauth build migrate compose-config compose-up compose-down secrets-init ai-check ai-status ai-unresolved ai-up ai-down ai-preflight ai-require-enabled ai-require-file ai-require-secrets bootstrap bootstrap-plan bootstrap-check ingestion-up ingestion-down metadata-up metadata-down semantic-up semantic-down
 
 all: check
+
+# Read the effective host CLI without invoking any container engine.
+.PHONY: container-engine compose-provider
+container-engine:
+	@printf '%s\n' '$(CONTAINER_ENGINE)'
+
+# Query actual selection for diagnostics/journals, not just the requested mode.
+compose-provider:
+	$(if $(filter podman,$(notdir $(CONTAINER_ENGINE))),@$(COMPOSE_CLI) provider,@printf '%s\n' docker-compose)
 
 # The read-only commands never compile tools, pull images, or initialize state.
 # Host Go is one way for developers to build the CLI in advance.
@@ -143,11 +219,17 @@ test:
 # Host-only orchestration tests can run without a container engine or Go.
 .PHONY: test-deployment-unit test-deployment test-deployment-live test-deployment-stack deployment-prepare bootstrap-recover
 test-deployment-unit:
+	bash tests/deployment/container-engine.sh
 	bash tests/deployment/secret-files.sh
+	bash tests/deployment/ai-managed-key.sh
+	bash tests/deployment/bind-files.sh
 	bash tests/deployment/core-startup.sh
 	bash tests/deployment/runtime-startup.sh
 	bash tests/deployment/lifecycle.sh
+	bash tests/deployment/clamav-reload.sh
 	bash tests/deployment/deployment-check.sh
+	bash tests/deployment/compose-model.sh
+	python3 tests/deployment/compose-native.py
 
 # Both engines use the same Compose/model tests; a missing provider fails here.
 test-deployment: test-deployment-unit
@@ -155,13 +237,13 @@ test-deployment: test-deployment-unit
 	BOOELUO_BOOTSTRAP_TEST_ENGINE=$(CONTAINER_ENGINE) $(GO) test -count=1 ./tests/bootstrap/...
 	$(MAKE) compose-config
 
-# Full local-library lifecycle and verified upload; Docker gate for now.
+# Full local-library lifecycle and verified upload; both supported engines.
 test-deployment-stack:
 	CONTAINER_ENGINE=$(CONTAINER_ENGINE) bash tests/deployment/live-stack.sh
 
 # Live infrastructure test: unique disposable project, never the real stack.
 test-deployment-live:
-	$(CONTAINER_ENGINE) compose version
+	$(COMPOSE_CLI) version
 	$(CONTAINER_ENGINE) info >/dev/null
 	@test -n "$${BOOELUO_BOOTSTRAP_LIVE_PROJECT}" || { echo "Set BOOELUO_BOOTSTRAP_LIVE_PROJECT=booeluo-<unique-test-name>" >&2; exit 1; }
 	BOOELUO_BOOTSTRAP_LIVE=1 BOOELUO_BOOTSTRAP_TEST_ENGINE=$(CONTAINER_ENGINE) $(GO) test -count=1 -v -run '^TestBootstrapLive$$' ./tests/bootstrap/
@@ -246,7 +328,7 @@ compose-config:
 	COMPOSE_PROFILES=bundled,booru,ingestion,metadata,semantic BOOELUO_SECRETS_DIR=/nonexistent/booeluo-secrets \
 	  BOOELUO_AI_CONFIG_FILE=/nonexistent/booeluo-providers.yaml BOOELUO_AI_SECRETS_DIR=/nonexistent/booeluo-ai-keys \
 	  $(COMPOSE) -f deploy/compose.ai.yaml -f deploy/compose.booru.yaml config --quiet
-	COMPOSE_PROFILES=bundled $(CONTAINER_ENGINE) compose --env-file deploy/.env.example -f deploy/compose.yaml \
+	COMPOSE_PROFILES=bundled $(COMPOSE_CLI) --env-file deploy/.env.example -f deploy/compose.yaml \
 	  -f deploy/compose.override.example.yaml config --quiet
 	COMPOSE_PROFILES=bundled BOOELUO_ACC_SECRETS_DIR=/nonexistent/booeluo-acc BOOELUO_ACC_PG_PORT=55450 \
 	  BOOELUO_ACC_NATS_PORT=54240 BOOELUO_ACC_NATS_MON_PORT=54241 BOOELUO_ACC_API_PORT=18090 \
@@ -282,6 +364,7 @@ secrets-init:
 # infrastructure credentials; an external deployment must supply its own.
 application-secrets-init:
 	@$(SECRET_FILES) init '$(SECRETS_DIR)' $(DEPLOY_APP_SECRETS)
+	@$(MAKE) ai-managed-directory
 	@d='$(SECRETS_DIR)/ai'; if [ -d "$$d" ]; then echo "$$d exists, keeping it"; \
 	  else mkdir "$$d" && chmod 755 "$$d" && echo "created $$d (provider API key files go here; none is created)"; fi
 
@@ -291,11 +374,13 @@ compose-up-secrets:
 	@$(SECRET_FILES) prepare '$(SECRETS_DIR)' $(CORE_REQUIRED_SECRETS) || { echo 'compose-up: run make bootstrap-plan and make bootstrap for new local infrastructure; restore existing or supply external credentials. Never regenerate a live password.' >&2; exit 1; }
 	@$(MAKE) application-secrets-init
 
-# Recheck managed individual file-backed secrets after rotation or restore.
-# Does not read their contents or create missing files. SELinux relabeling
-# is restricted to these files; user-defined external mounts stay explicit.
+# Recheck managed secrets and built-in shared bind sources after replacement.
+# Custom/external sources remain the operator's responsibility.
 deployment-prepare:
+	@$(MAKE) ai-managed-directory
 	@$(SECRET_FILES) prepare-existing '$(SECRETS_DIR)' $(DEPLOY_BASE_SECRETS) $(DEPLOY_EXTRA_SECRETS)
+	@$(BIND_FILES) -- env $(LIBRARY_COMPOSE)
+	$(if $(AI_ON),@COMPOSE_PROFILES='$(UP_PROFILES)' $(BIND_FILES) -- $(COMPOSE))
 
 # Builds the role images (explicit tags, never latest) and starts the stack:
 # bundled PostgreSQL and NATS (COMPOSE_PROFILES, default "bundled"), the
@@ -319,13 +404,17 @@ deployment-prepare:
 .PHONY: core-up core-stop-semantic ai-start-configured ai-recreate
 ifneq ($(CHECK),1)
 compose-up:
+	$(check-ai-import-mode)
 	$(GATE_CORE)
+	$(if $(and $(AI_ON),$(filter managed,$(AI_MODE))),@$(MAKE) ai-managed-key-check)
 	$(if $(BOOTSTRAP_RECORDED),@$(MAKE) bootstrap-check)
 	@$(MAKE) compose-up-secrets
+	@COMPOSE_PROFILES='$(CORE_PROFILES)' $(BIND_FILES) -- $(CORE_COMPOSE)
 	@$(MAKE) processing-db-preflight
 	@$(PREPARE_OPTIONAL_SECRETS)
 ifeq ($(AI_ENABLED),true)
 	@if $(MAKE) ai-start-configured; then :; else $(AI_RECOVER); fi
+	@$(MAKE) IMPORT_AI='$(IMPORT_AI)' ai-ensure-initial-release
 else
 	@$(MAKE) core-stop-semantic
 	COMPOSE_PROFILES=$(CORE_PROFILES) $(CORE_COMPOSE) up -d --build $(DEPLOY_WAIT)
@@ -338,7 +427,7 @@ endif
 ifneq ($(CHECK),1)
 core-up:
 	$(GATE_CORE)
-	@$(MAKE) BOOELUO_AI_ENABLED=false COMPOSE='$(CORE_COMPOSE)' COMPOSE_PROFILES='$(CORE_INFRA_PROFILES)' compose-up
+	@$(MAKE) IMPORT_AI=0 BOOELUO_AI_ENABLED=false COMPOSE='$(CORE_COMPOSE)' COMPOSE_PROFILES='$(CORE_INFRA_PROFILES)' compose-up
 endif
 
 ifneq ($(CHECK),1)
@@ -370,11 +459,14 @@ endif
 #   make ai-check       build the current migrate image, validate the provider
 #                       file and print its non-secret summary (no database,
 #                       no key, no provider call). Works before AI is enabled.
-#   make ai-status      budget accounts: cap, settled, reserved, remaining
-#                       (migrate -budget-status; needs PostgreSQL)
+#   make ai-status      managed release/role observations and native budgets;
+#                       legacy mode retains migrate -budget-status
 #   make ai-unresolved  reservations whose outcome is unknown
 #                       (migrate -budget-unresolved)
-#   make ai-up          start worker-attributes and worker-vision and recreate
+#   make ai-import      import, validate and publish the first managed release
+#                       (preview/review ID and draft-only are optional)
+#   make ai-up          preflight, migrate, recreate and optionally initialize;
+#                       start worker-attributes and worker-vision and recreate
 #                       api and worker-embedding so they read the current
 #                       provider file (migrate runs first and provisions the
 #                       AI state)
@@ -392,21 +484,32 @@ endif
 # ai-check may run before AI is enabled. Insert its overlay before the
 # local override, exactly as COMPOSE does when enabled. Preserve custom
 # COMPOSE commands and any later compatibility overlays.
-AI_COMPOSE = $(if $(AI_ON),$(COMPOSE),$(if $(and $(COMPOSE_OVERRIDE),$(findstring -f $(COMPOSE_OVERRIDE),$(COMPOSE))),$(subst -f $(COMPOSE_OVERRIDE),-f deploy/compose.ai.yaml -f $(COMPOSE_OVERRIDE),$(COMPOSE)),$(COMPOSE) -f deploy/compose.ai.yaml))
+AI_COMPOSE = $(if $(AI_ON),$(COMPOSE),$(if $(and $(COMPOSE_OVERRIDE),$(findstring -f $(COMPOSE_OVERRIDE),$(COMPOSE))),$(subst -f $(COMPOSE_OVERRIDE),-f $(AI_OVERLAY) -f $(COMPOSE_OVERRIDE),$(COMPOSE)),$(COMPOSE) -f $(AI_OVERLAY)))
+ifeq ($(AI_MODE),managed)
+AI_HOWTO = { echo "Managed AI is not enabled. Set BOOELUO_AI_ENABLED=true and BOOELUO_AI_MODE=managed in deploy/.env."; \
+  echo "Review the destination policy and credential authority in docs/dynamic-ai-provider-management.md."; \
+  echo "For initial YAML import, prepare the source and keys, then run make ai-up (existing running core); see docs/installation.md."; }
+else
 AI_HOWTO = { echo "AI is not enabled (BOOELUO_AI_ENABLED=$(AI_ENABLED)). To enable it:"; \
   echo "  1. cp deploy/config/providers.example.yaml deploy/config/providers.yaml   and edit it"; \
   echo "  2. put the provider API key in a file under $(AI_SECRETS_HOST)/ (make secrets-init creates the directory;"; \
   echo "     the file name is api_key_file of the provider file; mode 0644)"; \
   echo "  3. set BOOELUO_AI_ENABLED=true in deploy/.env"; \
   echo "  4. make ai-check, then follow docs/installation.md for a new library or docs/operations.md for an existing one"; }
-AI_NOTE = echo "ai: enabled (provider file $(AI_CONFIG_HOST), keys $(AI_SECRETS_HOST)); worker-attributes and worker-vision run with the profile semantic."; \
-  echo "ai: analysis requires a complete Processing and Booru deployment, including coordinator, outbox (make compose-up), Moebooru (make booru-up), worker-ingestion (make ingestion-up) and worker-metadata (make metadata-up). See docs/installation.md. Status: make ai-status"
+endif
+AI_NOTE = echo "ai: enabled (mode $(AI_MODE)); worker-attributes and worker-vision run with the profile semantic."; \
+  echo "ai: analysis requires a complete installed library (make up); see docs/installation.md. Status: make ai-status"; \
+  echo "ai: compose-up and ai-up do not start Moebooru, ingestion or metadata. For granular local setup, follow docs/installation.md: make booru-up, make ingestion-up, make metadata-up. Preserve the existing moebooru_service_api_key (docs/booru.md)."
 
 ai-require-enabled:
 	@if [ '$(AI_ENABLED)' != true ]; then $(AI_HOWTO) >&2; exit 1; fi
 
 ai-require-file:
+ifeq ($(AI_MODE),managed)
+	@echo 'ai: managed registry; no providers.yaml required'
+else
 	@test -f '$(AI_CONFIG_HOST)' || { echo "ai: the provider file $(AI_CONFIG_HOST) does not exist: cp deploy/config/providers.example.yaml deploy/config/providers.yaml and edit it (or point BOOELUO_AI_CONFIG_FILE at your file)" >&2; exit 1; }
+endif
 
 # The one-shot migrate container mounts the stack secrets; a missing bind
 # source would be created as an empty directory by some engines, so the
@@ -423,39 +526,182 @@ ai-require-secrets:
 # are reported by name; no file content is read.
 ai-preflight:
 	@$(MAKE) compose-up-secrets
+	@$(MAKE) ai-managed-directory
+	@$(MAKE) ai-managed-key-check
 	@$(MAKE) ai-require-file
-	@test -d '$(AI_SECRETS_HOST)' || { echo "ai: the provider key directory $(AI_SECRETS_HOST) does not exist: create it (mode 0755) and put the key files there, or unset BOOELUO_AI_SECRETS_DIR to use $(SECRETS_DIR)/ai (make application-secrets-init)" >&2; exit 1; }
+	@COMPOSE_PROFILES='$(UP_PROFILES)' $(BIND_FILES) -- $(COMPOSE)
+	@if [ '$(AI_MODE)' = managed ]; then :; else test -d '$(AI_SECRETS_HOST)' || { echo "ai: the provider key directory $(AI_SECRETS_HOST) does not exist: create it (mode 0755) and put the key files there, or unset BOOELUO_AI_SECRETS_DIR to use $(SECRETS_DIR)/ai (make application-secrets-init)" >&2; exit 1; }; fi
 	@test -s '$(SECRETS_DIR)/moebooru_service_api_key' || { echo "ai: $(SECRETS_DIR)/moebooru_service_api_key is missing: worker-attributes (profile semantic) reads stored originals through Moebooru. Run make booru-secrets-init, then set up Moebooru (docs/booru.md)" >&2; exit 1; }
 	@$(PREPARE_SERVICE_KEY)
-	@for f in '$(AI_SECRETS_HOST)'/*; do \
+	@if [ '$(AI_MODE)' = legacy ]; then for f in '$(AI_SECRETS_HOST)'/*; do \
 	  [ -f "$$f" ] || continue; case "$$f" in *.example) continue ;; esac; \
 	  [ -n "$$(find "$$f" -maxdepth 0 -perm -004)" ] || echo "ai: warning: $$f is not readable by the container user (UID 65532): chmod 644 '$$f'" >&2; \
-	done
+	done; fi
 
-ai-check: ai-require-file ai-require-secrets
-	$(if $(AI_ON),,@echo "ai-check: BOOELUO_AI_ENABLED is not true: validating $(AI_CONFIG_HOST) only; nothing uses it until AI is enabled")
+.PHONY: ai-managed-directory ai-managed-key-init ai-managed-key-check ai-managed-key-init-existing ai-managed-key-init-plan
+ai-managed-directory:
+	@d='$(SECRETS_DIR)/ai-managed'; test ! -L "$$d" || { echo 'Refusing symlinked managed key directory' >&2; exit 1; }; if [ ! -d "$$d" ]; then mkdir "$$d" && chmod 755 "$$d"; fi
+
+# Explicit, create-only key initialization. The enclosing secrets directory
+# must remain private (0700); the dedicated read-only mount is visible only
+# to API and provider execution roles. Never silently replace a lost key.
+ai-managed-key-init: application-secrets-init
+	@set -eu; d='$(SECRETS_DIR)/ai-managed'; f="$$d/master.key"; \
+	  if [ -e "$$f" ] || [ -L "$$f" ]; then echo 'managed master key already exists; not replacing'; exit 0; fi; \
+	  umask 077; tmp=$$(mktemp "$$d/.key.XXXXXX"); trap 'rm -f "$$tmp"' EXIT HUP INT TERM; \
+	  openssl rand -base64 32 > "$$tmp"; chmod 444 "$$tmp"; ln -T -- "$$tmp" "$$f"; \
+	  echo 'created managed master key; store a protected backup before use'
+	@bash deploy/ai-managed-key-check.sh '$(SECRETS_DIR)/ai-managed' /run/secrets/ai-managed/master.key
+
+# The migrate role deliberately does not mount the credential authority.
+# Check the standard host bind before replacing any execution role.
+ai-managed-key-check:
+ifeq ($(AI_MODE),managed)
+	@bash deploy/ai-managed-key-check.sh '$(SECRETS_DIR)/ai-managed' '$(AI_MASTER_KEY_PATH)'
+endif
+
+# Explicit first enable on an already installed, compatible local library.
+# Check the actual application database, not merely the active release pointer.
+# Never infer that missing ciphertext authority can be replaced. The one-shot
+# process neither starts workers nor calls providers. A lost key fails closed.
+ai-managed-key-init-plan: ai-require-enabled library-install-complete
+	@test '$(AI_MODE)' = managed && test '$(AI_MASTER_KEY_PATH)' = /run/secrets/ai-managed/master.key || { echo 'ai: first enable requires Managed mode and the standard master-key path' >&2; exit 1; }
+	$(GATE_AI)
+	@test -f '$(BOOTSTRAP_STATE)' || { echo 'ai: use guarded install for a fresh library; recorded installed library required here' >&2; exit 1; }
+	@$(MAKE) library-guard GUARD_MODE=existing
+	@$(MAKE) bootstrap-check
+	$(call require-secret-files,$(sort $(CORE_REQUIRED_SECRETS) $(DEPLOY_APP_SECRETS)))
+	@bash deploy/ai-managed-key-check.sh '$(SECRETS_DIR)/ai-managed' '$(AI_MASTER_KEY_PATH)' init-plan
+	@echo 'ai: if the key is missing, apply must prove unused credential authority in the actual migrated database before creation; static CHECK does not query it.'
+
+# Require successful one-shot exit AND the exact expected result line.
+# Compose build/progress output may share stdout; never compare it as a whole.
+ai-managed-key-init-existing: ai-managed-key-init-plan
+	@$(MAKE) ai-require-secrets
+	@$(MAKE) ai-managed-directory
+	@set -eu; key='$(SECRETS_DIR)/ai-managed/master.key'; \
+	  if [ -e "$$key" ] || [ -L "$$key" ]; then $(MAKE) ai-managed-key-check; \
+	  else \
+	    COMPOSE_PROFILES='$(UP_PROFILES)' $(BIND_FILES) api -- $(COMPOSE); \
+	  state=$$(COMPOSE_PROFILES='$(UP_PROFILES)' $(COMPOSE) run --build --rm --no-deps -T -e BOOELUO_PROVIDERS_MANAGED_CREDENTIAL_KEY_FILE= api -ai-import=key-init-check); \
+	    state=$$(printf '%s\n' "$$state" | grep -x 'uninitialized') && test "$$state" = uninitialized || { echo 'ai: probe did not prove unused credential authority; refusing initialization' >&2; exit 1; }; \
+	    $(MAKE) ai-managed-key-init; \
+	  fi
+
+ai-check: ai-require-file ai-require-secrets ai-managed-key-check
+	@COMPOSE_PROFILES='$(UP_PROFILES)' $(BIND_FILES) migrate -- $(AI_COMPOSE)
+	$(if $(AI_ON),,@echo "ai-check: BOOELUO_AI_ENABLED is not true: validating $(AI_MODE) configuration only; nothing uses it until AI is enabled")
 	COMPOSE_PROFILES=$(UP_PROFILES) $(AI_COMPOSE) run --build --rm --no-deps migrate -ai-check
 
-ai-status: ai-require-enabled ai-require-file ai-require-secrets
+# Managed status needs the database but no live API listener. The old
+# complete native ledger report remains available for recovery/accounting.
+AI_STATUS_BUDGET_ONLY ?= 0
+ai-status: ai-require-enabled
+ifeq ($(AI_MODE):$(AI_STATUS_BUDGET_ONLY),managed:0)
+	COMPOSE_PROFILES=$(UP_PROFILES) $(COMPOSE) run --rm --no-deps -T api -ai-import=status
+else
+	@$(MAKE) ai-require-file ai-require-secrets
+	@COMPOSE_PROFILES='$(UP_PROFILES)' $(BIND_FILES) migrate -- $(COMPOSE)
 	COMPOSE_PROFILES=$(UP_PROFILES) $(COMPOSE) run --rm --no-deps migrate -budget-status
+endif
+
+# The original v2 YAML and its credential directory are visible only to
+# these one-shot import commands, never the ordinary managed containers.
+AI_IMPORT_COMPOSE = $(if $(and $(COMPOSE_OVERRIDE),$(findstring -f $(COMPOSE_OVERRIDE),$(COMPOSE))),$(subst -f $(COMPOSE_OVERRIDE),-f deploy/compose.ai-import.yaml -f $(COMPOSE_OVERRIDE),$(COMPOSE)),$(COMPOSE) -f deploy/compose.ai-import.yaml)
+.PHONY: ai-import-source-check ai-import-require ai-import-preview ai-import-check ai-import ai-check-initial-import ai-ensure-initial-release
+AI_IMPORT_DRAFT_ONLY ?= 0
+ifneq ($(AI_IMPORT_DRAFT_ONLY),0)
+ifneq ($(AI_IMPORT_DRAFT_ONLY),1)
+$(error AI_IMPORT_DRAFT_ONLY must be 0 or 1)
+endif
+endif
+export AI_IMPORT_REVIEW
+# After the ordinary role-startup gate, inspect the database through the
+# running API image before mounting ANY legacy files. Failure here is an
+# initialization failure, not a reason to tear down healthy storage roles.
+ai-ensure-initial-release:
+ifeq ($(AI_MODE):$(IMPORT_AI),managed:1)
+	@set -eu; state=$$(COMPOSE_PROFILES=$(UP_PROFILES) $(COMPOSE) exec -T api /app -ai-import=state); \
+	  state=$$(printf '%s\n' "$$state" | grep -xE 'active|pending') || { echo 'ai: registry probe did not return an expected state' >&2; exit 1; }; \
+	  case "$$state" in \
+	    active) echo 'ai: existing active release retained; legacy import skipped' ;; \
+	    pending) $(MAKE) ai-import AI_IMPORT_DRAFT_ONLY=0 AI_IMPORT_REVIEW= ;; \
+	    *) echo 'ai: unexpected registry state; refusing bootstrap import' >&2; exit 1 ;; \
+	  esac
+endif
+# Check the authoritative pointer after migrations, before replacing any AI
+# role. Use the matching built API image; never mount legacy files for an
+# already-published registry. The post-start gate still rechecks state and
+# performs the real import/publication with the normal CAS.
+ai-check-initial-import:
+ifeq ($(AI_MODE):$(IMPORT_AI),managed:1)
+	@set -eu; state=$$(COMPOSE_PROFILES=$(UP_PROFILES) $(COMPOSE) run --build --rm --no-deps -T api -ai-import=state); \
+	  state=$$(printf '%s\n' "$$state" | grep -xE 'active|pending') || { echo 'ai: registry probe did not return an expected state' >&2; exit 1; }; \
+	  case "$$state" in \
+	    active) echo 'ai: existing active release retained; import preflight skipped' ;; \
+	    pending) $(MAKE) ai-import-check ;; \
+	    *) echo 'ai: unexpected registry state; refusing bootstrap import' >&2; exit 1 ;; \
+	  esac
+endif
+
+# Read-only source check: fresh install-plan can validate presence before
+# privileged provisioning. Existing startup checks only after active=0.
+ai-import-source-check:
+	@test -r '$(AI_CONFIG_HOST)' && test -f '$(AI_CONFIG_HOST)' || { echo 'ai-import: legacy provider YAML is missing or unreadable' >&2; exit 1; }
+	@test -d '$(AI_SECRETS_HOST)' || { echo 'ai-import: legacy provider key directory is missing' >&2; exit 1; }
+
+ai-import-require: ai-require-enabled
+	@test '$(AI_MODE)' = managed || { echo 'ai-import: BOOELUO_AI_MODE=managed is required' >&2; exit 1; }
+	@$(MAKE) ai-import-source-check
+	@$(MAKE) ai-require-secrets ai-managed-directory ai-managed-key-check
+
+ai-import-preview: ai-import-require
+	@COMPOSE_PROFILES='$(UP_PROFILES)' $(BIND_FILES) api -- $(AI_IMPORT_COMPOSE)
+	COMPOSE_PROFILES=$(UP_PROFILES) $(AI_IMPORT_COMPOSE) run --rm --no-deps -T api -ai-import=preview
+
+ai-import-check: ai-import-require
+	@COMPOSE_PROFILES='$(UP_PROFILES)' $(BIND_FILES) api -- $(AI_IMPORT_COMPOSE)
+	COMPOSE_PROFILES=$(UP_PROFILES) $(AI_IMPORT_COMPOSE) run --rm --no-deps -T api -ai-import=check
+
+ai-import: ai-import-require
+	@COMPOSE_PROFILES='$(UP_PROFILES)' $(BIND_FILES) api -- $(AI_IMPORT_COMPOSE)
+	COMPOSE_PROFILES=$(UP_PROFILES) $(AI_IMPORT_COMPOSE) run --rm --no-deps -T api -ai-import=$(if $(filter 1,$(AI_IMPORT_DRAFT_ONLY)),draft,apply) -ai-import-review="$$AI_IMPORT_REVIEW"
 
 ai-unresolved: ai-require-enabled ai-require-file ai-require-secrets
+	@COMPOSE_PROFILES='$(UP_PROFILES)' $(BIND_FILES) migrate -- $(COMPOSE)
 	COMPOSE_PROFILES=$(UP_PROFILES) $(COMPOSE) run --rm --no-deps migrate -budget-unresolved
 
 ifneq ($(CHECK),1)
+ifeq ($(IMPORT_AI),auto)
 ai-up: ai-require-enabled
+	@set -eu; $(resolve-ai-import); \
+	  $(MAKE) IMPORT_AI="$$import" ai-up
+else ifeq ($(INIT_KEY),1)
+ai-up: ai-require-enabled
+	$(check-ai-import-mode)
+	@$(MAKE) INIT_KEY=0 ai-managed-key-init-existing
+	@$(MAKE) INIT_KEY=0 IMPORT_AI='$(IMPORT_AI)' ai-up
+else
+ai-up: ai-require-enabled
+	$(check-ai-import-mode)
 	$(GATE_AI)
 	$(if $(BOOTSTRAP_RECORDED),@$(MAKE) bootstrap-check)
+	@$(MAKE) ai-managed-key-check
 	@$(MAKE) ai-preflight
 	@$(MAKE) ai-check
 	# Apply AI state explicitly on the running infrastructure, before recreating roles.
 	COMPOSE_PROFILES=$(UP_PROFILES) $(COMPOSE) run --rm --no-deps -T migrate
+	@$(MAKE) IMPORT_AI='$(IMPORT_AI)' ai-check-initial-import
 	@if $(MAKE) ai-recreate; then :; else $(AI_RECOVER); fi
+	@$(MAKE) IMPORT_AI='$(IMPORT_AI)' ai-ensure-initial-release
+endif
 endif
 
 ifneq ($(CHECK),1)
 ai-recreate: ai-require-enabled
 	$(GATE_AI)
+	@$(MAKE) ai-managed-key-check
+	@COMPOSE_PROFILES='$(UP_PROFILES)' $(BIND_FILES) -- $(COMPOSE)
 	COMPOSE_PROFILES=$(UP_PROFILES) $(COMPOSE) up -d --build $(DEPLOY_WAIT) --no-deps --force-recreate api worker-embedding worker-attributes worker-vision
 	@$(AI_NOTE)
 endif
@@ -507,6 +753,7 @@ bootstrap-check:
 ifneq ($(CHECK),1)
 ingestion-up:
 	$(GATE_INGESTION)
+	@COMPOSE_PROFILES='$(call BOORU_PROFILES,booru$(comma)ingestion)' $(BIND_FILES) -- env $(BOORU_COMPOSE)
 	@test -s '$(SECRETS_DIR)/moebooru_service_api_key' || { echo "ingestion: $(SECRETS_DIR)/moebooru_service_api_key is missing (make booru-secrets-init, docs/booru.md)"; exit 1; }
 	@$(PREPARE_SERVICE_KEY)
 	@$(PREPARE_OPTIONAL_SECRETS)
@@ -535,6 +782,7 @@ endif
 ifneq ($(CHECK),1)
 metadata-up:
 	$(GATE_METADATA)
+	@COMPOSE_PROFILES='$(call BOORU_PROFILES,booru$(comma)metadata)' $(BIND_FILES) -- env $(BOORU_COMPOSE)
 	@test -s '$(SECRETS_DIR)/moebooru_service_api_key' || { echo "metadata: $(SECRETS_DIR)/moebooru_service_api_key is missing (make booru-secrets-init, docs/booru.md)"; exit 1; }
 	@$(PREPARE_SERVICE_KEY)
 	@$(PREPARE_OPTIONAL_SECRETS)

@@ -237,3 +237,7 @@ Automatic writes require the verified additive-only guard v2 regardless of the p
 ## Local Compose mount labels
 
 The deployment retains SELinux confinement, read-only bind mounts, per-service credentials and private host directories. The shared label on mounted files is not an additional authorization mechanism: DAC, file selection and container mount isolation still apply. Never mount the entire credentials directory into a service or relabel an unrelated host path. The optional sudo switch is limited to chcon on named regular secret files. See [SELinux](operations.md#selinux).
+
+## Dynamic AI draft credential boundary (feature branch)
+
+The opt-in admin draft API stores typed definitions only. Credential writes use an exact-revision endpoint, AES-256-GCM encryption with generation-bound associated data and a deployment master key file. Reads expose status only. The app database role remains shared: database grants alone do not isolate secrets by role. Restrict master key mounts to the authorized writer and future provider-execution roles, protect key backups independently of database backups, and do not rotate the master key without a reviewed re-encryption procedure. Revocation invalidates the current generation; send-time enforcement is pending integration. Production readiness requires the complete security and runtime acceptance suite.

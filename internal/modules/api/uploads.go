@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/sukanemoero/booeluo/internal/core/jobs"
+    "github.com/sukanemoero/booeluo/internal/core/airegistry"
 	"github.com/sukanemoero/booeluo/internal/core/media"
 	"github.com/sukanemoero/booeluo/internal/core/staged"
 )
@@ -179,7 +180,20 @@ func planUnavailable(reason string) *apiError {
 // Options.PlanAvailable reports unavailable, and one that binds a
 // capability no profile is configured for. Replays never use it: a job is
 // compared with its own persisted plan (jobs.BoundPlan).
-func (s *Server) admissionPlan(version string) (jobs.Plan, *apiError) {
+func (s *Server) admissionPlan(version string)(jobs.Plan,*apiError){
+    ctx,cancel:=context.WithTimeout(context.Background(),s.opts.RequestTimeout);defer cancel()
+    return s.admissionPlanContext(ctx,version,"","")
+}
+func (s *Server) admissionPlanContext(ctx context.Context,version,principal,batch string)(jobs.Plan,*apiError){
+    if s.opts.ManagedPlan!=nil{
+        plan,err:=s.opts.ManagedPlan(ctx,version,principal,batch)
+        switch{
+        case err==nil:return plan,nil
+        case errors.Is(err,jobs.ErrNotFound):return jobs.Plan{},errUnknownPlan
+        case errors.Is(err,airegistry.ErrConflict):return jobs.Plan{},newError(http.StatusConflict,"configuration_conflict","batch is pinned to another plan or configuration")
+        default:return jobs.Plan{},planUnavailable("required managed profiles or execution roles are unavailable")
+        }
+    }
 	if available := s.opts.PlanAvailable; available != nil {
 		if ok, reason := available(version); !ok {
 			return jobs.Plan{}, planUnavailable(reason)
@@ -202,18 +216,30 @@ func (s *Server) admissionPlan(version string) (jobs.Plan, *apiError) {
 // selectPlan resolves the ?plan= parameter (upload plans only:
 // jobs.IsUploadPlan; the metadata refresh plan is created only by the
 // refresh endpoint and is an unknown_plan here) or the default plan.
-func (s *Server) selectPlan(q map[string][]string) (uploadPlan, *apiError) {
+func (s *Server) selectPlan(q map[string][]string)(uploadPlan,*apiError){
+    ctx,cancel:=context.WithTimeout(context.Background(),s.opts.RequestTimeout);defer cancel()
+    return s.selectPlanContext(ctx,q,"","",nil)
+}
+func (s *Server) selectPlanContext(ctx context.Context,q map[string][]string,principal,batch string,existing *jobs.Job)(uploadPlan,*apiError){
 	v := s.opts.Uploads.defaultPlan()
 	if vs, ok := q["plan"]; ok {
 		v = vs[0]
+	}else if existing!=nil{
+		v=existing.PlanVersion
 	}
 	if !jobs.IsUploadPlan(v) {
 		return uploadPlan{}, errUnknownPlan
 	}
-	plan, e := s.admissionPlan(v)
-	if e != nil {
-		return uploadPlan{}, e
-	}
+	var plan jobs.Plan
+    if existing!=nil{
+        if existing.PlanVersion!=v{return uploadPlan{},newError(http.StatusConflict,"idempotency_conflict","plan differs from the accepted upload")}
+        var err error
+        plan,err=jobs.BoundPlan(*existing);if err!=nil{return uploadPlan{},errPlanUnavailable}
+    }else{
+        var e *apiError
+        plan,e=s.admissionPlanContext(ctx,v,principal,batch)
+        if e!=nil{return uploadPlan{},e}
+    }
 	up := uploadPlan{plan: plan, formats: s.opts.Uploads.planFormats(plan.Version),
 		source: jobs.SourceStagedMock, storage: "mock_staging"}
 	if jobs.StoresPermanently(plan.Version) {
@@ -342,13 +368,14 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request, p *principal) {
 	}
 	key, e := idempotencyKey(r)
 	var sel uploadPlan
-	var batch string
+	var batch, filename string
 	var writebackOptOut bool
 	approveTransfer := false
+	var prior *jobs.Job
 	if e == nil {
 		var q map[string][]string
 		if q, e = parseQuery(r); e == nil {
-			e = onlyParams(q, "plan", "external_transfer", "batch", "writeback")
+			e = onlyParams(q, "plan", "external_transfer", "batch", "writeback", "filename")
 		}
 		if e == nil {
 			writebackOptOut, e = parseWriteback(q)
@@ -356,8 +383,16 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request, p *principal) {
 		if e == nil {
 			batch, e = uploadBatchParam(q)
 		}
+		if e==nil && len(q["filename"])>0 {
+			filename=q["filename"][0]
+			if !jobs.ValidOriginalFilename(filename){e=badRequest("invalid_parameter","filename must be a UTF-8 basename of at most 255 bytes")}
+		}
 		if e == nil {
-			sel, e = s.selectPlan(q)
+			if s.opts.ManagedPlan!=nil{
+                j,err:=s.st.Jobs.FindByKey(r.Context(),p.name,ScopeUpload,key)
+                if err==nil{prior=&j}else if !errors.Is(err,jobs.ErrNotFound){s.storeError(w,r,"find upload replay",err);return}
+                sel,e=s.selectPlanContext(r.Context(),q,p.name,batch,prior)
+            }else{sel,e=s.selectPlan(q)}
 		}
 		if e == nil {
 			approveTransfer, e = s.uploadTransferParam(q)
@@ -533,6 +568,7 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request, p *principal) {
 		nj, err := plan.NewStagedJob(jobs.Submission{Principal: p.name, Scope: ScopeUpload, IdempotencyKey: key,
 			AssetID: assetID, AssetRevision: revision, TraceID: traceID}, reqHash)
 		nj.UploadBatch = batch
+		nj.OriginalFilename = filename
 		nj.WritebackOptOut = writebackOptOut
 		return nj, err
 	})

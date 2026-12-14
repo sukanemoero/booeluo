@@ -373,6 +373,8 @@ func applyEnv(cfg *Config, lookup func(string) (string, bool)) error {
 			cfg.Providers.Enabled = &b
 			return nil
 		}},
+		envBinding{"PROVIDERS_MANAGED_ENABLED",func(v string)error{b,err:=strconv.ParseBool(v);if err!=nil{return errors.New("must be true or false")};cfg.Providers.Managed.Enabled=b;return nil}},
+		envBinding{"PROVIDERS_MANAGED_CREDENTIAL_KEY_FILE",str(&cfg.Providers.Managed.CredentialKeyFile)},
 		envBinding{"PROVIDERS_CONFIG_FILE", func(v string) error { cfg.Providers.ConfigFile = v; return nil }},
 		envBinding{"PROVIDERS_SECRETS_DIR", func(v string) error { cfg.Providers.SecretsDir = v; return nil }},
 		envBinding{"PROVIDERS_ARTIFACT_ROOT", func(v string) error { cfg.Providers.ArtifactRoot = v; return nil }},
@@ -399,7 +401,13 @@ func applyEnv(cfg *Config, lookup func(string) (string, bool)) error {
 		if !ok {
 			continue
 		}
-		if v == "" {
+		// Managed-only Compose deliberately clears the inherited provider
+		// file and (when unconfigured, or in migrate) the master-key path.
+		// The managed switch has already been bound above. Preserve strict
+		// empty-value rejection for legacy mode and every other setting.
+		allowEmpty := cfg.Providers.Managed.Enabled &&
+			(b.name == "PROVIDERS_CONFIG_FILE" || b.name == "PROVIDERS_MANAGED_CREDENTIAL_KEY_FILE")
+		if v == "" && !allowEmpty {
 			errs = append(errs, fmt.Errorf("%s is set but empty", name))
 			continue
 		}

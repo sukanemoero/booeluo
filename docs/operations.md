@@ -33,38 +33,34 @@ After finishing the [installation guide](installation.md), keep the same project
 ### Start an existing library
 
 ```bash
-# Docker users: export CONTAINER_ENGINE=docker
-make compose-up
-make booru-up
-make ingestion-up
-make metadata-up
+# Use the engine selected in deploy/.env (or an explicit override).
+make up
 ```
 
-With `BOOELUO_AI_ENABLED=true` in `deploy/.env`, `make compose-up` also starts the AI workers ([AI services](#ai-services)).
+`make verify` is available whenever a separate live dependency probe is needed.
+
+For a standard recorded library, `make up` starts core, Booru, ingestion and metadata before optional AI. If enabling Managed AI for the first time after a storage-only installation, use the [first-enable procedure](installation.md#existing-installation-first-enable-or-ai-configuration-changes) first. Advanced topologies can use the individual service targets.
 
 The default API address is http://127.0.0.1:8080, or HTTPS if API TLS is configured. An optional browser session may require signing in again after an API restart. Do not repeat bootstrap or database provisioning just to restart.
 
 ### Stop without losing images
 
 ```bash
-make metadata-down
-make ingestion-down
-make booru-down
-make compose-down
+make down
 ```
 
-With AI enabled, `make compose-down` also stops `worker-attributes` and `worker-vision`. If you started them explicitly with `make semantic-up` while AI was disabled, stop them first with `make semantic-down`. These commands keep all data volumes and credentials. Do not run a volume prune or use `down -v` unless you deliberately intend to erase the library.
+For a standard recorded library, `make down` stops and removes project containers and networks while keeping all data volumes and credentials. Advanced topologies can stop the individual services explicitly. Do not run a volume prune or use `down -v` unless you deliberately intend to erase the library.
 
 ### Apply a local setting change
 
 See [Processing execution observation](processing-observability.md) for per-attempt phases, provider HTTP diagnostics, failure history and partial outcomes.
 
-Back up local settings before editing them with `vi`. For changes to the provider file or a key, run `make ai-check` and then `make ai-up` ([AI services](#ai-services)). For published ports, run `make compose-up`. For settings read from mounted YAML or TLS files, recreate the affected roles; simply editing a file does not reload it.
+Back up local settings before editing them with `vi`. For Legacy provider-file/key changes or Managed deployment-policy changes, run `make ai-up` (includes validation). Managed Registry changes use its admin API/UI ([AI services](#ai-services)). For published ports, run `make compose-up`. For settings read from mounted YAML or TLS files, recreate the affected roles; simply editing a file does not reload it.
 
 For an API-only change, use the same Compose overlays as the running stack:
 
 ```bash
-ENGINE=${CONTAINER_ENGINE:-podman}
+ENGINE=$(make -s --no-print-directory container-engine) || exit 1
 compose_files=(-f deploy/compose.yaml)
 # If AI is enabled, add its overlay before the local override.
 # compose_files+=(-f deploy/compose.ai.yaml)
@@ -80,21 +76,27 @@ Use the same project and topology as the original installation. For database cre
 
 The install sequence (`make application-secrets-init`, `make bootstrap`, `make compose-up`, checks, `make compose-down`) is in [installation.md](installation.md#4-installation). Start new local infrastructure with `make bootstrap` first. `make compose-up` requires the selected infrastructure credentials; it does not generate database or broker passwords, and it refuses an unrecorded stopped local PostgreSQL rather than starting a migration against an unprovisioned server. For existing volumes, restore the original secrets and review the bootstrap plan, then provision missing roles explicitly if needed (see [Processing database roles](#processing-database-roles)).
 
-The `compose-*` targets use Podman by default (`podman compose`, which delegates to the installed compose provider). Set `CONTAINER_ENGINE=docker` to use Docker Compose. The compose provider must be Docker Compose v2.20.2 or later, because the Compose file uses `depends_on.required`.
+The deployment targets resolve `CONTAINER_ENGINE` (docker or podman) and `COMPOSE_PROVIDER` (auto, docker-compose or podman-compose) from the Make command line, then the shell, then `deploy/.env`. Defaults are Podman and auto. Use `make -s container-engine` and `make compose-provider` to inspect the selection. Docker Compose v2.20.2+ works with Docker or Podman; native podman-compose 1.6.0+ is a local-Podman compatibility candidate through `deploy/compose-compat.sh` and its Python adapter. Native commands normalize the rendered provider model, handle optional inactive-profile dependencies explicitly, verify one-shot completion and use project/service labels for inspection and lifecycle operations. Direct raw Compose calls bypass that adaptation. Keep the engine and provider that own the deployment; installation journals guard the resolved provider. Do not use an arbitrary provider change as a repair for missing volumes. Advanced topologies, SELinux, and native backup/restore are separate acceptance gates.
 
 ### Complete library lifecycle
 
 | Command | Scope / safety |
 |---|---|
-| `make doctor` | Engine, Compose, Buildx (Docker), redacted effective project/topology; no container starts or builds |
-| `make install-plan` / `make install INSTALL_CONFIRM=1` | New bundled topology only; refuses recorded state, pre-existing project resources, custom Compose files or external databases |
-| `make up` | Recorded installed library, checks existing volumes and credentials; core, Booru, ingestion, metadata, then optional AI |
+| `make install CHECK=1` / `make install INSTALL_CONFIRM=1` | Plan and apply fresh bundled installation; apply includes initialization, startup and verification; refuses existing libraries and custom/external topologies |
+| `make install RESUME=1 CHECK=1` / `make install RESUME=1 INSTALL_CONFIRM=1` | Resume a journaled interrupted initial installation with matching settings; never adopt a library or recreate a missing data volume |
+| `make doctor` | Optional advanced engine/model/topology diagnostic; not required before install |
+| `make up` | Recorded installed library, checks existing volumes and credentials; core, Booru, ingestion, metadata, then optional AI; no automatic import |
+| `make install` / `make ai-up` (default `IMPORT_AI=auto`) | For enabled Managed AI, select first import if the source is present; apply validates and publishes only if there is no active release |
+| `IMPORT_AI=0` / `IMPORT_AI=1` | Skip import / require a valid source when a first release is pending; existing active release retained. `make up` defaults to 0 |
+| `make ai-up INIT_KEY=1 CHECK=1` / `make ai-up INIT_KEY=1` | Explicit first enable on an installed compatible local library; apply verifies unused DB credential authority before creating a missing standard key; restore the original if already initialized |
+| `make backup CHECK=1` / `make backup`; `make restore CHECK=1` / `make restore` | Existing backup/restore planners and guarded data protection operations; use the same reviewed arguments |
+| `make redeploy` | Rebuild/restart compatible checked-out revision; preserve volumes and Registry |
 | `make down` / `make restart` | Stop API/schedulers and workers before removing the project containers; volumes kept; restart causes downtime |
 | `make status` / `make logs SERVICE=api LOG_TAIL=100` | All known profiles including stopped AI workers; logs may contain sensitive operational detail, redact before sharing |
 | `make verify` | Required role readiness, Booru HTTP and ingestion/metadata feature probes; AI role readiness if configured; no test upload or provider request |
-| `make upgrade UPGRADE_CONFIRM=1` | Rebuild Moebooru and role images from the checked-out revision after a verified backup; no Git operation, credential rotation or implicit DB role provisioning |
+| `make upgrade UPGRADE_CONFIRM=1` | Build Moebooru and role images after a verified backup, stop all old roles, then start and migrate the checked-out revision; downtime, no volume deletion, Git operation, credential rotation or implicit DB role provisioning |
 
-Use the same engine, Compose project, state and secrets for every command. The convenience installer cannot safely resume a partially created library: inspect the failure and use bootstrap recovery or the explicit remaining setup/provisioning steps. The old granular commands are still supported for external or independently hosted components and recovery. If Compose cannot render, use the selected engine's project-filtered `ps -a` and logs to diagnose, rather than deleting resources. Keep `BOOTSTRAP_TRANSITION` and legacy settings out of ordinary lifecycle operations. A healthy core does not imply the scanner, Booru or paid AI providers work.
+Use the same engine, Compose project, state and secrets for every command. The standard installer can resume only its own recorded incomplete installation. Use `make install RESUME=1 CHECK=1` and `make install RESUME=1 INSTALL_CONFIRM=1` after correcting the reported failure. It checks the recorded bootstrap identity and required volumes/secrets before replaying runtime startup; no privileged provisioning is repeated after core startup has been attempted. If bootstrap was interrupted before writing topology, use the documented explicit bootstrap recovery. Missing volumes after an attempted data-bearing phase, an invalid journal, changed settings or an older unjournaled partial installation require investigation or granular recovery. Preserve both state files and credentials; do not edit the journal to bypass a refusal. The old granular commands are still supported for external or independently hosted components and recovery. If Compose cannot render, use the selected engine's project-filtered `ps -a` and logs to diagnose, rather than deleting resources. Keep `BOOTSTRAP_TRANSITION` and legacy settings out of ordinary lifecycle operations. A healthy core does not imply the scanner, Booru or paid AI providers work.
 
 [deploy/compose.yaml](../deploy/compose.yaml) defines:
 
@@ -220,7 +222,7 @@ The automated tests in [tests/bootstrap](../tests/bootstrap) do the same: `go te
 Use [Stop without losing images](#stop-without-losing-images) for ordinary shutdown. A fresh checkout does not remove previously built images, named volumes or shell exports. Before reinstalling, run `make bootstrap-plan` and `make booru-plan`, inspect the selected project and the engine's container and volume lists, and check whether any old host overrides are still exported:
 
 ```bash
-ENGINE=${CONTAINER_ENGINE:-podman}
+ENGINE=$(make -s --no-print-directory container-engine) || exit 1
 "$ENGINE" ps -a
 "$ENGINE" volume ls
 env | cut -d= -f1 | grep -E '^(BOOELUO_|BOORU_|COMPOSE_|POSTGRES_INSTANCES$|NATS_INSTANCES$)'
@@ -368,13 +370,17 @@ Following a job: `GET /v1/jobs/<id>` shows a `metadata` object next to `storage`
 
 ## AI services
 
-AI is optional. It is enabled by `BOOELUO_AI_ENABLED=true` in `deploy/.env`, a provider file and provider key files; the first-time procedure is in [installation.md](installation.md#ai-providers) and every setting in [configuration.md](configuration.md#ai-providers). This section covers running it.
+**Managed Mode:** the [unified lifecycle](dynamic-ai-provider-management.md#unified-managed-ai-lifecycle-and-legacy-yaml-import) is authoritative. Use `make up` (whole library), `make ai-up` (AI-only), `make verify` and `make ai-status`. Explicit `make install` and `make ai-up` default to `IMPORT_AI=auto`: detect the selected source and, if present, validate and publish only a pending first release. `IMPORT_AI=0` skips; `IMPORT_AI=1` requires the source if pending. Ordinary `make up` defaults to 0 and updates/restarts reject nonzero import policies. Import options are not read from dotenv; remove the former `BOOELUO_AI_IMPORT_ON_INIT` line. Direct `make ai-import` does the same; preview/review ID and draft-only are optional. An existing active release bypasses old files; ordinary admin registry edits do not require restarting roles. Import failures retain candidate/healthy roles; startup failures retain core recovery. The legacy YAML/key workflow below applies only to Legacy Mode or the initial import source.
+
+
+AI is optional. The dev `.env.example` enables `BOOELUO_AI_ENABLED=true` when copied to `deploy/.env`; existing local files are not changed. Legacy Mode and an explicit first Managed import require the appropriate source file and key files; ordinary Managed startup does not; the first-time procedure is in [installation.md](installation.md#ai-providers) and every setting in [configuration.md](configuration.md#ai-providers). This section covers running it.
 
 Which service does what:
 
 | Service | AI work | Reads provider keys |
 |---|---|---|
-| `migrate` (one-shot) | validates the provider file and registers its profiles, vector space and budget accounts on every run | never |
+| `migrate` (one-shot) | applies migrations and provisions configured native accounts; Legacy Mode also provisions YAML profiles/spaces | never |
+| Managed initial importer (one-shot) | reads reviewed v2 source only on explicit import, then validates/publishes first release | yes, confined source files |
 | `api` | embeds text search queries, reranks text results, decides which upload plans can run, serves `GET /v1/system/ai` | yes |
 | `worker-attributes` | prepares the reduced image copies (derivatives) that are sent; calls no provider | no |
 | `worker-vision` | vision, region detection and comparison calls | yes |
@@ -388,16 +394,16 @@ The analysis plans store the image first, so they also need Moebooru, `worker-in
 |---|---|---|
 | Validate the provider file | `make ai-check` | builds the current migrate image, then prints a non-secret summary or every problem; no database, no key, no provider call. Works with AI disabled too. |
 | Start with AI | `make compose-up` (with `BOOELUO_AI_ENABLED=true`) | preflight of the provider file, key directory and Moebooru service key; `migrate` provisions the AI state; `worker-attributes` and `worker-vision` start with the rest |
-| Apply a changed provider file or key | `make ai-check`, then `make ai-up` | `migrate` runs again, then `api`, `worker-embedding`, `worker-attributes` and `worker-vision` are recreated so they read the current file and keys |
+| Apply a changed Legacy provider file or key | `make ai-up` | `migrate` runs again, then `api`, `worker-embedding`, `worker-attributes` and `worker-vision` are recreated so they read the current file and keys |
 | Stop only the semantic workers | `make semantic-down` | stops `worker-attributes` and `worker-vision`; API and embedding keep their provider configuration |
 | Restore the core without AI | `make core-up` or `make ai-down` (when AI is enabled) | stops semantic workers and starts the base Processing model, without provider mounts or provider execution |
 | Disable AI persistently | set `BOOELUO_AI_ENABLED=false` in `deploy/.env`, then `make core-up` | keeps the base model on subsequent starts; preserves provider files, keys and database state |
 
-For a new deployment, complete [Installation](installation.md#4-installation). `make ai-up` is not a replacement for first installation: it does not start coordinator or outbox, Moebooru, ingestion or metadata. When enabling AI on an existing compatible library, configure the provider file and keys, enable the switch, verify that the full library is running, then run `make ai-check` and `make ai-up`. Verify ready instances and plan availability afterwards using [Getting Started](started.md).
+For a new deployment, complete [Installation](installation.md#4-installation). `make ai-up` is not a replacement for first installation: it does not start coordinator or outbox, Moebooru, ingestion or metadata. On an existing compatible, running library, use `make ai-up CHECK=1` then `make ai-up`. First enable with a genuinely unused key authority adds `INIT_KEY=1`; explicit import overrides are described in [Optional arguments](installation.md#optional-arguments). Verify Registry state and plan availability afterwards.
 
 For the multidimensional branch upgrade, take a verified backup, drain or settle jobs that reference profiles no longer served by the new config, merge the full provider template (do not overwrite existing local files), and use the full rebuild/upgrade procedure in [Installation](installation.md#upgrades-and-backups). In particular, apply migrations 0028--0030 and provision all new consumers; do not rely on `ai-up` alone to rebuild coordinator/outbox/other roles. Offline catalog readiness must include v5/v5-refresh and all five derived spaces; this does not prove actual upstream access. Named backends must route the enabled representation steps with worker-embedding; do not move an existing route revision in place. Preserve old vectors, budget history and approval state. A provider rollback does not undo schema migrations. v5 refresh cannot create new v3 subjects from old v1/v2 evidence. The adaptive request deadline, worker/provider timeouts and resource limits need live measurement. Keep test writeback off and use approved fixtures only.
 
-The provider file and the keys are read when a service starts. Editing the file changes nothing in a running service, so finish an ordinary provider/key change on the same binary/schema with `make ai-up`. `api` is restarted by `make ai-up`: browser sessions are kept in memory, and users sign in again.
+Legacy Mode reads the provider file and keys at startup, so apply a Legacy change on the same binary/schema with `make ai-up`. Managed Mode instead reads the Registry and exact-revision encrypted credentials; edit via admin API/UI. Static deployment policy changes require `make ai-up`. `api` is restarted by `make ai-up`: browser sessions are kept in memory, and users sign in again.
 
 With AI enabled, `make compose-up` checks the provider catalog before starting the AI-enabled stack. If the requested AI startup fails after core preflight, it attempts core-only recovery and still returns a nonzero exit status. `make ai-up` checks the catalog and applies migration/provider state before recreating the four affected roles with `--no-deps`; a failed precheck or provisioning step leaves running roles alone, and a failed role activation attempts core-only recovery. Inspect the reported error before retrying. The offline catalog check is not a provider connectivity or credential test.
 
@@ -407,7 +413,7 @@ After disabling AI, uploads that select an analysis plan are refused with `400 p
 
 ### AI status
 
-- `make ai-status` prints the budget accounts (below).
+- `make ai-status` prints the Managed release, observations and budget summary. Use `make ai-status AI_STATUS_BUDGET_ONLY=1` for the original detailed native ledger report in either mode.
 - `GET /v1/system/ai` (any signed-in principal) reports the capabilities, the plans that can run and the budget summary; the browser shows it under **System > AI** for administrators. A configured capability whose worker (`worker-vision`, or `worker-embedding` for embeddings) has no ready heartbeat is reported with `blocked_code` `worker_unavailable`.
 - `GET /v1/system/health` (admin) shows the heartbeats of `worker-attributes` and `worker-vision` like those of every other role.
 
@@ -416,11 +422,11 @@ After disabling AI, uploads that select an analysis plan are refused with `400 p
 Every provider call is reserved against a budget account in PostgreSQL before it is sent and settled afterwards ([configuration.md](configuration.md#budget)). Nothing here reads a key or contacts a provider.
 
 ```bash
-make ai-status        # cap, settled, reserved, unresolved, remaining, attempts per account
+make ai-status AI_STATUS_BUDGET_ONLY=1  # full native ledger in either mode
 make ai-unresolved    # reservations that hold money without a known outcome
 ```
 
-Reading `make ai-status`:
+Reading `make ai-status AI_STATUS_BUDGET_ONLY=1`:
 
 | Field | Meaning |
 |---|---|
@@ -442,7 +448,7 @@ Reading `make ai-status`:
 3. Record it:
 
    ```bash
-   ENGINE=${CONTAINER_ENGINE:-podman}
+   ENGINE=$(make -s --no-print-directory container-engine) || exit 1
    "$ENGINE" compose -f deploy/compose.yaml -f deploy/compose.ai.yaml run --rm --no-deps migrate \
      -budget-resolve res-0123456789abcdef -actual-usd 0.0042 -note "provider activity page, 2026-12-08"
    ```
@@ -759,7 +765,7 @@ A database dump alone is not a backup of an image collection. One backup holds, 
 ```bash
 export BACKUP_DIR=/srv/backup/booeluo                    # private, outside the repository
 export BACKUP_SECRETS_OUT=/srv/backup-secrets/booeluo    # private, NOT inside BACKUP_DIR (other media)
-make backup-plan                                         # what would be stopped and copied (read-only)
+make backup CHECK=1                                      # what would be stopped and copied (read-only)
 make backup                                              # prints the directory …/bk-<UTC time>-<random> and the backup digest
 make backup-secrets BACKUP_ID=bk-…                       # separate secrets/config bundle, paired by id
 make backup-verify BACKUP_PATH=$BACKUP_DIR/bk-… BACKUP_EXPECT_SHA256=<digest>
@@ -778,7 +784,8 @@ export COMPOSE_PROJECT_NAME=booeluo-restore1            # NEW project
 export BOOELUO_SECRETS_DIR=/srv/restore1/secrets BOOELUO_BOOTSTRAP_STATE=/srv/restore1/bootstrap-state
 export BOOELUO_API_HOST_PORT=18080 BOOELUO_POSTGRES_HOST_PORT=15432 BOOELUO_NATS_HOST_PORT=14222 \
        BOOELUO_BOORU_POSTGRES_HOST_PORT=15433           # two-server backups only
-make restore-plan   BACKUP_PATH=$BACKUP_DIR/bk-… BACKUP_EXPECT_SHA256=<digest>
+make restore CHECK=1 BACKUP_PATH=$BACKUP_DIR/bk-… BACKUP_EXPECT_SHA256=<digest> \
+                    RESTORE_SECRETS=$BACKUP_SECRETS_OUT/bk-…-secrets.tar
 make restore        BACKUP_PATH=$BACKUP_DIR/bk-… BACKUP_EXPECT_SHA256=<digest> \
                     RESTORE_SECRETS=$BACKUP_SECRETS_OUT/bk-…-secrets.tar
 make restore-verify BACKUP_PATH=$BACKUP_DIR/bk-…
@@ -918,6 +925,20 @@ more permissive. New files are published add-only. On Enforcing or Permissive
 SELinux hosts the individual files receive the shared `container_file_t:s0`
 label; no recursive relabel of the entire secrets directory is required.
 
+For ordinary mounts, `deploy/bind-files.sh` now inspects the effective Compose
+model and prepares the built-in shared read-only sources before bootstrap,
+provisioning and role startup. This covers NATS, Processing and Moebooru
+configuration, PostgreSQL provisioning scripts, fixtures, ClamAV and the
+default AI provider file and key directory. On SELinux hosts, relying on
+Compose alone can leave a long-form bind labeled `user_home_t` (see
+[Compose issue #13396](https://github.com/docker/compose/issues/13396)).
+The helper checks the resulting `container_file_t:s0` label; it does not
+read the contents of keys, change DAC permissions or follow symlinks.
+Only exact built-in checkout paths qualify for automatic labeling, with
+ordinary files/directories checked individually; a custom source is reported
+but left unchanged. This is local-host preparation, not remote-daemon support.
+`make install CHECK=1` (and compatibility diagnostics `doctor` / `install-plan`) remains read-only.
+
 From the repository root (with the same engine and absolute custom secrets
 path as the installation):
 
@@ -929,7 +950,10 @@ BOOELUO_SELINUX_SUDO=1 make deployment-prepare
 ```
 
 The opt-in elevates only the targeted `chcon` command, not Make, the engine,
-other shell commands or the entire repository. The secret directory must be
+other shell commands or the entire repository. `make deployment-prepare`
+prepares both managed secrets and the built-in mounts selected by the library
+and enabled AI models. Run it after creating/replacing the selected files,
+including provider configuration and keys if AI is enabled. The secret directory must be
 private and dedicated to this project. A custom mount/secret source defined
 in an override is the operator's responsibility; do not relabel system
 paths, a home directory, or unrelated service credentials. On SELinux hosts
@@ -946,10 +970,11 @@ If a container says `Permission denied`, inspect the actual host mount path,
 file permissions and security context without printing a secret:
 
 ```bash
-ENGINE=${CONTAINER_ENGINE:-podman}
+ENGINE=$(make -s --no-print-directory container-engine) || exit 1
 $ENGINE logs --tail 100 booeluo-postgres-1
 $ENGINE logs --tail 100 booeluo-nats-1
-$ENGINE inspect booeluo-postgres-1 --format '{{json .Mounts}}'
+$ENGINE inspect booeluo-nats-1 --format '{{json .Mounts}}'
+stat -c '%a %U:%G %C %n' deploy/nats/nats-server.conf
 stat -c '%a %U:%G %C %n' "${BOOELUO_SECRETS_DIR:-deploy/secrets}/postgres_password"
 getenforce
 sudo ausearch -m AVC,USER_AVC -ts recent
@@ -969,7 +994,7 @@ Use this only for a failed **initial** bootstrap, with no state file and no
 active application workload. The `bootstrap-plan` must match the intended
 engine, project, counts, credentials and volume topology. Fix the original
 failure first (e.g. the SELinux label), and keep the original credentials.
-If Docker was selected, continue with `export CONTAINER_ENGINE=docker`.
+Continue with the same engine in `deploy/.env` or the explicit shell/Make override used for the initial bootstrap; do not change engines during recovery.
 
 ```bash
 make bootstrap-plan POSTGRES_INSTANCES=1 NATS_INSTANCES=1
@@ -1010,9 +1035,11 @@ the rendered Compose model. It is not evidence of real container readiness.
 Run the same static/engine checks without applying changes:
 
 ```bash
-make compose-up CHECK=1
 make install CHECK=1
+make install RESUME=1 CHECK=1   # only for an incomplete installer journal
 make up CHECK=1
+make ai-up CHECK=1
+make ai-up INIT_KEY=1 CHECK=1   # only for explicit first enable
 make redeploy CHECK=1
 make restart SERVICE=api CHECK=1
 make down CHECK=1
@@ -1024,8 +1051,9 @@ profiles before running the common gate. `make bootstrap CHECK=1` and
 recovery guard, without applying it.
 
 CHECK=1 must be used with an explicitly supported target. It cannot create
-containers, pull/build images, prepare credentials, run migrations or perform
-a live smoke test. An unsupported goal is rejected, including mixed goals.
+containers, pull/build images, initialize credentials or journals, run migrations
+or perform a live smoke test. Backup/restore CHECK=1 reuses their read-only planners,
+which may query the running database or inspect backup archives without applying changes. An unsupported goal is rejected, including mixed goals.
 Normal deployment still runs the existing database, credential, AI and
 health/readiness gates. Static checks cannot prove ports, external service
 connectivity, live DNS or mount permissions; use the isolated
@@ -1033,7 +1061,6 @@ test-deployment-live / test-deployment-stack and make verify separately.
 
 ```bash
 make help
-make doctor
 make status
 make status FORMAT=json
 make logs SERVICE=api
@@ -1041,9 +1068,10 @@ make stats
 make stop SERVICE=worker-embedding
 make start SERVICE=worker-embedding
 make restart SERVICE=api
-make rebuild
 make redeploy
 ```
+
+`make help-advanced` lists component, deep diagnostic, compatibility and recovery targets. `install-plan`, `bootstrap-plan`, `backup-plan`, `restore-plan` and `ai-managed-key-init-existing` remain available to existing scripts; prefer the unified public commands in new operator instructions. `make ai-check` is a deep one-shot diagnostic which can build an image and create a temporary container, unlike static `make ai-up CHECK=1`.
 
 Start/stop and targeted restart select only existing long-running project
 services, never one-shot provisioning or migration services. Disabled semantic
@@ -1052,7 +1080,7 @@ rather than restarting a container with old settings. Rebuild and redeploy
 are whole-library operations and reject SERVICE. The previous
 whole-library restart behavior is retained. Rebuild builds images without
 restarting containers; redeploy rebuilds then uses the guarded down/up path,
-preserving data. Never use a different engine/context to manage the same
+preserving data. Git checkout/fetch is an explicit separate step. For a reviewed compatible fast-forward, use `git pull --ff-only`, `make redeploy`, `make verify`. A schema/cross-version upgrade instead requires backup/drain and `make upgrade UPGRADE_CONFIRM=1`. These update commands and restart reject nonzero import policies; a first import may be requested separately after startup. No YAML-to-existing-Registry synchronization is supported. Never use a different engine/context to manage the same
 installation. A failed deployment is not automatically rolled back or
 cleaned up; inspect status/logs and recover according to the existing guide.
 

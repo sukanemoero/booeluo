@@ -79,7 +79,7 @@ func (h *VectorHandler) handleBatch(ctx context.Context, t worker.Task, ref cont
 			return nil, err
 		}
 		var got [][]float32
-		_, err := h.o.Guard.Run(ctx, providerstep.CallSpec{Capability: jobs.CapabilityEmbedding, RequestClass: built[0].RequestClass, Profile: p, Routing: h.o.Routing, Upstream: h.o.Upstream, EstimatedUSD: h.o.Embedder.Estimate(items), InputDigest: providerstep.InputDigest(digests...), InputSummary: map[string]any{"items": len(items), "images": images, "image_bytes": imageBytes, "text_bytes": textBytes}, Purpose: built[0].Purpose, Price: h.o.Price, Bounds: h.o.Bounds, Task: t}, func(ctx context.Context) (provider.CallInfo, json.RawMessage, error) {
+		_, err := h.o.Guard.Run(ctx, providerstep.CallSpec{Capability: jobs.CapabilityEmbedding, RequestClass: built[0].RequestClass, Profile: p, Routing: h.o.Routing, Upstream: h.o.Upstream, EstimatedUSD: h.o.Embedder.Estimate(items), InputDigest: providerstep.InputDigest(digests...), InputSummary: map[string]any{"items": len(items), "images": images, "image_bytes": imageBytes, "text_bytes": textBytes}, Purpose: built[0].Purpose, Price: h.o.Price, Bounds: h.o.Bounds, Task: t, Transfer: h.o.Transfer, AssetIDs: []string{ref.AssetID}}, func(ctx context.Context) (provider.CallInfo, json.RawMessage, error) {
 			r, e := h.o.Embedder.Embed(ctx, provider.EmbedRequest{Items: items})
 			if e != nil {
 				return provider.CallInfo{}, nil, e

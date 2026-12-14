@@ -33,10 +33,14 @@ func usesAI(v string) bool { return len(jobs.SemanticBindings{}.Requires(v)) > 0
 // aiPlans lists the plans an upload may select with their availability,
 // decided exactly like POST /v1/uploads decides it (selectPlan).
 func (s *Server) aiPlans() []views.AIPlan {
+    ctx,cancel:=context.WithTimeout(context.Background(),s.opts.RequestTimeout);defer cancel()
+    return s.aiPlansContext(ctx)
+}
+func (s *Server) aiPlansContext(ctx context.Context)[]views.AIPlan{
 	out := make([]views.AIPlan, 0, len(jobs.UploadPlanVersions()))
 	for _, v := range jobs.UploadPlanVersions() {
 		p := views.AIPlan{Version: v, AI: usesAI(v), Available: true}
-		if _, e := s.selectPlan(map[string][]string{"plan": {v}}); e != nil {
+		if _, e := s.selectPlanContext(ctx,map[string][]string{"plan": {v}},"","",nil); e != nil {
 			p.Available, p.Reason = false, e.message
 		}
 		out = append(out, p)
@@ -84,7 +88,7 @@ func (s *Server) systemAI(w http.ResponseWriter, r *http.Request, _ *principal) 
 		}
 	}
 	st.GeneratedAt = s.opts.Now().UTC()
-	st.Plans = s.aiPlans()
+	st.Plans = s.aiPlansContext(r.Context())
 	st.DefaultPlan = s.defaultUploadPlan(st.Plans)
 	s.writeJSON(w, r, http.StatusOK, st)
 }

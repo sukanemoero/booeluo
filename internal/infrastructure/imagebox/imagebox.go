@@ -38,6 +38,7 @@ import (
 
 	"github.com/sukanemoero/booeluo/internal/core/attributes"
 	"github.com/sukanemoero/booeluo/internal/core/content"
+	"github.com/sukanemoero/booeluo/internal/core/relationships"
 	"github.com/sukanemoero/booeluo/internal/infrastructure/imaging"
 )
 
@@ -118,6 +119,7 @@ type Response struct {
 	Problem        *imaging.Problem        `json:"problem,omitempty"`
 	Structure      *imaging.Structure      `json:"structure,omitempty"`
 	Measurement    *attributes.Measurement `json:"measurement,omitempty"`
+	Fingerprint *relationships.Fingerprint `json:"fingerprint,omitempty"`
 	Preview        *Blob                   `json:"preview,omitempty"`
 	Derivatives    []Derivative            `json:"derivatives,omitempty"`
 	Isolation      Isolation               `json:"isolation"`

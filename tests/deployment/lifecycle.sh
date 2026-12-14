@@ -6,7 +6,7 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/booeluo-lifecycle-unit.XXXXXX")
 trap 'rm -rf -- "$work"' EXIT
 cd "$work"
 mkdir deploy secrets
-cp "$root/deploy/lifecycle.mk" "$root/deploy/lifecycle-guard.sh" "$root/deploy/secret-files.sh" "$root/deploy/deployment-check.mk" "$root/deploy/deployment-check.sh" "$root/deploy/lifecycle-control.sh" deploy/
+cp "$root/deploy/lifecycle.mk" "$root/deploy/lifecycle-guard.sh" "$root/deploy/secret-files.sh" "$root/deploy/deployment-check.mk" "$root/deploy/deployment-check.sh" "$root/deploy/lifecycle-control.sh" "$root/deploy/compose-model.sh" "$root/deploy/ai-managed-key-check.sh" "$root/deploy/install-lifecycle.sh" deploy/
 cp "$root/go.mod" "$root/go.sum" "$root/Dockerfile" .
 chmod 700 secrets
 for n in postgres_password postgres_migrator_password postgres_app_password nats_password api_admin_token api_client_token moebooru_service_api_key moebooru_owner_password; do
@@ -27,7 +27,8 @@ case "$*" in
   'volume ls --format {{.Name}}') printf '%s' "${FAKE_VOLUME_NAMES:-}" ;;
   'volume inspect '*) [[ "${FAKE_MISSING_VOLUME:-}" != "$3" ]] ;;
   'ps -a -q --filter '*|'volume ls -q --filter '*|'network ls -q --filter '*) [[ "${FAKE_INSPECT_ERROR:-0}" == 0 ]] || exit 125; printf '%s' "${FAKE_RESOURCES:-}" ;;
-  'compose down --timeout 60'|'compose stop --timeout 60 '*|'compose ps -a'|'compose logs '*|'compose exec -T '*) ;;
+  'compose stop --timeout 60 '*) [[ "${FAKE_STOP_FAIL:-0}" == 0 ]] ;;
+  'compose down --timeout 60'|'compose build '*|'compose ps -a'|'compose logs '*|'compose exec -T '*) ;;
   *) exit 99 ;;
 esac
 FAKE
@@ -40,15 +41,24 @@ RECORDED_PROFILES := $(shell if test -f state; then sed -n 's/^profiles=//p' sta
 COMPOSE_PROFILES := $(RECORDED_PROFILES)
 BOORU_DB_SERVER ?= postgres
 BOORU_COMPOSE = $(CONTAINER_ENGINE) compose
+COMPOSE = $(CONTAINER_ENGINE) compose
 SECRET_FILES = bash deploy/secret-files.sh
 CORE_REQUIRED_SECRETS = postgres_password postgres_migrator_password postgres_app_password nats_password
 DEPLOY_APP_SECRETS = api_admin_token api_client_token moebooru_service_api_key
 BOORU_SECRETS = moebooru_service_api_key moebooru_owner_password
 comma := ,
+IMPORT_AI ?= $(if $(filter install install-plan ai-up,$(MAKECMDGOALS)),auto,0)
+AI_CONFIG_HOST := $(CURDIR)/deploy/providers.yaml
+INSTALL_VERIFY_TIMEOUT := 0
+.PHONY: ai-import-source-check ai-managed-key-init ai-managed-key-check ai-status ai-require-file
+ai-import-source-check ai-managed-key-init ai-managed-key-check ai-status ai-require-file:
+	@printf 'target %s\n' '$@' >> "$$FAKE_LOG"
 .PHONY: bootstrap bootstrap-plan booru-plan application-secrets-init booru-secrets-init booru-image booru-provision core-up booru-up ingestion-up metadata-up ai-up bootstrap-check booru-image-check ingestion-check metadata-check
 bootstrap bootstrap-plan booru-plan application-secrets-init booru-secrets-init booru-image booru-provision core-up booru-up ingestion-up metadata-up ai-up bootstrap-check booru-image-check ingestion-check metadata-check:
 	@printf 'target %s\n' '$@' >> "$$FAKE_LOG"
+	@if [ '$@' = core-up ] || [ '$@' = ai-up ]; then printf 'import %s %s\n' '$@' '$(IMPORT_AI)' >> "$$FAKE_LOG"; fi
 	@test "$${FAKE_FAIL_TARGET:-}" != '$@'
+	@if [ '$@' = bootstrap ]; then printf 'version=1\nproject=booeluo-lifecycle-unit\nsecrets_dir=%s/secrets\npostgres_instances=1\nnats_instances=1\nprofiles=bundled-postgres,bundled-nats\n' '$(CURDIR)' >state; fi
 include deploy/lifecycle.mk
 include deploy/deployment-check.mk
 MAKE
@@ -60,10 +70,21 @@ ok() { : >log; mk "$@" >output 2>&1 || fail "unexpected failure: $*"; }
 bad() { : >log; if mk "$@" >output 2>&1; then fail "unexpected success: $*"; fi; }
 no_targets() { if grep -q '^target ' log; then fail 'a mutating target was reached'; fi; }
 seq_targets() { local want=$1; [[ $(sed -n 's/^target //p' log | paste -sd ' ' -) == "$want" ]] || fail 'incorrect target order'; }
+reset_fixture_install() { rm -f -- state state.install state.install.lock; }
 bad install
 no_targets
+ok install CHECK=1
+seq_targets 'bootstrap-plan booru-plan'
+[[ ! -e state && ! -e state.install && ! -e state.install.lock ]] || fail 'CHECK created installation state'
 ok install-plan
 seq_targets 'bootstrap-plan booru-plan'
+[[ ! -e odel ]] || fail 'Compose model escaped private temporary file'
+ok cleanup CHECK=1
+grep -Fxq 'Project: booeluo-lifecycle-unit' output || fail 'cleanup plan did not read the private Compose model'
+grep -Fxq 'Volume: booeluo-lifecycle-unit_staging (review ownership; protected)' output || fail 'cleanup plan omitted staging volume'
+[[ ! -e odel ]] || fail 'cleanup plan leaked Compose model into the working directory'
+no_targets
+! grep -Eq '^engine (compose (down|stop|rm)|volume rm)' log || fail 'cleanup plan changed resources'
 FAKE_RESOURCES=occupied bad install INSTALL_CONFIRM=1
 no_targets
 FAKE_INSPECT_ERROR=1 bad install INSTALL_CONFIRM=1
@@ -79,12 +100,66 @@ jq '.volumes.staging.name="some-other-library"' good-model > "$FAKE_MODEL"
 bad install INSTALL_CONFIRM=1
 no_targets
 cp good-model "$FAKE_MODEL"
+standard_key=/run/secrets/ai-managed/master.key
+ok install-plan AI_ON=true AI_MODE=managed AI_MASTER_KEY_PATH="$standard_key"
+grep -Fq 'will be initialized create-only' output || fail 'missing normal managed key plan'
+[[ ! -e secrets/ai-managed ]] || fail 'read-only plan created key directory'
+ok -j4 install INSTALL_CONFIRM=1 AI_ON=true AI_MODE=managed AI_MASTER_KEY_PATH="$standard_key"
+seq_targets 'bootstrap-plan booru-plan bootstrap application-secrets-init ai-managed-key-init ai-managed-key-check booru-secrets-init booru-image booru-provision core-up booru-up ingestion-up metadata-up ai-up ingestion-check metadata-check ai-status'
+[[ $(jq -r .phase state.install) == 10 ]] || fail 'install did not record verified completion'
+bad install RESUME=1 CHECK=1 AI_ON=true AI_MODE=managed AI_MASTER_KEY_PATH="$standard_key"
+reset_fixture_install
+mkdir -m 755 secrets/ai-managed
+printf 'invalid\n' >secrets/ai-managed/master.key
+chmod 444 secrets/ai-managed/master.key
+bad install-plan AI_ON=true AI_MODE=managed AI_MASTER_KEY_PATH="$standard_key"
+no_targets
+bad install INSTALL_CONFIRM=1 AI_ON=true AI_MODE=managed AI_MASTER_KEY_PATH="$standard_key"
+no_targets
+rm secrets/ai-managed/master.key
+rmdir secrets/ai-managed
+bad install-plan AI_ON=true AI_MODE=managed AI_MASTER_KEY_PATH=/custom/key
+no_targets
 ok -j4 install INSTALL_CONFIRM=1 AI_ON=true
-seq_targets 'bootstrap-plan booru-plan bootstrap application-secrets-init booru-secrets-init booru-image booru-provision core-up booru-up ingestion-up metadata-up ai-up'
+seq_targets 'bootstrap-plan booru-plan bootstrap application-secrets-init booru-secrets-init booru-image booru-provision core-up booru-up ingestion-up metadata-up ai-up ingestion-check metadata-check'
+reset_fixture_install
+bad install INSTALL_CONFIRM=1 IMPORT_AI=1 AI_ON=true AI_MODE=legacy
+no_targets
+bad install-plan IMPORT_AI=1 AI_ON=true AI_MODE=managed
+no_targets
+grep -Fq 'requires BOOELUO_AI_MASTER_KEY_FILE' output || fail 'missing master key path diagnostic'
+bad install INSTALL_CONFIRM=1 IMPORT_AI=1 AI_ON=true AI_MODE=managed
+no_targets
+printf 'version: 2\n' > deploy/providers.yaml
+ok install CHECK=1 AI_ON=true AI_MODE=managed AI_MASTER_KEY_PATH="$standard_key"
+seq_targets 'ai-import-source-check bootstrap-plan booru-plan'
+grep -Fq 'initial import=1' output || fail 'auto install did not select import'
+ok install CHECK=1 IMPORT_AI=0 AI_ON=true AI_MODE=managed AI_MASTER_KEY_PATH="$standard_key"
+seq_targets 'bootstrap-plan booru-plan'
+ok install INSTALL_CONFIRM=1 AI_ON=true AI_MODE=managed AI_MASTER_KEY_PATH="$standard_key"
+seq_targets 'ai-import-source-check bootstrap-plan booru-plan bootstrap application-secrets-init ai-managed-key-init ai-managed-key-check booru-secrets-init booru-image booru-provision core-up booru-up ingestion-up metadata-up ai-up ingestion-check metadata-check ai-status'
+grep -qx 'import core-up 0' log || fail 'import flag leaked into core startup'
+grep -qx 'import ai-up 1' log || fail 'import flag lost before AI startup'
+[[ $(jq -r .context.import state.install) == 1 ]] || fail 'journal did not record resolved import policy'
+rm deploy/providers.yaml
+reset_fixture_install
 FAKE_FAIL_TARGET=booru-up bad install INSTALL_CONFIRM=1 AI_ON=true
 seq_targets 'bootstrap-plan booru-plan bootstrap application-secrets-init booru-secrets-init booru-image booru-provision core-up booru-up'
+[[ $(jq -r .phase state.install) == 5 ]] || fail 'failed start did not retain phase'
 bad up
 no_targets
+bad install RESUME=1 CHECK=1 AI_ON=
+! grep -Eq '^target (bootstrap|booru-provision|core-up)$' log || fail 'mismatched resume mutated resources'
+FAKE_MISSING_VOLUME=booeluo-lifecycle-unit_staging bad install RESUME=1 CHECK=1 AI_ON=true
+grep -Fq 'never create a blank replacement' output || fail 'missing resume volume diagnostic'
+! grep -Eq '^target (bootstrap|booru-provision|core-up)$' log || fail 'missing volume resume mutated resources'
+journal_hash=$(sha256sum <state.install)
+ok install RESUME=1 CHECK=1 AI_ON=true
+[[ $(sha256sum <state.install) == "$journal_hash" ]] || fail 'resume CHECK changed journal'
+ok install RESUME=1 INSTALL_CONFIRM=1 AI_ON=true
+seq_targets 'bootstrap-check bootstrap-plan booru-plan core-up booru-up ingestion-up metadata-up ai-up ingestion-check metadata-check'
+[[ $(jq -r .phase state.install) == 10 ]] || fail 'resume did not complete'
+reset_fixture_install
 printf 'version=1\nproject=booeluo-lifecycle-unit\nsecrets_dir=%s/secrets\nprofiles=bundled-postgres,bundled-nats\n' "$PWD" > state
 bad install INSTALL_CONFIRM=1
 no_targets
@@ -96,6 +171,7 @@ bad up
 printf 'restored\n' >secrets/moebooru_owner_password; chmod 644 secrets/moebooru_owner_password
 ok up AI_ON=true
 seq_targets 'bootstrap-check booru-image-check core-up booru-up ingestion-up metadata-up ai-up'
+grep -qx 'import ai-up 0' log || fail 'ordinary up enabled automatic import'
 ok down
 [[ $(tail -n1 log) == 'engine compose down --timeout 60' ]] || fail 'down was not volume-preserving'
 ok status
@@ -107,8 +183,28 @@ ok verify AI_ON=true
 seq_targets 'ingestion-check metadata-check'
 bad upgrade
 no_targets
+# Reject explicit initial import during updates for the intended reason,
+# not merely because an invalid Make expansion makes the shell fail.
+for check in 0 1; do
+  for target in redeploy upgrade restart; do
+    bad "$target" CHECK="$check" UPGRADE_CONFIRM=1 IMPORT_AI=1
+    grep -Fq 'IMPORT_AI=1 is for initial install/up/ai-up, not rebuild/restart/upgrade.' output || fail 'missing import rejection diagnostic'
+    no_targets
+    [[ ! -s log ]] || fail 'import rejection reached engine operations'
+  done
+done
 ok upgrade UPGRADE_CONFIRM=1
 seq_targets 'bootstrap-check booru-image bootstrap-check booru-image-check core-up booru-up ingestion-up metadata-up'
+# The new migrate image must not run until all old roles have stopped.
+build_line=$(grep -n '^engine compose build ' log | cut -d: -f1)
+stop_line=$(grep -n '^engine compose stop --timeout 60 worker-ingestion ' log | cut -d: -f1)
+down_line=$(grep -n '^engine compose down --timeout 60$' log | cut -d: -f1)
+start_line=$(grep -n '^target core-up$' log | cut -d: -f1)
+[[ $build_line -lt $stop_line && $stop_line -lt $down_line && $down_line -lt $start_line ]] || fail 'upgrade did not quiesce old roles before startup'
+FAKE_STOP_FAIL=1 bad upgrade UPGRADE_CONFIRM=1
+! grep -q '^target core-up$' log || fail 'upgrade started new roles after stop failure'
+ok upgrade CHECK=1
+! grep -Eq '^engine compose (build|stop|down)' log || fail 'check-only upgrade changed the project'
 # Project mismatch cannot lead to a down/upgrade on another project.
 sed -i 's/project=booeluo-lifecycle-unit/project=other/' state
 bad down

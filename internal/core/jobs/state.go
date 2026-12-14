@@ -201,7 +201,7 @@ func AggregateOutcomes(steps []StepOutcome) State {
 	states := make([]State, len(steps))
 	for i, s := range steps {
 		states[i] = s.State
-		if s.Optional && optionalShortfall(s.State, s.Code) {
+		if s.State == StateCanceled && s.Code == CodeExactDuplicate || s.Optional && optionalShortfall(s.State, s.Code) {
 			states[i] = StateSucceeded
 		}
 	}

@@ -1075,11 +1075,27 @@ services:
         bind:
           create_host_path: false
           selinux: z
+      - type: bind
+        source: ./clamav/freshclam.conf
+        target: /etc/clamav/freshclam.conf
+        read_only: true
+        bind:
+          create_host_path: false
+          selinux: z
+      - type: bind
+        source: ./clamav/reload-after-update.sh
+        target: /etc/clamav/reload-after-update.sh
+        read_only: true
+        bind:
+          create_host_path: false
+          selinux: z
       - clamav-db:/var/lib/clamav
+    environment:
+      FRESHCLAM_CHECKS: "4"
     deploy:
       resources:
         limits:
-          memory: 3g
+          memory: 4g
           pids: 512
 
   worker-attributes:

@@ -431,7 +431,17 @@ var ErrLegacySpending = errors.New("earlier paid provider requests are not accou
 // spec.Opening: the operator's explicit statement of what was spent, which
 // becomes the opening balance. An Opening on an existing account must match
 // the one recorded at creation; it is never applied twice.
-func EnsureBudgetAccount(ctx context.Context, pool *pgxpool.Pool, id string, spec budget.AccountSpec) (created bool, err error) {
+func EnsureBudgetAccount(ctx context.Context, pool *pgxpool.Pool, id string, spec budget.AccountSpec) (bool, error) {
+	return ensureBudgetAccount(ctx, pool, id, spec, false)
+}
+
+// EnsureImportedBudgetAccount is create-only, including under concurrent
+// provisioning. Existing limits, balances and reservations are never changed.
+func EnsureImportedBudgetAccount(ctx context.Context, pool *pgxpool.Pool, id string, spec budget.AccountSpec) (bool, error) {
+	return ensureBudgetAccount(ctx, pool, id, spec, true)
+}
+
+func ensureBudgetAccount(ctx context.Context, pool *pgxpool.Pool, id string, spec budget.AccountSpec, createOnly bool) (created bool, err error) {
 	if !budget.ValidAccountID(id) {
 		return false, fmt.Errorf("%w: budget account id %q is invalid", jobs.ErrInvalidArgument, id)
 	}
@@ -495,6 +505,7 @@ func EnsureBudgetAccount(ctx context.Context, pool *pgxpool.Pool, id string, spe
 	case err != nil:
 		return false, fmt.Errorf("postgres: read budget account: %w", err)
 	default:
+		if createOnly { return false, nil }
 		if o := spec.Opening; o != nil && (importRef == nil || *importRef != o.Ref) {
 			return false, fmt.Errorf("%w: budget account %q already exists; an opening balance is applied only when an "+
 				"account is created (recorded import: %s)", jobs.ErrConflict, id, describeRef(importRef))

@@ -128,6 +128,11 @@ func (s *Server) jobDimensions(ctx context.Context, j jobs.Job, steps []jobs.Ste
 	if jobs.IsSemanticPlan(j.PlanVersion) {
 		semanticAI(d, steps, j.State.Terminal())
 	}
+	if rec!=nil&&rec.ExactReused {
+		d.AI="disabled"
+		d.AICapabilities=nil
+		d.Attributes=nil
+	}
 	if s.st.Security != nil {
 		v, err := s.st.Security.Latest(ctx, j.AssetID, j.AssetRevision)
 		switch {

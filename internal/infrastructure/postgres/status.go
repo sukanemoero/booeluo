@@ -46,6 +46,12 @@ func (s *JobStore) List(ctx context.Context, q jobs.JobListQuery) ([]jobs.Job, e
 	if q.State != "" {
 		where = append(where, "state = "+arg(string(q.State)))
 	}
+	if q.AssetID != "" {
+		where = append(where, "asset_id = "+arg(q.AssetID)+"::uuid")
+	}
+	if q.Revision != 0 {
+		where = append(where, "asset_revision = "+arg(q.Revision))
+	}
 	if q.After != nil {
 		where = append(where, fmt.Sprintf("(created_at, id) < (%s::timestamptz, %s::uuid)", arg(q.After.CreatedAt), arg(q.After.ID)))
 	}

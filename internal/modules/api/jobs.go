@@ -458,6 +458,10 @@ func (s *Server) getJob(w http.ResponseWriter, r *http.Request, p *principal) {
 		s.storeError(w, r, "get security", err)
 		return
 	}
+	if snap.Dimensions!=nil && stRec!=nil && stRec.Provenance==storage.ProvenanceDuplicate && !p.admin && !stRec.ExactReused{
+		// The shared upstream's duplicate status is not an owner-visible oracle.
+		v:="stored";snap.Dimensions.Ingestion=&v
+	}
 	s.executionSnapshot(r.Context(), &snap, j, steps)
 	s.writeJSON(w, r, http.StatusOK, snap)
 }
@@ -528,7 +532,7 @@ func onlyParams(q url.Values, allowed ...string) *apiError {
 func (s *Server) listJobs(w http.ResponseWriter, r *http.Request, p *principal) {
 	q, e := parseQuery(r)
 	if e == nil {
-		e = onlyParams(q, "limit", "cursor", "state")
+		e = onlyParams(q, "limit", "cursor", "state", "asset_id", "revision")
 	}
 	if e != nil {
 		s.writeError(w, r, e)
@@ -545,6 +549,21 @@ func (s *Server) listJobs(w http.ResponseWriter, r *http.Request, p *principal) 
 			return
 		}
 		lq.Limit = n
+	}
+	if q.Has("asset_id") {
+		lq.AssetID = strings.ToLower(q.Get("asset_id"))
+		if !uuidRe.MatchString(lq.AssetID) {
+			s.writeError(w, r, badRequest("invalid_parameter", "asset_id must be a UUID"))
+			return
+		}
+	}
+	if q.Has("revision") {
+		n, err := strconv.Atoi(q.Get("revision"))
+		if err != nil || n < 1 || n > maxRevision || lq.AssetID == "" {
+			s.writeError(w, r, badRequest("invalid_parameter", "revision requires asset_id and a positive 32-bit integer"))
+			return
+		}
+		lq.Revision = n
 	}
 	if q.Has("state") {
 		st := jobs.State(q.Get("state"))
@@ -592,6 +611,8 @@ func (s *Server) retryJob(w http.ResponseWriter, r *http.Request, p *principal) 
 	}
 	job, err := s.st.Jobs.Retry(r.Context(), j.ID)
 	switch {
+	case errors.Is(err, jobs.ErrContentRatingRefreshBusy):
+		s.writeError(w, r, errAnalysisInProgress)
 	case errors.Is(err, storage.ErrReconcileRequired):
 		// An uncertain or unresolved upload may already have created a
 		// post: a plain retry is refused; an admin reconciles instead.

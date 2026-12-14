@@ -46,6 +46,9 @@ const (
 // staged_upload input (the only input stored permanently), every other
 // plan (p0-embedding-v1) only to fixture and staged_mock inputs.
 func PlanAcceptsSource(planVersion string, t SourceType) bool {
+	if _, ok := ReprocessTarget(planVersion); ok {
+		return t == SourceStagedUpload
+	}
 	switch planVersion {
 	case P1StoragePlanVersion, P1StorageMetadataPlanVersion, P1MetadataRefreshPlanVersion, P2SemanticPlanVersion, P2SemanticV2PlanVersion,
 		P2SemanticV3PlanVersion, P2SemanticV3RefreshPlanVersion, P2RepresentationPlanVersion, P2RepresentationRefreshPlanVersion, P2FineGrainedPlanVersion, P2FineGrainedRefreshPlanVersion,
@@ -136,6 +139,8 @@ func PlanByVersion(v string) (Plan, error) {
 // Plan is a versioned execution plan: an ordered list of steps whose
 // dependencies name earlier steps (so the graph is acyclic).
 type Plan struct {
+	// ConfigurationRevision records a managed release. Zero preserves legacy plans.
+	ConfigurationRevision int64
 	Version string
 	Steps   []StepSpec
 }
@@ -155,6 +160,7 @@ func P0EmbeddingPlan() Plan {
 // Validate checks the plan version and steps (ValidateSteps, which also
 // enforces StepRequiresProfile, the rule the dispatch envelope applies).
 func (p Plan) Validate() error {
+	if p.ConfigurationRevision<0{return ErrInvalidArgument}
 	if !planVersionRe.MatchString(p.Version) {
 		return fmt.Errorf("%w: plan version %q must match %s", ErrInvalidArgument, p.Version, planVersionRe)
 	}
@@ -163,6 +169,7 @@ func (p Plan) Validate() error {
 
 // planDocument is the canonical JSON form persisted in jobs.plan.
 type planDocument struct {
+	ConfigurationRevision int64 `json:"configuration_revision,omitempty"`
 	Version string         `json:"version"`
 	Steps   []stepDocument `json:"steps"`
 }
@@ -195,7 +202,7 @@ func (p Plan) Document() (json.RawMessage, error) {
 	if err := p.Validate(); err != nil {
 		return nil, err
 	}
-	doc := planDocument{Version: p.Version, Steps: make([]stepDocument, len(p.Steps))}
+	doc := planDocument{ConfigurationRevision:p.ConfigurationRevision,Version: p.Version, Steps: make([]stepDocument, len(p.Steps))}
 	for i, s := range p.Steps {
 		deps := append([]string{}, s.DependsOn...)
 		sd := stepDocument{Name: s.Name, DependsOn: deps, ProfileID: s.ProfileID, MaxAttempts: s.MaxAttempts,
@@ -295,7 +302,7 @@ func ParseDocument(raw json.RawMessage) (Plan, error) {
 	if err := dec.Decode(&doc); err != nil {
 		return Plan{}, fmt.Errorf("%w: plan document: %v", ErrInvalidArgument, err)
 	}
-	p := Plan{Version: doc.Version, Steps: make([]StepSpec, len(doc.Steps))}
+	p := Plan{ConfigurationRevision:doc.ConfigurationRevision,Version: doc.Version, Steps: make([]StepSpec, len(doc.Steps))}
 	for i, sd := range doc.Steps {
 		st := StepSpec{Name: sd.Name, ProfileID: sd.ProfileID, MaxAttempts: sd.MaxAttempts,
 			Optional: sd.Optional, FanIn: sd.FanIn}
