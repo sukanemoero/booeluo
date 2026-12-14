@@ -23,8 +23,10 @@ endif
 define check-ai-import-mode
 $(if $(filter 1,$(IMPORT_AI)),@test '$(AI_ON):$(AI_MODE)' = 'true:managed' || { echo 'IMPORT_AI=1 requires enabled Managed AI (BOOELUO_AI_ENABLED=true, BOOELUO_AI_MODE=managed).' >&2; exit 1; })
 endef
+# Keep the diagnostic in a shell conditional: a literal comma inside a Make
+# if-function argument splits its branches even when shell-quoted.
 define reject-ai-import-update
-$(if $(filter 1,$(IMPORT_AI)),@echo 'IMPORT_AI=1 is for initial install/up/ai-up, not rebuild/restart/upgrade. Initialize separately with make ai-up IMPORT_AI=1.' >&2; exit 1)
+@if [ '$(IMPORT_AI)' = 1 ]; then echo 'IMPORT_AI=1 is for initial install/up/ai-up, not rebuild/restart/upgrade. Initialize separately with make ai-up IMPORT_AI=1.' >&2; exit 1; fi
 endef
 
 # env accepts the existing Compose prefix, including Booru's env assignments,

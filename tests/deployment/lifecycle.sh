@@ -126,12 +126,16 @@ ok verify AI_ON=true
 seq_targets 'ingestion-check metadata-check'
 bad upgrade
 no_targets
-bad redeploy IMPORT_AI=1
-no_targets
-bad upgrade UPGRADE_CONFIRM=1 IMPORT_AI=1
-no_targets
-bad restart IMPORT_AI=1
-no_targets
+# Reject explicit initial import during updates for the intended reason,
+# not merely because an invalid Make expansion makes the shell fail.
+for check in 0 1; do
+  for target in redeploy upgrade restart; do
+    bad "$target" CHECK="$check" UPGRADE_CONFIRM=1 IMPORT_AI=1
+    grep -Fq 'IMPORT_AI=1 is for initial install/up/ai-up, not rebuild/restart/upgrade.' output || fail 'missing import rejection diagnostic'
+    no_targets
+    [[ ! -s log ]] || fail 'import rejection reached engine operations'
+  done
+done
 ok upgrade UPGRADE_CONFIRM=1
 seq_targets 'bootstrap-check booru-image bootstrap-check booru-image-check core-up booru-up ingestion-up metadata-up'
 # The new migrate image must not run until all old roles have stopped.
