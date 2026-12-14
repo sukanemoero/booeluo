@@ -69,7 +69,7 @@ Three git-ignored files customize the Compose stack, and a fourth exists when AI
 
 | File (template) | Holds | Not for |
 |---|---|---|
-| `deploy/.env` ([deploy/.env.example](../deploy/.env.example)) | Compose-level knobs only: `BOOELUO_CONFIG_FILE`, `BOOELUO_IMAGE_TAG`, `BOOELUO_API_HOST_PORT`, `BOOELUO_POSTGRES_HOST_PORT`, `BOOELUO_BOORU_POSTGRES_HOST_PORT`, `BOOELUO_NATS_HOST_PORT`, `BOOELUO_FIXTURE_DIR`, `BOOELUO_FIXTURE_REF`, `BOOELUO_TLS_DIR`, `COMPOSE_PROFILES`, `BOOELUO_MIGRATE_CREATE_SCHEMA`, `BOOELUO_MIGRATE_POSTGRES_USER`, `BOOELUO_POSTGRES_ADMIN_USER`, `BOOELUO_POSTGRES_SCHEMA`, `BOOELUO_INGESTION_HEALTH_ADDRESS`, `BOOELUO_METADATA_HEALTH_ADDRESS`, and the AI switch `BOOELUO_AI_ENABLED`, `BOOELUO_AI_CONFIG_FILE`, `BOOELUO_AI_SECRETS_DIR` ([Deployment switch](#deployment-switch-deployenv)) | secrets, application settings |
+| `deploy/.env` ([deploy/.env.example](../deploy/.env.example)) | deployment/Compose knobs: `CONTAINER_ENGINE`, `BOOELUO_CONFIG_FILE`, `BOOELUO_IMAGE_TAG`, `BOOELUO_API_HOST_PORT`, `BOOELUO_POSTGRES_HOST_PORT`, `BOOELUO_BOORU_POSTGRES_HOST_PORT`, `BOOELUO_NATS_HOST_PORT`, `BOOELUO_FIXTURE_DIR`, `BOOELUO_FIXTURE_REF`, `BOOELUO_TLS_DIR`, `COMPOSE_PROFILES`, `BOOELUO_MIGRATE_CREATE_SCHEMA`, `BOOELUO_MIGRATE_POSTGRES_USER`, `BOOELUO_POSTGRES_ADMIN_USER`, `BOOELUO_POSTGRES_SCHEMA`, `BOOELUO_INGESTION_HEALTH_ADDRESS`, `BOOELUO_METADATA_HEALTH_ADDRESS`, and the AI switch `BOOELUO_AI_ENABLED`, `BOOELUO_AI_CONFIG_FILE`, `BOOELUO_AI_SECRETS_DIR` ([Deployment switch](#deployment-switch-deployenv)) | secrets, application settings |
 | `deploy/config/booeluo.local.yaml` ([booeluo.local.example.yaml](../deploy/config/booeluo.local.example.yaml)) | application settings (the YAML file of this page), selected with `BOOELUO_CONFIG_FILE=./config/booeluo.local.yaml` in `deploy/.env` | secret values |
 | `deploy/compose.override.yaml` ([compose.override.example.yaml](../deploy/compose.override.example.yaml)) | structural Compose changes: extra mounts (a secret directory, a TLS directory), extra environment of a service | settings that fit the two files above |
 | `deploy/config/providers.yaml` ([providers.example.yaml](../deploy/config/providers.example.yaml)), only with AI | the [AI provider file](#provider-file-version-2): connections, models, budget accounts | keys (they are files under `deploy/secrets/ai/`) |
@@ -1056,7 +1056,7 @@ The Makefile targets run the one-shot `migrate` image with the provider file mou
 Resolving a reservation has no Makefile target. Look up what the provider really charged (its dashboard or invoice; `0` when the request never ran) and run the `migrate` flags directly:
 
 ```bash
-ENGINE=${CONTAINER_ENGINE:-podman}
+ENGINE=$(make -s --no-print-directory container-engine) || exit 1
 "$ENGINE" compose -f deploy/compose.yaml -f deploy/compose.ai.yaml run --rm --no-deps migrate \
   -budget-resolve res-0123456789abcdef -actual-usd 0.0042 -note "provider activity page, 2026-12-08"
 ```
@@ -1287,7 +1287,7 @@ the API's Booru service key. See [deployment and verification](writeback.md).
 
 ## Local engine and mount compatibility
 
-`CONTAINER_ENGINE` selects `docker` or `podman` in the invoking shell. Make exports the same absolute `BOOELUO_SECRETS_DIR` to Compose that secret generation uses. Do not set this path only in `.env`. `BOOELUO_SELINUX_SUDO=1` explicitly permits sudo for targeted relabeling of managed secrets and built-in shared read-only bind sources only; default is 0. Bind paths must be dedicated to the installation; missing bind paths now fail rather than creating directories. Local override files remain the operator's responsibility. See [SELinux](operations.md#selinux).
+`CONTAINER_ENGINE` selects the host CLI for all Make-managed deployment operations. The precedence is Make command-line assignment (e.g. `make up CONTAINER_ENGINE=docker`), invoking shell, literal `CONTAINER_ENGINE=docker` or `CONTAINER_ENGINE=podman` in `deploy/.env`, then the historical Podman default. The Makefile exports the resolved CLI to child processes and recursive Make calls; `make -s container-engine` prints it without contacting a daemon. A missing/empty dotenv value uses the default; a nonempty unsupported dotenv value or an explicitly empty shell/command-line override fails. Existing explicit executable-path overrides remain supported. This does not choose an API socket or override Docker Context, `DOCKER_HOST`, or Podman connection settings, and does not detect or migrate engines. A raw `docker`/`podman` call does not read this Make setting; select the same CLI explicitly. Never switch an installed library between engines merely by changing this setting. Make exports the same absolute `BOOELUO_SECRETS_DIR` to Compose that secret generation uses. Do not set this path only in `.env`. `BOOELUO_SELINUX_SUDO=1` explicitly permits sudo for targeted relabeling of managed secrets and built-in shared read-only bind sources only; default is 0. Bind paths must be dedicated to the installation; missing bind paths now fail rather than creating directories. Local override files remain the operator's responsibility. See [SELinux](operations.md#selinux).
 
 ## Dynamic AI management (feature branch)
 

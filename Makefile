@@ -1,9 +1,8 @@
 # Reproducible developer commands for booeluo. Requires Go (see go.mod).
-# compose-* targets use Podman by default (`podman compose`, which delegates to
-# the installed compose provider). Use Docker with CONTAINER_ENGINE=docker.
+# Container engine: make command line > shell > deploy/.env > Podman.
+# Choose the engine that owns the library; never switch engines implicitly.
 
 GO               ?= go
-CONTAINER_ENGINE ?= podman
 # deploy/compose.override.yaml (git-ignored; template
 # deploy/compose.override.example.yaml) is added when it exists. Compose
 # explicitly reads deploy/.env (template deploy/.env.example); deploy/ is
@@ -24,6 +23,23 @@ hash := \#
 # $(call dotenv,NAME): the last NAME=value of $(DOTENV_FILE) without trailing
 # blanks, an inline comment or surrounding quotes; empty when absent.
 dotenv = $(if $(wildcard $(DOTENV_FILE)),$(shell sed -n 's/^$(1)=//p' '$(DOTENV_FILE)' | tail -n 1 | sed -e 's/[[:space:]]*$$//' -e 's/[[:space:]][[:space:]]*$(hash).*$$//' -e 's/^"\(.*\)"$$/\1/' -e "s/^'\(.*\)'\$$/\1/"))
+# Resolve the deployment CLI once; explicit shell/command-line values keep
+# their existing precedence (including custom executable paths for tests).
+# Dotenv accepts literal docker or podman, with an unset/empty value using
+# the historical Podman default. Export to keep recursive make consistent.
+ifeq ($(origin CONTAINER_ENGINE),undefined)
+CONTAINER_ENGINE := $(or $(call dotenv,CONTAINER_ENGINE),podman)
+ifneq ($(CONTAINER_ENGINE),docker)
+ifneq ($(CONTAINER_ENGINE),podman)
+$(error CONTAINER_ENGINE in $(DOTENV_FILE) must be docker or podman)
+endif
+endif
+endif
+ifeq ($(strip $(CONTAINER_ENGINE)),)
+$(error CONTAINER_ENGINE must not be empty)
+endif
+export CONTAINER_ENGINE
+
 AI_ENABLED := $(or $(BOOELUO_AI_ENABLED),$(call dotenv,BOOELUO_AI_ENABLED),false)
 ifneq ($(AI_ENABLED),true)
 ifneq ($(AI_ENABLED),false)
@@ -126,6 +142,11 @@ BOOTSTRAP = COMPOSE='$(CORE_COMPOSE)' CONTAINER_ENGINE='$(CONTAINER_ENGINE)' \
 
 all: check
 
+# Read the effective host CLI without invoking any container engine.
+.PHONY: container-engine
+container-engine:
+	@printf '%s\n' '$(CONTAINER_ENGINE)'
+
 # The read-only commands never compile tools, pull images, or initialize state.
 # Host Go is one way for developers to build the CLI in advance.
 .PHONY: booeluoctl config plan validate
@@ -162,6 +183,7 @@ test:
 # Host-only orchestration tests can run without a container engine or Go.
 .PHONY: test-deployment-unit test-deployment test-deployment-live test-deployment-stack deployment-prepare bootstrap-recover
 test-deployment-unit:
+	bash tests/deployment/container-engine.sh
 	bash tests/deployment/secret-files.sh
 	bash tests/deployment/ai-managed-key.sh
 	bash tests/deployment/bind-files.sh

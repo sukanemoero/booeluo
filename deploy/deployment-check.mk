@@ -78,7 +78,8 @@ help:
 	  '  reset CHECK=1 / cleanup CHECK=1 (destructive apply intentionally unavailable)' \
 	  '  status [FORMAT=json] / logs [SERVICE=name] / stats / verify' \
 	  '  CHECK=1: read-only validation and plan for supported mutating targets' \
-	  '  CONTAINER_ENGINE=podman|docker (use the engine that owns the deployment)'
+	  '  container-engine (print effective CLI without contacting it)' \
+	  '  CONTAINER_ENGINE=podman|docker (make argument > shell > deploy/.env > podman)'
 
 ifeq ($(CHECK),1)
 .PHONY: $(DEPLOY_CHECK_GOALS)

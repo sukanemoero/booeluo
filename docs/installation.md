@@ -17,11 +17,7 @@ git clone -b dev https://github.com/sukanemoero/booeluo.git
 cd booeluo
 ```
 
-Choose one engine for this deployment. Docker is recommended for the alpha: the pre-merge live deployment check passed with Docker, while rootless Podman failed bootstrap rerun/container-identity assertions. The Makefile still defaults to Podman. To use Docker, run the following in every new terminal before using Make:
-
-```bash
-export CONTAINER_ENGINE=docker
-```
+Choose one engine for this deployment. Docker is recommended for the alpha: the pre-merge live deployment check passed with Docker, while rootless Podman failed bootstrap rerun/container-identity assertions. The Makefile still defaults to Podman. Set `CONTAINER_ENGINE=docker` (or `CONTAINER_ENGINE=podman`) in the local `deploy/.env` after copying the template below. No repeated shell export is needed. A Make command-line assignment overrides the shell, which overrides `deploy/.env`.
 
 <a id="3-create-local-configuration-files"></a>
 <a id="step-2-choose-your-settings"></a>
@@ -33,13 +29,16 @@ cp -n deploy/.env.example deploy/.env
 cp -n deploy/config/booeluo.compose.yaml deploy/config/booeluo.local.yaml
 ```
 
+Edit `deploy/.env` and set `CONTAINER_ENGINE=docker` for a Docker deployment, or `CONTAINER_ENGINE=podman` for Podman. Preserve the engine already used by an existing installation. Unset any conflicting shell override (`unset CONTAINER_ENGINE`).
+
 Run the remaining commands from the repository root. Preserve existing local configuration. With rootless Podman, use a normal logged-in systemd user session rather than mixing rootless and sudo commands. Verify the selected engine before creating data. Use `make doctor` for a read-only diagnostic, or `make install CHECK=1` after configuring the deployment to validate the fresh-install plan. Deployment targets also run the mandatory preflight automatically. See [Deployment validation and lifecycle](operations.md#deployment-validation-and-lifecycle).
 
 ```bash
-${CONTAINER_ENGINE:-podman} info >/dev/null
-${CONTAINER_ENGINE:-podman} compose version
+ENGINE=$(make -s --no-print-directory container-engine) || exit 1
+"$ENGINE" info >/dev/null
+"$ENGINE" compose version
 # Docker only: verify the builder used by make booru-image.
-if [ "${CONTAINER_ENGINE:-podman}" = docker ]; then docker buildx version; fi
+if [ "$ENGINE" = docker ]; then docker buildx version; fi
 ```
 
 Do not switch an existing deployment from one engine to the other merely by changing this variable: their volumes and containers are separate. Use a verified backup/restore into a new project if migrating engines.
@@ -71,6 +70,8 @@ vi deploy/.env
 ```
 
 ```dotenv
+# Choose the engine for this installation (docker or podman).
+CONTAINER_ENGINE=docker
 BOOELUO_CONFIG_FILE=./config/booeluo.local.yaml
 
 # Published ports (loopback only)
@@ -523,7 +524,7 @@ Choose the counts for your deployment. Before applying the plan, verify the proj
 For a **new** project using the bundled PostgreSQL and NATS servers, a local Moebooru and the standard Compose files, these commands replace the granular bootstrap and service start steps below:
 
 ```bash
-export CONTAINER_ENGINE=docker
+# Use the engine already selected in deploy/.env (or an explicit override).
 make doctor
 make install-plan POSTGRES_INSTANCES=1 NATS_INSTANCES=1
 # Only after reviewing the plan (same environment, project and counts):
@@ -659,7 +660,7 @@ curl --fail-with-body -sS "$BASE_URL/v1/system/health" \
 The API readiness endpoint must succeed. In the system health response, verify that `api`, `coordinator`, `outbox`, `worker-embedding`, `worker-ingestion` and `worker-metadata` each have at least one ready instance. With AI enabled, also verify `worker-attributes` and `worker-vision`. Check that Moebooru and ClamAV are running and healthy using the selected engine:
 
 ```bash
-ENGINE=${CONTAINER_ENGINE:-podman}
+ENGINE=$(make -s --no-print-directory container-engine) || exit 1
 "$ENGINE" ps -a --filter name=booeluo
 ```
 

@@ -33,7 +33,7 @@ After finishing the [installation guide](installation.md), keep the same project
 ### Start an existing library
 
 ```bash
-# Docker users: export CONTAINER_ENGINE=docker
+# Use the engine selected in deploy/.env (or an explicit override).
 make compose-up
 make booru-up
 make ingestion-up
@@ -64,7 +64,7 @@ Back up local settings before editing them with `vi`. For Legacy provider-file/k
 For an API-only change, use the same Compose overlays as the running stack:
 
 ```bash
-ENGINE=${CONTAINER_ENGINE:-podman}
+ENGINE=$(make -s --no-print-directory container-engine) || exit 1
 compose_files=(-f deploy/compose.yaml)
 # If AI is enabled, add its overlay before the local override.
 # compose_files+=(-f deploy/compose.ai.yaml)
@@ -80,7 +80,7 @@ Use the same project and topology as the original installation. For database cre
 
 The install sequence (`make application-secrets-init`, `make bootstrap`, `make compose-up`, checks, `make compose-down`) is in [installation.md](installation.md#4-installation). Start new local infrastructure with `make bootstrap` first. `make compose-up` requires the selected infrastructure credentials; it does not generate database or broker passwords, and it refuses an unrecorded stopped local PostgreSQL rather than starting a migration against an unprovisioned server. For existing volumes, restore the original secrets and review the bootstrap plan, then provision missing roles explicitly if needed (see [Processing database roles](#processing-database-roles)).
 
-The `compose-*` targets use Podman by default (`podman compose`, which delegates to the installed compose provider). Set `CONTAINER_ENGINE=docker` to use Docker Compose. The compose provider must be Docker Compose v2.20.2 or later, because the Compose file uses `depends_on.required`.
+The `compose-*` and other Make deployment targets resolve the container CLI from the Make command line, then the shell, then `deploy/.env` (`CONTAINER_ENGINE=docker` or `CONTAINER_ENGINE=podman`), defaulting to Podman (`podman compose`, which delegates to the installed compose provider). Use `make -s container-engine` to see the effective CLI; keep using the engine that owns the deployment. Raw CLI commands still require the correct engine and connection. The compose provider must be Docker Compose v2.20.2 or later, because the Compose file uses `depends_on.required`.
 
 ### Complete library lifecycle
 
@@ -223,7 +223,7 @@ The automated tests in [tests/bootstrap](../tests/bootstrap) do the same: `go te
 Use [Stop without losing images](#stop-without-losing-images) for ordinary shutdown. A fresh checkout does not remove previously built images, named volumes or shell exports. Before reinstalling, run `make bootstrap-plan` and `make booru-plan`, inspect the selected project and the engine's container and volume lists, and check whether any old host overrides are still exported:
 
 ```bash
-ENGINE=${CONTAINER_ENGINE:-podman}
+ENGINE=$(make -s --no-print-directory container-engine) || exit 1
 "$ENGINE" ps -a
 "$ENGINE" volume ls
 env | cut -d= -f1 | grep -E '^(BOOELUO_|BOORU_|COMPOSE_|POSTGRES_INSTANCES$|NATS_INSTANCES$)'
@@ -449,7 +449,7 @@ Reading `make ai-status AI_STATUS_BUDGET_ONLY=1`:
 3. Record it:
 
    ```bash
-   ENGINE=${CONTAINER_ENGINE:-podman}
+   ENGINE=$(make -s --no-print-directory container-engine) || exit 1
    "$ENGINE" compose -f deploy/compose.yaml -f deploy/compose.ai.yaml run --rm --no-deps migrate \
      -budget-resolve res-0123456789abcdef -actual-usd 0.0042 -note "provider activity page, 2026-12-08"
    ```
@@ -970,7 +970,7 @@ If a container says `Permission denied`, inspect the actual host mount path,
 file permissions and security context without printing a secret:
 
 ```bash
-ENGINE=${CONTAINER_ENGINE:-podman}
+ENGINE=$(make -s --no-print-directory container-engine) || exit 1
 $ENGINE logs --tail 100 booeluo-postgres-1
 $ENGINE logs --tail 100 booeluo-nats-1
 $ENGINE inspect booeluo-nats-1 --format '{{json .Mounts}}'
@@ -994,7 +994,7 @@ Use this only for a failed **initial** bootstrap, with no state file and no
 active application workload. The `bootstrap-plan` must match the intended
 engine, project, counts, credentials and volume topology. Fix the original
 failure first (e.g. the SELinux label), and keep the original credentials.
-If Docker was selected, continue with `export CONTAINER_ENGINE=docker`.
+Continue with the same engine in `deploy/.env` or the explicit shell/Make override used for the initial bootstrap; do not change engines during recovery.
 
 ```bash
 make bootstrap-plan POSTGRES_INSTANCES=1 NATS_INSTANCES=1
