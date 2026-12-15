@@ -224,6 +224,7 @@ test-deployment-unit:
 	bash tests/deployment/ai-managed-key.sh
 	bash tests/deployment/bind-files.sh
 	bash tests/deployment/ingestion-start.sh
+	bash tests/deployment/sync-images.sh
 	bash tests/deployment/core-startup.sh
 	bash tests/deployment/runtime-startup.sh
 	bash tests/deployment/lifecycle.sh

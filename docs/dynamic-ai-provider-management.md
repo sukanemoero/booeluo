@@ -206,7 +206,7 @@ preflight checks the key before planned downtime.
 | `make up` | Complete recorded library: core, Booru, ingestion, metadata, optional AI; no import |
 | `make up IMPORT_AI=1` / `make ai-up IMPORT_AI=1` | Explicit initial v2 import after matching Managed roles start |
 | `make redeploy` | Rebuild/restart compatible recorded library without removing volumes |
-| `make upgrade UPGRADE_CONFIRM=1` | Reviewed cross-version upgrade after backup/drain |
+| `make sync CHECK=1` / `make sync SYNC_CONFIRM=1` | Reviewed pinned runtime-image sync and rebuild/cross-version update after backup/drain; no initial import |
 | `make ai-up INIT_KEY=1 CHECK=1` / `make ai-up INIT_KEY=1` | Explicit first enable on a complete recorded local library; apply verifies no credential authority/history before creating a missing standard key; preserves existing key and starts AI |
 | `make ai-up` | Targeted AI preflight, migration and recreation; auto first import if a source exists; never implicitly initializes a missing key |
 | `make ai-import-check` | Read-only check of the mounted source, credential authority, exact import plan and candidate compatibility on a compatible migrated database; no provider requests |
@@ -237,7 +237,7 @@ Static CHECK reports the import decision without querying the database or valida
 | Change | Supported operation |
 |---|---|
 | Compatible checked-out code/image change | Review and fetch Git separately, then `make redeploy` |
-| Cross-version/schema change | Verified backup, review migration/compatibility, drain/settle incompatible work, select new revision, `make upgrade UPGRADE_CONFIRM=1`, `make verify` |
+| Cross-version/schema change | Verified backup, review migration/compatibility, drain/settle incompatible work, select new revision, `make sync SYNC_CONFIRM=1`, `make verify` |
 | Static Managed destination policy or transport deployment setting | Edit selected deployment YAML, then `make ai-up` on compatible running library |
 | Managed Connection, Model, Profile, Strategy, defaults/bindings | Versioned Registry via admin UI/API; validate and activate exact candidate; rollback is a new release |
 | Managed provider credential | Existing exact-revision credential write/revoke with generation CAS |

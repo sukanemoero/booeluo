@@ -3,6 +3,7 @@
 # The old targets remain available for advanced topologies and recovery.
 LIBRARY_PROFILES = bundled-postgres,bundled-postgres-booru,bundled-nats,booru,ingestion,metadata,semantic,provision,booru-provision
 LIBRARY_COMPOSE = COMPOSE_PROFILES='$(LIBRARY_PROFILES)' $(BOORU_PROVISION_ENV) $(BOORU_COMPOSE)
+SYNC_IMAGES = bash deploy/sync-images.sh $(1) '$(CONTAINER_ENGINE)' '$(RECORDED_PROFILES)' -- env $(LIBRARY_COMPOSE)
 INSTALL_PG = $(or $(POSTGRES_INSTANCES),1)
 INSTALL_NATS = $(or $(NATS_INSTANCES),1)
 INSTALL_SERVER = $(if $(filter 2,$(INSTALL_PG)),postgres-booru,postgres)
@@ -101,7 +102,7 @@ library-start:
 	@$(MAKE) status
 	@echo 'library: startup complete; run make verify for feature dependencies and the separate upload acceptance test.'
 
-.PHONY: doctor install-plan install up down restart status logs verify upgrade
+.PHONY: doctor install-plan install up down restart status logs verify sync upgrade
 # Read-only diagnostics: no builds, pulls, secrets initialization or provider calls.
 doctor:
 	$(GATE_LIBRARY)
@@ -197,18 +198,25 @@ verify:
 	$(if $(and $(AI_ON),$(filter managed,$(AI_MODE))),@$(MAKE) ai-status)
 	@echo 'verify: selected role and feature probes passed; run end-to-end acceptance separately.'
 
-# Upgrade the checked-out revision only, after a verified backup. Build before
-# downtime, then stop ALL old roles before up can run the new migrate image.
-# No git pull, database-role provisioning, credential rotation or volume removal.
+# Synchronize the reviewed checkout and its exact upstream runtime image pins.
+# Pull/build before downtime; stop ALL old roles before new migrations.
+# No git pull, automatic pin changes, provisioning, rotation or volume removal.
 ifneq ($(CHECK),1)
-upgrade:
+sync:
 	$(reject-ai-import-update)
+	$(require-library-scope)
 	$(GATE_LIBRARY)
-	@test '$(UPGRADE_CONFIRM)' = 1 || { echo 'upgrade: take and verify a backup, review release notes, then set UPGRADE_CONFIRM=1' >&2; exit 1; }
+	@test '$(SYNC_CONFIRM)' = 1 || { echo 'sync: take and verify a backup, review release/image/migration notes and drain incompatible work, then set SYNC_CONFIRM=1' >&2; exit 1; }
 	@$(MAKE) library-existing
+	@$(call SYNC_IMAGES,pull)
 	@$(MAKE) rebuild
 	@$(MAKE) down
-	@$(MAKE) up
+	@$(MAKE) IMPORT_AI=0 up
+
+# Temporary backwards-compatible alias. New automation should use sync.
+upgrade:
+	@echo 'upgrade is deprecated; use make sync SYNC_CONFIRM=1' >&2
+	@$(MAKE) sync SYNC_CONFIRM='$(or $(SYNC_CONFIRM),$(UPGRADE_CONFIRM))'
 endif
 
 # Non-destructive lifecycle helpers; keep the original whole-library restart

@@ -6,7 +6,7 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/booeluo-lifecycle-unit.XXXXXX")
 trap 'rm -rf -- "$work"' EXIT
 cd "$work"
 mkdir deploy secrets
-cp "$root/deploy/lifecycle.mk" "$root/deploy/lifecycle-guard.sh" "$root/deploy/secret-files.sh" "$root/deploy/deployment-check.mk" "$root/deploy/deployment-check.sh" "$root/deploy/lifecycle-control.sh" "$root/deploy/compose-model.sh" "$root/deploy/ai-managed-key-check.sh" "$root/deploy/install-lifecycle.sh" deploy/
+cp "$root/deploy/lifecycle.mk" "$root/deploy/lifecycle-guard.sh" "$root/deploy/secret-files.sh" "$root/deploy/deployment-check.mk" "$root/deploy/deployment-check.sh" "$root/deploy/lifecycle-control.sh" "$root/deploy/compose-model.sh" "$root/deploy/sync-images.sh" "$root/deploy/ai-managed-key-check.sh" "$root/deploy/install-lifecycle.sh" deploy/
 cp "$root/go.mod" "$root/go.sum" "$root/Dockerfile" .
 chmod 700 secrets
 for n in postgres_password postgres_migrator_password postgres_app_password nats_password api_admin_token api_client_token moebooru_service_api_key moebooru_owner_password; do
@@ -27,6 +27,7 @@ case "$*" in
   'volume ls --format {{.Name}}') printf '%s' "${FAKE_VOLUME_NAMES:-}" ;;
   'volume inspect '*) [[ "${FAKE_MISSING_VOLUME:-}" != "$3" ]] ;;
   'ps -a -q --filter '*|'volume ls -q --filter '*|'network ls -q --filter '*) [[ "${FAKE_INSPECT_ERROR:-0}" == 0 ]] || exit 125; printf '%s' "${FAKE_RESOURCES:-}" ;;
+  'pull '*) [[ "${FAKE_PULL_FAIL:-0}" == 0 ]] ;;
   'compose stop --timeout 60 '*) [[ "${FAKE_STOP_FAIL:-0}" == 0 ]] ;;
   'compose down --timeout 60'|'compose build '*|'compose ps -a'|'compose logs '*|'compose exec -T '*) ;;
   *) exit 99 ;;
@@ -63,6 +64,14 @@ include deploy/lifecycle.mk
 include deploy/deployment-check.mk
 MAKE
 jq -n --arg root "$PWD" '{name:"booeluo-lifecycle-unit", services:{"moebooru-provision":{volumes:[{target:"/etc/booeluo/config.yaml",source:($root+"/deploy/moebooru/booeluo.booru.compose.yaml")}],environment:{MB_PROVISION_ADMIN_USER:"booeluo_processing"}},"db-provision":{environment:{PROVISION_HOST:"postgres",PROVISION_PORT:"5432",PROVISION_DATABASE:"booeluo_processing",PROVISION_ADMIN_USER:"booeluo_processing",PROVISION_ADOPT_OWNER:""}}},secrets:{booru_db_admin_password:{file:($root+"/secrets/postgres_password")}},volumes:{staging:{name:"booeluo-lifecycle-unit_staging"},"moebooru-data":{name:"booeluo-lifecycle-unit_moebooru-data"}}}' > "$FAKE_MODEL"
+# Upstream runtime pins in the fake effective model; local images are built.
+pin=$(printf 'a%.0s' {1..64})
+jq --arg pin "$pin" '.services += {
+  clamav:{image:("docker.io/clamav/clamav@sha256:"+$pin)},
+  postgres:{image:("docker.io/pgvector/pgvector@sha256:"+$pin)},
+  "postgres-booru":{image:("docker.io/pgvector/pgvector@sha256:"+$pin)},
+  nats:{image:("docker.io/library/nats@sha256:"+$pin)}}' "$FAKE_MODEL" >model-with-pins
+mv model-with-pins "$FAKE_MODEL"
 cp "$FAKE_MODEL" good-model
 mk() { make -s --no-print-directory "$@"; }
 fail() { echo "lifecycle: $*" >&2; cat log output >&2; exit 1; }
@@ -181,30 +190,45 @@ ok logs SERVICE=api LOG_TAIL=20
 bad logs SERVICE=--follow
 ok verify AI_ON=true
 seq_targets 'ingestion-check metadata-check'
-bad upgrade
+bad sync
 no_targets
-# Reject explicit initial import during updates for the intended reason,
-# not merely because an invalid Make expansion makes the shell fail.
+! grep -Eq '^engine (pull|compose (build|stop|down))' log || fail 'unconfirmed sync changed the project'
+bad sync SYNC_CONFIRM=1 SERVICE=clamav
+no_targets
+# Reject initial import on updates before any engine operation.
 for check in 0 1; do
-  for target in redeploy upgrade restart; do
-    bad "$target" CHECK="$check" UPGRADE_CONFIRM=1 IMPORT_AI=1
-    grep -Fq 'IMPORT_AI=1 is for initial install/up/ai-up, not rebuild/restart/upgrade.' output || fail 'missing import rejection diagnostic'
+  for target in redeploy sync upgrade restart; do
+    bad "$target" CHECK="$check" SYNC_CONFIRM=1 IMPORT_AI=1
+    grep -Fq 'IMPORT_AI=1 is for initial install/up/ai-up, not rebuild/restart/sync.' output || fail 'missing import rejection diagnostic'
     no_targets
     [[ ! -s log ]] || fail 'import rejection reached engine operations'
   done
 done
-ok upgrade UPGRADE_CONFIRM=1
+ok sync CHECK=1
+grep -Fq 'sync images: plan docker.io/clamav/clamav@sha256:' output || fail 'scanner omitted from sync plan'
+! grep -Eq '^engine (pull|compose (build|stop|down))' log || fail 'check-only sync changed the project'
+ok sync SYNC_CONFIRM=1
 seq_targets 'bootstrap-check booru-image bootstrap-check booru-image-check core-up booru-up ingestion-up metadata-up'
-# The new migrate image must not run until all old roles have stopped.
+# All pulls and builds finish before downtime, and no new migration runs until
+# all old roles have stopped.
+[[ $(grep -c '^engine pull ' log) == 3 ]] || fail 'expected three unique bundled image pulls'
+grep -q '^engine pull docker.io/clamav/clamav@sha256:' log || fail 'scanner image not pulled'
+pull_line=$(grep -n '^engine pull ' log | tail -n1 | cut -d: -f1)
 build_line=$(grep -n '^engine compose build ' log | cut -d: -f1)
 stop_line=$(grep -n '^engine compose stop --timeout 60 worker-ingestion ' log | cut -d: -f1)
 down_line=$(grep -n '^engine compose down --timeout 60$' log | cut -d: -f1)
 start_line=$(grep -n '^target core-up$' log | cut -d: -f1)
-[[ $build_line -lt $stop_line && $stop_line -lt $down_line && $down_line -lt $start_line ]] || fail 'upgrade did not quiesce old roles before startup'
-FAKE_STOP_FAIL=1 bad upgrade UPGRADE_CONFIRM=1
-! grep -q '^target core-up$' log || fail 'upgrade started new roles after stop failure'
+[[ $pull_line -lt $build_line && $build_line -lt $stop_line && $stop_line -lt $down_line && $down_line -lt $start_line ]] || fail 'sync did not pull/build before quiescing old roles'
+FAKE_PULL_FAIL=1 bad sync SYNC_CONFIRM=1
+! grep -Eq '^engine compose (build|stop|down)' log || fail 'sync stopped or rebuilt after pull failure'
+! grep -q '^target core-up$' log || fail 'sync started new roles after pull failure'
+FAKE_STOP_FAIL=1 bad sync SYNC_CONFIRM=1
+! grep -q '^target core-up$' log || fail 'sync started new roles after stop failure'
+ok upgrade UPGRADE_CONFIRM=1
+grep -Fq 'upgrade is deprecated' output || fail 'legacy alias did not explain replacement'
+grep -q '^engine pull docker.io/clamav/clamav@sha256:' log || fail 'legacy alias did not sync images'
 ok upgrade CHECK=1
-! grep -Eq '^engine compose (build|stop|down)' log || fail 'check-only upgrade changed the project'
+! grep -Eq '^engine (pull|compose (build|stop|down))' log || fail 'check-only legacy alias changed the project'
 # Project mismatch cannot lead to a down/upgrade on another project.
 sed -i 's/project=booeluo-lifecycle-unit/project=other/' state
 bad down

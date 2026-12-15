@@ -8,7 +8,7 @@ endif
 
 # Do not allow an unsupported goal to execute in check-only mode, including
 # combinations with otherwise valid deployment goals and implicit default goals.
-DEPLOY_CHECK_GOALS := bootstrap bootstrap-recover compose-up core-up compose-down core-stop-semantic ai-start-configured ai-up ai-recreate ai-down ingestion-up ingestion-down metadata-up metadata-down semantic-up semantic-down processing-db-provision booru-image booru-provision booru-up booru-down install up down restart upgrade start stop rebuild redeploy reset cleanup backup restore
+DEPLOY_CHECK_GOALS := bootstrap bootstrap-recover compose-up core-up compose-down core-stop-semantic ai-start-configured ai-up ai-recreate ai-down ingestion-up ingestion-down metadata-up metadata-down semantic-up semantic-down processing-db-provision booru-image booru-provision booru-up booru-down install up down restart sync upgrade start stop rebuild redeploy reset cleanup backup restore
 ifeq ($(CHECK),1)
 ifeq ($(strip $(MAKECMDGOALS)),)
 $(error CHECK=1 requires an explicit supported target; see make help)
@@ -45,7 +45,7 @@ endef
 # Keep the diagnostic in a shell conditional: a literal comma inside a Make
 # if-function argument splits its branches even when shell-quoted.
 define reject-ai-import-update
-@if [ '$(IMPORT_AI)' != 0 ]; then echo 'IMPORT_AI=$(IMPORT_AI) is for initial install/up/ai-up, not rebuild/restart/upgrade. Initialize separately with make ai-up.' >&2; exit 1; fi
+@if [ '$(IMPORT_AI)' != 0 ]; then echo 'IMPORT_AI=$(IMPORT_AI) is for initial install/up/ai-up, not rebuild/restart/sync. Initialize separately with make ai-up.' >&2; exit 1; fi
 endef
 
 # env accepts the existing Compose prefix, including Booru's env assignments,
@@ -90,7 +90,8 @@ help:
 	  '  make install RESUME=1 CHECK=1                review interrupted journaled installation' \
 	  '  make install RESUME=1 INSTALL_CONFIRM=1      resume and verify' \
 	  '  make up / down / restart / redeploy          ordinary library lifecycle' \
-	  '  make upgrade UPGRADE_CONFIRM=1               reviewed schema/version upgrade' \
+	  '  make sync CHECK=1                            review runtime image pins and update plan' \
+	  '  make sync SYNC_CONFIRM=1                     pull pinned images, rebuild, restart and migrate' \
 	  '  make status / logs SERVICE=api / verify      status, logs, dependency probes' \
 	  '  make ai-up / ai-down / ai-status             AI-only lifecycle' \
 	  '  make ai-up INIT_KEY=1                        first enable on installed library' \
@@ -198,9 +199,9 @@ backup restore:
 	@$(MAKE) CHECK=0 $@-plan
 	@echo 'CHECK ONLY: $@ not applied. Only the existing read-only backup/restore planner ran.'
 
-up upgrade redeploy:
+up sync upgrade redeploy:
 	$(if $(filter up,$@),$(check-ai-import-mode),$(reject-ai-import-update))
-	$(if $(filter redeploy,$@),$(require-library-scope))
+	$(if $(filter sync upgrade redeploy,$@),$(require-library-scope))
 	$(GATE_LIBRARY)
 	@$(MAKE) CHECK=0 library-existing-plan
 	$(if $(AI_ON),$(GATE_AI))
@@ -208,6 +209,7 @@ up upgrade redeploy:
 	$(if $(and $(AI_ON),$(filter legacy,$(AI_MODE))),@test -d '$(AI_SECRETS_HOST)' || { echo '[FAIL] AI-001 Provider key directory missing.' >&2; exit 1; })
 	$(if $(and $(filter up,$@),$(filter auto 1,$(IMPORT_AI))),@set -eu; $(resolve-ai-import); if [ "$$import" = 1 ]; then echo 'Initial import will check the actual active pointer after migrations; legacy source is needed only if active=0.'; fi)
 	$(if $(filter up,$@),@$(MAKE) CHECK=0 booru-image-check)
+	$(if $(filter sync upgrade,$@),@$(call SYNC_IMAGES,plan))
 	$(check-complete)
 
 down:
