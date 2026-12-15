@@ -966,6 +966,36 @@ long-form `bind.selinux: z` into only dedicated bind entries if needed. Direct
 Compose invocations bypass the Makefile preparation; prepare files first.
 For acceptance scripts with separately generated credentials, see Testing.
 
+After a host reboot, an engine's restart policy can start ClamAV before
+the host bind preparation has run. A scanner that failed to open
+`/etc/clamav/clamd.conf` or `/etc/clamav/freshclam.conf` can remain running but
+unhealthy even after the host labels have been repaired. This error alone
+does not distinguish access failure from invalid configuration; a reboot
+does not normally erase SELinux labels.
+
+`make up` (through `ingestion-up`) prepares the managed binds and secrets first.
+Label mismatches identify the host path, actual context and expected shared
+context. If the selected Compose project's single scanner is already
+running and unhealthy, or becomes unhealthy during a failed ingestion
+startup, the startup helper attempts one targeted
+`up --no-deps --force-recreate --wait` for ClamAV, then completes the normal
+ingestion startup. The named signature database volume, other services and
+credentials are not removed. Healthy scanners are not forcibly recreated;
+unrelated startup failures are not retried. Recovery failure returns
+nonzero, with no automatic loop or malware-scanning bypass. Custom mounts
+remain operator-managed. If explicit sudo authorization is required for
+the existing label preparation, use the same engine as the installation:
+
+```bash
+BOOELUO_SELINUX_SUDO=1 make up CONTAINER_ENGINE=docker
+make logs SERVICE=clamav CONTAINER_ENGINE=docker
+make verify CONTAINER_ENGINE=docker
+```
+
+Use the configured engine instead of Docker for a Podman installation.
+Inspect AVC records and actual file permissions if preparation or recovery
+fails; do not assume the scanner error proves SELinux was responsible.
+
 If a container says `Permission denied`, inspect the actual host mount path,
 file permissions and security context without printing a secret:
 

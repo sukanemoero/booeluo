@@ -223,6 +223,7 @@ test-deployment-unit:
 	bash tests/deployment/secret-files.sh
 	bash tests/deployment/ai-managed-key.sh
 	bash tests/deployment/bind-files.sh
+	bash tests/deployment/ingestion-start.sh
 	bash tests/deployment/core-startup.sh
 	bash tests/deployment/runtime-startup.sh
 	bash tests/deployment/lifecycle.sh
@@ -757,7 +758,7 @@ ingestion-up:
 	@test -s '$(SECRETS_DIR)/moebooru_service_api_key' || { echo "ingestion: $(SECRETS_DIR)/moebooru_service_api_key is missing (make booru-secrets-init, docs/booru.md)"; exit 1; }
 	@$(PREPARE_SERVICE_KEY)
 	@$(PREPARE_OPTIONAL_SECRETS)
-	COMPOSE_PROFILES='$(call BOORU_PROFILES,booru$(comma)ingestion)' $(BOORU_COMPOSE) up -d --build $(DEPLOY_WAIT) clamav worker-ingestion
+	COMPOSE_PROFILES='$(call BOORU_PROFILES,booru$(comma)ingestion)' bash deploy/ingestion-start.sh '$(DEPLOY_WAIT_TIMEOUT)' -- env $(BOORU_COMPOSE)
 endif
 
 # Process readiness intentionally tolerates scanner/Booru outages. This
