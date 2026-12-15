@@ -30,7 +30,7 @@ AI_STATUS=$(curl --fail-with-body -sS "$BASE_URL/v1/system/ai" \
   -H "Authorization: Bearer $TOKEN") && printf '%s\n' "$AI_STATUS" | jq
 ```
 
-For the recommended dev setup, AI must be enabled in `deploy/.env` and the v6 provider example configured. Check `enabled`, `default_plan` (expected `p2-semantic-v6`), `capabilities[].ready`, `capabilities[].blocked_code` and the v6 entry in `plans[].available`. A plan can be unavailable if a required capability or budget is missing; a ready capability does not prove endpoint credentials or model quality. Check `search.text_query` before text search. Use a storage-only plan if AI is disabled.
+For the recommended dev setup, AI must be enabled in `.env` and the v6 provider example configured. Check `enabled`, `default_plan` (expected `p2-semantic-v6`), `capabilities[].ready`, `capabilities[].blocked_code` and the v6 entry in `plans[].available`. A plan can be unavailable if a required capability or budget is missing; a ready capability does not prove endpoint credentials or model quality. Check `search.text_query` before text search. Use a storage-only plan if AI is disabled.
 
 ## Upload
 

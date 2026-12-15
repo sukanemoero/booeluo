@@ -34,7 +34,7 @@ pg_port=${DEPLOY_LIVE_PG_PORT:-55480}
 nats_port=${DEPLOY_LIVE_NATS_PORT:-54480}
 pg2_port=${DEPLOY_LIVE_BOORU_PG_PORT:-55481}
 # Exercise the actual distributed dotenv defaults while keeping all state isolated.
-cp deploy/.env.example "$work/compose.env"
+cp .env.example "$work/compose.env"
 cp deploy/config/booeluo.compose.yaml "$work/config.yaml"
 # Test fixtures only; no automatic writeback even if the default changes.
 printf '\nwriteback:\n  enabled: false\n' >> "$work/config.yaml"

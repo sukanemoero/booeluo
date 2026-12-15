@@ -241,6 +241,26 @@ esac
                 a = native.Native("podman", ["-f", str(base / "compose.yaml"), "config", "--quiet"])
                 self.assertEqual(a.project, "dotenv")
 
+    def test_repo_root_dotenv_ignores_deploy_dotenv(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            deploy = root / "deploy"
+            deploy.mkdir()
+            compose = deploy / "compose.yaml"
+            compose.write_text("name: base\nservices: {}\n")
+            (deploy / ".env").write_text("COMPOSE_PROJECT_NAME=ignored\n")
+            args = ["-f", str(compose), "config", "--quiet"]
+            with patch.dict(os.environ, {}, clear=True), patch.object(native, "__file__", str(deploy / "compose-native.py")):
+                a = native.Native("podman", args)
+                self.assertEqual(a.project, "base")
+                self.assertIn("/dev/null", a.prefix)
+                (root / ".env").write_text("COMPOSE_PROJECT_NAME=rootdot\n")
+                a = native.Native("podman", args)
+                self.assertEqual(a.project, "rootdot")
+                self.assertIn(str(root / ".env"), a.prefix)
+                a = native.Native("podman", ["--env-file", "/dev/null"] + args)
+                self.assertEqual(a.project, "base")
+
     def test_normal_down_never_removes_volumes(self):
         a = self.adapter()
         a.command = "down"

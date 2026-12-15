@@ -1,7 +1,7 @@
 # Local application settings for the Compose stack (template).
 #
 #   cp deploy/config/booeluo.local.example.yaml deploy/config/booeluo.local.yaml
-#   echo 'BOOELUO_CONFIG_FILE=./config/booeluo.local.yaml' >> deploy/.env
+#   echo 'BOOELUO_CONFIG_FILE=./config/booeluo.local.yaml' >> .env
 #
 # booeluo.local.yaml is git-ignored. It is mounted at /etc/booeluo/config.yaml
 # in every role container instead of booeluo.compose.yaml; start from this
@@ -300,7 +300,7 @@ attributes:
 #                  attributes.artifact_root); required by worker-vision and
 #                  worker-embedding (BOOELUO_PROVIDERS_ARTIFACT_ROOT)
 # Compose: leave this section as it is. With BOOELUO_AI_ENABLED=true in
-# deploy/.env the Makefile adds the overlay deploy/compose.ai.yaml, which
+# .env the Makefile adds the overlay deploy/compose.ai.yaml, which
 # mounts the provider file and the key directory and sets these four
 # settings through the environment. A version-2 provider file needs nothing
 # else: the paid-call budget is a ledger in PostgreSQL that migrate

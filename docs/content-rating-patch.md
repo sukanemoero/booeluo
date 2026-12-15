@@ -106,7 +106,7 @@ separate acceptance gates.
    Set a fresh `profiles.vision.id`, `analysis_version: v3` and
    `content_rating: true` as in the earlier configuration fragment. Leave
    transfer policy, upload security, and other profile settings unchanged.
-3. Enable `BOOELUO_AI_ENABLED=true` in `deploy/.env` and run `make ai-check`.
+3. Enable `BOOELUO_AI_ENABLED=true` in `.env` and run `make ai-check`.
    For a code upgrade, rebuild the full stack using the installation upgrade
    procedure (`make compose-up` plus the required storage/metadata services).
    For a configuration-only change on the same compatible binaries, use

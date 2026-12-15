@@ -1,24 +1,26 @@
 # Reproducible developer commands for booeluo. Requires Go (see go.mod).
-# Container engine: make command line > shell > deploy/.env > Podman.
+# Container engine: make command line > shell > .env > Podman.
 # Choose the engine that owns the library; never switch engines implicitly.
 
 GO               ?= go
 # deploy/compose.override.yaml (git-ignored; template
 # deploy/compose.override.example.yaml) is added when it exists. Compose
-# explicitly reads deploy/.env (template deploy/.env.example); deploy/ is
-# the project directory. A repository-root .env must not steer this stack.
+# explicitly reads the repository-root .env (template .env.example).
+# deploy/ remains the Compose project directory and relative path base.
+# The old deploy/.env is deliberately ignored, even when .env is absent.
 COMPOSE_OVERRIDE := $(wildcard deploy/compose.override.yaml)
 # Optional AI (provider-backed steps; deploy/compose.ai.yaml). The switch and
 # its two paths are read from the environment (or the make command line),
-# else from deploy/.env, which Compose reads itself:
+# else from .env, which Compose reads itself:
 #   BOOELUO_AI_ENABLED       true | false (default false)
 #   BOOELUO_AI_CONFIG_FILE   provider file (default ./config/providers.yaml)
 #   BOOELUO_AI_SECRETS_DIR   provider key directory (default <secrets dir>/ai)
 # Relative paths are relative to deploy/, as in Compose. When true, the
 # overlay is added to $(COMPOSE) (before a local override, which therefore
 # wins) and the profile `semantic` to compose-up / compose-down.
-# DOTENV_FILE exists for tests only: Compose always uses deploy/.env, if present.
-DOTENV_FILE ?= deploy/.env
+# DOTENV_FILE is an explicit test/isolation override; Make and Compose use
+# the same selected file (or /dev/null when it does not exist).
+DOTENV_FILE ?= .env
 hash := \#
 # $(call dotenv,NAME): the last NAME=value of $(DOTENV_FILE) without trailing
 # blanks, an inline comment or surrounding quotes; empty when absent.
@@ -74,7 +76,7 @@ AI_MODE := $(or $(BOOELUO_AI_MODE),$(call dotenv,BOOELUO_AI_MODE),legacy)
 ifeq ($(filter $(AI_MODE),legacy managed),)
 $(error BOOELUO_AI_MODE must be legacy or managed)
 endif
-# Initial import policy is invocation-local, never read from deploy/.env.
+# Initial import policy is invocation-local, never read from .env.
 # Only explicit install/ai-up default to auto. Internal and maintenance
 # invocations pass the policy explicitly where needed.
 IMPORT_AI ?= $(if $(filter 1,$(words $(MAKECMDGOALS))),$(if $(filter install install-plan ai-up,$(MAKECMDGOALS)),auto,0),0)
@@ -95,7 +97,7 @@ $(error INIT_KEY=1 is only supported with the single goal ai-up)
 endif
 endif
 AI_OVERLAY := $(if $(filter managed,$(AI_MODE)),deploy/compose.ai-managed.yaml,deploy/compose.ai.yaml)
-COMPOSE_ENV_FILE := $(if $(wildcard deploy/.env),deploy/.env,/dev/null)
+COMPOSE_ENV_FILE := $(if $(wildcard $(DOTENV_FILE)),$(DOTENV_FILE),/dev/null)
 COMPOSE          ?= $(COMPOSE_CLI) --env-file $(COMPOSE_ENV_FILE) -f deploy/compose.yaml $(if $(AI_ON),-f $(AI_OVERLAY) )$(if $(COMPOSE_OVERRIDE),-f $(COMPOSE_OVERRIDE))
 # Secret files (git-ignored). BOOELUO_SECRETS_DIR (absolute) selects another
 # directory, e.g. for a disposable test project; Compose reads the same
@@ -330,7 +332,7 @@ compose-config:
 	COMPOSE_PROFILES=bundled,booru,ingestion,metadata,semantic BOOELUO_SECRETS_DIR=/nonexistent/booeluo-secrets \
 	  BOOELUO_AI_CONFIG_FILE=/nonexistent/booeluo-providers.yaml BOOELUO_AI_SECRETS_DIR=/nonexistent/booeluo-ai-keys \
 	  $(COMPOSE) -f deploy/compose.ai.yaml -f deploy/compose.booru.yaml config --quiet
-	COMPOSE_PROFILES=bundled $(COMPOSE_CLI) --env-file deploy/.env.example -f deploy/compose.yaml \
+	COMPOSE_PROFILES=bundled $(COMPOSE_CLI) --env-file .env.example -f deploy/compose.yaml \
 	  -f deploy/compose.override.example.yaml config --quiet
 	COMPOSE_PROFILES=bundled BOOELUO_ACC_SECRETS_DIR=/nonexistent/booeluo-acc BOOELUO_ACC_PG_PORT=55450 \
 	  BOOELUO_ACC_NATS_PORT=54240 BOOELUO_ACC_NATS_MON_PORT=54241 BOOELUO_ACC_API_PORT=18090 \
@@ -423,7 +425,7 @@ else
 endif
 endif
 
-# Explicit recovery/maintenance path; command-line false overrides deploy/.env.
+# Explicit recovery/maintenance path; command-line false overrides .env.
 # Stop previous semantic workers before recreating API/embedding without AI.
 # Do not delete jobs, containers' volumes, provider files or budget state.
 ifneq ($(CHECK),1)
@@ -457,7 +459,7 @@ compose-down:
 endif
 
 # Optional AI (deploy/compose.ai.yaml; switch BOOELUO_AI_ENABLED, see the top
-# of this file and deploy/.env.example).
+# of this file and .env.example).
 #   make ai-check       build the current migrate image, validate the provider
 #                       file and print its non-secret summary (no database,
 #                       no key, no provider call). Works before AI is enabled.
@@ -488,7 +490,7 @@ endif
 # COMPOSE commands and any later compatibility overlays.
 AI_COMPOSE = $(if $(AI_ON),$(COMPOSE),$(if $(and $(COMPOSE_OVERRIDE),$(findstring -f $(COMPOSE_OVERRIDE),$(COMPOSE))),$(subst -f $(COMPOSE_OVERRIDE),-f $(AI_OVERLAY) -f $(COMPOSE_OVERRIDE),$(COMPOSE)),$(COMPOSE) -f $(AI_OVERLAY)))
 ifeq ($(AI_MODE),managed)
-AI_HOWTO = { echo "Managed AI is not enabled. Set BOOELUO_AI_ENABLED=true and BOOELUO_AI_MODE=managed in deploy/.env."; \
+AI_HOWTO = { echo "Managed AI is not enabled. Set BOOELUO_AI_ENABLED=true and BOOELUO_AI_MODE=managed in .env."; \
   echo "Review the destination policy and credential authority in docs/dynamic-ai-provider-management.md."; \
   echo "For initial YAML import, prepare the source and keys, then run make ai-up (existing running core); see docs/installation.md."; }
 else
@@ -496,7 +498,7 @@ AI_HOWTO = { echo "AI is not enabled (BOOELUO_AI_ENABLED=$(AI_ENABLED)). To enab
   echo "  1. cp deploy/config/providers.example.yaml deploy/config/providers.yaml   and edit it"; \
   echo "  2. put the provider API key in a file under $(AI_SECRETS_HOST)/ (make secrets-init creates the directory;"; \
   echo "     the file name is api_key_file of the provider file; mode 0644)"; \
-  echo "  3. set BOOELUO_AI_ENABLED=true in deploy/.env"; \
+  echo "  3. set BOOELUO_AI_ENABLED=true in .env"; \
   echo "  4. make ai-check, then follow docs/installation.md for a new library or docs/operations.md for an existing one"; }
 endif
 AI_NOTE = echo "ai: enabled (mode $(AI_MODE)); worker-attributes and worker-vision run with the profile semantic."; \
@@ -712,7 +714,7 @@ ifneq ($(CHECK),1)
 ai-down: ai-require-enabled
 	$(GATE_CORE)
 	@$(MAKE) core-up
-	@echo "ai: running core is now AI-disabled. Set BOOELUO_AI_ENABLED=false in deploy/.env to keep it disabled on the next compose-up."
+	@echo "ai: running core is now AI-disabled. Set BOOELUO_AI_ENABLED=false in .env to keep it disabled on the next compose-up."
 endif
 
 # Local infrastructure bootstrap (deploy/bootstrap.sh, docs/operations.md):
@@ -722,7 +724,7 @@ endif
 # plan is printed; bootstrap creates missing secrets (never rotates them),
 # starts only the selected PostgreSQL/NATS servers, waits until healthy and
 # records the topology in $(BOOTSTRAP_STATE). Precedence: make command line >
-# environment > recorded state > default; deploy/.env is not read for counts.
+# environment > recorded state > default; .env is not read for counts.
 # A count change against the recorded state or existing volumes is refused
 # unless BOOTSTRAP_TRANSITION=1 (no data is migrated or deleted).
 bootstrap-plan:

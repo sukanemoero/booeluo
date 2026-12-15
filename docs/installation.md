@@ -17,7 +17,7 @@ git clone -b dev https://github.com/sukanemoero/booeluo.git
 cd booeluo
 ```
 
-Choose one engine/provider pair for this deployment. The deployment CI matrix includes all three combinations. The Makefile defaults to Podman and `COMPOSE_PROVIDER=auto`. A Make command-line assignment overrides the shell, which overrides `deploy/.env`. No repeated shell export or change to global Podman configuration is required when the provider is selected explicitly.
+Choose one engine/provider pair for this deployment. The deployment CI matrix includes all three combinations. The Makefile defaults to Podman and `COMPOSE_PROVIDER=auto`. A Make command-line assignment overrides the shell, which overrides `.env`. No repeated shell export or change to global Podman configuration is required when the provider is selected explicitly.
 
 <a id="3-create-local-configuration-files"></a>
 <a id="step-2-choose-your-settings"></a>
@@ -25,11 +25,21 @@ Choose one engine/provider pair for this deployment. The deployment CI matrix in
 Create local configuration files:
 
 ```bash
-cp -n deploy/.env.example deploy/.env
+# Fresh installation only (for an existing library migrate its settings below).
+cp -n .env.example .env
 cp -n deploy/config/booeluo.compose.yaml deploy/config/booeluo.local.yaml
 ```
 
-Edit `deploy/.env` and select exactly one pair:
+For an existing library created before the dotenv move, preserve the original
+settings: from the repository root, use `cp -n deploy/.env .env` if the root
+file does not yet exist. If it already exists, review and merge settings
+manually. Make and the Compose adapter ignore `deploy/.env` unconditionally;
+there is no fallback, warning or conflict error. Do not recreate a library
+or switch its container engine because the old settings are no longer read.
+Only the dotenv location changes: relative bind paths still resolve against
+`deploy/`, and project names, volumes and secret paths are unchanged.
+
+Edit the root `.env` and select exactly one pair:
 
 | Engine | Provider | Local settings |
 |---|---|---|
@@ -77,7 +87,7 @@ Change only the settings relevant to your installation. The examples below are e
 
 | File | Purpose |
 |---|---|
-| `deploy/.env` | Deployment switches, published ports and configuration paths |
+| `.env` | Deployment switches, published ports and configuration paths |
 | `deploy/config/booeluo.local.yaml` | Application and service connections |
 | `deploy/config/providers.yaml` | AI connections, models and budgets |
 | `deploy/compose.override.yaml` | Optional custom container mounts |
@@ -86,7 +96,7 @@ Change only the settings relevant to your installation. The examples below are e
 ### Environment variables
 
 ```bash
-vi deploy/.env
+vi .env
 ```
 
 ```dotenv
@@ -106,11 +116,11 @@ BOOELUO_NATS_HOST_PORT=4222
 
 Choose AI settings in [AI configuration and lifecycle](#ai-providers). Existing `.env` files are preserved by `cp -n`.
 
-Relative Compose paths are resolved against `deploy/`. See [the environment template](../deploy/.env.example) for additional options. The invoking environment can override supported values in this file.
+Relative Compose paths are resolved against `deploy/`. See [the environment template](../.env.example) for additional options. The invoking environment can override supported values in this file.
 
 ### Secrets
 
-By default, credentials live in `deploy/secrets/`. To use another directory, export an absolute path before any Make command, in every terminal used for this deployment (do not set this variable only in `deploy/.env`):
+By default, credentials live in `deploy/secrets/`. To use another directory, export an absolute path before any Make command, in every terminal used for this deployment (do not set this variable only in `.env`):
 
 ```bash
 # Optional: export BOOELUO_SECRETS_DIR=/path/to/secrets
@@ -194,7 +204,7 @@ booru:
 ```bash
 vi "$SECRETS_DIR/moebooru_app_password"
 vi "$SECRETS_DIR/moebooru_owner_password"
-vi deploy/.env
+vi .env
 ```
 
 ```dotenv
@@ -236,7 +246,7 @@ Adjust existing keys without duplicating YAML sections. When increasing limits, 
 
 Skip custom TLS configuration for the default private, single-host API deployment. For AI provider certificates, see [Provider TLS](#provider-tls).
 
-To use your own API certificate, add the host directory to `deploy/.env`:
+To use your own API certificate, add the host directory to `.env`:
 
 ```dotenv
 BOOELUO_TLS_DIR=/path/to/tls
@@ -420,7 +430,7 @@ AI is an optional layer on top of the complete Processing and storage library. T
 | Managed, configured Registry | A versioned provider release is published; plan availability depends on the configured capabilities and live role readiness |
 | Legacy | Runtime reads the v2 provider YAML and key files directly; no Managed import |
 
-For intentional storage-only operation, set these values in `deploy/.env`:
+For intentional storage-only operation, set these values in `.env`:
 
 ~~~dotenv
 BOOELUO_AI_ENABLED=false
@@ -547,7 +557,7 @@ curl --fail-with-body -sS "$BASE_URL/v1/system/ai" \
 
 Confirm `enabled: true`, the required ready roles and the desired available plan in the capability report. A provider release does not guarantee all eleven capabilities or all semantic plans will be available. Use the actual backend report rather than a plan name alone.
 
-Only after `p2-semantic-v6` is reported available, optionally change the upload default in `deploy/.env`:
+Only after `p2-semantic-v6` is reported available, optionally change the upload default in `.env`:
 
 ~~~dotenv
 BOOELUO_API_UPLOADS_DEFAULT_PLAN=p2-semantic-v6

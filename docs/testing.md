@@ -249,7 +249,7 @@ DRILL_PREFIX=booeluo-drill DRILL_DIR=/tmp/booeluo-drill DRILL_PORT_BASE=58000 DR
 DRILL_POSTGRES_INSTANCES=1 ... tests/backup/drill.sh all   # Moebooru database on the shared server (default 2)
 ```
 
-All four `DRILL_*` variables are required (no default can reach a real installation); `DRILL_PREFIX` must start with `booeluo-`, `DRILL_DIR` must be absolute and outside the repository, and the drill uses 20 consecutive ports from `DRILL_PORT_BASE`. `DRILL_POISON_LOCAL_CONFIG=1` proves that a restore ignores a local `deploy/.env` and `deploy/compose.override.yaml`. `down` removes both projects and the drill directory. The P0 → P1 upgrade ([operations.md](operations.md#upgrading-from-p0)) has no script: it was exercised by hand on a disposable P0 install.
+All four `DRILL_*` variables are required (no default can reach a real installation); `DRILL_PREFIX` must start with `booeluo-`, `DRILL_DIR` must be absolute and outside the repository, and the drill uses 20 consecutive ports from `DRILL_PORT_BASE`. `DRILL_POISON_LOCAL_CONFIG=1` proves that a restore ignores a local `.env` and `deploy/compose.override.yaml`. `down` removes both projects and the drill directory. The P0 → P1 upgrade ([operations.md](operations.md#upgrading-from-p0)) has no script: it was exercised by hand on a disposable P0 install.
 
 ## Isolation rules
 

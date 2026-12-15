@@ -287,7 +287,7 @@ Not exercised: mTLS (client certificates) against real servers, the API listener
 
 ## P1 backup and restore drill
 
-Runner: [tests/backup/drill.sh](../tests/backup/drill.sh) ([testing.md](testing.md#backup-and-restore-drill)); procedure in [operations.md](operations.md#backup-and-restore). Source collection: stored, transformed, unresolved and pending uploads and a `p1-storage-v2` job with metadata version 2 (tag edit + refresh). Checks after restoring into a new project: tables, metadata versions and digests, `asset_metadata` states, `current_metadata_version`, storage/job/step/event state, posts, md5s and original sha256; refusals of tampered backups and bundles; restore ignores local `deploy/.env` and `compose.override.yaml` (`DRILL_POISON_LOCAL_CONFIG=1`); refresh to version 3 and new uploads on the restored stack.
+Runner: [tests/backup/drill.sh](../tests/backup/drill.sh) ([testing.md](testing.md#backup-and-restore-drill)); procedure in [operations.md](operations.md#backup-and-restore). Source collection: stored, transformed, unresolved and pending uploads and a `p1-storage-v2` job with metadata version 2 (tag edit + refresh). Checks after restoring into a new project: tables, metadata versions and digests, `asset_metadata` states, `current_metadata_version`, storage/job/step/event state, posts, md5s and original sha256; refusals of tampered backups and bundles; restore ignores local `.env` and `compose.override.yaml` (`DRILL_POISON_LOCAL_CONFIG=1`); refresh to version 3 and new uploads on the restored stack.
 
 | Variant | Earlier | Final run |
 |---|---|---|

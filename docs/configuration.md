@@ -20,7 +20,7 @@ For the normal installation, copy the environment and application templates as d
 
 | File | Purpose | Common changes |
 |---|---|---|
-| `deploy/.env` | Host-side choices | Published ports, chosen application YAML, TLS directory, the AI switch `BOOELUO_AI_ENABLED` |
+| `.env` | Host-side choices | Published ports, chosen application YAML, TLS directory, the AI switch `BOOELUO_AI_ENABLED` |
 | `deploy/config/booeluo.local.yaml` | Application settings | Login policy, storage limits, internal service connections |
 | `deploy/compose.override.yaml` | Optional container mounts | Certificates, extra secrets, advanced deployment or optional browser hosting |
 | `deploy/config/moebooru.local.yaml` | Optional native Booru configuration | External Moebooru database, selected with `BOOELUO_BOORU_CONFIG_FILE` |
@@ -32,7 +32,7 @@ For the normal installation, copy the environment and application templates as d
 
 ### Example: change the API port
 
-Open `deploy/.env` with `vi` and change `BOOELUO_API_HOST_PORT=8080` to `BOOELUO_API_HOST_PORT=8090`. Start or recreate the API with the same local configuration and use http://127.0.0.1:8090 (HTTPS if API TLS is configured). Do not change the internal API listen port or the database hostnames.
+Open `.env` with `vi` and change `BOOELUO_API_HOST_PORT=8080` to `BOOELUO_API_HOST_PORT=8090`. Start or recreate the API with the same local configuration and use http://127.0.0.1:8090 (HTTPS if API TLS is configured). Do not change the internal API listen port or the database hostnames.
 
 ### Example: allow administrator sign-in
 
@@ -50,7 +50,7 @@ Enabling AI does not by itself spend money or send an image anywhere: paid calls
 
 ### Root configuration preview
 
-The version-2 root configuration example ([configs/booeluo.v2.example.yaml](../configs/booeluo.v2.example.yaml)) is a preview for the read-only `booeluoctl config`, `validate` and `plan` commands (`make booeluoctl`, then `make config`, `make validate`, `make plan`). These commands install, start and change nothing, and no service reads that file: its `ai.enabled` key does not enable AI. The supported deployment path is `deploy/.env`, the application YAML under `deploy/config/` and, for AI, the provider file. See [ADR 0002](adr/0002-root-config-w1-slice.md).
+The version-2 root configuration example ([configs/booeluo.v2.example.yaml](../configs/booeluo.v2.example.yaml)) is a preview for the read-only `booeluoctl config`, `validate` and `plan` commands (`make booeluoctl`, then `make config`, `make validate`, `make plan`). These commands install, start and change nothing, and no service reads that file: its `ai.enabled` key does not enable AI. The supported deployment path is `.env`, the application YAML under `deploy/config/` and, for AI, the provider file. See [ADR 0002](adr/0002-root-config-w1-slice.md).
 
 The "version 2" of the root configuration preview and the `version: 2` of the [provider file](#provider-file-version-2) are unrelated numbers of two different files.
 
@@ -69,27 +69,50 @@ Three git-ignored files customize the Compose stack, and a fourth exists when AI
 
 | File (template) | Holds | Not for |
 |---|---|---|
-| `deploy/.env` ([deploy/.env.example](../deploy/.env.example)) | deployment/Compose knobs: `CONTAINER_ENGINE`, `BOOELUO_CONFIG_FILE`, `BOOELUO_IMAGE_TAG`, `BOOELUO_API_HOST_PORT`, `BOOELUO_POSTGRES_HOST_PORT`, `BOOELUO_BOORU_POSTGRES_HOST_PORT`, `BOOELUO_NATS_HOST_PORT`, `BOOELUO_FIXTURE_DIR`, `BOOELUO_FIXTURE_REF`, `BOOELUO_TLS_DIR`, `COMPOSE_PROFILES`, `BOOELUO_MIGRATE_CREATE_SCHEMA`, `BOOELUO_MIGRATE_POSTGRES_USER`, `BOOELUO_POSTGRES_ADMIN_USER`, `BOOELUO_POSTGRES_SCHEMA`, `BOOELUO_INGESTION_HEALTH_ADDRESS`, `BOOELUO_METADATA_HEALTH_ADDRESS`, and the AI switch `BOOELUO_AI_ENABLED`, `BOOELUO_AI_CONFIG_FILE`, `BOOELUO_AI_SECRETS_DIR` ([Deployment switch](#deployment-switch-deployenv)) | secrets, application settings |
-| `deploy/config/booeluo.local.yaml` ([booeluo.local.example.yaml](../deploy/config/booeluo.local.example.yaml)) | application settings (the YAML file of this page), selected with `BOOELUO_CONFIG_FILE=./config/booeluo.local.yaml` in `deploy/.env` | secret values |
+| `.env` ([.env.example](../.env.example)) | deployment/Compose knobs: `CONTAINER_ENGINE`, `BOOELUO_CONFIG_FILE`, `BOOELUO_IMAGE_TAG`, `BOOELUO_API_HOST_PORT`, `BOOELUO_POSTGRES_HOST_PORT`, `BOOELUO_BOORU_POSTGRES_HOST_PORT`, `BOOELUO_NATS_HOST_PORT`, `BOOELUO_FIXTURE_DIR`, `BOOELUO_FIXTURE_REF`, `BOOELUO_TLS_DIR`, `COMPOSE_PROFILES`, `BOOELUO_MIGRATE_CREATE_SCHEMA`, `BOOELUO_MIGRATE_POSTGRES_USER`, `BOOELUO_POSTGRES_ADMIN_USER`, `BOOELUO_POSTGRES_SCHEMA`, `BOOELUO_INGESTION_HEALTH_ADDRESS`, `BOOELUO_METADATA_HEALTH_ADDRESS`, and the AI switch `BOOELUO_AI_ENABLED`, `BOOELUO_AI_CONFIG_FILE`, `BOOELUO_AI_SECRETS_DIR` ([Deployment switch](#deployment-switch-env)) | secrets, application settings |
+| `deploy/config/booeluo.local.yaml` ([booeluo.local.example.yaml](../deploy/config/booeluo.local.example.yaml)) | application settings (the YAML file of this page), selected with `BOOELUO_CONFIG_FILE=./config/booeluo.local.yaml` in `.env` | secret values |
 | `deploy/compose.override.yaml` ([compose.override.example.yaml](../deploy/compose.override.example.yaml)) | structural Compose changes: extra mounts (a secret directory, a TLS directory), extra environment of a service | settings that fit the two files above |
 | `deploy/config/providers.yaml` ([providers.example.yaml](../deploy/config/providers.example.yaml)), only with AI | the [AI provider file](#provider-file-version-2): connections, models, budget accounts | keys (they are files under `deploy/secrets/ai/`) |
 
-Compose reads `deploy/.env` by itself because `deploy/` is the project directory of `-f deploy/compose.yaml`; relative paths in it resolve against `deploy/`. The Makefile adds `-f deploy/compose.ai.yaml` when `BOOELUO_AI_ENABLED=true` and then `-f deploy/compose.override.yaml` when the file exists (the override comes last and therefore wins); direct `podman compose` / `docker compose` calls must pass it explicitly. The acceptance runner (`tests/acceptance/stack.sh`) ignores `deploy/.env`.
+The repository-root `.env` is the sole default deployment dotenv. The
+Makefile explicitly passes `--env-file .env` to Compose (or
+`--env-file /dev/null` if the root file is missing). The repository's
+Compose adapter follows the same rule. The old `deploy/.env` is ignored
+even when the root file is absent. Relative bind paths still resolve
+against `deploy/`, the project directory of `-f deploy/compose.yaml`.
+The Makefile adds the selected AI overlay when `BOOELUO_AI_ENABLED=true`
+and then `-f deploy/compose.override.yaml` when the file exists (the
+override comes last and therefore wins). For raw Compose commands run
+from the repository root and explicitly pass `--env-file .env` (or
+`--env-file /dev/null` if missing), plus the required overlays. Do not
+rely on the raw provider's implicit dotenv discovery. The isolated
+acceptance runner (`tests/acceptance/stack.sh`) and restore runtime
+deliberately use explicit private empty files instead.
+
+The base and Booru Compose files define 17 unique services: 13 long-running
+roles/infrastructure services (including the optional second PostgreSQL
+server and optional AI workers) and 4 one-shot services. Sixteen have
+environment-variable-backed settings; ClamAV has fixed image/configuration
+and signature storage. The dotenv is a host interpolation/selection input,
+not a file mounted into all containers. Each service receives only its
+declared environment, mounted configuration and authorized secret files.
+`CONTAINER_ENGINE` and `COMPOSE_PROVIDER` are host deployment settings,
+not application credentials.
 
 Override merge rules ([Compose merge reference](https://docs.docker.com/reference/compose-file/merge/)): mappings such as `environment:` merge key by key; `volumes:` and `secrets:` entries merge by container target (same target replaces, others are appended) and `ports:` by host IP, published port, target and protocol; other lists are appended. To replace a whole list, tag it with `!override` (`!reset` removes it). Both tags need Docker Compose v2.24.4 or later as the provider (it bundles compose-go v2.0.0-rc.3, which introduced `!override`).
 
 Precedence, highest first:
 
 1. variables of the invoking shell (Compose interpolation and the `BOOELUO_*` pass-through variables),
-2. `deploy/.env`,
+2. `.env`,
 3. the YAML configuration file,
 4. built-in defaults.
 
 Within the application configuration (items 1 to 3), a role's `<module>.postgres` settings and `BOOELUO_<MODULE>_POSTGRES_*` variables outrank the top-level `postgres` settings and `BOOELUO_POSTGRES_*` variables; see [Module overrides](#module-overrides-modulepostgres).
 
-For AI the same order applies in two steps: on the host, `BOOELUO_AI_ENABLED`, `BOOELUO_AI_CONFIG_FILE` and `BOOELUO_AI_SECRETS_DIR` are taken from the shell first and from `deploy/.env` second; in the containers, the overlay sets `BOOELUO_PROVIDERS_*` variables, which override the `providers` section of the mounted YAML file. The provider file itself has no environment overrides: what it says is what is used.
+For AI the same order applies in two steps: on the host, `BOOELUO_AI_ENABLED`, `BOOELUO_AI_CONFIG_FILE` and `BOOELUO_AI_SECRETS_DIR` are taken from the shell first and from `.env` second; in the containers, the overlay sets `BOOELUO_PROVIDERS_*` variables, which override the `providers` section of the mounted YAML file. The provider file itself has no environment overrides: what it says is what is used.
 
-Within one secret setting a file always wins over a direct value (see below). A Makefile variable given on the command line (`make compose-up COMPOSE_PROFILES=`) is an environment variable of the compose process and therefore beats `deploy/.env`; note that the Makefile sets `COMPOSE_PROFILES=bundled` by default.
+Within one secret setting a file always wins over a direct value (see below). A Makefile variable given on the command line (`make compose-up COMPOSE_PROFILES=`) is an environment variable of the compose process and therefore beats `.env`; note that the Makefile sets `COMPOSE_PROFILES=bundled` by default.
 
 ## Secrets
 
@@ -131,7 +154,7 @@ A role's `<module>.postgres` block takes precedence over all of these per settin
 
 A key present in the YAML file counts as explicit even when it equals the default (`port: 5432`).
 
-> **Compose:** the default stack sets these settings explicitly, so mounting a directory alone does not change the connection. [deploy/config/booeluo.compose.yaml](../deploy/config/booeluo.compose.yaml) sets `postgres.host`, `port`, `database` and `user`, and `deploy/compose.yaml` sets `BOOELUO_POSTGRES_PASSWORD_FILE` to the Compose secret. To take the connection from the directory, (1) use a local configuration without those four keys (copy [booeluo.local.example.yaml](../deploy/config/booeluo.local.example.yaml) to `deploy/config/booeluo.local.yaml`, delete them, and select it with `BOOELUO_CONFIG_FILE=./config/booeluo.local.yaml` in `deploy/.env`) or set `BOOELUO_POSTGRES_HOST`/`_PORT`/`_DATABASE`/`_USER` to the directory's values, and (2) point `BOOELUO_POSTGRES_PASSWORD_FILE` at the directory's `password` file in the override, as [compose.override.example.yaml](../deploy/compose.override.example.yaml) does. Any `BOOELUO_POSTGRES_HOST`/`_PORT`/`_DATABASE`/`_USER` in your shell or `deploy/.env` is passed through and wins too.
+> **Compose:** the default stack sets these settings explicitly, so mounting a directory alone does not change the connection. [deploy/config/booeluo.compose.yaml](../deploy/config/booeluo.compose.yaml) sets `postgres.host`, `port`, `database` and `user`, and `deploy/compose.yaml` sets `BOOELUO_POSTGRES_PASSWORD_FILE` to the Compose secret. To take the connection from the directory, (1) use a local configuration without those four keys (copy [booeluo.local.example.yaml](../deploy/config/booeluo.local.example.yaml) to `deploy/config/booeluo.local.yaml`, delete them, and select it with `BOOELUO_CONFIG_FILE=./config/booeluo.local.yaml` in `.env`) or set `BOOELUO_POSTGRES_HOST`/`_PORT`/`_DATABASE`/`_USER` to the directory's values, and (2) point `BOOELUO_POSTGRES_PASSWORD_FILE` at the directory's `password` file in the override, as [compose.override.example.yaml](../deploy/compose.override.example.yaml) does. Any `BOOELUO_POSTGRES_HOST`/`_PORT`/`_DATABASE`/`_USER` in your shell or `.env` is passed through and wins too.
 
 **TLS directory** (`postgres.tls_dir`, `nats.tls.dir`, `api.tls.dir`): the keys of a `kubernetes.io/tls` Secret, `tls.crt` and `tls.key` ([Kubernetes TLS Secrets](https://kubernetes.io/docs/concepts/configuration/secret/#tls-secrets)), plus `ca.crt` as used by cert-manager and CloudNativePG CA secrets. Each key is optional and is resolved per item: the directory must contain at least one key the setting uses, and certificate and key must be present together in the final result, so a directory with only `tls.crt` is fine when `key_file` (or the inline key) supplies the key. The api uses only `tls.crt` and `tls.key`; a directory with only `ca.crt` is rejected for the api with a clear error. Per item, the `*_file` setting wins over the directory key, which wins over inline PEM.
 
@@ -528,7 +551,7 @@ Behavior of the client (verified against the pinned Moebooru revision):
 
 ### `providers` (api, worker-vision, worker-embedding, migrate)
 
-Tells a role whether AI is enabled and where the provider file is. In Compose, leave the section as it is in the YAML file: the AI overlay sets it through the environment ([Deployment switch](#deployment-switch-deployenv)). Set it by hand only for a role started outside Compose. Every other role ignores the section.
+Tells a role whether AI is enabled and where the provider file is. In Compose, leave the section as it is in the YAML file: the AI overlay sets it through the environment ([Deployment switch](#deployment-switch-env)). Set it by hand only for a role started outside Compose. Every other role ignores the section.
 
 | Key | Environment | Default | Allowed |
 |---|---|---|---|
@@ -576,13 +599,13 @@ Three layers are involved, and each has one job:
 
 | Layer | File | Job |
 |---|---|---|
-| Deployment switch | `deploy/.env` | turns the AI overlay on and says where the provider file and the key directory are on the host |
+| Deployment switch | `.env` | turns the AI overlay on and says where the provider file and the key directory are on the host |
 | Application setting | the `providers` section, set through the environment by the overlay | tells each service whether AI is enabled and where the provider file and key directory are inside the container |
 | Provider file | `deploy/config/providers.yaml` | connections, models, routing and budget accounts. It never holds a key. |
 
 Verification status: this configuration path was verified with mock providers and disposable infrastructure only. No live call to a paid provider was made for it ([acceptance.md](acceptance.md#ai-provider-configuration-2026-12-08)).
 
-### Deployment switch (`deploy/.env`)
+### Deployment switch (`.env`)
 
 | Variable | Default | Meaning |
 |---|---|---|
@@ -590,7 +613,7 @@ Verification status: this configuration path was verified with mock providers an
 | `BOOELUO_AI_CONFIG_FILE` | `./config/providers.yaml` | host path of the provider file; a relative path is relative to `deploy/` |
 | `BOOELUO_AI_SECRETS_DIR` | `<secrets directory>/ai`, normally `deploy/secrets/ai` | host directory of the provider key files |
 
-The Makefile reads the three variables from the environment (or the `make` command line) first, then from `deploy/.env`.
+The Makefile reads the three variables from the environment (or the `make` command line) first, then from `.env`.
 
 What the overlay does when the switch is on:
 
@@ -628,7 +651,7 @@ chmod 644 deploy/config/providers.yaml "$AI_SECRETS_DIR/openrouter_api_key"
 make ai-check
 ```
 
-Review the budget, model availability, price snapshots and routing restrictions before enabling `BOOELUO_AI_ENABLED=true` and setting `BOOELUO_API_UPLOADS_DEFAULT_PLAN=p2-semantic-v6` in `deploy/.env`. The offline check must report a valid registry, the independent rating profile, the visual space and all five derived spaces; its plan summary currently stops at v5. Confirm v6 availability and the default using authenticated `GET /v1/system/ai` after startup. Align worker deadlines with the example's 5m provider timeout. See [Content rating](content-rating-patch.md), [Vision completion limits](vision-auto-completion.md), [Conditional preprocessing](conditional-analysis-preprocessing.md) and [AI reliability](ai-reliability-patch-series.md) for the latest configuration contracts. Verify upstream capabilities separately. No provider key is stored in the YAML. Follow [Installation](installation.md#4-installation) for a new stack or [AI services](operations.md#ai-services) for an existing one.
+Review the budget, model availability, price snapshots and routing restrictions before enabling `BOOELUO_AI_ENABLED=true` and setting `BOOELUO_API_UPLOADS_DEFAULT_PLAN=p2-semantic-v6` in `.env`. The offline check must report a valid registry, the independent rating profile, the visual space and all five derived spaces; its plan summary currently stops at v5. Confirm v6 availability and the default using authenticated `GET /v1/system/ai` after startup. Align worker deadlines with the example's 5m provider timeout. See [Content rating](content-rating-patch.md), [Vision completion limits](vision-auto-completion.md), [Conditional preprocessing](conditional-analysis-preprocessing.md) and [AI reliability](ai-reliability-patch-series.md) for the latest configuration contracts. Verify upstream capabilities separately. No provider key is stored in the YAML. Follow [Installation](installation.md#4-installation) for a new stack or [AI services](operations.md#ai-services) for an existing one.
 
 #### Mixed-provider example
 
@@ -1057,7 +1080,7 @@ Resolving a reservation has no Makefile target. Look up what the provider really
 
 ```bash
 ENGINE=$(make -s --no-print-directory container-engine) || exit 1
-"$ENGINE" compose -f deploy/compose.yaml -f deploy/compose.ai.yaml run --rm --no-deps migrate \
+"$ENGINE" compose --env-file .env -f deploy/compose.yaml -f deploy/compose.ai.yaml run --rm --no-deps migrate \
   -budget-resolve res-0123456789abcdef -actual-usd 0.0042 -note "provider activity page, 2026-12-08"
 ```
 
@@ -1112,13 +1135,13 @@ Messages are quoted from the software; `<...>` stands for a name from your file.
 
 | Message | Cause | Remedy |
 |---|---|---|
-| `BOOELUO_AI_ENABLED must be true or false, not '<value>'` | the switch has another value | set `true` or `false` in `deploy/.env` or the shell |
+| `BOOELUO_AI_ENABLED must be true or false, not '<value>'` | the switch has another value | set `true` or `false` in `.env` or the shell |
 | `AI is not enabled (BOOELUO_AI_ENABLED=false). To enable it: ...` | `make ai-status`, `ai-unresolved`, `ai-up` or `ai-down` without the switch | follow the printed steps, or do not use the target |
 | `ai: the provider file <path> does not exist: ...` | no provider file at `BOOELUO_AI_CONFIG_FILE` | copy a template to `deploy/config/providers.yaml` |
 | `ai: the provider key directory <path> does not exist: ...` | `BOOELUO_AI_SECRETS_DIR` points nowhere | create it (mode 0755), or unset the variable and run `make secrets-init` |
 | `ai: <dir>/moebooru_service_api_key is missing: ...` | the Moebooru service key was never created | `make booru-secrets-init`, then set up Moebooru |
 | `ai: warning: <file> is not readable by the container user (UID 65532)` | key file mode too strict | `chmod 644 <file>` |
-| `AI is disabled: set providers.enabled / providers.config_file (with Compose: BOOELUO_AI_ENABLED=true in deploy/.env)` | a `migrate` AI flag was used while AI is off | enable AI, or use `make ai-check`, which validates the file anyway |
+| `AI is disabled: set providers.enabled / providers.config_file (with Compose: BOOELUO_AI_ENABLED=true in .env)` | a `migrate` AI flag was used while AI is off | enable AI, or use `make ai-check`, which validates the file anyway |
 | `providers.enabled is true but providers.config_file is not set` | the switch is on without a file | set `providers.config_file` / `BOOELUO_PROVIDERS_CONFIG_FILE` |
 | `providers.config_file must be an absolute path` (also `secrets_dir`, `artifact_root`) | a relative path in the application setting | use an absolute path (the overlay does) |
 | `BOOELUO_PROVIDERS_ENABLED: must be true or false` | invalid value of the container variable | correct it |
@@ -1256,14 +1279,14 @@ The role containers mount [deploy/config/booeluo.compose.yaml](../deploy/config/
 
 Pass-through variables for every role container (`migrate` included): `BOOELUO_LOG_LEVEL`, `BOOELUO_LOG_FORMAT`, `BOOELUO_POSTGRES_HOST`, `BOOELUO_POSTGRES_PORT`, `BOOELUO_POSTGRES_DATABASE`, `BOOELUO_POSTGRES_USER`, `BOOELUO_POSTGRES_SCHEMA`, `BOOELUO_POSTGRES_SSLMODE`, `BOOELUO_POSTGRES_SSLROOTCERT`, `BOOELUO_POSTGRES_SSLCERT`, `BOOELUO_POSTGRES_SSLKEY`, `BOOELUO_POSTGRES_SSLROOTCERT_PEM`, `BOOELUO_POSTGRES_SSLCERT_PEM`, `BOOELUO_POSTGRES_SSLKEY_PEM`, `BOOELUO_POSTGRES_TLS_DIR`, `BOOELUO_POSTGRES_CNPG_SECRET_DIR`, `BOOELUO_NATS_URL`, `BOOELUO_NATS_USER`, `BOOELUO_NATS_TLS_CA_FILE`, `BOOELUO_NATS_TLS_CERT_FILE`, `BOOELUO_NATS_TLS_KEY_FILE`, `BOOELUO_NATS_TLS_CA`, `BOOELUO_NATS_TLS_CERT`, `BOOELUO_NATS_TLS_KEY`, `BOOELUO_NATS_TLS_DIR`, `BOOELUO_NATS_TLS_SERVER_NAME`, `BOOELUO_HEALTH_HEARTBEAT_INTERVAL`, `BOOELUO_HEALTH_STALE_AFTER`, `BOOELUO_HEALTH_RETENTION`, `BOOELUO_HEALTH_INSTANCE_LABEL`. Each role additionally receives only its own module override variables `BOOELUO_<MODULE>_POSTGRES_*` (`API` → `api`, `COORDINATOR` → `coordinator`, `OUTBOX` → `outbox`, `EMBEDDING` → `worker-embedding`, `INGESTION` → `worker-ingestion`, `METADATA` → `worker-metadata`; none for `migrate`), and no Processing role ever receives `BOOELUO_BOORU_POSTGRES_*` or `BOOELUO_BOORU_MIGRATION_*`; only `worker-ingestion` and `worker-metadata` receive the Booru client variables of the [`booru`](#booru-roles-that-require-the-booru) table (not the direct `BOOELUO_BOORU_AUTH_API_KEY` or `BOOELUO_BOORU_TLS_CA`). Passwords are not passed through: Compose sets `BOOELUO_*_PASSWORD_FILE` to its secrets, and a file wins over a direct value anyway. In addition, the `api` service passes the `BOOELUO_API_*` settings (including TLS, inline TLS and the TLS directory, and uploads, but not `BOOELUO_API_UPLOADS_STAGING_ROOT`), the `coordinator` the `BOOELUO_COORDINATOR_*` settings, `worker-embedding` the `BOOELUO_WORKER_*` timing and size settings (not the fixture or staging roots, which are fixed by the volume mounts), `worker-ingestion` the `BOOELUO_INGESTION_*` settings (not the staging root) and `worker-metadata` the `BOOELUO_METADATA_*` settings. The outbox section can only be changed through the mounted file. `BOOELUO_HEALTH_LISTEN_ADDRESS` is set by Compose itself for `coordinator`, `outbox`, `worker-embedding`, `worker-ingestion` and `worker-metadata` (see below).
 
-Compose-level variables (put them in `deploy/.env`, see [Local Compose files](#local-compose-files)): `BOOELUO_CONFIG_FILE` (host configuration file to mount instead of the default), `BOOELUO_IMAGE_TAG`, `BOOELUO_API_HOST_PORT`, `BOOELUO_POSTGRES_HOST_PORT`, `BOOELUO_BOORU_POSTGRES_HOST_PORT` (loopback port of `postgres-booru`, default 5433), `BOOELUO_NATS_HOST_PORT`, `BOOELUO_FIXTURE_DIR`, `BOOELUO_FIXTURE_REF`, `BOOELUO_TLS_DIR`, `BOOELUO_MIGRATE_CREATE_SCHEMA` (`true` makes the `migrate` service run with `-create-schema=true`; default `false`), and `BOOELUO_COORDINATOR_HEALTH_ADDRESS`, `BOOELUO_OUTBOX_HEALTH_ADDRESS`, `BOOELUO_WORKER_HEALTH_ADDRESS`, `BOOELUO_INGESTION_HEALTH_ADDRESS`, `BOOELUO_METADATA_HEALTH_ADDRESS` (each role's loopback readiness listener, default `127.0.0.1:9101`, `:9102`, `:9103`, `:9104`, `:9105`; they must stay loopback addresses). `BOOELUO_SECRETS_DIR` (absolute path of the secret files, default `deploy/secrets`) is read by both make and Compose: export it in the shell, never set it in `deploy/.env`, which make does not read.
+Compose-level variables (put them in `.env`, see [Local Compose files](#local-compose-files)): `BOOELUO_CONFIG_FILE` (host configuration file to mount instead of the default), `BOOELUO_IMAGE_TAG`, `BOOELUO_API_HOST_PORT`, `BOOELUO_POSTGRES_HOST_PORT`, `BOOELUO_BOORU_POSTGRES_HOST_PORT` (loopback port of `postgres-booru`, default 5433), `BOOELUO_NATS_HOST_PORT`, `BOOELUO_FIXTURE_DIR`, `BOOELUO_FIXTURE_REF`, `BOOELUO_TLS_DIR`, `BOOELUO_MIGRATE_CREATE_SCHEMA` (`true` makes the `migrate` service run with `-create-schema=true`; default `false`), and `BOOELUO_COORDINATOR_HEALTH_ADDRESS`, `BOOELUO_OUTBOX_HEALTH_ADDRESS`, `BOOELUO_WORKER_HEALTH_ADDRESS`, `BOOELUO_INGESTION_HEALTH_ADDRESS`, `BOOELUO_METADATA_HEALTH_ADDRESS` (each role's loopback readiness listener, default `127.0.0.1:9101`, `:9102`, `:9103`, `:9104`, `:9105`; they must stay loopback addresses). `BOOELUO_SECRETS_DIR` (absolute path of the secret files, default `deploy/secrets`) is read by both make and Compose: export it in the shell, never set it in `.env`, which make does not read.
 
-Because the variables are passed through, a variable you exported for a local `go run` (for example `BOOELUO_POSTGRES_HOST=127.0.0.1`) also reaches the containers, and so does one set in `deploy/.env`. Passwords for external services go into the secret files the roles mount: `deploy/secrets/postgres_app_password` and `postgres_migrator_password` for PostgreSQL ([Local secret files](#local-secret-files)) and `deploy/secrets/nats_password` (or a mounted secret directory, see [Secret directories](#secret-directories)).
+Because the variables are passed through, a variable you exported for a local `go run` (for example `BOOELUO_POSTGRES_HOST=127.0.0.1`) also reaches the containers, and so does one set in `.env`. Passwords for external services go into the secret files the roles mount: `deploy/secrets/postgres_app_password` and `postgres_migrator_password` for PostgreSQL ([Local secret files](#local-secret-files)) and `deploy/secrets/nats_password` (or a mounted secret directory, see [Secret directories](#secret-directories)).
 
 ```bash
 # External PostgreSQL, bundled NATS
 BOOELUO_POSTGRES_HOST=db.internal BOOELUO_POSTGRES_SSLMODE=verify-full \
-  podman compose -f deploy/compose.yaml --profile bundled-nats up -d --build
+  podman compose --env-file .env -f deploy/compose.yaml --profile bundled-nats up -d --build
 
 # Both external
 BOOELUO_POSTGRES_HOST=db.internal BOOELUO_NATS_URL=tls://nats.internal:4222 \
@@ -1287,7 +1310,7 @@ the API's Booru service key. See [deployment and verification](writeback.md).
 
 ## Local engine and mount compatibility
 
-`CONTAINER_ENGINE` selects the host CLI for all Make-managed deployment operations. The precedence is Make command-line assignment (e.g. `make up CONTAINER_ENGINE=docker`), invoking shell, literal `CONTAINER_ENGINE=docker` or `CONTAINER_ENGINE=podman` in `deploy/.env`, then the historical Podman default. The Makefile exports the resolved CLI to child processes and recursive Make calls; `make -s container-engine` prints it without contacting a daemon. A missing/empty dotenv value uses the default; a nonempty unsupported dotenv value or an explicitly empty shell/command-line override fails. Existing explicit executable-path overrides remain supported. This does not choose an API socket or override Docker Context, `DOCKER_HOST`, or Podman connection settings, and does not detect or migrate engines. A raw `docker`/`podman` call does not read this Make setting; select the same CLI explicitly. Never switch an installed library between engines merely by changing this setting. Make exports the same absolute `BOOELUO_SECRETS_DIR` to Compose that secret generation uses. Do not set this path only in `.env`. `BOOELUO_SELINUX_SUDO=1` explicitly permits sudo for targeted relabeling of managed secrets and built-in shared read-only bind sources only; default is 0. Bind paths must be dedicated to the installation; missing bind paths now fail rather than creating directories. Local override files remain the operator's responsibility. See [SELinux](operations.md#selinux).
+`CONTAINER_ENGINE` selects the host CLI for all Make-managed deployment operations. The precedence is Make command-line assignment (e.g. `make up CONTAINER_ENGINE=docker`), invoking shell, literal `CONTAINER_ENGINE=docker` or `CONTAINER_ENGINE=podman` in `.env`, then the historical Podman default. The Makefile exports the resolved CLI to child processes and recursive Make calls; `make -s container-engine` prints it without contacting a daemon. A missing/empty dotenv value uses the default; a nonempty unsupported dotenv value or an explicitly empty shell/command-line override fails. Existing explicit executable-path overrides remain supported. This does not choose an API socket or override Docker Context, `DOCKER_HOST`, or Podman connection settings, and does not detect or migrate engines. A raw `docker`/`podman` call does not read this Make setting; select the same CLI explicitly. Never switch an installed library between engines merely by changing this setting. Make exports the same absolute `BOOELUO_SECRETS_DIR` to Compose that secret generation uses. Do not set this path only in `.env`. `BOOELUO_SELINUX_SUDO=1` explicitly permits sudo for targeted relabeling of managed secrets and built-in shared read-only bind sources only; default is 0. Bind paths must be dedicated to the installation; missing bind paths now fail rather than creating directories. Local override files remain the operator's responsibility. See [SELinux](operations.md#selinux).
 
 ## Dynamic AI management (feature branch)
 

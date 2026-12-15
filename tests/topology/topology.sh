@@ -111,7 +111,7 @@ setup_case() {
   export BOOELUO_API_HOST_PORT=$((P + 3)) BOOELUO_MOEBOORU_HOST_PORT=$((P + 4))
   export BOOELUO_IMAGE_TAG="$IMAGE_TAG" BOOELUO_MOEBOORU_IMAGE_TAG="$MB_TAG"
   export TOPO_EXT_NETWORK="$EXT_NET"
-  MAKE_COMPOSE="$ENGINE compose -f deploy/compose.yaml"
+  MAKE_COMPOSE="$ENGINE compose --env-file /dev/null -f deploy/compose.yaml"
   if [[ $EXTERNAL == 1 ]]; then MAKE_COMPOSE+=" -f tests/topology/compose.external.yaml"; fi
   [[ $PG == 0 ]] && export BOOELUO_POSTGRES_HOST=ext-pg
   [[ $NATS == 0 ]] && export BOOELUO_NATS_URL=nats://ext-nats:4222
@@ -119,7 +119,7 @@ setup_case() {
   API="http://127.0.0.1:$((P + 3))"
 }
 
-mk() { (cd "$ROOT" && make --no-print-directory CONTAINER_ENGINE="$ENGINE" COMPOSE="$MAKE_COMPOSE" "$@"); }
+mk() { (cd "$ROOT" && make --no-print-directory DOTENV_FILE=/dev/null COMPOSE_OVERRIDE= CONTAINER_ENGINE="$ENGINE" COMPOSE="$MAKE_COMPOSE" "$@"); }
 dc() { (cd "$ROOT" && $MAKE_COMPOSE -f deploy/compose.booru.yaml "$@"); }
 
 PASSES=() FAILS=()
@@ -360,7 +360,7 @@ teardown_case() {
     { echo "  teardown refused: project '${COMPOSE_PROJECT_NAME:-}' is not a case project of $PREFIX" >&2; return 1; }
   echo "  teardown $PROJECT"
   (cd "$ROOT" && COMPOSE_PROFILES=$ALL_PROFILES $MAKE_COMPOSE -f deploy/compose.booru.yaml down -v --remove-orphans --timeout 40) >/dev/null 2>&1 ||
-    (cd "$ROOT" && COMPOSE_PROFILES=$ALL_PROFILES $ENGINE compose -f deploy/compose.yaml -f deploy/compose.booru.yaml down -v --remove-orphans --timeout 40) >/dev/null 2>&1
+    (cd "$ROOT" && COMPOSE_PROFILES=$ALL_PROFILES $ENGINE compose --env-file /dev/null -f deploy/compose.yaml -f deploy/compose.booru.yaml down -v --remove-orphans --timeout 40) >/dev/null 2>&1
   if [[ -d $MB_STATE ]]; then
     : >"$MB_STATE/compose.env"
     (cd "$ROOT" && COMPOSE_PROJECT_NAME="$MB_PROJECT" BOOELUO_SECRETS_DIR="$MB_STATE/secrets" \

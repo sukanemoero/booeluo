@@ -24,10 +24,10 @@
 #                                   reserved for Booru's native database
 #   NATS_INSTANCES      0 | 1       0: external NATS only; 1: local `nats` (bundled-nats)
 # Precedence: make command line > process environment > recorded state > default (1/1).
-# deploy/.env is never read for counts (it is Compose's interpolation file).
+# The root .env is never read for counts (it is Compose's interpolation file).
 #
 # Other inputs (environment):
-#   COMPOSE                     compose command incl. -f files (default: podman compose -f deploy/compose.yaml)
+#   COMPOSE                     compose command incl. -f files (default: isolated Compose with --env-file /dev/null)
 #   CONTAINER_ENGINE            engine CLI used for volume checks (default podman)
 #   BOOELUO_BOOTSTRAP_STATE     state file (default deploy/.bootstrap-state; relative to the repo root)
 #   BOOELUO_SECRETS_DIR         secret directory, absolute (default <repo>/deploy/secrets)

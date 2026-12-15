@@ -327,7 +327,13 @@ class Native:
                 "native project directory must match the first Compose file")
         self.base = base
         self.files = files
-        env_file = os.path.abspath(env_file) if env_file else os.path.join(base, ".env")
+        # The repository's deploy/ directory is the relative path base, not
+        # the dotenv authority. Explicit files (including /dev/null) win.
+        # Keep the ordinary project-local behavior for independent Compose
+        # fixtures outside this repository.
+        deploy_dir = str(Path(__file__).resolve().parent)
+        dotenv_dir = os.path.dirname(deploy_dir) if base == deploy_dir else base
+        env_file = os.path.abspath(env_file) if env_file else os.path.join(dotenv_dir, ".env")
         env = dict(dotenv_values(env_file)) if os.path.isfile(env_file) else {}
         env.update(os.environ)
         self.environment = env

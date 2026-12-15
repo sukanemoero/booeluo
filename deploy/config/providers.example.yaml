@@ -9,7 +9,7 @@
 # Provider limits, routing, privacy and prices are operator-reviewed snapshots,
 # not live capability, billing or retention guarantees. Recheck before use.
 # Set BOOELUO_AI_ENABLED=true and
-# BOOELUO_API_UPLOADS_DEFAULT_PLAN=p2-semantic-v6 in deploy/.env.
+# BOOELUO_API_UPLOADS_DEFAULT_PLAN=p2-semantic-v6 in .env.
 # Keep keys outside this file. AI does not approve external transfers.
 # The 5m connection timeout needs longer worker handler deadlines (see Installation).
 version: 2

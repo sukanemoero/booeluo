@@ -8,7 +8,7 @@
 # No additional services or key-reading roles are required.
 #
 # The Makefile adds this file for AI-enabled Processing commands when
-# BOOELUO_AI_ENABLED=true (environment or deploy/.env). Core recovery and
+# BOOELUO_AI_ENABLED=true (environment or .env). Core recovery and
 # Booru/storage commands deliberately omit it. To enable AI:
 #
 #   1. cp deploy/config/providers.example.yaml deploy/config/providers.yaml
@@ -17,7 +17,7 @@
 #      (the file name is the connection's api_key_file; `make secrets-init`
 #      creates the directory; placeholder
 #      deploy/secrets/ai/openrouter_api_key.example);
-#   3. set BOOELUO_AI_ENABLED=true in deploy/.env;
+#   3. set BOOELUO_AI_ENABLED=true in .env;
 #   4. make compose-up
 #
 # Direct call without make (no automatic core-only recovery):

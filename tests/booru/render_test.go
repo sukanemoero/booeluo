@@ -76,7 +76,7 @@ var processingRoles = []string{"migrate", "api", "coordinator", "outbox", "worke
 func render(t *testing.T, profiles string, extra map[string]string, overlays ...string) map[string]any {
 	t.Helper()
 	requireCompose(t)
-	args := []string{"compose", "-f", "deploy/compose.yaml"}
+	args := []string{"compose", "--env-file", "/dev/null", "-f", "deploy/compose.yaml"}
 	for _, o := range overlays {
 		args = append(args, "-f", o)
 	}
@@ -350,7 +350,7 @@ func TestNativeEnvPassThrough(t *testing.T) {
 func makeRun(t *testing.T, extra map[string]string, args ...string) (string, int) {
 	t.Helper()
 	requireMake(t)
-	cmd := exec.Command("make", append([]string{"-s", "--no-print-directory", "-f", "Makefile", "-f", "deploy/moebooru/booru.mk"}, args...)...)
+	cmd := exec.Command("make", append([]string{"-s", "--no-print-directory", "-f", "Makefile", "-f", "deploy/moebooru/booru.mk", "DOTENV_FILE=/dev/null", "COMPOSE_OVERRIDE="}, args...)...)
 	cmd.Dir = repoRoot(t)
 	cmd.Env = cleanEnv(extra)
 	var out bytes.Buffer

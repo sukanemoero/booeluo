@@ -77,7 +77,7 @@ the full build, migration, integration or live-provider acceptance gates.
 
 For an existing **disposable** complete Processing/Booru deployment:
 
-1. In deploy/.env set BOOELUO_AI_ENABLED=true and BOOELUO_AI_MODE=managed.
+1. In .env set BOOELUO_AI_ENABLED=true and BOOELUO_AI_MODE=managed.
    Retain the existing application config and DB/NATS/Booru settings.
    Set BOOELUO_API_UPLOADS_DEFAULT_PLAN=p1-storage-v2 for empty registry.
    Do not copy providers.example.yaml to providers.yaml in managed mode.
@@ -173,7 +173,7 @@ master key across rebuilds and backups.
 
 Configure the selected application YAML's `providers.managed.destinations`
 and native budget accounts; do not implicitly widen policy. On an existing
-compatible library set these once in deploy/.env:
+compatible library set these once in .env:
 
 ```dotenv
 BOOELUO_AI_ENABLED=true

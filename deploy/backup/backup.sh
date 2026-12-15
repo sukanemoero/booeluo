@@ -123,7 +123,12 @@ if [ "$ACTION" = secrets ]; then
 	state="${BOOELUO_BOOTSTRAP_STATE:-deploy/.bootstrap-state}"
 	case "$state" in /*) ;; *) state="$ROOT/$state" ;; esac
 	[ ! -f "$state" ] || cp -p -- "$state" "$STAGE/config/bootstrap-state"
-	for f in "$ROOT/deploy/.env" "$ROOT/deploy/compose.override.yaml" "$ROOT/deploy/config/booeluo.local.yaml" \
+	# Back up the selected dotenv under its canonical archive name. The
+	# /dev/null isolation file and missing files are not configuration.
+	env_file="${BACKUP_DEPLOY_ENV_FILE:-$ROOT/.env}"
+	case "$env_file" in /*) ;; *) env_file="$ROOT/$env_file" ;; esac
+	[ ! -f "$env_file" ] || cp -p -- "$env_file" "$STAGE/config/.env"
+	for f in "$ROOT/deploy/compose.override.yaml" "$ROOT/deploy/config/booeluo.local.yaml" \
 		"${BOOELUO_CONFIG_FILE:-}" "${BOOELUO_BOORU_CONFIG_FILE:-}"; do
 		[ -n "$f" ] && [ -f "$f" ] || continue
 		cp -p -- "$f" "$STAGE/config/$(basename -- "$f")"

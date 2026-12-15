@@ -48,7 +48,7 @@ The private parent directory protects the leaf key on the host. The container ne
 
 Back up your existing local configuration. Review the [library YAML template](../deploy/config/booeluo.library.example.yaml), [host settings template](../deploy/library.env.example) and [library Compose overlay](../deploy/compose.library.example.yaml). These are optional browser templates, not replacements for an existing database or provider configuration.
 
-Edit `deploy/.env` with `vi` and set the certificate directory (use your actual absolute path):
+Edit `.env` with `vi` and set the certificate directory (use your actual absolute path):
 
 ```dotenv
 BOOELUO_UI_TLS_DIR=${HOME}/.local/share/booeluo-private/ui-tls

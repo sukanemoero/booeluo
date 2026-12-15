@@ -33,7 +33,7 @@ After finishing the [installation guide](installation.md), keep the same project
 ### Start an existing library
 
 ```bash
-# Use the engine selected in deploy/.env (or an explicit override).
+# Use the engine selected in .env (or an explicit override).
 make up
 ```
 
@@ -76,7 +76,7 @@ Use the same project and topology as the original installation. For database cre
 
 The install sequence (`make application-secrets-init`, `make bootstrap`, `make compose-up`, checks, `make compose-down`) is in [installation.md](installation.md#4-installation). Start new local infrastructure with `make bootstrap` first. `make compose-up` requires the selected infrastructure credentials; it does not generate database or broker passwords, and it refuses an unrecorded stopped local PostgreSQL rather than starting a migration against an unprovisioned server. For existing volumes, restore the original secrets and review the bootstrap plan, then provision missing roles explicitly if needed (see [Processing database roles](#processing-database-roles)).
 
-The deployment targets resolve `CONTAINER_ENGINE` (docker or podman) and `COMPOSE_PROVIDER` (auto, docker-compose or podman-compose) from the Make command line, then the shell, then `deploy/.env`. Defaults are Podman and auto. Use `make -s container-engine` and `make compose-provider` to inspect the selection. Docker Compose v2.20.2+ works with Docker or Podman; native podman-compose 1.6.0+ is a local-Podman compatibility candidate through `deploy/compose-compat.sh` and its Python adapter. Native commands normalize the rendered provider model, handle optional inactive-profile dependencies explicitly, verify one-shot completion and use project/service labels for inspection and lifecycle operations. Direct raw Compose calls bypass that adaptation. Keep the engine and provider that own the deployment; installation journals guard the resolved provider. Do not use an arbitrary provider change as a repair for missing volumes. Advanced topologies, SELinux, and native backup/restore are separate acceptance gates.
+The deployment targets resolve `CONTAINER_ENGINE` (docker or podman) and `COMPOSE_PROVIDER` (auto, docker-compose or podman-compose) from the Make command line, then the shell, then the root `.env`. The legacy `deploy/.env` is not read; migrate existing settings without overwriting a root file. Make and the repository Compose adapter explicitly select the root file or `/dev/null` when absent; Compose-relative paths still use `deploy/`. Defaults are Podman and auto. Use `make -s container-engine` and `make compose-provider` to inspect the selection. Docker Compose v2.20.2+ works with Docker or Podman; native podman-compose 1.6.0+ is a local-Podman compatibility candidate through `deploy/compose-compat.sh` and its Python adapter. Native commands normalize the rendered provider model, handle optional inactive-profile dependencies explicitly, verify one-shot completion and use project/service labels for inspection and lifecycle operations. Direct raw Compose calls bypass that adaptation. Keep the engine and provider that own the deployment; installation journals guard the resolved provider. Do not use an arbitrary provider change as a repair for missing volumes. Advanced topologies, SELinux, and native backup/restore are separate acceptance gates.
 
 ### Complete library lifecycle
 
@@ -127,9 +127,9 @@ The optional overlay [deploy/compose.ai.yaml](../deploy/compose.ai.yaml) adds th
 - `BOOELUO_FIXTURE_DIR` (default `testdata/fixtures`, a small generated synthetic image) is mounted read-only at `/var/lib/booeluo/fixtures` into `migrate`, which registers `BOOELUO_FIXTURE_REF` (default `images/gradient-4x4.ppm`), and into `worker-embedding`.
 - The named volume `staging` is mounted at `/var/lib/booeluo/staging`, read-write in `api` and read-only in `worker-embedding` and `worker-ingestion`. Uploads are enabled in [deploy/config/booeluo.compose.yaml](../deploy/config/booeluo.compose.yaml).
 - Role containers run as one replica each with a read-only root file system, no capabilities, `no-new-privileges`, as a non-root user (UID/GID 65532), with memory and PID limits and `restart: unless-stopped`. The bundled PostgreSQL and NATS containers also run with `no-new-privileges`, a PID limit and all capabilities dropped; PostgreSQL keeps only `CHOWN`, `DAC_OVERRIDE`, `SETUID` and `SETGID`, which its entrypoint needs to prepare the data directory before it drops to the `postgres` user (the server itself then has no effective capabilities), and NATS keeps none. Every stop grace period exceeds the configured `shutdown.timeout` (30s): 40s for the four roles, `migrate` and NATS, 60s for PostgreSQL. Configuration is mounted at `/etc/booeluo/config.yaml` (`BOOELUO_CONFIG_FILE` selects another host file) and passwords and tokens as Compose secrets under `/run/secrets/`.
-- `make compose-down` stops and removes the containers with the same profiles (the recorded ones when present, so a second PostgreSQL server is not left running) and keeps the volumes. `podman compose -f deploy/compose.yaml down -v` deletes all data, including the database; use it only on purpose.
+- `make compose-down` stops and removes the containers with the same profiles (the recorded ones when present, so a second PostgreSQL server is not left running) and keeps the volumes. `podman compose --env-file .env -f deploy/compose.yaml down -v` deletes all data, including the database; use it only on purpose.
 - Use `podman compose -p <name> -f deploy/compose.yaml ...` for an isolated project. Volume and network names are project-scoped, so a test project never touches the default project's data. The acceptance runner does this for you (see [Acceptance test stack](#acceptance-test-stack)).
-- `make compose-config` validates the Compose file without profiles, with `bundled`, with a non-default schema, with the TLS overlay plus TLS variables, with the committed `deploy/.env.example` and `deploy/compose.override.example.yaml`, with the acceptance overlays, with the AI overlay plus the profile `semantic` (default and explicit provider paths), and then every bootstrap topology (`POSTGRES_INSTANCES` 0/1/2 × `NATS_INSTANCES` 0/1, through `deploy/bootstrap.sh render` with placeholder external hosts) (a local `deploy/compose.override.yaml` is included when present); it starts nothing.
+- `make compose-config` validates the Compose file without profiles, with `bundled`, with a non-default schema, with the TLS overlay plus TLS variables, with the committed `.env.example` and `deploy/compose.override.example.yaml`, with the acceptance overlays, with the AI overlay plus the profile `semantic` (default and explicit provider paths), and then every bootstrap topology (`POSTGRES_INSTANCES` 0/1/2 × `NATS_INSTANCES` 0/1, through `deploy/bootstrap.sh render` with placeholder external hosts) (a local `deploy/compose.override.yaml` is included when present); it starts nothing.
 
 To use external PostgreSQL or NATS instead of the bundled containers, see [configuration.md](configuration.md#external-services-and-compose-profiles).
 
@@ -163,7 +163,7 @@ Only these values are accepted; anything else (`3`, `-1`, `one`, empty) is rejec
 
 ### Precedence
 
-For each count, highest first: make command line > process environment > recorded state > default (1/1). `deploy/.env` is **not** read for counts: Make does not load it, and it is Compose's interpolation file, so reading it as well would create a second, hidden source of topology decisions that differs between `make` and direct `compose` calls. The plan shows the source of each count.
+For each count, highest first: make command line > process environment > recorded state > default (1/1). The root `.env` is **not** read for counts: those specific topology variables are intentionally selected from the command line, shell, recorded state or defaults, not the deployment interpolation file. The plan shows the source of each count.
 
 ### Plan
 
@@ -189,7 +189,7 @@ A deliberate topology change needs `BOOTSTRAP_TRANSITION=1` after you have made 
 
 ### Secrets
 
-For each selected local server, the secret file is created when missing with the same generator as `make secrets-init` (`postgres_password`, `nats_password`, and `booru_postgres_password` for `POSTGRES_INSTANCES=2`). With a local Processing server, the passwords of the migration and runtime roles (`postgres_migrator_password`, `postgres_app_password`) are created too, also next to an existing volume (a role that does not exist yet is created with them; an existing role is never given a new password, see [Processing database roles](#processing-database-roles)). For an external server bootstrap generates nothing and reports a missing file: put the external server's password there before `make compose-up` (`make compose-up` now refuses missing required credentials instead of generating them). Use `make application-secrets-init` for API tokens, the service key and the provider key directory. `make secrets-init` remains an explicit add-only generator of the complete base set; do not use it to replace lost live or external credentials. `BOOELUO_SECRETS_DIR` (absolute path; default `deploy/secrets`) moves the whole set; Compose, `make secrets-init` and `make bootstrap` all honor it. Export it in the shell rather than in `deploy/.env`, which `make` does not read for this variable.
+For each selected local server, the secret file is created when missing with the same generator as `make secrets-init` (`postgres_password`, `nats_password`, and `booru_postgres_password` for `POSTGRES_INSTANCES=2`). With a local Processing server, the passwords of the migration and runtime roles (`postgres_migrator_password`, `postgres_app_password`) are created too, also next to an existing volume (a role that does not exist yet is created with them; an existing role is never given a new password, see [Processing database roles](#processing-database-roles)). For an external server bootstrap generates nothing and reports a missing file: put the external server's password there before `make compose-up` (`make compose-up` now refuses missing required credentials instead of generating them). Use `make application-secrets-init` for API tokens, the service key and the provider key directory. `make secrets-init` remains an explicit add-only generator of the complete base set; do not use it to replace lost live or external credentials. `BOOELUO_SECRETS_DIR` (absolute path; default `deploy/secrets`) moves the whole set; Compose, `make secrets-init` and `make bootstrap` all honor it. Export it in the shell rather than in `.env`, which `make` does not read for this variable.
 
 ### Compose targets with a recorded topology
 
@@ -211,7 +211,7 @@ make bootstrap POSTGRES_INSTANCES=2
 make bootstrap                       # idempotent rerun
 make bootstrap POSTGRES_INSTANCES=1  # refused: count change
 COMPOSE_PROFILES=bundled-postgres,bundled-postgres-booru,bundled-nats \
-  podman compose -f deploy/compose.yaml down -v   # removes only this project's volumes
+  podman compose --env-file .env -f deploy/compose.yaml down -v   # removes only this project's volumes
 rm -rf /tmp/booeluo-boot-test
 ```
 
@@ -237,7 +237,7 @@ unset BOORU_DB_ADMIN_USER BOORU_DB_ADMIN_SECRET
 make bootstrap-plan
 ```
 
-Do not unset settings that are still required. Review `deploy/.env` and mounted YAML too. Existing PostgreSQL data may require explicit role provisioning rather than replacement.
+Do not unset settings that are still required. Review `.env` and mounted YAML too. Existing PostgreSQL data may require explicit role provisioning rather than replacement.
 
 For an intentional destructive reinstall, first back up the collection and verify the exact project, engine, volume names and bootstrap state. Stop all roles with the original overlays and profiles. Remove only the selected project's explicitly identified data volumes, then remove its recorded bootstrap state after the corresponding volumes are gone. Never use a global volume prune. Keep the existing secret directory and provider keys unless credential rotation is deliberate. Re-run the plan before bootstrap. A changed image tag or obsolete migrate binary is not a reason to delete any data; `make ai-check` builds the current migrate image. See [Backup and restore](#backup-and-restore) before removing anything.
 
@@ -286,7 +286,7 @@ An installation created before these roles existed (P0) has every object owned b
    make compose-up                                               # migrate as booeluo_migrator, roles as booeluo_app
    ```
 
-   Stop the four roles first (`podman compose -f deploy/compose.yaml stop api coordinator outbox worker-embedding`; `postgres` keeps running), as the tested procedure does: adoption takes the migration lock and short `ACCESS EXCLUSIVE` locks for the ownership changes. Adoption moves exactly the objects of the Processing schema owned by `ADOPT_OWNER` (tables with their indexes and identity sequences, standalone sequences, views, routines, types; extension members such as pgvector's are left alone) to `booeluo_migrator` with `ALTER ... OWNER TO`; nothing is copied, dropped or rewritten, and data stays as it is. It refuses when objects belong to any other role. `make compose-up` then recreates the roles with `booeluo_app`. `booeluo_processing` stays the administrator (it is the server's bootstrap superuser and cannot be removed).
+   Stop the four roles first (`podman compose --env-file .env -f deploy/compose.yaml stop api coordinator outbox worker-embedding`; `postgres` keeps running), as the tested procedure does: adoption takes the migration lock and short `ACCESS EXCLUSIVE` locks for the ownership changes. Adoption moves exactly the objects of the Processing schema owned by `ADOPT_OWNER` (tables with their indexes and identity sequences, standalone sequences, views, routines, types; extension members such as pgvector's are left alone) to `booeluo_migrator` with `ALTER ... OWNER TO`; nothing is copied, dropped or rewritten, and data stays as it is. It refuses when objects belong to any other role. `make compose-up` then recreates the roles with `booeluo_app`. `booeluo_processing` stays the administrator (it is the server's bootstrap superuser and cannot be removed).
 2. **Legacy superuser mode (temporary).** `BOOELUO_LEGACY_SUPERUSER=1 make compose-up` (or `-f deploy/postgres/compose.legacy-superuser.yaml` on a direct compose command) keeps the old wiring: `migrate` and every role log in as `booeluo_processing` with `postgres_password`. Every `make` invocation then prints a warning, `make bootstrap-check`/`plan` report `LEGACY SUPERUSER MODE`, and there is **no** ownership isolation. Use it only until the adoption is done.
 
 The adoption path is tested end to end by [tests/dbprivileges/adopt.sh](../tests/dbprivileges/adopt.sh) on a disposable project: P0 shape through the legacy wiring with real jobs, refused `make compose-up` and refused provisioning without `ADOPT_OWNER` (nothing changed), adoption, idempotent rerun and check, normal wiring with the earlier jobs intact, and the privilege tests against the live stack.
@@ -373,7 +373,7 @@ Following a job: `GET /v1/jobs/<id>` shows a `metadata` object next to `storage`
 **Managed Mode:** the [unified lifecycle](dynamic-ai-provider-management.md#unified-managed-ai-lifecycle-and-legacy-yaml-import) is authoritative. Use `make up` (whole library), `make ai-up` (AI-only), `make verify` and `make ai-status`. Explicit `make install` and `make ai-up` default to `IMPORT_AI=auto`: detect the selected source and, if present, validate and publish only a pending first release. `IMPORT_AI=0` skips; `IMPORT_AI=1` requires the source if pending. Ordinary `make up` defaults to 0 and updates/restarts reject nonzero import policies. Import options are not read from dotenv; remove the former `BOOELUO_AI_IMPORT_ON_INIT` line. Direct `make ai-import` does the same; preview/review ID and draft-only are optional. An existing active release bypasses old files; ordinary admin registry edits do not require restarting roles. Import failures retain candidate/healthy roles; startup failures retain core recovery. The legacy YAML/key workflow below applies only to Legacy Mode or the initial import source.
 
 
-AI is optional. The dev `.env.example` enables `BOOELUO_AI_ENABLED=true` when copied to `deploy/.env`; existing local files are not changed. Legacy Mode and an explicit first Managed import require the appropriate source file and key files; ordinary Managed startup does not; the first-time procedure is in [installation.md](installation.md#ai-providers) and every setting in [configuration.md](configuration.md#ai-providers). This section covers running it.
+AI is optional. The dev `.env.example` enables `BOOELUO_AI_ENABLED=true` when copied to `.env`; existing local files are not changed. Legacy Mode and an explicit first Managed import require the appropriate source file and key files; ordinary Managed startup does not; the first-time procedure is in [installation.md](installation.md#ai-providers) and every setting in [configuration.md](configuration.md#ai-providers). This section covers running it.
 
 Which service does what:
 
@@ -397,7 +397,7 @@ The analysis plans store the image first, so they also need Moebooru, `worker-in
 | Apply a changed Legacy provider file or key | `make ai-up` | `migrate` runs again, then `api`, `worker-embedding`, `worker-attributes` and `worker-vision` are recreated so they read the current file and keys |
 | Stop only the semantic workers | `make semantic-down` | stops `worker-attributes` and `worker-vision`; API and embedding keep their provider configuration |
 | Restore the core without AI | `make core-up` or `make ai-down` (when AI is enabled) | stops semantic workers and starts the base Processing model, without provider mounts or provider execution |
-| Disable AI persistently | set `BOOELUO_AI_ENABLED=false` in `deploy/.env`, then `make core-up` | keeps the base model on subsequent starts; preserves provider files, keys and database state |
+| Disable AI persistently | set `BOOELUO_AI_ENABLED=false` in `.env`, then `make core-up` | keeps the base model on subsequent starts; preserves provider files, keys and database state |
 
 For a new deployment, complete [Installation](installation.md#4-installation). `make ai-up` is not a replacement for first installation: it does not start coordinator or outbox, Moebooru, ingestion or metadata. On an existing compatible, running library, use `make ai-up CHECK=1` then `make ai-up`. First enable with a genuinely unused key authority adds `INIT_KEY=1`; explicit import overrides are described in [Optional arguments](installation.md#optional-arguments). Verify Registry state and plan availability afterwards.
 
@@ -449,7 +449,7 @@ Reading `make ai-status AI_STATUS_BUDGET_ONLY=1`:
 
    ```bash
    ENGINE=$(make -s --no-print-directory container-engine) || exit 1
-   "$ENGINE" compose -f deploy/compose.yaml -f deploy/compose.ai.yaml run --rm --no-deps migrate \
+   "$ENGINE" compose --env-file .env -f deploy/compose.yaml -f deploy/compose.ai.yaml run --rm --no-deps migrate \
      -budget-resolve res-0123456789abcdef -actual-usd 0.0042 -note "provider activity page, 2026-12-08"
    ```
 
@@ -486,7 +486,7 @@ The overlay [deploy/compose.tls.yaml](../deploy/compose.tls.yaml) bind-mounts `B
 BOOELUO_TLS_DIR=$HOME/booeluo-tls \
 BOOELUO_POSTGRES_HOST=db.internal BOOELUO_POSTGRES_SSLMODE=verify-full BOOELUO_POSTGRES_SSLROOTCERT=/run/tls/pg-ca.pem \
 BOOELUO_NATS_URL=tls://nats.internal:4222 BOOELUO_NATS_TLS_CA_FILE=/run/tls/nats-ca.pem \
-  podman compose -f deploy/compose.yaml -f deploy/compose.tls.yaml up -d --build --wait
+  podman compose --env-file .env -f deploy/compose.yaml -f deploy/compose.tls.yaml up -d --build --wait
 ```
 
 Add `BOOELUO_API_TLS_CERT_FILE=/run/tls/api.pem BOOELUO_API_TLS_KEY_FILE=/run/tls/api.key` to serve the API over HTTPS. TLS is optional for the loopback API. The TLS settings themselves are described in [configuration.md](configuration.md#tls).
@@ -508,13 +508,13 @@ Set the PostgreSQL connection variables as described under [Provisioning](#provi
 Alternatives without the overlay:
 
 - **TLS directories** (`tls.crt`, `tls.key`, `ca.crt`; the layout of a `kubernetes.io/tls` Secret): mount each directory in `deploy/compose.override.yaml` and set `BOOELUO_POSTGRES_TLS_DIR`, `BOOELUO_NATS_TLS_DIR` or `BOOELUO_API_TLS_DIR` (see [compose.override.example.yaml](../deploy/compose.override.example.yaml)).
-- **Inline PEM** from the invoking environment (for example a CI secret store): `BOOELUO_POSTGRES_SSLROOTCERT_PEM`, `_SSLCERT_PEM`, `_SSLKEY_PEM`, `BOOELUO_NATS_TLS_CA`, `_CERT`, `_KEY`, `BOOELUO_API_TLS_CERT`, `_KEY` are passed through to the containers. Do not put them into `deploy/.env` or a committed file. Environment values are visible through `podman inspect` / `docker inspect`, `/proc/<pid>/environ` and the output of `compose config`; fine for CA certificates, but mount private keys as files or a TLS directory instead.
+- **Inline PEM** from the invoking environment (for example a CI secret store): `BOOELUO_POSTGRES_SSLROOTCERT_PEM`, `_SSLCERT_PEM`, `_SSLKEY_PEM`, `BOOELUO_NATS_TLS_CA`, `_CERT`, `_KEY`, `BOOELUO_API_TLS_CERT`, `_KEY` are passed through to the containers. Do not put them into `.env` or a committed file. Environment values are visible through `podman inspect` / `docker inspect`, `/proc/<pid>/environ` and the output of `compose config`; fine for CA certificates, but mount private keys as files or a TLS directory instead.
 
 A file setting always wins over a directory key, which wins over inline PEM; the role logs a warning naming the setting when more than one is configured.
 
 ## Local customization
 
-Keep local changes out of the committed files: copy [deploy/.env.example](../deploy/.env.example) to `deploy/.env` (Compose knobs such as ports, image tag and `BOOELUO_CONFIG_FILE`), [deploy/config/booeluo.local.example.yaml](../deploy/config/booeluo.local.example.yaml) to `deploy/config/booeluo.local.yaml` (application settings; select it with `BOOELUO_CONFIG_FILE=./config/booeluo.local.yaml`) and, for extra mounts, [deploy/compose.override.example.yaml](../deploy/compose.override.example.yaml) to `deploy/compose.override.yaml`. All three copies are git-ignored; the Makefile picks up `deploy/compose.override.yaml` automatically. Precedence and merge rules: [configuration.md](configuration.md#local-compose-files).
+Keep local changes out of the committed files: copy [.env.example](../.env.example) to `.env` (Compose knobs such as ports, image tag and `BOOELUO_CONFIG_FILE`), [deploy/config/booeluo.local.example.yaml](../deploy/config/booeluo.local.example.yaml) to `deploy/config/booeluo.local.yaml` (application settings; select it with `BOOELUO_CONFIG_FILE=./config/booeluo.local.yaml`) and, for extra mounts, [deploy/compose.override.example.yaml](../deploy/compose.override.example.yaml) to `deploy/compose.override.yaml`. All three copies are git-ignored; the Makefile picks up `deploy/compose.override.yaml` automatically. Precedence and merge rules: [configuration.md](configuration.md#local-compose-files).
 
 ## Database migrations
 
@@ -577,7 +577,7 @@ Every role takes `-config <file>` (or `BOOELUO_CONFIG`). The example configurati
 
 ```bash
 make secrets-init
-podman compose -f deploy/compose.yaml --profile bundled up -d postgres nats
+podman compose --env-file .env -f deploy/compose.yaml --profile bundled up -d postgres nats
 go run ./cmd/migrate -config configs/booeluo.example.yaml -provision-nats -seed-profiles \
   -fixture-root testdata/fixtures -register-fixture images/gradient-4x4.ppm
 go run ./cmd/api -config configs/booeluo.example.yaml
@@ -640,7 +640,7 @@ Responses carry fixed check names only, never error text, versions, hosts or lat
 The container health check is `/app -healthcheck`: the binary loads the same configuration, probes its own readiness URL on loopback (the api's `api.listen_address`, with `0.0.0.0` probed as `127.0.0.1` and HTTPS without certificate verification when the api serves TLS) and exits 0 or 1. Run it by hand with:
 
 ```bash
-podman compose -f deploy/compose.yaml exec outbox /app -healthcheck && echo ready
+podman compose --env-file .env -f deploy/compose.yaml exec outbox /app -healthcheck && echo ready
 curl -s http://127.0.0.1:8080/health/ready
 curl -s http://127.0.0.1:8080/metrics -H "Authorization: Bearer $(cat deploy/secrets/api_admin_token)"
 ```
@@ -774,7 +774,7 @@ make backup-verify BACKUP_PATH=$BACKUP_DIR/bk-… BACKUP_EXPECT_SHA256=<digest>
 `BACKUP_PROJECT` defaults to `COMPOSE_PROJECT_NAME`, else `booeluo`. Both tools refuse output directories inside the repository and a secrets directory inside `BACKUP_DIR`. A directory they create is mode 0700, every file 0600; an existing parent directory is not changed. Secret values are never printed.
 
 - **Record the backup digest out of band.** `make backup` prints `backup digest (sha256 of SHA256SUMS…)`. `SHA256SUMS` covers `manifest.json` and every dump and archive, so this one value pins the whole backup. Keep it somewhere other than the backup medium (a ticket, a password manager). Without it, the checksums inside the directory only detect accidental damage, not a deliberate rewrite, and the restore has to trust the directory as it is.
-- **AI files are not in either artifact.** The secrets bundle copies the files directly inside the secrets directory, `deploy/.env`, `deploy/compose.override.yaml`, `deploy/config/booeluo.local.yaml` and the bootstrap state. It does **not** include the provider key directory `deploy/secrets/ai/` or the provider file `deploy/config/providers.yaml`. Keep your own protected copy of the provider file, and keep the provider keys in your password manager (or issue new ones after a restore). The budget ledger, the registered profiles and the vectors are tables of the Processing database and are part of the data backup.
+- **AI files are not in either artifact.** The secrets bundle copies the files directly inside the secrets directory, `.env`, `deploy/compose.override.yaml`, `deploy/config/booeluo.local.yaml` and the bootstrap state. It does **not** include the provider key directory `deploy/secrets/ai/` or the provider file `deploy/config/providers.yaml`. Keep your own protected copy of the provider file, and keep the provider keys in your password manager (or issue new ones after a restore). The budget ledger, the registered profiles and the vectors are tables of the Processing database and are part of the data backup.
 - **Protect both artifacts.** The data backup contains the private images and the Moebooru database (user password hashes and the service account's API key). The secrets bundle contains every password and token. Neither is encrypted by these tools: encrypt them (e.g. `gpg --encrypt`) and store them apart.
 
 ### Restoring (into a new project only)
@@ -793,7 +793,7 @@ make restore-verify BACKUP_PATH=$BACKUP_DIR/bk-…
 
 **Refused** (exit 3, nothing changed): the default project `booeluo`; the backup's source project; any project that already has containers, volumes or networks (including a project restored earlier); an existing or non-empty secrets directory or state file, and the repository's `deploy/secrets`; a missing, default (8080, 5432, 5433, 4222, 3000) or busy host port; a backup that fails its checksums or does not match `BACKUP_EXPECT_SHA256`; a manifest with invalid database, owner, schema, volume or path names; a backup directory that contains anything but regular files; a secrets bundle with a member that is not a regular file or directory (symbolic or hard links, devices) or that has an absolute or `..` path; a backup of an external broker; and a backup whose `localhost/` images are not present locally. The restore never builds or pulls: build the recorded git SHA first. The restore runs `pg_restore` as the superuser of the **new** project's own server only, and the source installation is never touched. Restoring over a running collection is not possible with these tools. Replacing a production installation is a manual decision you make after a verified restore.
 
-The restore does **not** inherit this checkout's local Compose context. `deploy/compose.override.yaml` and `deploy/.env` are ignored (Compose runs with an explicit, empty env file and only `deploy/compose.yaml` + `deploy/compose.booru.yaml`), so pass what the restored stack needs as `BOOELUO_*` variables, e.g. `BOOELUO_CONFIG_FILE` if the source used a custom configuration (its copy is in the secrets bundle under `config/`).
+The restore does **not** inherit this checkout's local Compose context. `deploy/compose.override.yaml` and the root `.env` are ignored by the restore runtime (Compose and its internal Make calls select an explicit, empty env file and only `deploy/compose.yaml` + `deploy/compose.booru.yaml`), so pass what the restored stack needs as `BOOELUO_*` variables, e.g. `BOOELUO_CONFIG_FILE` if the source used a custom configuration (its copy is in the secrets bundle under `config/`).
 
 `restore` copies the secret files, runs `make bootstrap` with the backup's topology on new volumes (provisioning the Processing roles), `make booru-provision` (Moebooru roles and database; only when the backup has the Booru), `pg_restore --single-transaction` of every database and extracts every volume. Then, **before anything writes**, it compares the row count and content fingerprint of every table of every database, all migrations and the sha256 list of every volume with the manifest, and stops on any difference. Only after that does it start the services that were running at the backup point (`migrate` re-provisions JetStream). `restore-verify` (read-only, re-runnable) checks the running project: migrations; for every `stored` asset revision its post, md5 and original sha256 in Moebooru; every `booru_posts` row has its post; every retained staged input with its hash; the source metadata (`booru_posts.current_metadata_version` is each post's newest snapshot, every available `asset_metadata` row has its snapshot, the summary and the metadata tables against the backup point); `processing-db-check` and `booru-check`; JetStream; every service healthy. A backup without the Booru (e.g. a P0 installation) is restored and verified without the Moebooru parts. Choose restore ports outside the kernel's ephemeral range when possible: a port inside it can be taken by an outgoing connection between the check and the start. If that happens, remove the half-created project with `podman compose -p <project> down -v` and retry with other ports.
 
@@ -827,7 +827,7 @@ How to move a running P0 installation (the stack built from the P0 sources, imag
    ```
 
    The P0 roles are stopped for the drain and copy and started again afterwards (`podman start` of the existing containers, so they keep the P0 checkout's configuration).
-3. **Keep the P0 images.** The default image tag is still `0.1.0-p0` (`BOOELUO_IMAGE_TAG`), so `make compose-up` would build the new version **under the same tag** and overwrite the only P0 images. Choose a new tag for every following step, e.g. `export BOOELUO_IMAGE_TAG=0.2.0-p1` (or put it into `deploy/.env`), or retag the P0 images first (`podman tag localhost/booeluo/processing-<role>:0.1.0-p0 localhost/booeluo/processing-<role>:p0-rollback` for each of the five roles).
+3. **Keep the P0 images.** The default image tag is still `0.1.0-p0` (`BOOELUO_IMAGE_TAG`), so `make compose-up` would build the new version **under the same tag** and overwrite the only P0 images. Choose a new tag for every following step, e.g. `export BOOELUO_IMAGE_TAG=0.2.0-p1` (or put it into `.env`), or retag the P0 images first (`podman tag localhost/booeluo/processing-<role>:0.1.0-p0 localhost/booeluo/processing-<role>:p0-rollback` for each of the five roles).
 4. **Stop the P0 roles; keep PostgreSQL and NATS running; then update the checkout.** Stop the role containers directly (with the `unless-stopped` restart policy, `podman compose stop` did not reliably stop a role that was restarting):
 
    ```bash
@@ -1024,7 +1024,7 @@ Use this only for a failed **initial** bootstrap, with no state file and no
 active application workload. The `bootstrap-plan` must match the intended
 engine, project, counts, credentials and volume topology. Fix the original
 failure first (e.g. the SELinux label), and keep the original credentials.
-Continue with the same engine in `deploy/.env` or the explicit shell/Make override used for the initial bootstrap; do not change engines during recovery.
+Continue with the same engine in `.env` or the explicit shell/Make override used for the initial bootstrap; do not change engines during recovery.
 
 ```bash
 make bootstrap-plan POSTGRES_INSTANCES=1 NATS_INSTANCES=1
