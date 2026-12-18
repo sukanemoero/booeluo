@@ -31,12 +31,13 @@
 ifndef BOOELUO_BACKUP_MK
 BOOELUO_BACKUP_MK := 1
 
-BACKUP_PROJECT ?= $(or $(COMPOSE_PROJECT_NAME),booeluo)
+BACKUP_PROJECT ?= $(or $(if $(filter undefined,$(origin COMPOSE_PROJECT_NAME)),$(call dotenv,COMPOSE_PROJECT_NAME),$(COMPOSE_PROJECT_NAME)),booeluo)
 BACKUP_ENV = CONTAINER_ENGINE='$(CONTAINER_ENGINE)' BACKUP_PROJECT='$(BACKUP_PROJECT)' \
+  BACKUP_DEPLOY_ENV_FILE='$(abspath $(COMPOSE_ENV_FILE))' \
   BOOELUO_SECRETS_DIR='$(abspath $(SECRETS_DIR))' BOOELUO_BOOTSTRAP_STATE='$(BOOTSTRAP_STATE)'
 # Restore: deploy/backup/restore.sh builds its own compose command
 # (deploy/compose.yaml + deploy/compose.booru.yaml with an explicit, empty env
-# file): deploy/compose.override.yaml and deploy/.env of this checkout are
+# file): deploy/compose.override.yaml and .env of this checkout are
 # never inherited. The secrets directory and state file are the restore
 # target's own, taken from the environment (restore.sh refuses them when
 # missing). BACKUP_EXPECT_SHA256 (the digest printed by `backup`) is passed

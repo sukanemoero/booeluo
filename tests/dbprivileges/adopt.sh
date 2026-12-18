@@ -52,7 +52,7 @@ export BOOELUO_API_HOST_PORT="$API_PORT" BOOELUO_POSTGRES_HOST_PORT="$PG_PORT" B
 BASE=("$ENGINE" compose --env-file "$STATE/compose.env" -f deploy/compose.yaml)
 dc() { (cd "$ROOT" && "${BASE[@]}" "$@"); }
 dc_legacy() { (cd "$ROOT" && "${BASE[@]}" -f deploy/postgres/compose.legacy-superuser.yaml "$@"); }
-mk() { make -s --no-print-directory -C "$ROOT" -f Makefile -f deploy/postgres/processing.mk "CONTAINER_ENGINE=$ENGINE" "COMPOSE=${BASE[*]}" "$@"; }
+mk() { make -s --no-print-directory -C "$ROOT" -f Makefile -f deploy/postgres/processing.mk "CONTAINER_ENGINE=$ENGINE" "DOTENV_FILE=$STATE/compose.env" COMPOSE_OVERRIDE= "COMPOSE=${BASE[*]}" "$@"; }
 psql_admin() { dc exec -T postgres psql -X -At -h 127.0.0.1 -U booeluo_processing -d booeluo_processing -c "$1"; }
 
 cleanup() {

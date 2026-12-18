@@ -275,7 +275,7 @@ attributes:
 #                  attributes.artifact_root); required by worker-vision and
 #                  worker-embedding (BOOELUO_PROVIDERS_ARTIFACT_ROOT)
 # Compose: leave this section as it is. With BOOELUO_AI_ENABLED=true in
-# deploy/.env the Makefile adds the overlay deploy/compose.ai.yaml, which
+# .env the Makefile adds the overlay deploy/compose.ai.yaml, which
 # mounts the provider file and the key directory and sets these four
 # settings through the environment. A version-2 provider file needs nothing
 # else: the paid-call budget is a ledger in PostgreSQL that migrate

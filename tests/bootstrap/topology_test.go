@@ -192,8 +192,8 @@ func (e *env) make(target string, extra map[string]string, cliVars ...string) (s
 	e.t.Helper()
 	args := append([]string{"-s", "--no-print-directory", "-C", e.root, target,
 		"CONTAINER_ENGINE=" + e.engine,
-		"COMPOSE=" + e.engine + " compose -f deploy/compose.yaml",
-		// Not the developer's deploy/.env: the optional AI switch
+		"COMPOSE=" + e.engine + " compose --env-file /dev/null -f deploy/compose.yaml",
+		// Not the developer's .env: the optional AI switch
 		// (BOOELUO_AI_ENABLED) must not steer these tests.
 		"DOTENV_FILE=" + filepath.Join(e.dir, "no-dotenv")}, cliVars...)
 	cmd := exec.Command("make", args...)
@@ -216,7 +216,7 @@ func (e *env) script(action string, extra map[string]string) (string, int) {
 	e.t.Helper()
 	cmd := exec.Command(filepath.Join(e.root, "deploy", "bootstrap.sh"), action)
 	cmd.Dir = e.root
-	cmd.Env = append(e.environ(extra), "CONTAINER_ENGINE="+e.engine, "COMPOSE="+e.engine+" compose -f deploy/compose.yaml")
+	cmd.Env = append(e.environ(extra), "CONTAINER_ENGINE="+e.engine, "COMPOSE="+e.engine+" compose --env-file /dev/null -f deploy/compose.yaml")
 	var out bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &out
 	err := cmd.Run()
@@ -447,10 +447,10 @@ func TestPrecedence(t *testing.T) {
 	if code != 0 || !strings.Contains(out, "POSTGRES_INSTANCES=2 (recorded state)  NATS_INSTANCES=1 (recorded state)") {
 		t.Fatalf("recorded: exit %d\n%s", code, out)
 	}
-	// deploy/.env is never read for counts: the script has no code path for
+	// .env is never read for counts: the script has no code path for
 	// it, and a value there would only reach Compose's interpolation.
-	if b := readFile(t, filepath.Join(e.root, "deploy", "bootstrap.sh")); strings.Contains(b, "deploy/.env\"") || strings.Contains(b, "source ") {
-		t.Fatal("bootstrap.sh must not read deploy/.env or source files")
+	if b := readFile(t, filepath.Join(e.root, "deploy", "bootstrap.sh")); strings.Contains(b, ".env\"") || strings.Contains(b, "source ") {
+		t.Fatal("bootstrap.sh must not read .env or source files")
 	}
 }
 

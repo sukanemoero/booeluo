@@ -29,6 +29,7 @@ set -eu
 # operation log below for the original mutation/order assertions.
 case "$1" in version|info) exit 0;; volume) [[ "$2" == inspect ]]; exit;; esac
 case " $* " in
+  *" ps -a --format json clamav "*) printf '%s\n' "${FAKE_CLAMAV_JSON:-[]}"; exit 0;;
   *" version "*|*" config --quiet "*|*" ps -a "*) exit 0;;
   *" config --format json "*) printf '%s\n' '{"name":"booeluo-runtime-unit","services":{},"volumes":{"staging":{"name":"booeluo-runtime-unit_staging"},"moebooru-data":{"name":"booeluo-runtime-unit_moebooru-data"}}}'; exit 0;;
   *" up --help "*) printf '%s\n' '  --wait   Wait' '  --wait-timeout int'; exit 0;;
@@ -96,6 +97,7 @@ mk() {
     FAKE_CATALOG="${FAKE_CATALOG:-ok}" FAKE_PROVISION="${FAKE_PROVISION:-ok}" \
     FAKE_AI_UP="${FAKE_AI_UP:-ok}" FAKE_CORE_UP="${FAKE_CORE_UP:-ok}" \
     FAKE_STOP="${FAKE_STOP:-ok}" FAKE_FEATURE="${FAKE_FEATURE:-ok}" \
+    FAKE_CLAMAV_JSON="${FAKE_CLAMAV_JSON:-[]}" \
     FAKE_REGISTRY="${FAKE_REGISTRY:-active}" FAKE_IMPORT="${FAKE_IMPORT:-ok}" \
     FAKE_IMPORT_CHECK="${FAKE_IMPORT_CHECK:-ok}" FAKE_KEY_STATE="${FAKE_KEY_STATE:-uninitialized}" \
     BOOELUO_SECRETS_DIR="$secrets" BOOELUO_BOOTSTRAP_STATE="$work/no-state" \
@@ -260,6 +262,12 @@ contains 'stop worker-attributes worker-vision' "$log"
 absent 'compose.ai.yaml' "$log"
 expect_success ingestion-up DEPLOY_WAIT_TIMEOUT=600
 contains 'up -d --build --wait --wait-timeout 600 clamav worker-ingestion' "$log"
+absent '--force-recreate' "$log"
+absent 'compose.ai.yaml' "$log"
+FAKE_CLAMAV_JSON='[{"Service":"clamav","State":"running","Health":"unhealthy"}]' expect_success ingestion-up DEPLOY_WAIT_TIMEOUT=600
+contains 'up -d --no-deps --force-recreate --wait --wait-timeout 600 clamav' "$log"
+contains 'up -d --build --wait --wait-timeout 600 clamav worker-ingestion' "$log"
+[[ $(grep -c -- '--force-recreate' "$log") == 1 ]] || fail 'expected exactly one scanner recovery'
 absent 'compose.ai.yaml' "$log"
 expect_success metadata-up
 contains 'up -d --build --wait --wait-timeout 300 worker-metadata' "$log"

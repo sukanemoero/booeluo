@@ -61,6 +61,7 @@ prepare_path() {
   local p=$1 label
   label=$(stat -c %C -- "$p") || fail "cannot read SELinux context: $p"
   case "$label" in *:container_file_t:s0) return;; esac
+  printf 'deployment binds: SELinux context mismatch for %s (found %s; expected container_file_t:s0); preparing\n' "$p" "$label" >&2
   "${label_cmd[@]}" -h -t container_file_t -l s0 -- "$p" ||
     fail "cannot label $p; keep Enforcing and retry with BOOELUO_SELINUX_SUDO=1"
   label=$(stat -c %C -- "$p") || fail "cannot verify SELinux context: $p"

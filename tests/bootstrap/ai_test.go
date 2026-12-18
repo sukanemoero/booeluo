@@ -266,7 +266,7 @@ func TestNoAIWithoutOverlay(t *testing.T) {
 
 // aiMake runs make without overriding COMPOSE (the Makefile composes it, as
 // for an operator) against the fake engine. dotenv is the content of the
-// file standing in for deploy/.env ("" = no file).
+// file standing in for the root .env ("" = no file).
 func (e *env) aiMake(dotenv string, extra map[string]string, args ...string) (string, int) {
 	e.t.Helper()
 	envFile := filepath.Join(e.dir, "dotenv")

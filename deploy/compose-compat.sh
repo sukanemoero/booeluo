@@ -4,6 +4,25 @@ set -euo pipefail
 fail() { echo "compose compatibility: $*" >&2; exit 2; }
 [[ $# -ge 3 && $2 == compose ]] || fail 'usage: compose-compat.sh ENGINE compose ARGS...'
 engine=$1; shift 2
+# This repository's deployment adapter must not fall back to deploy/.env.
+# Preserve an explicit global --env-file (especially isolated test/restore
+# files). Scan only global options, not a service command's arguments.
+args=("$@")
+has_env_file=0
+for ((i=0; i<${#args[@]}; i++)); do
+  case "${args[i]}" in
+    --env-file|--env-file=*) has_env_file=1; break;;
+    -f|--file|-p|--project-name|--project-directory|--profile|--ansi|--progress|--parallel) ((i+=1));;
+    -*) ;;
+    *) break;;
+  esac
+done
+if [[ $has_env_file == 0 && $1 != provider && $1 != version && $1 != --help && $1 != help ]]; then
+  repo_root=$(cd "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
+  env_file="$repo_root/.env"
+  [[ -f "$env_file" ]] || env_file=/dev/null
+  set -- --env-file "$env_file" "$@"
+fi
 provider=${COMPOSE_PROVIDER:-auto}
 case "$provider" in auto|docker-compose|podman-compose) ;; *) fail 'COMPOSE_PROVIDER must be auto, docker-compose or podman-compose';; esac
 if [[ ${engine##*/} != podman ]]; then

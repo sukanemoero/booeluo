@@ -19,7 +19,7 @@ cd booeluo
 
 For development or integration testing only, select `dev` instead of `main` in the clone command and follow the documentation at that revision. Do not switch an installed library between branches without reviewing schema and runtime compatibility.
 
-Choose one engine/provider pair for this deployment. The deployment CI matrix includes all three combinations. The Makefile defaults to Podman and `COMPOSE_PROVIDER=auto`. A Make command-line assignment overrides the shell, which overrides `deploy/.env`. No repeated shell export or change to global Podman configuration is required when the provider is selected explicitly.
+Choose one engine/provider pair for this deployment. The deployment CI matrix includes all three combinations. The Makefile defaults to Podman and `COMPOSE_PROVIDER=auto`. A Make command-line assignment overrides the shell, which overrides `.env`. No repeated shell export or change to global Podman configuration is required when the provider is selected explicitly.
 
 <a id="3-create-local-configuration-files"></a>
 <a id="step-2-choose-your-settings"></a>
@@ -27,11 +27,21 @@ Choose one engine/provider pair for this deployment. The deployment CI matrix in
 Create local configuration files:
 
 ```bash
-cp -n deploy/.env.example deploy/.env
+# Fresh installation only (for an existing library migrate its settings below).
+cp -n .env.example .env
 cp -n deploy/config/booeluo.compose.yaml deploy/config/booeluo.local.yaml
 ```
 
-Edit `deploy/.env` and select exactly one pair:
+For an existing library created before the dotenv move, preserve the original
+settings: from the repository root, use `cp -n deploy/.env .env` if the root
+file does not yet exist. If it already exists, review and merge settings
+manually. Make and the Compose adapter ignore `deploy/.env` unconditionally;
+there is no fallback, warning or conflict error. Do not recreate a library
+or switch its container engine because the old settings are no longer read.
+Only the dotenv location changes: relative bind paths still resolve against
+`deploy/`, and project names, volumes and secret paths are unchanged.
+
+Edit the root `.env` and select exactly one pair:
 
 | Engine | Provider | Local settings |
 |---|---|---|
@@ -79,7 +89,7 @@ Change only the settings relevant to your installation. The examples below are e
 
 | File | Purpose |
 |---|---|
-| `deploy/.env` | Deployment switches, published ports and configuration paths |
+| `.env` | Deployment switches, published ports and configuration paths |
 | `deploy/config/booeluo.local.yaml` | Application and service connections |
 | `deploy/config/providers.yaml` | AI connections, models and budgets |
 | `deploy/compose.override.yaml` | Optional custom container mounts |
@@ -88,7 +98,7 @@ Change only the settings relevant to your installation. The examples below are e
 ### Environment variables
 
 ```bash
-vi deploy/.env
+vi .env
 ```
 
 ```dotenv
@@ -108,11 +118,11 @@ BOOELUO_NATS_HOST_PORT=4222
 
 Choose AI settings in [AI configuration and lifecycle](#ai-providers). Existing `.env` files are preserved by `cp -n`.
 
-Relative Compose paths are resolved against `deploy/`. See [the environment template](../deploy/.env.example) for additional options. The invoking environment can override supported values in this file.
+Relative Compose paths are resolved against `deploy/`. See [the environment template](../.env.example) for additional options. The invoking environment can override supported values in this file.
 
 ### Secrets
 
-By default, credentials live in `deploy/secrets/`. To use another directory, export an absolute path before any Make command, in every terminal used for this deployment (do not set this variable only in `deploy/.env`):
+By default, credentials live in `deploy/secrets/`. To use another directory, export an absolute path before any Make command, in every terminal used for this deployment (do not set this variable only in `.env`):
 
 ```bash
 # Optional: export BOOELUO_SECRETS_DIR=/path/to/secrets
@@ -196,7 +206,7 @@ booru:
 ```bash
 vi "$SECRETS_DIR/moebooru_app_password"
 vi "$SECRETS_DIR/moebooru_owner_password"
-vi deploy/.env
+vi .env
 ```
 
 ```dotenv
@@ -238,7 +248,7 @@ Adjust existing keys without duplicating YAML sections. When increasing limits, 
 
 Skip custom TLS configuration for the default private, single-host API deployment. For AI provider certificates, see [Provider TLS](#provider-tls).
 
-To use your own API certificate, add the host directory to `deploy/.env`:
+To use your own API certificate, add the host directory to `.env`:
 
 ```dotenv
 BOOELUO_TLS_DIR=/path/to/tls
@@ -422,7 +432,7 @@ AI is an optional layer on top of the complete Processing and storage library. T
 | Managed, configured Registry | A versioned provider release is published; plan availability depends on the configured capabilities and live role readiness |
 | Legacy | Runtime reads the v2 provider YAML and key files directly; no Managed import |
 
-For intentional storage-only operation, set these values in `deploy/.env`:
+For intentional storage-only operation, set these values in `.env`:
 
 ~~~dotenv
 BOOELUO_AI_ENABLED=false
@@ -518,7 +528,7 @@ To explicitly require a source for that same first enable, add `IMPORT_AI=1`; to
 
 The `INIT_KEY=1` option checks the recorded library and queries the actual migrated Processing database before creating a missing key. `CHECK=1` validates static prerequisites and reports that the authoritative database probe is deferred to apply; it does not create a key or run a one-shot container. It refuses if the immutable credential authority, any credential (including revoked ones) or audit history exists, or if it cannot verify the database. Restore the original key in those cases; do not run the low-level initializer as a workaround. It preserves and validates an existing key. Back up the master key separately from the database. Ordinary `make ai-up` never generates a missing key. For advanced/external topologies verify authority and mounts through the granular procedure.
 
-The import options are invocation-local Make arguments, not dotenv variables. Do not permanently export them. Explicit `IMPORT_AI=1` requires enabled Managed AI. Ordinary `make up`, restart, redeploy and upgrade do not automatically import. A compatible running library can explicitly request first import with `make up IMPORT_AI=1` (or `IMPORT_AI=auto`); update commands reject nonzero import policies. A different draft must not be replaced. Actual external transfer approval and provider inference readiness remain separate.
+The import options are invocation-local Make arguments, not dotenv variables. Do not permanently export them. Explicit `IMPORT_AI=1` requires enabled Managed AI. Ordinary `make up`, restart, redeploy and sync do not automatically import. A compatible running library can explicitly request first import with `make up IMPORT_AI=1` (or `IMPORT_AI=auto`); update commands reject nonzero import policies. A different draft must not be replaced. Actual external transfer approval and provider inference readiness remain separate.
 
 #### Granular installation: AI startup
 
@@ -549,7 +559,7 @@ curl --fail-with-body -sS "$BASE_URL/v1/system/ai" \
 
 Confirm `enabled: true`, the required ready roles and the desired available plan in the capability report. A provider release does not guarantee all eleven capabilities or all semantic plans will be available. Use the actual backend report rather than a plan name alone.
 
-Only after `p2-semantic-v6` is reported available, optionally change the upload default in `deploy/.env`:
+Only after `p2-semantic-v6` is reported available, optionally change the upload default in `.env`:
 
 ~~~dotenv
 BOOELUO_API_UPLOADS_DEFAULT_PLAN=p2-semantic-v6
@@ -869,7 +879,7 @@ make down
 
 `make restart` performs a full stop/start (service interruption). `make down` stops the API/schedulers, then workers, then removes the Compose containers/network while keeping every volume and image. `make up` checks the recorded topology, secrets and original/staging volumes, starts core and storage before optional AI, and never runs a privileged provisioner. If AI activation fails, the command is nonzero and the core-only recovery path remains available. `make verify` is a dependency probe, not end-to-end acceptance. Advanced/remote storage layouts retain the individual `compose-*`, `booru-*`, `ingestion-*` and `metadata-*` targets.
 
-After a verified backup and review of release/migration notes, `make upgrade UPGRADE_CONFIRM=1` builds the checked-out revision, stops the complete old library without removing volumes, and then runs the normal startup path (including migration). Expect downtime. Do not use ordinary `make up` or `make redeploy` as a substitute for a cross-version upgrade. It does not fetch or merge Git commits, restore data, rotate credentials or bypass a failed migration.
+After a verified backup, review of release/image/migration notes and draining incompatible work, use `make sync CHECK=1` to preview, then `make sync SYNC_CONFIRM=1`. Sync pulls the exact digest-pinned ClamAV image and the bundled PostgreSQL/pgvector and NATS images for the recorded topology, builds the checked-out revision (Moebooru and Processing), stops the complete old library without removing volumes, and then runs the normal startup path (including migration). Pull or build failure stops the operation before downtime. Image pins are not changed automatically; select a reviewed checkout with new pins to update their versions. External database/broker servers and local-only application images are not pulled. The old `make upgrade UPGRADE_CONFIRM=1` spelling is a deprecated compatibility alias. Expect downtime. Do not use ordinary `make up` or `make redeploy` as a substitute for a cross-version upgrade. It does not fetch or merge Git commits, restore data, rotate credentials or bypass a failed migration.
 
 ### Update code or settings
 
@@ -885,15 +895,15 @@ make verify
 
 For a cross-version/schema change, first take and verify a backup, review
 the selected release/migrations and drain incompatible work, then use
-`make upgrade UPGRADE_CONFIRM=1` followed by `make verify`. Do not use
+`make sync SYNC_CONFIRM=1` followed by `make verify`. Do not use
 redeploy or ai-up to bypass a required upgrade. No update command imports
-YAML; nonzero import policies are rejected on redeploy/upgrade/restart.
+YAML; nonzero import policies are rejected on redeploy/sync/restart.
 
 ### Upgrades and backups
 
 Before upgrading, back up the databases, original images, local configuration and secrets. Provider configuration and provider key files need a separate protected backup. See [Backup and restore](operations.md#backup-and-restore). Do not use `down -v`, volume removal or secret regeneration to troubleshoot a failed start.
 
-Before upgrading to this revision, verify migrations 0028 through 0036 and the JetStream consumer on a disposable populated copy before upgrading any real library. See [Image deduplication, relationships, and job recovery](image-dedup-job-recovery.md) for migrations 0033–0036. Stop/drain older Processing roles before migrating; mixed-version workers are unsupported, especially across the exact-upload identity and receipt lifecycle changes. Settle/drain incompatible in-flight jobs before changing their served profile definitions. Keep old local settings and secrets, merge relevant new settings (the provider YAML is not a Managed Registry update), then use `make upgrade UPGRADE_CONFIRM=1` for a compatible recorded local installation or the full granular rebuild sequence for custom topologies, followed by `make verify`. The new migrate binary must provision the profiles/spaces and JetStream consumers before API/worker admission. `make ai-up` is for Legacy provider/key or Managed deployment-policy changes on an already compatible running stack, not a replacement for a cross-version upgrade. Refresh v5 uses existing v3 vision evidence and derivatives; it does not rerun Vision or upgrade historical v1/v2 snapshots. Use a supported new analysis/recovery path after verifying its prerequisites, not blind duplicate uploads. See [Testing](testing.md) for the separate live acceptance gates.
+Before upgrading to this revision, verify migrations 0028 through 0036 and the JetStream consumer on a disposable populated copy before upgrading any real library. See [Image deduplication, relationships, and job recovery](image-dedup-job-recovery.md) for migrations 0033–0036. Stop/drain older Processing roles before migrating; mixed-version workers are unsupported, especially across the exact-upload identity and receipt lifecycle changes. Settle/drain incompatible in-flight jobs before changing their served profile definitions. Keep old local settings and secrets, merge relevant new settings (the provider YAML is not a Managed Registry update), then use `make sync SYNC_CONFIRM=1` for a compatible recorded local installation or the full granular rebuild sequence for custom topologies, followed by `make verify`. The new migrate binary must provision the profiles/spaces and JetStream consumers before API/worker admission. `make ai-up` is for Legacy provider/key or Managed deployment-policy changes on an already compatible running stack, not a replacement for a cross-version upgrade. Refresh v5 uses existing v3 vision evidence and derivatives; it does not rerun Vision or upgrade historical v1/v2 snapshots. Use a supported new analysis/recovery path after verifying its prerequisites, not blind duplicate uploads. See [Testing](testing.md) for the separate live acceptance gates.
 
 <a id="7-documentation"></a>
 

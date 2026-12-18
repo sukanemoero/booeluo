@@ -23,7 +23,7 @@
 # Optional: DRILL_POSTGRES_INSTANCES 2 (default: Moebooru on its own server
 # postgres-booru) or 1 (Moebooru database on the shared postgres server);
 # DRILL_POISON_LOCAL_CONFIG=1: during `restore` only, create a git-ignored
-# deploy/.env and deploy/compose.override.yaml with detectable values (only
+# .env and deploy/compose.override.yaml with detectable values (only
 # when neither exists; removed again) to prove the restore does not inherit
 # them; CONTAINER_ENGINE (podman).
 set -euo pipefail
@@ -59,8 +59,8 @@ dst_env() {
 	unset BOOELUO_API_UPLOADS_CLEANUP_RETENTION BOOELUO_API_UPLOADS_CLEANUP_INTERVAL
 	API="http://127.0.0.1:$((BASE + 40))"
 }
-MK=(make --no-print-directory -f Makefile -f deploy/backup/backup.mk)
-COMPOSE_ALL() { BOOELUO_BOORU_POSTGRES_HOST="$BOORU_PG" $ENGINE compose -p "$COMPOSE_PROJECT_NAME" -f deploy/compose.yaml -f deploy/compose.booru.yaml "$@"; }
+MK=(make --no-print-directory -f Makefile -f deploy/backup/backup.mk DOTENV_FILE=/dev/null COMPOSE_OVERRIDE=)
+COMPOSE_ALL() { BOOELUO_BOORU_POSTGRES_HOST="$BOORU_PG" $ENGINE compose --env-file /dev/null -p "$COMPOSE_PROJECT_NAME" -f deploy/compose.yaml -f deploy/compose.booru.yaml "$@"; }
 
 # The drill refreshes the same revision within seconds of its first
 # metadata attempt; the client refresh cooldown (default 1m, P1 B5) is
@@ -280,22 +280,22 @@ phase_restore() {
 	[ -z "$($ENGINE ps -aq --filter "label=com.docker.compose.project=$DST")" ] && [ ! -e "$BOOELUO_SECRETS_DIR" ] && echo "nothing created by the refused restores: ok"
 	# (d) local Compose context of the checkout is not inherited (opt-in poison files)
 	local poisoned=0
-	if [ "${DRILL_POISON_LOCAL_CONFIG:-0}" = 1 ] && [ ! -e deploy/.env ] && [ ! -e deploy/compose.override.yaml ]; then
+	if [ "${DRILL_POISON_LOCAL_CONFIG:-0}" = 1 ] && [ ! -e .env ] && [ ! -e deploy/compose.override.yaml ]; then
 		poisoned=1
-		trap 'rm -f deploy/.env deploy/compose.override.yaml' EXIT
-		printf 'BOOELUO_MOEBOORU_THREADS=2\n' >deploy/.env
+		trap 'rm -f .env deploy/compose.override.yaml' EXIT
+		printf 'BOOELUO_MOEBOORU_THREADS=2\n' >.env
 		printf 'services:\n  api:\n    labels:\n      booeluo.drill.poison: "1"\n' >deploy/compose.override.yaml
-		echo "poisoned deploy/.env (BOOELUO_MOEBOORU_THREADS=2) and deploy/compose.override.yaml (api label) for the restore"
+		echo "poisoned .env (BOOELUO_MOEBOORU_THREADS=2) and deploy/compose.override.yaml (api label) for the restore"
 	fi
 	say "restore into the new project $DST"
 	"${MK[@]}" restore-plan BACKUP_PATH="$b" BACKUP_EXPECT_SHA256="$(cat "$DIR/backup.digest")"
 	"${MK[@]}" restore BACKUP_PATH="$b" RESTORE_SECRETS="$(ls "$DIR"/secrets-out/*-secrets.tar)" BACKUP_EXPECT_SHA256="$(cat "$DIR/backup.digest")"
 	if [ "$poisoned" = 1 ]; then
-		rm -f deploy/.env deploy/compose.override.yaml; trap - EXIT
+		rm -f .env deploy/compose.override.yaml; trap - EXIT
 		local th lab
 		th="$($ENGINE inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$(svc_container moebooru)" | sed -n 's/^RAILS_MAX_THREADS=//p')"
 		lab="$($ENGINE inspect --format '{{index .Config.Labels "booeluo.drill.poison"}}' "$(svc_container api)")"
-		[ "$th" = 3 ] && [ -z "$lab" ] && echo "local deploy/.env and compose.override.yaml not inherited by the restore: ok (RAILS_MAX_THREADS=$th, no poison label)" ||
+		[ "$th" = 3 ] && [ -z "$lab" ] && echo "local .env and compose.override.yaml not inherited by the restore: ok (RAILS_MAX_THREADS=$th, no poison label)" ||
 			{ echo "FAIL: restore inherited the local Compose context (RAILS_MAX_THREADS=$th label=$lab)"; exit 1; }
 	fi
 	COMPOSE_ALL ps --format '{{.Service}} {{.Status}}'
@@ -364,7 +364,7 @@ phase_down() {
 	local p
 	for p in "$DST" "$SRC"; do
 		COMPOSE_PROJECT_NAME="$p" BOOELUO_SECRETS_DIR=/nonexistent BOOELUO_IMAGE_TAG="$TAG" BOOELUO_MOEBOORU_IMAGE_TAG="$TAG" \
-			$ENGINE compose -p "$p" -f deploy/compose.yaml -f deploy/compose.booru.yaml --profile '*' down -v --remove-orphans || true
+			$ENGINE compose --env-file /dev/null -p "$p" -f deploy/compose.yaml -f deploy/compose.booru.yaml --profile '*' down -v --remove-orphans || true
 		# Volumes created by restore.sh carry the project label too; remove any left over.
 		for v in $($ENGINE volume ls -q --filter "label=com.docker.compose.project=$p"); do $ENGINE volume rm "$v"; done
 	done

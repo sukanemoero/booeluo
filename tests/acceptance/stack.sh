@@ -88,7 +88,7 @@ else
   export BOOELUO_API_HOST_PORT="$API_PORT" BOOELUO_POSTGRES_HOST_PORT="$PG_PORT" BOOELUO_NATS_HOST_PORT="$NATS_PORT"
 fi
 
-# An empty env file replaces deploy/.env (the developer's Compose knobs,
+# An empty env file replaces .env (the developer's Compose knobs,
 # which Compose would otherwise read from the project directory), so the
 # test project never picks up local settings.
 : >"$STATE/compose.env"

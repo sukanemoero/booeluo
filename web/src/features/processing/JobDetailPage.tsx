@@ -91,6 +91,8 @@ export function JobDetailPage() {
             <dl className="kv">
               <dt>Plan</dt>
               <dd className="mono">{j.plan_version}</dd>
+              <dt>Execution pins</dt>
+              <dd>See each step’s recorded profile ID below. Retrying preserves the accepted plan and immutable profiles; the active AI release is not substituted. Configuration release revision is not exposed by this job contract.</dd>
               <dt>Asset</dt>
               <dd>
                 <Link to={`/explore/assets/${j.asset.id}`} className="mono">

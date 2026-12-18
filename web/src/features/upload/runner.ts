@@ -3,6 +3,7 @@
 // objects (never persisted), runs bounded concurrent transfers with XHR
 // (byte progress), resolves lost responses through receipts, and follows
 // accepted jobs with the shared job event helper.
+import { planBlockReason, planOptions } from '../../core/ai/status'
 import { api, getCsrfToken } from '../../core/api/client'
 import { errorFromResponse, networkError, type ApiError } from '../../core/api/errors'
 import type { JobSnapshot, UploadReceiptList, UploadResponse } from '../../core/api/types'
@@ -43,7 +44,7 @@ export class UploadRunner {
   private saveTimer: ReturnType<typeof setTimeout> | null = null
   private seq = 0
   /** Why a plan cannot be sent now (null: it can). Set from the AI status. */
-  private planGate: (plan: string) => string | null = () => null
+  private planGate: (plan: string) => string | null = (plan) => planBlockReason(planOptions(null), plan)
   private planRefusedListeners = new Set<() => void>()
 
   getState = (): QueueState => this.state
@@ -100,6 +101,7 @@ export class UploadRunner {
     this.save()
     window.removeEventListener('pagehide', this.flushOnHide)
     this.principal = null
+    this.planGate = (plan) => planBlockReason(planOptions(null), plan)
     this.state = initialState
     this.listeners.forEach((l) => l())
   }

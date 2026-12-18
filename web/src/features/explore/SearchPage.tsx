@@ -5,6 +5,8 @@ import { useMemo, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router'
 import { Button, EmptyState, ErrorState, Select, Spinner, StatusBadge, Tabs, TextField, Thumbnail, Unsupported } from '../../core/ui'
 import { shortId } from '../../core/format'
+import { useAiStatus } from '../../core/ai/useAiStatus'
+import { AdaptiveSearch } from './AdaptiveSearch'
 import { previewPath, useCandidateSet, useCatalog, useMyAssets, useSearch } from './api'
 import { ExplorePage } from './Nav'
 import { ResultSet } from './ResultSet'
@@ -51,11 +53,15 @@ export function SearchPage() {
   const [sp, setSp] = useSearchParams()
   const nav = useNavigate()
   const cat = useCatalog()
+  const ai = useAiStatus()
+  const adaptive = sp.get('mode') === 'adaptive'
+  const setAdaptive = (enabled: boolean) => { const next = new URLSearchParams(sp); next.set('mode', enabled ? 'adaptive' : 'text'); next.delete('set'); setSp(next) }
   const search = useSearch()
   const setId = sp.get('set') ?? ''
   const set = useCandidateSet(setId)
   const mode: Mode = isMode(sp.get('mode')) ? (sp.get('mode') as Mode) : 'text'
-  const firstSpace = cat.data?.spaces[0]
+  const defaultSearch = ai.isSuccess && !ai.isStale && !ai.isError ? ai.data.search : undefined
+  const firstSpace = cat.data?.spaces.find(s => s.id === defaultSearch?.space_id) ?? cat.data?.spaces[0]
   const [form, setForm] = useState<Omit<Form, 'mode'>>({
     spaceId: '',
     profileId: '',
@@ -71,10 +77,12 @@ export function SearchPage() {
   // Defaults come from the catalog once it is loaded (derived, not stored).
   const spaceId = form.spaceId || firstSpace?.id || ''
   const space = cat.data?.spaces.find((s) => s.id === spaceId)
-  const profileId = form.profileId || textProfiles(space)[0]?.profile_id || ''
-  const rerankProfile = form.rerankProfile || cat.data?.rerank_profiles[0]?.id || ''
+  const profileId = form.profileId || textProfiles(space).find(p => p.profile_id === defaultSearch?.query_profile_id)?.profile_id || textProfiles(space)[0]?.profile_id || ''
+  const rerankProfile = form.rerankProfile || cat.data?.rerank_profiles.find(p => p.id === defaultSearch?.rerank_profile_id)?.id || cat.data?.rerank_profiles[0]?.id || ''
   const full: Form = { ...form, mode, spaceId, profileId, rerankProfile }
-  const av = availability(full, cat.data)
+  const av = availability(full, cat.isSuccess && !cat.isStale ? cat.data : undefined)
+  const needsProvider = mode==='text'||mode==='hybrid'||(mode==='region'&&form.regionOrigin==='text')||form.rerank!=='none'
+  if(needsProvider&&(!ai.isSuccess||ai.isStale||ai.data.enabled!==true)){av.ok=false;av.reasons.push('Provider availability is disabled, stale or unknown. Refresh AI status before searching.')}
   const set$ = (p: Partial<typeof form>) => setForm((f) => ({ ...f, ...p }))
   const needsText = mode === 'text' || mode === 'hybrid' || (mode === 'region' && form.regionOrigin === 'text')
   const needsOrigin = mode === 'image' || mode === 'hybrid' || (mode === 'region' && form.regionOrigin === 'image')
@@ -93,6 +101,8 @@ export function SearchPage() {
     })
   }
 
+  if (adaptive) return <ExplorePage title="Explore"><div className="stack"><Button onClick={() => setAdaptive(false)}>Return to text / image / hybrid search</Button><AdaptiveSearch /></div></ExplorePage>
+
   if (cat.isError) {
     return (
       <ExplorePage title="Explore">
@@ -102,6 +112,7 @@ export function SearchPage() {
   }
   return (
     <ExplorePage title="Explore">
+      <div className="stack"><div className="row"><Button onClick={() => setAdaptive(true)}>Adaptive search</Button><span className="small muted">Query profiles and vector spaces come from the current server catalog. Accepted results retain their original provenance.</span></div>
       <div className="cols-2">
         <form
           className="panel"
@@ -230,7 +241,7 @@ export function SearchPage() {
             <ResultSet set={set.data} />
           )}
         </div>
-      </div>
+      </div></div>
     </ExplorePage>
   )
 }

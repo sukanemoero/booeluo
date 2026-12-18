@@ -13,7 +13,7 @@
 #
 # Use it for structure (extra mounts, secrets, environment of a service),
 # not for application settings (deploy/config/booeluo.local.yaml) or
-# Compose knobs (deploy/.env).
+# Compose knobs (.env).
 #
 # Merge rules (https://docs.docker.com/reference/compose-file/merge/):
 #   - mappings such as `environment:` are merged key by key;
@@ -111,9 +111,9 @@ services:
   # variable, which must then reach the three key-reading roles and no
   # other service (never migrate). The bare name passes the value of the
   # invoking shell through (export it there; do not write the key into this
-  # file or deploy/.env). Environment values are visible in `inspect`,
+  # file or .env). Environment values are visible in `inspect`,
   # /proc/<pid>/environ and `compose config`: prefer the key file.
-  # Needs BOOELUO_AI_ENABLED=true (deploy/.env).
+  # Needs BOOELUO_AI_ENABLED=true (.env).
   # api:
   #   environment:
   #     OPENROUTER_API_KEY:

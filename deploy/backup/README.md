@@ -35,7 +35,7 @@ unit is the whole installation at one quiesced point:
 | Any other named volume of the project (added later) | — | the same (every project volume except the three below) |
 | JetStream (`nats-data`) | volume `nats-data` | **not backed up** (below) |
 | PostgreSQL server data directories (`postgres-data`, `postgres-booru-data`) | volumes | not copied as files: the logical dumps replace them |
-| Secret files, bootstrap state, local configuration | `BOOELUO_SECRETS_DIR`, `deploy/.bootstrap-state`, `deploy/.env`, `deploy/compose.override.yaml`, `deploy/config/booeluo.local.yaml`, `BOOELUO_CONFIG_FILE`, `BOOELUO_BOORU_CONFIG_FILE` | **separate** bundle (`make backup-secrets`), never in the data backup |
+| Secret files, bootstrap state, local configuration | `BOOELUO_SECRETS_DIR`, `deploy/.bootstrap-state`, `.env`, `deploy/compose.override.yaml`, `deploy/config/booeluo.local.yaml`, `BOOELUO_CONFIG_FILE`, `BOOELUO_BOORU_CONFIG_FILE` | **separate** bundle (`make backup-secrets`), never in the data backup |
 
 ### Roles and grants
 
@@ -196,7 +196,7 @@ The backup directory and the secrets bundle are **input**, not code:
 - `pg_restore` runs as the superuser of the **new** project's own server,
   never against the source or any other project.
 - The restore does not inherit the checkout's local Compose context:
-  `deploy/compose.override.yaml` and `deploy/.env` are ignored (Compose runs
+  `deploy/compose.override.yaml` and `.env` are ignored (Compose runs
   with an explicit, empty `--env-file`; Make runs with `COMPOSE_OVERRIDE=`).
 
 `restore` then:
@@ -256,7 +256,7 @@ make booru-image BOOELUO_MOEBOORU_IMAGE_TAG=<tag>
 export DRILL_PREFIX=booeluo-drill DRILL_DIR=/tmp/booeluo-drill DRILL_PORT_BASE=59000 DRILL_IMAGE_TAG=<tag>
 tests/backup/drill.sh all     # up, content, backup, restore, verify, post
 # DRILL_POSTGRES_INSTANCES=1: Moebooru on the shared postgres server (default 2: postgres-booru)
-# DRILL_POISON_LOCAL_CONFIG=1: prove the restore ignores deploy/.env and deploy/compose.override.yaml
+# DRILL_POISON_LOCAL_CONFIG=1: prove the restore ignores .env and deploy/compose.override.yaml
 tests/backup/drill.sh down    # remove both projects with their volumes, and the scratch files
 ```
 
@@ -278,7 +278,7 @@ directory, tampered checksums, a manifest with an injected database name
 `restore-plan`), secrets bundles with a symbolic-link, hard-link or `..`
 member, and a second restore into the restored project. The restore itself
 runs with the recorded digest; with `DRILL_POISON_LOCAL_CONFIG=1` it proves
-that the local `deploy/.env` and `compose.override.yaml` were not applied.
+that the local `.env` and `compose.override.yaml` were not applied.
 Then `restore-verify`. The API facts of every job (storage and metadata:
 version, digest, tags, timestamps) and a row-level listing (posts with every
 metadata version and digest, `asset_metadata`, storage, jobs with steps and

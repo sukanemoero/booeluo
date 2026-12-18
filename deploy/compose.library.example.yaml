@@ -17,7 +17,7 @@ services:
           create_host_path: false
           selinux: z
       - type: bind
-        source: ${BOOELUO_UI_TLS_DIR:?set BOOELUO_UI_TLS_DIR in deploy/.env}
+        source: ${BOOELUO_UI_TLS_DIR:?set BOOELUO_UI_TLS_DIR in .env}
         target: /run/booeluo-ui-tls
         read_only: true
         bind:

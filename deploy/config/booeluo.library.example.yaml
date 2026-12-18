@@ -1,7 +1,7 @@
 # Local personal library with the built Web UI.
 # Copy to booeluo.local.yaml and use deploy/compose.library.example.yaml.
 # Based on booeluo.compose.yaml; keep shared runtime defaults in sync.
-# AI is off unless BOOELUO_AI_ENABLED=true is set in deploy/.env (see the
+# AI is off unless BOOELUO_AI_ENABLED=true is set in .env (see the
 # providers section). Secrets are mounted files, never inline values.
 
 log:
@@ -288,7 +288,7 @@ attributes:
 #                  attributes.artifact_root); required by worker-vision and
 #                  worker-embedding (BOOELUO_PROVIDERS_ARTIFACT_ROOT)
 # Compose: leave this section as it is. With BOOELUO_AI_ENABLED=true in
-# deploy/.env the Makefile adds the overlay deploy/compose.ai.yaml, which
+# .env the Makefile adds the overlay deploy/compose.ai.yaml, which
 # mounts the provider file and the key directory and sets these four
 # settings through the environment. A version-2 provider file needs nothing
 # else: the paid-call budget is a ledger in PostgreSQL that migrate
@@ -296,7 +296,7 @@ attributes:
 # unversioned provider file. See docs/configuration.md#ai-providers.
 providers:
   # Legacy config_file stays empty in Managed Mode. AI is enabled with BOOELUO_AI_ENABLED=true in
-  # deploy/.env, and the overlay then sets the provider settings through the
+  # .env, and the overlay then sets the provider settings through the
   # environment (which overrides this file).
   # enabled: true
   # config_file: /etc/booeluo/providers.yaml

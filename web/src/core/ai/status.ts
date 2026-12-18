@@ -125,9 +125,9 @@ export function blockedCodeInfo(code: AIBlockedCode | string | null | undefined)
     case 'ai_disabled':
       return { kind: 'disabled', tone: 'neutral', label: 'AI disabled', explanation: 'AI is switched off on this server. This is a setting, not a fault; an administrator can enable it.' }
     case 'not_configured':
-      return { kind: 'provider_config', tone: 'warn', label: 'not configured', explanation: 'No provider profile is configured for this capability. An administrator must add it to the provider file and re-run setup.' }
+      return { kind: 'provider_config', tone: 'warn', label: 'not configured', explanation: 'No provider profile is configured for this capability. Review the active managed configuration or legacy provider file.' }
     case 'provider_config':
-      return { kind: 'provider_config', tone: 'error', label: 'provider configuration problem', explanation: 'The provider configuration is invalid or incomplete. An administrator must fix the provider file and re-run setup.' }
+      return { kind: 'provider_config', tone: 'error', label: 'provider configuration problem', explanation: 'The provider configuration is invalid or incomplete. Review managed configuration, legacy provider file and deployment settings.' }
     case 'budget_exhausted':
       return { kind: 'budget', tone: 'warn', label: 'budget cap reached', explanation: 'The AI budget cap or attempt limit is reached. An administrator must raise the cap.' }
     case 'budget_unavailable':

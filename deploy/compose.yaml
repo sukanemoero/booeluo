@@ -94,7 +94,7 @@
 # the overlay deploy/compose.ai.yaml. It is off by default and this file
 # explicitly disables providers for migrate, api and worker-embedding; no
 # provider file or provider key is mounted. With
-# BOOELUO_AI_ENABLED=true (deploy/.env or the environment) the Makefile adds
+# BOOELUO_AI_ENABLED=true (.env or the environment) the Makefile adds
 # `-f deploy/compose.ai.yaml` and the profile `semantic`; the overlay then
 #   - mounts the provider file BOOELUO_AI_CONFIG_FILE (default
 #     ./config/providers.yaml; template deploy/config/providers.example.yaml)
@@ -113,8 +113,8 @@
 # `make ai-down`.
 #
 # Local customization (all git-ignored; templates are committed):
-#   deploy/.env                       Compose-level knobs only
-#                                     (deploy/.env.example)
+#   .env                       Compose-level knobs only
+#                                     (.env.example)
 #   deploy/config/booeluo.local.yaml  application settings, selected with
 #                                     BOOELUO_CONFIG_FILE
 #                                     (deploy/config/booeluo.local.example.yaml)

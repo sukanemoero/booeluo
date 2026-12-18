@@ -37,7 +37,7 @@
 #   RESTORE_WAIT_TIMEOUT         seconds for `up --wait` (default 300)
 #   CONTAINER_ENGINE             podman (default) or docker
 # The restore never inherits the source checkout's local Compose context:
-# deploy/compose.override.yaml and deploy/.env are NOT used (Compose runs with
+# deploy/compose.override.yaml and the root .env are NOT used (Compose runs with
 # an explicit, empty env file and only deploy/compose.yaml +
 # deploy/compose.booru.yaml); pass settings explicitly as BOOELUO_* variables.
 # pg_restore runs as the superuser of the NEW project's own server only.
@@ -64,14 +64,14 @@ M="$B/manifest.json"
 P="${COMPOSE_PROJECT_NAME:-}"
 [ -n "$P" ] || refuse "COMPOSE_PROJECT_NAME (the NEW target project) is required"
 valid_project_name "$P" || refuse "invalid project name '$P'"
-# A private, empty env file: Compose would otherwise read deploy/.env of this
+# A private, empty env file: Compose would otherwise read the root .env of this
 # checkout, and the Makefile would add deploy/compose.override.yaml.
 ENV_STAGE="$(mktemp -d "${TMPDIR:-/tmp}/booeluo-restore-env.XXXXXX")"
 trap 'rm -rf -- "$ENV_STAGE" "${RESTORE_STAGE:-}"' EXIT
 : >"$ENV_STAGE/empty.env"
 COMPOSE_CORE="bash deploy/compose-compat.sh $ENGINE compose --env-file $ENV_STAGE/empty.env -f deploy/compose.yaml"
 COMPOSE_BASE="$COMPOSE_CORE -f deploy/compose.booru.yaml"
-for f in deploy/.env deploy/compose.override.yaml; do
+for f in .env deploy/compose.override.yaml; do
 	[ ! -e "$ROOT/$f" ] || log "note: $f exists in this checkout and is NOT used by the restore (pass settings as BOOELUO_* variables)"
 done
 
@@ -114,7 +114,7 @@ MB_TAG="$(tag_of '/booeluo/moebooru:')"
 HAS_BOORU="$(jq -r '([.databases[].database] | index("moebooru") != null) or ([.images[].service] | index("moebooru") != null)' "$M")"
 
 compose() { COMPOSE_PROJECT_NAME="$P" BOOELUO_IMAGE_TAG="$PROC_TAG" BOOELUO_MOEBOORU_IMAGE_TAG="${MB_TAG:-none}" $COMPOSE_BASE -p "$P" "$@"; }
-mk() { COMPOSE_PROJECT_NAME="$P" make --no-print-directory -C "$ROOT" "$@" ${MB_TAG:+BOOELUO_MOEBOORU_IMAGE_TAG="$MB_TAG"} COMPOSE_OVERRIDE= COMPOSE="$COMPOSE_CORE"; }
+mk() { COMPOSE_PROJECT_NAME="$P" make --no-print-directory -C "$ROOT" "$@" ${MB_TAG:+BOOELUO_MOEBOORU_IMAGE_TAG="$MB_TAG"} DOTENV_FILE="$ENV_STAGE/empty.env" CONTAINER_ENGINE="$ENGINE" COMPOSE_OVERRIDE= COMPOSE="$COMPOSE_CORE"; }
 
 # --------------------------------------------------------------- guards
 guards() {

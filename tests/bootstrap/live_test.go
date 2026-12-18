@@ -68,7 +68,7 @@ func (l *live) run(name string, args []string, extra ...string) (string, error) 
 
 func (l *live) make(target string, cli ...string) (string, error) {
 	args := append([]string{"-s", "--no-print-directory", "-C", l.root, target,
-		"CONTAINER_ENGINE=" + l.engine, "COMPOSE=bash deploy/compose-compat.sh " + l.engine + " compose --env-file /dev/null -f deploy/compose.yaml"}, cli...)
+		"DOTENV_FILE=/dev/null", "CONTAINER_ENGINE=" + l.engine, "COMPOSE=bash deploy/compose-compat.sh " + l.engine + " compose --env-file /dev/null -f deploy/compose.yaml"}, cli...)
 	return l.run("make", args)
 }
 
