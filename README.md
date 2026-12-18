@@ -59,3 +59,8 @@ The Makefile separates `CONTAINER_ENGINE` (docker or podman) from `COMPOSE_PROVI
 
 - `main`: Reviewed alpha release baseline (`v0.1.0-alpha.1`); use for release-baseline evaluation with its own documentation.
 - `dev`: Active development and integration. Use this branch for the latest implementation and AI-enabled v6 installation described above.
+
+## License
+
+booeluo is licensed under the [MIT License](LICENSE).
+Third-party components retain their respective licenses.
