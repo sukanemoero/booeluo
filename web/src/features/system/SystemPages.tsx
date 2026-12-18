@@ -16,6 +16,7 @@ import { failureHelp } from '../../core/jobs/failureHelp'
 import { usd } from '../../core/usage'
 import { useBooruCaps, useEvents, useHealth, useLifecycle, useMessaging, useProviders, useStorage, useWorkers, useWritebackMode } from './api'
 import { instanceHealth, roleTone } from './health'
+import { AIManagement } from './ai-management/Management'
 
 const NAV = [
   { to: '/system', label: 'Health', end: true },
@@ -242,13 +243,13 @@ function AIBody() {
               </div>
               {!d.enabled && (
                 <p className="small muted">
-                  AI is switched off on this server. This is a setting, not a fault: storage plans work, AI plans are refused. To enable it, set up a provider file and turn AI on in the
+                  AI is switched off on this server. This is a setting, not a fault: storage plans work, AI plans are refused. To enable it, configure managed AI (or the legacy provider file) and turn AI on in the
                   deployment settings.
                 </p>
               )}
               {d.enabled && configProblem && (
                 <p className="small" role="status">
-                  <StatusBadge tone="error" label="provider configuration problem" /> A capability has no profile or its provider configuration is invalid. Fix the provider file and re-run setup.
+                  <StatusBadge tone="error" label="provider configuration problem" /> A capability has no profile or its provider configuration is invalid. Review the managed configuration or legacy provider file and deployment settings.
                 </p>
               )}
               {d.enabled && budgetProblem && (
@@ -327,7 +328,7 @@ function AIBody() {
 }
 export const AIPage = () => (
   <SystemPage title="AI">
-    <AIBody />
+    <AIManagement overview={<AIBody />} />
   </SystemPage>
 )
 

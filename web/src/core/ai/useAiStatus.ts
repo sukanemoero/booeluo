@@ -11,7 +11,8 @@ export const useAiStatus = () =>
     queryKey: qk.system.ai,
     queryFn: ({ signal }) => api.get<AIStatus>('/v1/system/ai', { signal }),
     staleTime: 30_000,
-    refetchInterval: 60_000,
+    refetchInterval: 20_000,
+    refetchOnWindowFocus: true,
   })
 
 export interface AiPlans {
@@ -28,18 +29,20 @@ export interface AiPlans {
 /** Plan options derived from the AI status; safe (storage only) while unknown. */
 export function useAiPlans(): AiPlans {
   const q = useAiStatus()
-  // A failed refetch keeps the last answer: stale but known beats unknown.
+  // Never treat stale/failed AI availability as permission to dispatch new AI work.
+  // Keep the last known storage availability, but hold new AI dispatch until refreshed.
   const status = q.data ?? null
+  const known = !!status && !q.isError && !q.isStale
   const { refetch } = q
   return useMemo(() => {
-    const options = planOptions(status)
+    const options = planOptions(status).map(o => !known && o.ai ? {...o, available: false, reason: 'AI status unknown or stale'} : o)
     return {
-      state: status ? 'known' : q.isPending ? 'loading' : 'unknown',
-      status,
+      state: known ? 'known' : q.isPending ? 'loading' : 'unknown',
+      status: known ? status : null,
       options,
       defaultPlan: effectiveDefaultPlan(options, status?.default_plan),
-      error: status ? null : q.error,
+      error: known ? null : q.error,
       refetch: () => void refetch(),
     }
-  }, [status, q.isPending, q.error, refetch])
+  }, [status, known, q.isPending, q.error, refetch])
 }

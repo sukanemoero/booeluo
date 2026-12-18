@@ -214,3 +214,7 @@ The separate `booeluo-frontend` repository uses its own loopback bearer gateway.
 ## SELinux for local UI mounts
 
 The library override example uses dedicated read-only host binds with shared SELinux labels. If an existing local override mounts `web/dist` or TLS files, merge the labeling settings from the example into only those dedicated paths; do not replace the override or relabel a home/system directory. The separate frontend bearer gateway still requires only its BFF setup and service credential.
+
+## Managed AI configuration (integration candidate)
+
+System > AI now contains the managed control-plane workspace alongside the existing overview. See [the isolated local testing guide](../web/contracts/local-managed-ai-testing.md) for worktree setup, frontend checks, Podman setup and the acceptance checklist. The frontend uses a [pinned backend contract snapshot](../web/contracts/README.md); this does not advertise backend capability on a legacy deployment.
