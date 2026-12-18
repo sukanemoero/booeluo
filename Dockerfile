@@ -8,7 +8,7 @@
 # `worker-metadata`, `worker-attributes` and `worker-vision`.
 # deploy/compose.yaml tags each image explicitly (localhost/booeluo/processing-<role>:<version>).
 #
-# The runtime image is `scratch`: a single static binary, CA certificates, no
+# The runtime image is `scratch`: a static binary, notices, CA certificates, no
 # shell, non-root user, exec-form entrypoint (receives SIGTERM directly).
 # No credentials are baked in; they are mounted at runtime as secret files.
 
@@ -28,8 +28,10 @@ COPY . .
 RUN test -f "cmd/${SERVICE}/main.go" || { echo "cmd/${SERVICE} is not implemented yet" >&2; exit 1; }
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
-    CGO_ENABLED=0 GOOS=linux go build -trimpath -buildvcs=false -ldflags="-s -w" \
-      -o /out/app "./cmd/${SERVICE}"
+    export CGO_ENABLED=0 GOOS=linux && \
+    go build -trimpath -buildvcs=false -ldflags="-s -w" \
+      -o /out/app "./cmd/${SERVICE}" && \
+    sh scripts/collect-licenses.sh "./cmd/${SERVICE}" /out/licenses
 # Mount point of the staging volume, owned by the runtime user: a new named
 # volume is initialized from it (copy-up), so the read-only root keeps one
 # writable directory for the api role. worker-embedding and worker-ingestion
@@ -40,6 +42,7 @@ RUN install -d /out/staging /out/artifacts
 FROM scratch AS runtime
 COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 COPY --from=build /out/app /app
+COPY --from=build /out/licenses/ /usr/share/licenses/booeluo/
 COPY --from=build --chown=65532:65532 /out/staging /var/lib/booeluo/staging
 COPY --from=build --chown=65532:65532 /out/artifacts /var/lib/booeluo/artifacts
 USER 65532:65532
