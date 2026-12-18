@@ -59,3 +59,8 @@ The Makefile separates `CONTAINER_ENGINE` (docker or podman) from `COMPOSE_PROVI
 
 - `main`: Default branch for installation and integrated alpha previews. A merge does not imply that live acceptance has completed or that a new version has been tagged.
 - `dev`: Active development and integration; select explicitly for development/testing.
+
+## License
+
+booeluo is licensed under the [MIT License](LICENSE).
+Third-party components retain their respective licenses.
