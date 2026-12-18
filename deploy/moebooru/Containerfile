@@ -36,8 +36,10 @@ WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download && go mod verify
 COPY . .
-RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -buildvcs=false -ldflags="-s -w" \
-      -o /out/booru-config ./cmd/booru-config
+RUN export CGO_ENABLED=0 GOOS=linux GOARCH=amd64 && \
+    go build -trimpath -buildvcs=false -ldflags="-s -w" \
+      -o /out/booru-config ./cmd/booru-config && \
+    sh scripts/collect-licenses.sh ./cmd/booru-config /out/licenses
 
 # --- upstream source, fetched by commit and verified -------------------------
 FROM --platform=linux/amd64 ${RUBY_IMAGE} AS source
@@ -132,6 +134,8 @@ RUN SECRET_KEY_BASE_DUMMY=1 MB_DATABASE_URL=postgres://build@127.0.0.1:1/build \
 #   initializer           signup guard (registration disabled in the app)
 #   tasks                 one-shot account setup and DB provisioning
 COPY --from=booru-config /out/booru-config /usr/local/bin/booru-config
+COPY --from=booru-config /out/licenses/ /usr/share/licenses/booeluo/
+RUN test -s /app/LICENSE && install -m 0444 /app/LICENSE /usr/share/licenses/booeluo/Moebooru-LICENSE
 COPY --from=moebooru local_config.rb /app/config/local_config.rb
 COPY --from=moebooru booeluo_signup_guard.rb /app/config/initializers/zz_booeluo_signup_guard.rb
 COPY --from=moebooru booeluo_writeback_guard.rb /app/config/initializers/zz_booeluo_writeback_guard.rb

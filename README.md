@@ -63,4 +63,4 @@ The Makefile separates `CONTAINER_ENGINE` (docker or podman) from `COMPOSE_PROVI
 ## License
 
 booeluo is licensed under the [MIT License](LICENSE).
-Third-party components retain their respective licenses.
+Third-party components retain their respective licenses. See [third-party notices](THIRD_PARTY_NOTICES.md) for distribution details.

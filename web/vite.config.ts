@@ -1,4 +1,5 @@
 /// <reference types="vitest/config" />
+import { readFileSync } from 'node:fs'
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 
@@ -8,7 +9,16 @@ import react from '@vitejs/plugin-react'
 const api = process.env.BOOELUO_API ?? 'http://127.0.0.1:55760'
 
 export default defineConfig({
-  plugins: [react()],
+  plugins: [
+    react(),
+    {
+      name: 'project-license',
+      apply: 'build',
+      generateBundle() {
+        this.emitFile({ type: 'asset', fileName: 'LICENSE.txt', source: readFileSync(new URL('../LICENSE', import.meta.url)) })
+      },
+    },
+  ],
   server: {
     host: '127.0.0.1',
     port: 5173,
@@ -23,6 +33,7 @@ export default defineConfig({
   },
   build: {
     // The API serves the build under a strict CSP (no inline script/style).
+    license: { fileName: 'THIRD_PARTY_LICENSES.txt' },
     assetsInlineLimit: 0,
     sourcemap: false,
   },
