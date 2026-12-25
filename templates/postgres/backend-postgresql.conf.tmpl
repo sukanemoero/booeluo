@@ -1,0 +1,12 @@
+# Booeluo Backend Processing PostgreSQL @PG_VERSION@ (+ pgvector 0.8.7)
+listen_addresses = '*'
+ssl = on
+ssl_min_protocol_version = 'TLSv1.2'
+ssl_cert_file = '/run/tls/db.crt'
+ssl_key_file = '/run/tls/db.key'
+ssl_ca_file = '/run/tls/client-ca.crt'
+hba_file = '/run/config/pg_hba.conf'
+ident_file = '/run/config/pg_ident.conf'
+unix_socket_directories = '@UNIX_SOCKET_DIR@'
+password_encryption = 'scram-sha-256'
+shared_preload_libraries = ''

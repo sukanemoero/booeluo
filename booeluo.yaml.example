@@ -1,0 +1,216 @@
+# Booeluo Distribution Orchestrator — Single Platform Configuration
+# Copy to `booeluo.yaml` (mode 0600, gitignored) before running `make render`.
+# Zero source-repo git clones are required when pulling pinned GHCR digests.
+# Never place plaintext passwords, private keys, or OpenBao unseal shares here.
+
+schema_version: 1
+
+platform:
+  name: booeluo
+  domain: booeluo.local
+  channel: stable                     # stable -> images.lock.json | dev -> images.lock.dev.json
+  lock_file: images.lock.json
+  network_name: booeluo-internal
+  # Leave empty to store under XDG defaults (~/.local/share/booeluo, $XDG_RUNTIME_DIR/booeluo)
+  data_dir: ""
+  runtime_dir: ""
+  config_out_dir: ""
+  # Optional future mesh integration hook (do not enable until Kuma/Envoy cross-user tests pass)
+  transport_mode: native_tls          # native_tls | explicit_proxy
+  explicit_proxy_url: ""
+  # Container SELinux relabel mode: auto | z | none
+  selinux_label_mode: auto
+
+pki:
+  # internal_ca: booeluo-ctl generates an offline Root CA + leaf certs (root key never mounted)
+  # external:    bring your own CA/leaf certs under pki_dir
+  mode: internal_ca                   # internal_ca | external
+  organization: booeluo-local
+  spiffe_trust_domain: security.example.internal
+  ca_days: 1825
+  leaf_days: 90
+  dir: ""                             # defaults to <data_dir>/pki
+
+ingress:
+  enabled: true
+  bind_host: 127.0.0.1                # keep loopback for local deployments; set LAN IP deliberately
+  https_port: 8443
+  tls_mode: internal_ca               # internal_ca | acme | manual
+  tls_email: ""                       # required only when tls_mode: acme
+  public_origin: https://127.0.0.1:8443
+  publish_root_ca: true               # serves public ca.crt ONLY at /ca.crt (never private keys)
+  oidc_proxy: false                   # true -> proxy /realms/* & /resources/* via Main Caddy
+
+infrastructure:
+  postgres:
+    defaults:
+      mode: managed                   # managed | external
+      sslmode: verify-full
+      auth_mode: cert                 # cert | password_file
+      max_conns: 16
+    instances:
+      identity:
+        mode: managed
+        version: "17"
+        image_ref: postgres-17
+        port: 15431
+        alias: security-db
+        memory: 384m
+        cpus: 1
+        pids_limit: 96
+        auth_mode: cert
+        storage: persistent           # persistent | tmpfs
+      core:
+        mode: managed
+        version: "18"
+        image_ref: postgres-18
+        port: 15432
+        alias: core-db
+        memory: 1g
+        cpus: 2
+        pids_limit: 160
+        auth_mode: cert
+        storage: persistent
+      processing:
+        mode: managed
+        version: "18"
+        image_ref: postgres-18-pgvector
+        port: 15433
+        alias: backend-db
+        memory: 1g
+        cpus: 2
+        pids_limit: 160
+        pgvector: true
+        auth_mode: cert
+        storage: persistent
+  nats:
+    defaults:
+      mode: managed                   # managed | external
+      organization: booeluo-local
+      max_memory_store: 256MB
+      max_file_store: 4GB
+    instances:
+      default:
+        mode: managed
+        image_ref: nats
+        port: 14222
+        monitor_port: 18222
+        alias: backend-nats
+        memory: 512m
+        cpus: 1
+        pids_limit: 64
+        encryption: aes               # aes required (static JetStream encryption-at-rest)
+
+services:
+  security:
+    enabled: true
+    postgres_instance: identity
+    database: keycloak
+    db_user: keycloak
+    keycloak_alias: security-keycloak
+    keycloak_port: 18443
+    keycloak_public_url: https://127.0.0.1:18443
+    keycloak_realm: booeluo
+    keycloak_client_auth: request     # request | none (optional mTLS for execution-delegation)
+    openbao_alias: security-openbao
+    openbao_port: 18200
+    openbao_url: https://127.0.0.1:18200
+    openbao_kv_mount: secret          # matches booeluo-backend integrated example (or kv)
+    openbao_cert_role: backend-provider-reader
+    enable_step_ca: false
+    step_ca_port: 19000
+    # Optional path to standalone booeluo-security repo checkout to delegate lifecycle/unseal
+    lifecycle_command: ""
+    # Unseal material directory (GPG-encrypted Shamir shares ONLY; never plaintext)
+    unseal_dir: ""                    # defaults to ~/.local/share/booeluo/security/openbao/unseal
+    gpg_recipient: ""                 # set before running `booeluo-ctl openbao init`
+    gpg_home: ""
+    gpg_passphrase_file: ""
+
+  core:
+    enabled: true
+    postgres_instance: core
+    database: booeluo_core
+    migrator_user: core_migrator
+    runtime_user: core_runtime
+    alias: booeluo-core
+    port: 18444
+    public_host: core.booeluo.local
+    media_mount_mode: ro              # ro matches upstream core-app.container.in; rw for uploads
+    direct_ingestion: false           # true enables clamd (1.5.5) + scan + decode (Network=none)
+    max_upload_bytes: 16777216
+    clamav_signatures_dir: ""         # defaults to <data_dir>/clamav/db (must be <=48h fresh)
+    oidc_client_id: core-browser
+    oidc_api_audience: core-api
+    oidc_api_clients:
+      - frontend-gateway
+      - core-api-client
+    oidc_execution_audience: core-execution
+    oidc_execution_clients:
+      - core-backend-execution
+    execution_allowed_act_subs:
+      - spiffe://security.example.internal/workload/backend
+    execution_require_peer_san: true
+
+  backend:
+    enabled: true
+    postgres_instance: processing
+    database: booeluo_processing
+    schema: public
+    migrator_user: booeluo_migrator
+    runtime_user: booeluo_app
+    nats_instance: default
+    # Optional extra named NATS backends (max 8 total) e.g. {vision: vision-nats}
+    extra_nats_bindings: {}
+    alias: booeluo-backend-api
+    port: 18445
+    rate_limit_rpm: 600
+    uploads_enabled: false
+    booru_enabled: false
+    oidc_audience: backend-api
+    # NOTE: upstream backend example uses backend.jobs.admin while frontend example requests backend.admin;
+    # align both with your Keycloak realm.json client scopes before enabling admin mutations.
+    admin_scopes:
+      - backend.jobs.admin
+    max_token_lifetime: 5m
+    jwks_cache_ttl: 60s
+    delegation_client_id: core-backend-execution
+    delegation_expected_audience: core-execution
+    delegation_expected_scope: core.registry.execute
+    delegation_required_acr: aal2
+    delegation_required_spiffe_san: spiffe://security.example.internal/workload/backend
+    openbao_kv_prefix: providers
+    openbao_secret_key: api_key
+    workers:
+      - worker-ingestion
+      - worker-metadata
+      - worker-attributes
+      - worker-embedding
+      - worker-vision
+
+  frontend:
+    enabled: true
+    listen_mode: socket               # socket (behind Main Caddy) | https (standalone loopback)
+    listen_port: 18446
+    oidc_client_id: frontend-gateway
+    oidc_core_audience: core-api
+    oidc_core_scopes:
+      - openid
+      - core-api-audience
+      - core.library.read
+      - core.library.write
+      - core.favorites.write
+      - core.registry.read
+      - core.registry.use
+      - core.uploads.write
+    oidc_backend_audience: backend-api
+    oidc_backend_scopes:
+      - openid
+      - backend-api-audience
+      - backend.jobs.read
+      - backend.jobs.write
+      - backend.admin
+    require_at_jwt: true
+    session_idle_seconds: 900
+    session_max_seconds: 7200
+    web_admin_writes: false

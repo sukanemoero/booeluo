@@ -1,0 +1,4 @@
+# Booeluo Backend PostgreSQL — reject plaintext; require TLS verify-full
+local     all         postgres                          peer
+hostnossl all         all             all               reject
+@HBA_RULES@

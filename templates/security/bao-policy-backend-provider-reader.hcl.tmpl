@@ -1,0 +1,7 @@
+# Least-privilege read-only policy for Backend provider API key resolution (versioned KVv2).
+path "@KV_MOUNT@/data/@KV_PREFIX@/*" {
+  capabilities = ["read"]
+}
+path "@KV_MOUNT@/metadata/@KV_PREFIX@/*" {
+  capabilities = ["read"]
+}

@@ -1,0 +1,42 @@
+name: CI
+
+on:
+  push:
+    branches: [main, dev, 'integration/*']
+  pull_request:
+    branches: [main, dev, 'integration/*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  validate:
+    name: Validate schemas, renders, security baseline & tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Compile Python sources
+        run: python3 -m compileall -q bin lib scripts tests
+      - name: Check shell script syntax
+        run: bash -n scripts/*.sh
+      - name: Run full unit & PKI test suite
+        run: make test
+      - name: Render and audit all topology examples
+        run: |
+          set -euo pipefail
+          TMP="$(mktemp -d)"
+          trap 'rm -rf "$TMP"' EXIT
+          python3 -B bin/booeluo-ctl -c booeluo.yaml.example render --output "$TMP/default"
+          python3 -B bin/booeluo-ctl -c templates/examples/booeluo.shared-pg.yaml.example render --output "$TMP/shared"
+          python3 -B bin/booeluo-ctl -c templates/examples/booeluo.external-infra.yaml.example render --output "$TMP/external"
+          python3 -B scripts/verify-quadlets.py "$TMP/default"
+          python3 -B scripts/verify-quadlets.py "$TMP/shared"
+          python3 -B scripts/verify-quadlets.py "$TMP/external"

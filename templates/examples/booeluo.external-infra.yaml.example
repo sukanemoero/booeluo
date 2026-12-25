@@ -1,0 +1,95 @@
+# Topology Example: External PostgreSQL & External NATS (strictly excluded from lifecycle up/down/provision/backup)
+schema_version: 1
+
+platform:
+  name: booeluo-ext
+  domain: booeluo.example.internal
+  channel: stable
+  lock_file: images.lock.json
+  network_name: booeluo-ext-internal
+  transport_mode: native_tls
+  selinux_label_mode: auto
+
+pki:
+  mode: external
+  organization: booeluo-prod
+  spiffe_trust_domain: security.example.internal
+
+ingress:
+  enabled: true
+  bind_host: 127.0.0.1
+  https_port: 8443
+  tls_mode: manual
+  public_origin: https://booeluo.example.internal:8443
+  publish_root_ca: false
+  oidc_proxy: false
+
+infrastructure:
+  postgres:
+    defaults:
+      mode: external
+      sslmode: verify-full
+      auth_mode: cert
+      max_conns: 16
+    instances:
+      identity:
+        mode: external
+        version: "17"
+        host: identity-pg.example.internal
+        port: 5432
+        ca_file: /etc/booeluo/external-ca/identity-pg-ca.crt
+      core:
+        mode: external
+        version: "18"
+        host: core-pg.example.internal
+        port: 5432
+        ca_file: /etc/booeluo/external-ca/core-pg-ca.crt
+      processing:
+        mode: external
+        version: "18"
+        host: proc-pg.example.internal
+        port: 5432
+        pgvector: true
+        ca_file: /etc/booeluo/external-ca/proc-pg-ca.crt
+  nats:
+    defaults:
+      mode: external
+      organization: booeluo-prod
+    instances:
+      default:
+        mode: external
+        url: tls://nats.example.internal:4222
+        ca_file: /etc/booeluo/external-ca/nats-ca.crt
+      vision:
+        mode: external
+        url: tls://nats-vision.example.internal:4222
+        ca_file: /etc/booeluo/external-ca/nats-vision-ca.crt
+
+services:
+  security:
+    enabled: true
+    postgres_instance: identity
+    database: keycloak
+    db_user: keycloak
+    keycloak_port: 18443
+    keycloak_public_url: https://sso.example.internal
+    openbao_port: 18200
+    openbao_url: https://vault.example.internal:8200
+  core:
+    enabled: true
+    postgres_instance: core
+    database: booeluo_core
+    port: 18444
+    direct_ingestion: true
+  backend:
+    enabled: true
+    postgres_instance: processing
+    database: booeluo_processing
+    nats_instance: default
+    extra_nats_bindings:
+      vision: vision
+    port: 18445
+  frontend:
+    enabled: true
+    listen_mode: socket
+    listen_port: 18446

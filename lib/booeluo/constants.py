@@ -1,0 +1,78 @@
+"""Canonical constants, regexes, and upstream contract specifications."""
+
+from __future__ import annotations
+
+import re
+
+NAME_RE = re.compile(r"^[a-z][a-z0-9-]{0,47}$")
+ALIAS_RE = re.compile(r"^[a-z][a-z0-9.-]{0,62}$")
+IDENT_RE = re.compile(r"^[a-z_][a-z0-9_]{0,62}$")
+DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
+COMMIT_SHA1_RE = re.compile(r"^[0-9a-f]{40}$")
+COMMIT_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+IMAGE_REF_RE = re.compile(r"^[a-zA-Z0-9._/:@-]{1,320}$")
+SPIFFE_RE = re.compile(r"^spiffe://[a-zA-Z0-9._-]+/[a-zA-Z0-9._/-]+$")
+ORG_RE = re.compile(r"^[a-zA-Z0-9._-]{1,64}$")
+RUN_ID_RE = re.compile(r"^[0-9]{1,20}$")
+
+# Upstream repositories allowed to dispatch updates to update-images-lock.yml
+ALLOWED_SOURCE_REPOS = {
+    "sukanemoero/booeluo-security": 40,
+    "sukanemoero/booeluo-core": 40,
+    "sukanemoero/booeluo-backend": 64,
+    "sukanemoero/booeluo-frontend": 64,
+}
+
+# Backend worker & service role specs matching booeluo-backend/scripts/render-quadlets.py
+BACKEND_CORE_ROLES = [
+    ("api", "512m", 128, "1", True, True),
+    ("coordinator", "256m", 64, "1", False, False),
+    ("outbox", "256m", 64, "1", False, False),
+]
+
+BACKEND_WORKER_SPECS = {
+    "worker-ingestion": ("512m", 64, "1", False, True),
+    "worker-metadata": ("384m", 64, "1", False, False),
+    "worker-attributes": ("384m", 64, "1", False, False),
+    "worker-embedding": ("512m", 64, "1", False, True),
+    "worker-vision": ("512m", 64, "1", False, True),
+}
+
+# Exact 8 NATS JetStream client identities matching booeluo-backend/deploy/nats/nats-server.conf
+NATS_CLIENT_CNS = (
+    "nats_provision",
+    "nats_outbox",
+    "nats_coordinator",
+    "nats_worker_embedding",
+    "nats_worker_vision",
+    "nats_worker_ingestion",
+    "nats_worker_metadata",
+    "nats_worker_attributes",
+)
+
+# Role -> NATS client CN mapping
+BACKEND_ROLE_TO_NATS_CN = {
+    "outbox": "nats_outbox",
+    "coordinator": "nats_coordinator",
+    "worker-embedding": "nats_worker_embedding",
+    "worker-vision": "nats_worker_vision",
+    "worker-ingestion": "nats_worker_ingestion",
+    "worker-metadata": "nats_worker_metadata",
+    "worker-attributes": "nats_worker_attributes",
+}
+
+# Hard limits aligned with booeluo-core migration 20261223000002 (64 MiB CHECK)
+CORE_MAX_UPLOAD_CEILING = 67108864
+
+# Maximum named NATS backends supported by booeluo-backend
+MAX_NATS_BACKENDS = 8
+
+# Prohibited patterns in rendered Quadlets (Rootless Podman security baseline)
+FORBIDDEN_QUADLET_SUBSTRINGS = (
+    "podman.sock",
+    "docker.sock",
+    "AutoUpdate=registry",
+    "--privileged",
+    "Network=host",
+    "NetworkAlias=",  # Podman 4.9.3 rejects this; use PodmanArgs=--network-alias=
+)

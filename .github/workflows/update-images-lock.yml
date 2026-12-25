@@ -1,0 +1,86 @@
+name: Update Images Lock
+
+# Dispatched by the 4 upstream Booeluo repos' CD workflows after CI passes:
+#   gh workflow run update-images-lock.yml --repo sukanemoero/booeluo \
+#     -f source_repository="$GITHUB_REPOSITORY" -f source_run_id="$GITHUB_RUN_ID"
+on:
+  workflow_dispatch:
+    inputs:
+      source_repository:
+        description: Source repository (e.g. sukanemoero/booeluo-backend)
+        required: true
+        type: string
+      source_run_id:
+        description: GitHub Actions run ID containing the digests artifact
+        required: true
+        type: string
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  bump:
+    name: Download digests.json, validate & open PR
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      SOURCE_REPOSITORY: ${{ inputs.source_repository }}
+      SOURCE_RUN_ID: ${{ inputs.source_run_id }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Validate dispatch inputs strictly
+        run: |
+          set -euo pipefail
+          case "$SOURCE_REPOSITORY" in
+            sukanemoero/booeluo-security|sukanemoero/booeluo-core|sukanemoero/booeluo-backend|sukanemoero/booeluo-frontend) ;;
+            *) echo "::error::Disallowed source_repository: $SOURCE_REPOSITORY"; exit 1 ;;
+          esac
+          if [[ ! "$SOURCE_RUN_ID" =~ ^[0-9]{1,20}$ ]]; then
+            echo "::error::Invalid source_run_id: $SOURCE_RUN_ID"
+            exit 1
+          fi
+      - name: Download digests artifact and update lockfile
+        id: update
+        run: |
+          set -euo pipefail
+          DIR="$RUNNER_TEMP/digests"
+          mkdir -p "$DIR"
+          gh run download "$SOURCE_RUN_ID" -R "$SOURCE_REPOSITORY" -n digests -D "$DIR"
+          OUT="$(python3 -B scripts/update-images-lock.py \
+            --manifest "$DIR/digests.json" \
+            --expected-repo "$SOURCE_REPOSITORY" \
+            --source-run-id "$SOURCE_RUN_ID")"
+          echo "$OUT"
+          LOCK_FILE="$(echo "$OUT" | jq -r .lockfile)"
+          COMMIT_SHA="$(echo "$OUT" | jq -r .commit)"
+          echo "lock_file=$LOCK_FILE" >> "$GITHUB_OUTPUT"
+          echo "short_sha=${COMMIT_SHA:0:12}" >> "$GITHUB_OUTPUT"
+      - name: Validate lockfile & security baseline
+        run: make test
+      - name: Open PR with updated digest pins
+        env:
+          LOCK_FILE: ${{ steps.update.outputs.lock_file }}
+          SHORT_SHA: ${{ steps.update.outputs.short_sha }}
+        run: |
+          set -euo pipefail
+          if git diff --quiet -- "$LOCK_FILE"; then
+            echo "No digest changes to commit."
+            exit 0
+          fi
+          REPO_SHORT="${SOURCE_REPOSITORY#*/}"
+          BRANCH="chore/bump-${REPO_SHORT}-${SHORT_SHA}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -B "$BRANCH"
+          git add "$LOCK_FILE"
+          git commit -m "chore(images): bump ${REPO_SHORT} (${SHORT_SHA})"
+          git push --force-with-lease -u origin "$BRANCH"
+          gh pr create --base main --head "$BRANCH" \
+            --title "chore(images): bump ${REPO_SHORT} (${SHORT_SHA})" \
+            --body "Automated digest update from `${SOURCE_REPOSITORY}` run `${SOURCE_RUN_ID}`. Review CI checks before merging." \
+            || gh pr edit "$BRANCH" --body "Updated from `${SOURCE_REPOSITORY}` run `${SOURCE_RUN_ID}`."

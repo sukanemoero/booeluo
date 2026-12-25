@@ -1,0 +1,36 @@
+{
+	admin off
+	persist_config off
+@CADDY_GLOBAL_TLS@
+	servers {
+		protocols h1 h2
+	}
+}
+
+@CADDY_SITE_ADDRESS@ {
+@CADDY_SITE_TLS@
+	header {
+		-Server
+		X-Content-Type-Options nosniff
+		Referrer-Policy no-referrer
+		X-Frame-Options DENY
+		Permissions-Policy "camera=(), microphone=(), geolocation=()"
+		Content-Security-Policy "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'@CSP_EXTRA_FORM_ACTION@"
+	}
+@ROOT_CA_BLOCK@
+@OIDC_PROXY_BLOCK@
+	handle {
+		reverse_proxy unix//run/booeluo-gateway/gateway.sock {
+			header_up Host {http.request.hostport}
+			header_up -Forwarded
+			header_up -X-Forwarded-For
+			header_up -X-Forwarded-Host
+			header_up X-Forwarded-Proto https
+			# HTTP/1.1 without implicit egress proxy preserves SSE flushing & cancellation
+			transport http {
+				versions 1.1
+				network_proxy none
+			}
+		}
+	}
+}
