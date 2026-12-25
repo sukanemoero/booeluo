@@ -2,7 +2,7 @@
   "schema_version": 1,
   "channel": "dev",
   "release": "v0.1.0-dev.1",
-  "generated_from": "pending_sync \u2014 run `make sync-digests CHANNEL=dev` to download verified digests.json artifacts via gh",
+  "generated_from": "digests.json artifacts of the runs named in source_run_id, applied by scripts/update-images-lock.py",
   "services": {
     "security-keycloak": {
       "repository": "sukanemoero/booeluo-security",

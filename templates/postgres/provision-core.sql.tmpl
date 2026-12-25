@@ -1,4 +1,4 @@
--- Idempotent DBA role provisioning for Booeluo Core (PostgreSQL @PG_VERSION@)
+-- Idempotent DBA role provisioning for Booeluo Core
 -- Run as DBA/bootstrap role only; NEVER run Core runtime as superuser or migrator.
 \set ON_ERROR_STOP on
 
@@ -20,6 +20,11 @@ REVOKE CONNECT, TEMPORARY ON DATABASE @DATABASE@ FROM PUBLIC;
 GRANT CONNECT, CREATE ON DATABASE @DATABASE@ TO @MIGRATOR_USER@;
 GRANT CONNECT ON DATABASE @DATABASE@ TO @RUNTIME_USER@;
 REVOKE CREATE ON DATABASE @DATABASE@ FROM @RUNTIME_USER@;
+
+-- Bound only the runtime role: a migration may need longer.
+ALTER ROLE @RUNTIME_USER@ SET statement_timeout = '15s';
+ALTER ROLE @RUNTIME_USER@ SET lock_timeout = '5s';
+ALTER ROLE @RUNTIME_USER@ SET idle_in_transaction_session_timeout = '15s';
 
 \connect @DATABASE@
 

@@ -15,6 +15,9 @@ from typing import Any
 from .constants import ALLOWED_SOURCE_REPOS, COMMIT_SHA1_RE, COMMIT_SHA256_RE, DIGEST_RE
 
 
+VERSION_TAG_RE = re.compile(r"^v[0-9]+\.[0-9]+\.[0-9]+")
+
+
 class UpdateLockError(ValueError):
     """Raised when an upstream digest manifest fails validation."""
 
@@ -45,7 +48,7 @@ def update_lock_from_manifest(
     if not isinstance(images, list) or not images:
         raise UpdateLockError("digests.json contains no images")
 
-    # Select canonical version tag per image (prefer non-sha-* tag, e.g. v0.1.0 / v0.1.0-dev.1)
+    # One entry per image, preferring a version tag over latest and sha-*
     by_image: dict[str, dict[str, str]] = {}
     for entry in images:
         if not isinstance(entry, dict):
@@ -61,7 +64,7 @@ def update_lock_from_manifest(
         expected_ref = f"{img}:{tag}@{digest}"
         if ref != expected_ref:
             raise UpdateLockError(f"reference {ref!r} does not match canonical {expected_ref!r}")
-        if img not in by_image or (by_image[img]["tag"].startswith("sha-") and not tag.startswith("sha-")):
+        if img not in by_image or (VERSION_TAG_RE.match(tag) and not VERSION_TAG_RE.match(by_image[img]["tag"])):
             by_image[img] = {"image": img, "tag": tag, "digest": digest, "reference": ref}
 
     # Fail-closed channel separation: never write dev/prerelease tags into stable lockfile
@@ -99,6 +102,7 @@ def update_lock_from_manifest(
         if re.match(r"^v[0-9]+\.[0-9]+\.[0-9]+", only_tag):
             lock["release"] = only_tag
 
+    lock["generated_from"] = "digests.json artifacts of the runs named in source_run_id, applied by scripts/update-images-lock.py"
     tmp = lock_path.with_suffix(".json.tmp")
     tmp.write_text(json.dumps(lock, indent=2) + "\n", encoding="utf-8")
     tmp.replace(lock_path)
@@ -109,7 +113,7 @@ def detect_channel_from_manifest(manifest_path: Path) -> str:
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     for entry in manifest.get("images", []):
         tag = str(entry.get("tag", ""))
-        if tag.startswith("sha-"):
+        if not VERSION_TAG_RE.match(tag):
             continue
         if re.match(r"^v[0-9]+\.[0-9]+\.[0-9]+$", tag):
             return "stable"

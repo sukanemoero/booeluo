@@ -1,92 +1,33 @@
-# Topology Example: Shared PostgreSQL 18 + pgvector instance (still separate DBs & roles, zero cross-DB FKs)
+# One PostgreSQL 18 + pgvector server for Keycloak, Core and Backend, with internal HTTPS.
 schema_version: 1
 
-platform:
-  name: booeluo-shared
-  domain: booeluo.local
-  channel: stable
-  lock_file: images.lock.json
-  network_name: booeluo-shared-internal
-  transport_mode: native_tls
-  explicit_proxy_url: ""
-  selinux_label_mode: auto
-
-pki:
-  mode: internal_ca
-  organization: booeluo-local
-  spiffe_trust_domain: security.example.internal
-  ca_days: 1825
-  leaf_days: 90
-
 ingress:
-  enabled: true
-  bind_host: 127.0.0.1
-  https_port: 8443
   tls_mode: internal_ca
   public_origin: https://127.0.0.1:8443
   publish_root_ca: true
-  oidc_proxy: true
 
 infrastructure:
   postgres:
-    defaults:
-      mode: managed
-      sslmode: verify-full
-      auth_mode: cert
-      max_conns: 16
     instances:
       shared:
-        mode: managed
         version: "18"
-        image_ref: postgres-18-pgvector
-        port: 15430
-        alias: shared-pg
-        memory: 2g
-        cpus: 2
-        pids_limit: 256
         pgvector: true
+        port: 15432
+        alias: core-db
         auth_mode: cert
-        storage: persistent
+        memory: 2g
   nats:
-    defaults:
-      mode: managed
-      organization: booeluo-local
     instances:
       default:
-        mode: managed
-        image_ref: nats
         port: 14222
-        monitor_port: 18222
         alias: backend-nats
-        encryption: aes
 
 services:
   security:
-    enabled: true
     postgres_instance: shared
-    database: keycloak
-    db_user: keycloak
-    keycloak_port: 18443
-    keycloak_public_url: https://127.0.0.1:8443
-    openbao_port: 18200
-    openbao_url: https://127.0.0.1:18200
+    gpg_home: ""
+    gpg_recipient: ""
   core:
-    enabled: true
     postgres_instance: shared
-    database: booeluo_core
-    migrator_user: core_migrator
-    runtime_user: core_runtime
-    port: 18444
-    direct_ingestion: false
   backend:
-    enabled: true
     postgres_instance: shared
-    database: booeluo_processing
-    migrator_user: booeluo_migrator
-    runtime_user: booeluo_app
-    nats_instance: default
-    port: 18445
-  frontend:
-    enabled: true
-    listen_mode: socket
-    listen_port: 18446

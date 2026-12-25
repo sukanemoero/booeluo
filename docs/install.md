@@ -1,39 +1,113 @@
-# Installation Guide (Zero `git clone` Deployment)
+# Install
 
 ## Prerequisites
-- Non-root Linux user with Rootless Podman (`>= 4.9.3`; tested against `6.2.1` contract patterns), `systemd --user`, cgroup v2, and `/etc/subuid` + `/etc/subgid` configured.
-- `python3` (>= 3.10, **zero external pip dependencies**), `openssl` (3.x or 4.x), `jq`, `gpg` (for unattended OpenBao Shamir encryption), and optionally `gh` (for `make sync-digests`).
-- Check your host with `./scripts/host-bootstrap-check.sh`.
 
-## Step-by-Step Setup
-1. **Configure**: Copy `booeluo.yaml.example` -> `booeluo.yaml` (`chmod 600`). Choose topology:
-   - Default: **3 isolated managed PostgreSQL instances** (`identity` PG17.12, `core` PG18, `processing` PG18+pgvector `0.8.7`) + 1 managed NATS JetStream `2.15.3`.
-   - Shared PG18+pgvector: see `templates/examples/booeluo.shared-pg.yaml.example`.
-   - External DB/NATS: see `templates/examples/booeluo.external-infra.yaml.example` (external instances are never started, stopped, provisioned, or deleted).
-2. **Verify Image Locks**:
-   - `images.lock.json` (`stable`, `v0.1.0`) is pre-populated with all 14 verified `v0.1.0` GHCR digests and 8 upstream infra pins.
-   - To populate `images.lock.dev.json` (`v0.1.0-dev.1`), run `make sync-digests CHANNEL=dev` (uses `gh run download`).
-   - Confirm GHCR packages are Public (or run `podman login ghcr.io` beforehand).
-3. **Bootstrap PKI**: Run `make pki-init`. This creates an offline Root CA (`<data_dir>/pki/ca/root.key`, mode `0600`) that is **never mounted into any container**. Leaf certs include:
-   - Backend workload cert: `CN=core-backend-execution` + `URI:spiffe://<trust_domain>/workload/backend`
-   - Keycloak JDBC client key: unencrypted PKCS#8 DER (`db-client.der`)
-   - All 8 NATS client identities verified against RFC2253 subject DNs
-4. **Render & Audit**: Run `make render`. Every generated `.container`, `nats-server.conf`, and `pg_hba.conf` is audited automatically against Rootless Podman security invariants.
-5. **Enable Optional Direct Upload Scanning**:
-   - Before setting `services.core.direct_ingestion: true`, populate fresh ClamAV signatures (`<= 48h`): `./scripts/update-clamav-db.sh`.
-   - Verify freshness with `make clamav-check`.
-6. **Provision, Bootstrap OpenBao, Migrate, Start**:
-   - Run `make install-quadlets && make pull && make provision`.
-   - Configure `services.security.gpg_recipient` (or `services.security.lifecycle_command` pointing to a standalone `booeluo-security` checkout) and run `make openbao-init`. Plaintext Shamir shares are **never** written to disk.
-   - Run `make migrate` explicitly (daily `make up` never runs migrations).
-   - Run `make up && ./scripts/smoke-e2e.sh`.
+- Linux with rootless Podman 5 or later, `systemd --user` and cgroup v2. Tested with Podman 6.2.1.
+- Python 3.12 or later, `openssl` 3.2 or later (or `keytool`), `gpg`, `make`, `curl`, `jq`.
+- A checkout of `booeluo-security` next to this repository, or its path in `services.security.repo_dir`.
+- A GPG key that can encrypt. It protects the OpenBao unseal shares. Its home directory and its passphrase file
+  must be on tmpfs, so copy them there from your key store after every boot.
 
-## Known Upstream Contract Notes
-- **Admin Scope Drift**: Upstream `booeluo-backend` uses `admin_scopes: [backend.jobs.admin]` while `booeluo-frontend` requests `backend.admin`. `make validate` emits a warning until both match your Keycloak `realm.json`.
-- **OpenBao KVv2 Mount**: Configurable via `services.security.openbao_kv_mount` (`secret` by default, matching `booeluo.integrated.example.yaml`; set `kv` if your vault mounts KVv2 at `/v1/kv`).
-- **Keycloak Realm Import**: Mount your reviewed `realm.json` into `<runtime_dir>/security-keycloak/import/` before first start if customizing beyond the image's default realm.
+```bash
+./scripts/host-bootstrap-check.sh
+loginctl enable-linger     # keep services running after logout
+```
 
-## Rendered Config Notes
-- **Non-Nested Mounts**: Each Backend NATS role receives `configs/backend/booeluo-<role>.yaml` (pointing at `/run/nats-role/client.{crt,key}`), and `make migrate` uses `configs/backend/migrate.yaml` with `migrator_user` and `/run/db-migrator/client.{crt,key}`.
-- **Managed PG18 Local Peer Socket**: `postgresql.conf` sets `unix_socket_directories = '/var/run/postgresql'` (container-internal `Tmpfs`, never bind-mounted to host) so `podman exec -u postgres` works for `make provision` and `make backup`, while `pg_hba.conf` still rejects all `hostnossl` TCP connections and requires `verify-full` client certs.
-- **NATS Startup Wrapper**: `configs/nats-<name>/start-nats.sh` reads `/run/secrets/nats/jetstream.key` at launch so the AES key never appears in systemd unit files or `Exec=` literals.
+## 1. Configure
+
+```bash
+cp booeluo.yaml.example booeluo.yaml
+chmod 600 booeluo.yaml
+```
+
+Set these keys under `services.security`:
+
+| Key | Value |
+| --- | --- |
+| `gpg_home` | GPG home on tmpfs, mode 0700, for example `/run/user/1000/booeluo-gpg` |
+| `gpg_recipient` | Full fingerprint of the key |
+| `gpg_passphrase_file` | File on tmpfs, mode 0600; omit it for a key without passphrase |
+
+*Verify:* `make validate` and `make preflight` print `OK`.
+
+## 2. Install
+
+```bash
+make install
+```
+
+It can be repeated at any time: existing secrets, certificates and data are kept.
+
+*Verify:* the output ends with `"ready": true`. Then run the end-to-end checks:
+
+```bash
+./scripts/smoke-e2e.sh
+```
+
+## 3. Create the first user
+
+Open `https://127.0.0.1:18443/admin` and sign in as `bootstrap-admin` with the password in
+`~/.local/share/booeluo/secrets/keycloak-bootstrap-admin.password`. Create your own administrator, then delete
+`bootstrap-admin`. Create platform users in the realm `booeluo`.
+
+## 4. Choose how browsers connect
+
+The default serves plain HTTP on `127.0.0.1:8080`, meant for an HTTPS proxy in front. Login cookies are `Secure`, so
+browsers may drop them on plain HTTP. Choose one of the options below, ideally before the first `make install`
+([why](operations.md#change-the-public-address)), then apply it:
+
+```bash
+make render && make install-quadlets && make up
+```
+
+**Local HTTPS.** Import `~/.local/share/booeluo/pki/ca.crt` into the browser.
+
+```yaml
+ingress:
+  tls_mode: internal_ca
+  public_origin: https://127.0.0.1:8443
+```
+
+**Own domain with Let's Encrypt (Cloudflare DNS-01).** Put `CF_API_TOKEN=<token limited to the zone>` into `.env`, mode
+0600, and run `make build-caddy`. It prints the value for `caddy_image_override`.
+
+```yaml
+ingress:
+  tls_mode: cf_dns
+  bind_host: 192.0.2.10
+  public_origin: https://booeluo.example.com:8443
+  oidc_proxy: true
+  caddy_image_override: localhost/booeluo-caddy@sha256:<printed digest>
+```
+
+**Cloudflare Tunnel.** Put `TUNNEL_TOKEN=<token>` into `.env`, mode 0600, and pin cloudflared 2025.4.0 or later. In the Cloudflare dashboard, route the public
+hostname to `http://booeluo-ingress:8080`. Start from
+[booeluo.cloudflare.yaml.example](../templates/examples/booeluo.cloudflare.yaml.example).
+
+**No Caddy.** The Frontend serves HTTPS itself on `https://127.0.0.1:18446`.
+
+```yaml
+ingress:
+  mode: disabled
+services:
+  frontend:
+    listen_mode: https
+```
+
+Set `oidc_proxy: true` whenever browsers are not on this host: Keycloak's own port listens on loopback only.
+
+Other layouts: [one shared database](../templates/examples/booeluo.shared-pg.yaml.example),
+[external databases, NATS and Security](../templates/examples/booeluo.external-infra.yaml.example).
+
+## Common errors
+
+| Message | Fix |
+| --- | --- |
+| `gpg_passphrase_file does not exist` | tmpfs was cleared by a reboot. Provide the file again. |
+| `the configured GPG key cannot encrypt` | Add an encryption subkey: `gpg --quick-add-key <fingerprint> rsa3072 encr` |
+| `is missing ... but volume ... already exists` | Restore the file from backup, see [Operations](operations.md#recover-a-lost-file). |
+| `unknown key platform.data_dir` or similar | The key belongs to the v0.1.0 layout. The message names the new one. |
+| `no CA in ... already trusts one` | `pki/` was lost while OpenBao kept its data. Restore it from backup. |
+| `podman pull failed` | Check the network, or `podman login ghcr.io` if the packages are private. |
+| Every start takes 90 seconds | The host never reaches `network-online.target`, and the Security units wait for it. Enable your network manager's wait-online service. |
+| Login returns to the start page | The browser dropped the cookie. Use one of the HTTPS options above. |

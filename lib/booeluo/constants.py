@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import re
 
+DEFAULT_RELEASE = "v0.2.0"
+
 NAME_RE = re.compile(r"^[a-z][a-z0-9-]{0,47}$")
 ALIAS_RE = re.compile(r"^[a-z][a-z0-9.-]{0,62}$")
 IDENT_RE = re.compile(r"^[a-z_][a-z0-9_]{0,62}$")
@@ -13,6 +15,9 @@ COMMIT_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 IMAGE_REF_RE = re.compile(r"^[a-zA-Z0-9._/:@-]{1,320}$")
 SPIFFE_RE = re.compile(r"^spiffe://[a-zA-Z0-9._-]+/[a-zA-Z0-9._/-]+$")
 ORG_RE = re.compile(r"^[a-zA-Z0-9._-]{1,64}$")
+HOST_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9.-]{0,252}$")
+SCOPE_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$")
+PINNED_IMAGE_RE = re.compile(r"^[a-z0-9][a-zA-Z0-9._/:-]{0,255}@sha256:[0-9a-f]{64}$")
 RUN_ID_RE = re.compile(r"^[0-9]{1,20}$")
 
 # Upstream repositories allowed to dispatch updates to update-images-lock.yml
@@ -23,20 +28,16 @@ ALLOWED_SOURCE_REPOS = {
     "sukanemoero/booeluo-frontend": 64,
 }
 
-# Backend worker & service role specs matching booeluo-backend/scripts/render-quadlets.py
-BACKEND_CORE_ROLES = [
-    ("api", "512m", 128, "1", True, True),
-    ("coordinator", "256m", 64, "1", False, False),
-    ("outbox", "256m", 64, "1", False, False),
-]
-
-BACKEND_WORKER_SPECS = {
-    "worker-ingestion": ("512m", 64, "1", False, True),
-    "worker-metadata": ("384m", 64, "1", False, False),
-    "worker-attributes": ("384m", 64, "1", False, False),
-    "worker-embedding": ("512m", 64, "1", False, True),
-    "worker-vision": ("512m", 64, "1", False, True),
+# Backend roles: memory, pids, cpus
+BACKEND_CORE_ROLES = ("api", "coordinator", "outbox")
+BACKEND_WORKERS = ("worker-ingestion", "worker-metadata", "worker-attributes", "worker-embedding", "worker-vision")
+BACKEND_ROLE_LIMITS = {
+    "api": ("512m", 256, 2),
+    "coordinator": ("256m", 128, 1),
+    "outbox": ("256m", 128, 1),
+    **{worker: ("512m", 256, 2) for worker in BACKEND_WORKERS},
 }
+WORKERS_NEEDING_BOORU = ("worker-ingestion", "worker-metadata", "worker-attributes")
 
 # Exact 8 NATS JetStream client identities matching booeluo-backend/deploy/nats/nats-server.conf
 NATS_CLIENT_CNS = (

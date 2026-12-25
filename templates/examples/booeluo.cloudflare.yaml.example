@@ -1,0 +1,41 @@
+# Public site: Cloudflare Tunnel in front of Caddy, no published port beyond loopback.
+# Route the tunnel's public hostname to http://booeluo-ingress:8080 in the Cloudflare dashboard.
+schema_version: 1
+
+ingress:
+  tls_mode: http
+  public_origin: https://booeluo.example.com
+  oidc_proxy: true
+
+edge:
+  cloudflared:
+    enabled: true
+    # Required: a digest you verified yourself, docker.io/cloudflare/cloudflared@sha256:<64 hex>
+    image_digest: ""
+    env_file: .env
+
+infrastructure:
+  postgres:
+    instances:
+      core:
+        port: 15432
+        alias: core-db
+      processing:
+        pgvector: true
+        port: 15433
+        alias: backend-db
+        auth_mode: scram
+  nats:
+    instances:
+      default:
+        port: 14222
+        alias: backend-nats
+
+services:
+  security:
+    gpg_home: ""
+    gpg_recipient: ""
+  core:
+    postgres_instance: core
+  backend:
+    postgres_instance: processing

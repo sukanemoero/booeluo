@@ -1,4 +1,4 @@
--- Idempotent DBA role & pgvector provisioning for Booeluo Backend (PostgreSQL @PG_VERSION@)
+-- Idempotent DBA role & pgvector provisioning for Booeluo Backend
 -- Run as DBA/bootstrap role only; NEVER run Backend API/workers as superuser or migrator.
 \set ON_ERROR_STOP on
 
@@ -24,6 +24,8 @@ REVOKE CREATE ON DATABASE @DATABASE@ FROM @RUNTIME_USER@;
 \connect @DATABASE@
 
 CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public;
+CREATE SCHEMA IF NOT EXISTS @SCHEMA@ AUTHORIZATION @MIGRATOR_USER@;
+GRANT USAGE ON SCHEMA @SCHEMA@ TO @RUNTIME_USER@;
 
 GRANT USAGE ON SCHEMA public TO @MIGRATOR_USER@, @RUNTIME_USER@;
 GRANT CREATE ON SCHEMA public TO @MIGRATOR_USER@;

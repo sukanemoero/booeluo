@@ -7,6 +7,11 @@ from pathlib import Path
 
 from .constants import FORBIDDEN_QUADLET_SUBSTRINGS
 
+ALLOWED_PODMAN_ARGS = {
+    "--network-alias", "--read-only-tmpfs", "--ulimit", "--pids-limit", "--memory", "--memory-swap", "--cpus",
+    "--stop-timeout", "--stop-signal", "--entrypoint", "--image-volume",
+}
+
 
 def _parse_unit(text: str) -> dict[str, dict[str, list[str]]]:
     sections: dict[str, dict[str, list[str]]] = {}
@@ -67,6 +72,9 @@ def verify_rendered_dir(rendered_dir: Path, *, allow_non_loopback_ingress: bool 
             errors.append(f"{name}: NoNewPrivileges=true required")
 
         podman_args = " ".join(c.get("PodmanArgs", []))
+        for arg in podman_args.split():
+            if arg.partition("=")[0] not in ALLOWED_PODMAN_ARGS:
+                errors.append(f"{name}: PodmanArgs {arg} is not allowed")
         if "--ulimit=core=0:0" not in podman_args:
             errors.append(f"{name}: --ulimit=core=0:0 required in PodmanArgs")
         if "--pids-limit=" not in podman_args:
@@ -83,18 +91,27 @@ def verify_rendered_dir(rendered_dir: Path, *, allow_non_loopback_ingress: bool 
         is_ingress = "io.booeluo.service=ingress" in c.get("Label", [])
         for pp in c.get("PublishPort", []):
             if not (pp.startswith("127.0.0.1:") or pp.startswith("[::1]:")):
-                if not (is_ingress and allow_non_loopback_ingress):
+                if not is_ingress or not allow_non_loopback_ingress:
                     errors.append(f"{name}: non-loopback PublishPort forbidden without explicit override: {pp}")
 
-        # PG major-version mount path invariant
+        # The images declare a volume at this path; mounting elsewhere would lose the data silently
         if "io.booeluo.role=postgres" in c.get("Label", []):
-            vols_joined = "\n".join(c.get("Volume", []) + c.get("Tmpfs", []))
-            exec_joined = " ".join(c.get("Exec", []))
-            if "/var/lib/postgresql/18/docker" in exec_joined:
-                if ":/var/lib/postgresql:" not in vols_joined and "Tmpfs=/var/lib/postgresql:" not in vols_joined:
-                    errors.append(f"{name}: PG18 must mount data at /var/lib/postgresql (not /data)")
-            elif ":/var/lib/postgresql/data:" not in vols_joined and "Tmpfs=/var/lib/postgresql/data:" not in vols_joined:
-                errors.append(f"{name}: PG17 must mount data at /var/lib/postgresql/data")
+            targets = {v.split(":")[1] for v in c.get("Volume", [])} | {t.split(":")[0] for t in c.get("Tmpfs", [])}
+            want = "/var/lib/postgresql" if "/var/lib/postgresql/18/docker" in " ".join(c.get("Exec", [])) else "/var/lib/postgresql/data"
+            if want not in targets:
+                errors.append(f"{name}: PostgreSQL data must be mounted at {want}")
+
+        for net in c.get("Network", []):
+            if net != "none" and not net.endswith(".network"):
+                errors.append(f"{name}: Network must be none or a Quadlet .network unit, got {net!r}")
+        # Environment variables show up in `podman inspect`, so only rendered configuration may use them.
+        for env_file in c.get("EnvironmentFile", []):
+            if "/configs/" not in env_file:
+                errors.append(f"{name}: EnvironmentFile must be a rendered configuration file, got {env_file}")
+        for env in c.get("Environment", []):
+            key, _, value = env.strip('"').partition("=")
+            if re.search(r"(PASSWORD|SECRET|TOKEN|_KEY)$", key) and value:
+                errors.append(f"{name}: {key} must come from a mounted file, not from the unit")
 
         # ClamAV / scan / decode isolation invariant
         if any(name.endswith(sfx) for sfx in ("-core-clamd.container", "-core-scan.container", "-core-decode.container")):
@@ -122,10 +139,16 @@ def verify_rendered_dir(rendered_dir: Path, *, allow_non_loopback_ingress: bool 
                     if forbidden_js in blk:
                         errors.append(f"{nf}: non-provision user {user_line} must not have {forbidden_js} (CVE-2026-33222)")
 
-    # Verify PostgreSQL pg_hba rejects plaintext everywhere
+    # No PostgreSQL client may connect without TLS, or with an unlisted method
     for hf in sorted(cfg_dir.glob("postgres-*/pg_hba.conf")):
         htxt = hf.read_text(encoding="utf-8")
-        if "hostnossl" not in htxt or "reject" not in htxt:
+        rules = [line.split() for line in htxt.splitlines() if line.strip() and not line.startswith("#")]
+        if ["hostnossl", "all", "all", "all", "reject"] not in rules:
             errors.append(f"{hf}: pg_hba.conf must explicitly reject hostnossl connections")
+        for rule in rules:
+            ok = (rule[0] == "local" and rule[-1] == "peer") or rule[-1] == "reject" or (
+                rule[0] == "hostssl" and (rule[4] == "cert" or rule[4] == "scram-sha-256"))
+            if not ok:
+                errors.append(f"{hf}: rule {' '.join(rule)!r} does not enforce TLS with cert or scram-sha-256")
 
     return errors

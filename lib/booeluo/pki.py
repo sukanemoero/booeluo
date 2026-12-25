@@ -1,627 +1,274 @@
-"""Portable OpenSSL 3.x / 4.x PKI bootstrapper (offline Root CA + leaf certs).
+"""Bootstrap CA and leaf certificates (OpenSSL 3.x/4.x).
 
-Security invariants:
-  - Root CA private key stays in <pki_dir>/ca/root.key (mode 0600) and is NEVER
-    mounted into any container or copied into runtime dirs.
-  - Existing CA is NEVER overwritten on routine runs (fail-closed unless --force).
-  - Avoids OpenSSL version-specific flags (-not_before/-not_after).
-  - Exports Keycloak JDBC client private key as unencrypted PKCS#8 DER (.der).
-  - Generates all 8 NATS client certs and verifies exact RFC2253 subject DNs.
+One CA serves the whole platform. With delegated Security it is handed over as
+Security's external-file trust, so there is never a second, competing root.
+
+  - <pki_dir>/ca/root.key stays 0600 on the host and is never staged or mounted.
+  - An existing CA is never replaced unless --force is given.
+  - A leaf is reissued only when it nears expiry or its identity or CA changes.
 """
 
 from __future__ import annotations
 
 import ipaddress
-import os
-import secrets
+import json
 import shutil
+import ssl
 import subprocess
 import tempfile
+import time
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Sequence
 from urllib.parse import urlparse
 
 from .constants import NATS_CLIENT_CNS
+from .paths import check_private_file, ensure_private_dir, write_file
 from .schema import LoadedConfig
+
+LOCAL = ("localhost", "127.0.0.1", "::1")
 
 
 class PKIError(RuntimeError):
     """Raised when PKI generation or validation fails."""
 
 
-def _run_openssl(args: Sequence[str], *, env: dict[str, str] | None = None, input_bytes: bytes | None = None) -> str:
+@dataclass(frozen=True)
+class Leaf:
+    """A certificate at <pki_dir>/<path>.crt with its key at <path>.key."""
+
+    path: str
+    cn: str
+    org: str = ""
+    hosts: tuple[str, ...] = ()  # non-empty: server certificate; empty: client certificate
+    uris: tuple[str, ...] = ()
+    der: bool = False
+    pinned: bool = False  # a peer stores this exact certificate, so it is never reissued
+
+
+def run_openssl(args: Sequence[str], *, env: dict[str, str] | None = None) -> str:
     openssl = shutil.which("openssl")
     if not openssl:
         raise PKIError("openssl CLI not found in PATH")
-    proc = subprocess.run(
-        [openssl, *args],
-        input=input_bytes,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        env=env,
-        check=False,
-    )
+    proc = subprocess.run([openssl, *args], capture_output=True, env=env, check=False)
     if proc.returncode != 0:
         err = proc.stderr.decode("utf-8", errors="replace").strip()
-        raise PKIError(f"openssl {' '.join(args[:3])} failed ({proc.returncode}): {err}")
+        raise PKIError(f"openssl {args[0]} failed ({proc.returncode}): {err}")
     return proc.stdout.decode("utf-8", errors="replace")
 
 
-def _mkdir_private(path: Path) -> None:
-    path.mkdir(parents=True, exist_ok=True)
-    os.chmod(path, 0o700)
-
-
-def _write_private(path: Path, data: bytes | str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "wb") as f:
-        f.write(data.encode("utf-8") if isinstance(data, str) else data)
-
-
-def _write_public(path: Path, data: bytes | str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)
-    with os.fdopen(fd, "wb") as f:
-        f.write(data.encode("utf-8") if isinstance(data, str) else data)
-
-
-def _san_entries(hosts: Sequence[str], uris: Sequence[str] = ()) -> str:
-    seen: list[str] = []
-    for raw in hosts:
-        h = raw.strip()
-        if not h:
-            continue
+def _san(leaf: Leaf) -> str:
+    entries = []
+    for host in leaf.hosts:
         try:
-            ipaddress.ip_address(h)
-            entry = f"IP:{h}"
+            ipaddress.ip_address(host)
+            entries.append(f"IP:{host}")
         except ValueError:
-            entry = f"DNS:{h}"
-        if entry not in seen:
-            seen.append(entry)
-    for u in uris:
-        entry = f"URI:{u}"
-        if entry not in seen:
-            seen.append(entry)
-    return ",".join(seen)
+            entries.append(f"DNS:{host}")
+    return ",".join(dict.fromkeys([*entries, *(f"URI:{u}" for u in leaf.uris)]))
 
 
-def _init_root_ca(ca_dir: Path, org: str, days: int, force: bool) -> tuple[Path, Path]:
-    _mkdir_private(ca_dir)
-    key_path = ca_dir / "root.key"
-    crt_path = ca_dir / "root.crt"
-    serial_path = ca_dir / "root.srl"
+def required_leaves(cfg: LoadedConfig) -> list[Leaf]:
+    """Every certificate this configuration needs; also the layout for pki.provider=external."""
+    org = cfg.pki["organization"]
+    svc = cfg.services
+    out: list[Leaf] = []
 
-    if key_path.exists() or crt_path.exists():
-        if not force:
-            if key_path.exists() and crt_path.exists():
-                return crt_path, key_path
-            raise PKIError(f"partial CA state detected in {ca_dir}; refusing to regenerate (recover or pass --force)")
-    if key_path.is_symlink() or crt_path.is_symlink():
+    def server(path: str, *names: str) -> None:
+        out.append(Leaf(path, names[0], org, (*LOCAL, *(n for n in names if n))))
+
+    for name, inst in cfg.managed_pg().items():
+        server(f"postgres/{name}/server", inst["alias"])
+    for name, inst in cfg.managed_nats().items():
+        server(f"nats/{name}/server", inst["alias"])
+    if svc["backend"]["enabled"]:
+        be = svc["backend"]
+        nats_org = cfg.nats_instances[be["nats_instance"]]["organization"]
+        out += [Leaf(f"nats-clients/{cn}", cn, nats_org) for cn in NATS_CLIENT_CNS]
+        server("backend/api-server", be["alias"])
+        # Keycloak compares the whole subject with "CN=<client id>", so there is no O=.
+        out.append(Leaf("backend/workload", be["delegation_client_id"], uris=(be["delegation_required_spiffe_san"],)))
+        if cfg.pg_instances[be["postgres_instance"]]["auth_mode"] == "cert":
+            out += [Leaf("backend/db-migrator", be["migrator_user"], org), Leaf("backend/db-runtime", be["runtime_user"], org)]
+    if svc["core"]["enabled"]:
+        core = svc["core"]
+        server("core/server", core["alias"], core["public_host"], *core["allowed_hosts"])
+        if cfg.pg_instances[core["postgres_instance"]]["auth_mode"] == "cert":
+            out += [Leaf("core/db-migrator", core["migrator_user"], org), Leaf("core/db-runtime", core["runtime_user"], org)]
+        if core["direct_ingestion"]:
+            server("core/scan", "scan.core.internal")
+            server("core/decode", "decode.core.internal")
+            out.append(Leaf("core/ingestion-client", "core-ingestion", org))
+    if svc["frontend"]["enabled"]:
+        server("frontend/frontend-server", "booeluo-frontend", urlparse(cfg.frontend_origin).hostname or "")
+        out.append(Leaf("frontend/frontend-client", "frontend-gateway", org,
+                        uris=(f"spiffe://{cfg.pki['spiffe_trust_domain']}/workload/frontend",)))
+    if cfg.delegated_security:
+        sec = svc["security"]
+        server("security/keycloak", sec["keycloak_alias"])
+        server("security/openbao", sec["openbao_alias"])
+        if not sec["postgres_instance"]:
+            server("security/db", "security-db")
+        out.append(Leaf("security/keycloak-db", "keycloak", org, der=True))
+        out.append(Leaf("security/operator", "security-operator", org, pinned=True))
+    if cfg.ingress["enabled"] and cfg.ingress["tls_mode"] == "internal_ca":
+        server("ingress/server", urlparse(cfg.ingress["public_origin"]).hostname or "localhost", cfg.platform["domain"])
+    return out
+
+
+def days_left(crt: Path) -> int:
+    end = run_openssl(["x509", "-in", str(crt), "-noout", "-enddate"]).strip().removeprefix("notAfter=")
+    return int((ssl.cert_time_to_seconds(end) - time.time()) // 86400)
+
+
+def _public_key(path: Path, *, certificate: bool = False, der: bool = False) -> str:
+    if certificate:
+        return run_openssl(["x509", "-in", str(path), "-noout", "-pubkey"])
+    return run_openssl(["pkey", "-in", str(path), "-pubout", *(["-inform", "DER"] if der else [])])
+
+
+def _has_openbao_data(cfg: LoadedConfig) -> str:
+    base = cfg.paths.data_dir / "security/openbao"
+    for path in (base / "raft", base / "unseal"):
+        try:
+            if path.is_dir() and any(path.iterdir()):
+                return str(path)
+        except PermissionError:
+            return str(path)
+    return ""
+
+
+def _init_root_ca(ca_dir: Path, org: str, days: int, force: bool, trusted_by: str) -> tuple[Path, Path]:
+    ensure_private_dir(ca_dir, "CA directory")
+    key, crt = ca_dir / "root.key", ca_dir / "root.crt"
+    if trusted_by and not force and not key.exists() and not crt.exists():
+        raise PKIError(f"no CA in {ca_dir}, but {trusted_by} already trusts one. Restore the directory from backup, "
+                       "or run `pki-init --force` to accept a new CA that OpenBao does not know")
+    if key.is_symlink() or crt.is_symlink():
         raise PKIError(f"symlink rejected in CA directory {ca_dir}")
-
-    _run_openssl([
-        "genpkey", "-algorithm", "EC",
-        "-pkeyopt", "ec_paramgen_curve:P-256",
-        "-out", str(key_path),
-    ])
-    os.chmod(key_path, 0o600)
-
-    with tempfile.NamedTemporaryFile("w", delete=False) as cfg:
-        cfg.write(
-            "[req]\n"
-            "distinguished_name = dn\n"
-            "x509_extensions = v3_ca\n"
-            "prompt = no\n"
-            "[dn]\n"
-            f"O = {org}\n"
-            "CN = Booeluo Local Root CA\n"
-            "[v3_ca]\n"
-            "subjectKeyIdentifier = hash\n"
-            "authorityKeyIdentifier = keyid:always,issuer\n"
-            "basicConstraints = critical, CA:TRUE, pathlen:0\n"
-            "keyUsage = critical, keyCertSign, cRLSign\n"
-        )
-        cfg_path = Path(cfg.name)
-
-    try:
-        _run_openssl([
-            "req", "-x509", "-new",
-            "-key", str(key_path),
-            "-sha256", "-days", str(days),
-            "-out", str(crt_path),
-            "-config", str(cfg_path),
-        ])
-    finally:
-        cfg_path.unlink(missing_ok=True)
-    os.chmod(crt_path, 0o644)
-    if not serial_path.exists():
-        _write_private(serial_path, "01\n")
-    return crt_path, key_path
-
-
-def _issue_leaf(
-    ca_crt: Path,
-    ca_key: Path,
-    out_dir: Path,
-    basename: str,
-    *,
-    cn: str,
-    org: str,
-    days: int,
-    eku: str,
-    key_usage: str,
-    hosts: Sequence[str] = (),
-    uris: Sequence[str] = (),
-    export_pkcs8_der: bool = False,
-) -> tuple[Path, Path]:
-    _mkdir_private(out_dir)
-    key_path = out_dir / f"{basename}.key"
-    crt_path = out_dir / f"{basename}.crt"
-    if key_path.is_symlink() or crt_path.is_symlink():
-        raise PKIError(f"symlink rejected at {out_dir}/{basename}")
-
-    _run_openssl([
-        "genpkey", "-algorithm", "EC",
-        "-pkeyopt", "ec_paramgen_curve:P-256",
-        "-out", str(key_path),
-    ])
-    os.chmod(key_path, 0o600)
-
-    san = _san_entries(hosts, uris)
+    if not force and (key.exists() or crt.exists()):
+        if not (key.exists() and crt.exists()):
+            raise PKIError(f"partial CA state in {ca_dir}: restore the missing file from backup, or pass --force to replace the CA")
+        check_private_file(key, "CA key")
+        return crt, key
     with tempfile.TemporaryDirectory() as td:
-        td_path = Path(td)
-        csr_path = td_path / "req.csr"
-        ext_path = td_path / "ext.cnf"
-        _run_openssl([
-            "req", "-new",
-            "-key", str(key_path),
-            "-subj", f"/O={org}/CN={cn}",
-            "-out", str(csr_path),
-        ])
-        ext_lines = [
-            "basicConstraints = CA:FALSE",
-            "subjectKeyIdentifier = hash",
-            "authorityKeyIdentifier = keyid,issuer",
-            f"keyUsage = critical, {key_usage}",
-            f"extendedKeyUsage = {eku}",
+        conf = Path(td) / "ca.cnf"
+        conf.write_text(
+            "[req]\ndistinguished_name = dn\nx509_extensions = v3_ca\nprompt = no\n"
+            f"[dn]\nO = {org}\nCN = Booeluo Bootstrap CA\n"
+            "[v3_ca]\nsubjectKeyIdentifier = hash\nauthorityKeyIdentifier = keyid:always,issuer\n"
+            "basicConstraints = critical, CA:TRUE, pathlen:0\nkeyUsage = critical, keyCertSign, cRLSign\n",
+            encoding="utf-8",
+        )
+        write_file(key, b"")  # openssl keeps the 0600 mode of an existing file
+        run_openssl(["genpkey", "-algorithm", "EC", "-pkeyopt", "ec_paramgen_curve:P-256", "-out", str(key)])
+        run_openssl(["req", "-x509", "-new", "-key", str(key), "-sha256", "-days", str(days), "-out", str(crt), "-config", str(conf)])
+    key.chmod(0o600)
+    crt.chmod(0o644)
+    return crt, key
+
+
+def _issue(leaf: Leaf, base: Path, ca_crt: Path, ca_key: Path, days: int) -> None:
+    key, crt = base.with_suffix(".key"), base.with_suffix(".crt")
+    if key.is_symlink() or crt.is_symlink():
+        raise PKIError(f"symlink rejected at {base}")
+    server = bool(leaf.hosts)
+    with tempfile.TemporaryDirectory(dir=base.parent) as td:
+        new_key, new_crt, csr, ext = (Path(td) / n for n in ("k", "c", "r", "e"))
+        run_openssl(["genpkey", "-algorithm", "EC", "-pkeyopt", "ec_paramgen_curve:P-256", "-out", str(new_key)])
+        new_key.chmod(0o600)
+        subject = (f"/O={leaf.org}" if leaf.org else "") + f"/CN={leaf.cn}"
+        run_openssl(["req", "-new", "-key", str(new_key), "-subj", subject, "-out", str(csr)])
+        lines = [
+            "basicConstraints = CA:FALSE", "subjectKeyIdentifier = hash", "authorityKeyIdentifier = keyid,issuer",
+            f"keyUsage = critical, {'digitalSignature,keyEncipherment' if server else 'digitalSignature'}",
+            f"extendedKeyUsage = {'serverAuth' if server else 'clientAuth'}",
         ]
-        if san:
-            ext_lines.append(f"subjectAltName = {san}")
-        ext_path.write_text("\n".join(ext_lines) + "\n", encoding="utf-8")
-
-        _run_openssl([
-            "x509", "-req",
-            "-in", str(csr_path),
-            "-CA", str(ca_crt),
-            "-CAkey", str(ca_key),
-            "-CAcreateserial",
-            "-out", str(crt_path),
-            "-days", str(days),
-            "-sha256",
-            "-extfile", str(ext_path),
-        ])
-    os.chmod(crt_path, 0o644)
-
-    if export_pkcs8_der:
-        der_path = out_dir / f"{basename}.der"
-        _run_openssl([
-            "pkcs8", "-topk8",
-            "-inform", "PEM", "-in", str(key_path),
-            "-outform", "DER", "-out", str(der_path),
-            "-nocrypt",
-        ])
-        os.chmod(der_path, 0o600)
-
-    return crt_path, key_path
+        if san := _san(leaf):
+            lines.append(f"subjectAltName = {san}")
+        ext.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        run_openssl(["x509", "-req", "-in", str(csr), "-CA", str(ca_crt), "-CAkey", str(ca_key),
+                     "-out", str(new_crt), "-days", str(days), "-sha256", "-extfile", str(ext)])
+        run_openssl(["verify", "-CAfile", str(ca_crt), str(new_crt)])
+        got = run_openssl(["x509", "-in", str(new_crt), "-noout", "-subject", "-nameopt", "RFC2253"]).strip()
+        want = f"CN={leaf.cn}" + (f",O={leaf.org}" if leaf.org else "")
+        if got.removeprefix("subject=").strip() != want:
+            raise PKIError(f"{base}: subject is {got!r}, expected {want!r}")
+        if leaf.der:
+            der = Path(td) / "d"
+            run_openssl(["pkcs8", "-topk8", "-in", str(new_key), "-outform", "DER", "-out", str(der), "-nocrypt"])
+            write_file(base.with_suffix(".der"), der.read_bytes())
+        new_crt.chmod(0o644)
+        new_key.replace(key)
+        new_crt.replace(crt)
 
 
-def _verify_rfc2253_subject(crt_path: Path, expected_cn: str, expected_org: str) -> str:
-    out = _run_openssl(["x509", "-in", str(crt_path), "-noout", "-subject", "-nameopt", "RFC2253"]).strip()
-    subject = out.removeprefix("subject=").strip()
-    expected = f"CN={expected_cn},O={expected_org}"
-    if subject != expected:
-        raise PKIError(f"{crt_path}: RFC2253 subject mismatch: got {subject!r}, expected {expected!r}")
-    return subject
-
-
-def _export_ca_p12(ca_crt: Path, out_p12: Path, password_file: Path) -> None:
-    if not password_file.exists():
-        pw = secrets.token_urlsafe(24)
-        _write_private(password_file, pw + "\n")
-    env = dict(os.environ)
-    env["BOOELUO_P12_PW"] = password_file.read_text(encoding="utf-8").strip()
+def _still_valid(leaf: Leaf, base: Path, ca_crt: Path, days: int) -> bool:
+    key, crt, meta = (base.with_suffix(s) for s in (".key", ".crt", ".json"))
+    if not (key.is_file() and crt.is_file() and meta.is_file()) or (leaf.der and not base.with_suffix(".der").is_file()):
+        return False
+    if json.loads(meta.read_text(encoding="utf-8")) != json.loads(json.dumps(asdict(leaf))):
+        return False
     try:
-        # Public truststore containing ONLY the CA cert (no private key)
-        _run_openssl([
-            "pkcs12", "-export", "-nokeys",
-            "-in", str(ca_crt),
-            "-out", str(out_p12),
-            "-name", "booeluo-root-ca",
-            "-passout", "env:BOOELUO_P12_PW",
-        ], env=env)
+        run_openssl(["verify", "-CAfile", str(ca_crt), str(crt)])
+        run_openssl(["x509", "-in", str(crt), "-noout", "-checkend", "0" if leaf.pinned else str(days * 86400 // 3)])
+        # An interrupted renewal may leave files that do not belong together.
+        public = _public_key(crt, certificate=True)
+        if _public_key(key) != public or (leaf.der and _public_key(base.with_suffix(".der"), der=True) != public):
+            return False
     except PKIError:
-        # Fallback for OpenSSL builds requiring -cacerts or keytool; do not fail if optional
-        return
-    os.chmod(out_p12, 0o644)
-
-
-def verify_cert_chain(ca_crt: Path, leaf_crt: Path) -> None:
-    _run_openssl(["verify", "-CAfile", str(ca_crt), str(leaf_crt)])
-
-
-def _copy_file(src: Path, dst: Path, mode: int) -> None:
-    dst.parent.mkdir(parents=True, exist_ok=True)
-    data = src.read_bytes()
-    fd = os.open(dst, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
-    with os.fdopen(fd, "wb") as f:
-        f.write(data)
+        return False
+    return True
 
 
 def init_pki(cfg: LoadedConfig, *, force: bool = False) -> dict[str, list[str]]:
-    """Initialize internal Root CA, issue all service/infra leaf certs, and stage runtime dirs."""
-    if cfg.pki["mode"] != "internal_ca":
-        raise PKIError("pki.mode is 'external'; refusing to generate an internal CA")
+    """Create the CA once and issue whatever is missing, changed or close to expiry."""
+    root = cfg.paths.pki_dir
+    leaves = required_leaves(cfg)
+    if cfg.pki["provider"] == "external":
+        if force:
+            raise PKIError("pki.provider=external: booeluo never creates or replaces an external CA")
+        missing = [f for f in ("ca.crt", *(f"{leaf.path}{s}" for leaf in leaves for s in (".crt", ".key", *([".der"] if leaf.der else []))))
+                   if not (root / f).is_file()]
+        if missing:
+            raise PKIError(f"pki.provider=external: supply these files under {root}:\n  - " + "\n  - ".join(missing))
+        return {"issued": [], "reused": [leaf.path for leaf in leaves]}
 
-    pki_dir = cfg.paths.pki_dir
-    ca_dir = pki_dir / "ca"
-    org = cfg.pki["organization"]
-    trust_domain = cfg.pki["spiffe_trust_domain"]
-    leaf_days = int(cfg.pki["leaf_days"])
-    ca_days = int(cfg.pki["ca_days"])
-
-    ca_crt, ca_key = _init_root_ca(ca_dir, org, ca_days, force=force)
-    _write_public(pki_dir / "ca.crt", ca_crt.read_bytes())
-
-    issued: list[str] = []
-    common_local = ["localhost", "127.0.0.1", "::1"]
-
-    # PostgreSQL managed servers
-    for pg_name, inst in cfg.managed_pg().items():
-        hosts = [*common_local, inst["alias"]]
-        c, _ = _issue_leaf(
-            ca_crt, ca_key, pki_dir / "postgres" / pg_name, "server",
-            cn=inst["alias"], org=org, days=leaf_days,
-            eku="serverAuth", key_usage="digitalSignature,keyEncipherment",
-            hosts=hosts,
-        )
-        verify_cert_chain(ca_crt, c)
-        issued.append(f"postgres/{pg_name}/server")
-
-    # NATS managed servers + 8 exact RFC2253 client identities
-    for nats_name, inst in cfg.managed_nats().items():
-        hosts = [*common_local, inst["alias"]]
-        c, _ = _issue_leaf(
-            ca_crt, ca_key, pki_dir / "nats" / nats_name, "server",
-            cn=inst["alias"], org=org, days=leaf_days,
-            eku="serverAuth", key_usage="digitalSignature,keyEncipherment",
-            hosts=hosts,
-        )
-        verify_cert_chain(ca_crt, c)
-        issued.append(f"nats/{nats_name}/server")
-
-    if cfg.services["backend"]["enabled"]:
-        nats_org = next(iter(cfg.nats_instances.values()))["organization"]
-        for cn in NATS_CLIENT_CNS:
-            c, _ = _issue_leaf(
-                ca_crt, ca_key, pki_dir / "nats-clients", cn,
-                cn=cn, org=nats_org, days=leaf_days,
-                eku="clientAuth", key_usage="digitalSignature",
-            )
-            verify_cert_chain(ca_crt, c)
-            _verify_rfc2253_subject(c, cn, nats_org)
-            issued.append(f"nats-clients/{cn}")
-
-    # Security: Keycloak + OpenBao + JDBC client (.der)
-    if cfg.services["security"]["enabled"]:
-        sec = cfg.services["security"]
-        kc_host = urlparse(sec["keycloak_public_url"]).hostname or ""
-        ob_host = urlparse(sec["openbao_url"]).hostname or ""
-        ing_host = urlparse(cfg.ingress["public_origin"]).hostname or ""
-
-        c, _ = _issue_leaf(
-            ca_crt, ca_key, pki_dir / "security/keycloak", "server",
-            cn=sec["keycloak_alias"], org=org, days=leaf_days,
-            eku="serverAuth", key_usage="digitalSignature,keyEncipherment",
-            hosts=[*common_local, sec["keycloak_alias"], kc_host, ing_host],
-        )
-        verify_cert_chain(ca_crt, c)
-        issued.append("security/keycloak/server")
-
-        c, _ = _issue_leaf(
-            ca_crt, ca_key, pki_dir / "security/keycloak", "db-client",
-            cn=sec["db_user"], org=org, days=leaf_days,
-            eku="clientAuth", key_usage="digitalSignature",
-            export_pkcs8_der=True,
-        )
-        verify_cert_chain(ca_crt, c)
-        issued.append("security/keycloak/db-client(+der)")
-
-        _export_ca_p12(
-            ca_crt,
-            pki_dir / "security/keycloak/workload-truststore.p12",
-            pki_dir / "security/keycloak/truststore-password",
-        )
-
-        c, _ = _issue_leaf(
-            ca_crt, ca_key, pki_dir / "security/openbao", "server",
-            cn=sec["openbao_alias"], org=org, days=leaf_days,
-            eku="serverAuth", key_usage="digitalSignature,keyEncipherment",
-            hosts=[*common_local, sec["openbao_alias"], ob_host],
-        )
-        verify_cert_chain(ca_crt, c)
-        issued.append("security/openbao/server")
-
-    # Core: server + client certs (migrator & runtime)
-    if cfg.services["core"]["enabled"]:
-        core = cfg.services["core"]
-        c, _ = _issue_leaf(
-            ca_crt, ca_key, pki_dir / "core", "server",
-            cn=core["alias"], org=org, days=leaf_days,
-            eku="serverAuth", key_usage="digitalSignature,keyEncipherment",
-            hosts=[*common_local, core["alias"], core["public_host"]],
-        )
-        verify_cert_chain(ca_crt, c)
-        issued.append("core/server")
-
-        for role_key, pg_role in (("db-migrator", core["migrator_user"]), ("db-runtime", core["runtime_user"])):
-            c, _ = _issue_leaf(
-                ca_crt, ca_key, pki_dir / "core", role_key,
-                cn=pg_role, org=org, days=leaf_days,
-                eku="clientAuth", key_usage="digitalSignature",
-            )
-            verify_cert_chain(ca_crt, c)
-            issued.append(f"core/{role_key}")
-
-    # Backend: API server + workload mTLS cert (CN=core-backend-execution + SPIFFE SAN) + DB roles
-    if cfg.services["backend"]["enabled"]:
-        be = cfg.services["backend"]
-        c, _ = _issue_leaf(
-            ca_crt, ca_key, pki_dir / "backend", "api-server",
-            cn=be["alias"], org=org, days=leaf_days,
-            eku="serverAuth", key_usage="digitalSignature,keyEncipherment",
-            hosts=[*common_local, be["alias"]],
-        )
-        verify_cert_chain(ca_crt, c)
-        issued.append("backend/api-server")
-
-        c, _ = _issue_leaf(
-            ca_crt, ca_key, pki_dir / "backend", "workload",
-            cn=be["delegation_client_id"], org=org, days=leaf_days,
-            eku="clientAuth", key_usage="digitalSignature",
-            uris=[be["delegation_required_spiffe_san"]],
-        )
-        verify_cert_chain(ca_crt, c)
-        issued.append("backend/workload(spiffe+cn)")
-
-        for role_key, pg_role in (("db-migrator", be["migrator_user"]), ("db-runtime", be["runtime_user"])):
-            c, _ = _issue_leaf(
-                ca_crt, ca_key, pki_dir / "backend", role_key,
-                cn=pg_role, org=org, days=leaf_days,
-                eku="clientAuth", key_usage="digitalSignature",
-            )
-            verify_cert_chain(ca_crt, c)
-            issued.append(f"backend/{role_key}")
-
-    # Frontend: standalone HTTPS server cert + mTLS workload client cert
-    if cfg.services["frontend"]["enabled"]:
-        fe_host = urlparse(cfg.ingress["public_origin"]).hostname or "localhost"
-        c, _ = _issue_leaf(
-            ca_crt, ca_key, pki_dir / "frontend", "frontend-server",
-            cn="booeluo-frontend", org=org, days=leaf_days,
-            eku="serverAuth", key_usage="digitalSignature,keyEncipherment",
-            hosts=[*common_local, "booeluo-frontend", fe_host],
-        )
-        verify_cert_chain(ca_crt, c)
-        issued.append("frontend/frontend-server")
-
-        c, _ = _issue_leaf(
-            ca_crt, ca_key, pki_dir / "frontend", "frontend-client",
-            cn="frontend-gateway", org=org, days=leaf_days,
-            eku="clientAuth", key_usage="digitalSignature",
-            uris=[f"spiffe://{trust_domain}/workload/frontend"],
-        )
-        verify_cert_chain(ca_crt, c)
-        issued.append("frontend/frontend-client(spiffe)")
-
-    # Main Caddy ingress server cert (for internal_ca TLS mode)
-    if cfg.ingress["enabled"] and cfg.ingress["tls_mode"] == "internal_ca":
-        ing_host = urlparse(cfg.ingress["public_origin"]).hostname or "localhost"
-        c, _ = _issue_leaf(
-            ca_crt, ca_key, pki_dir / "ingress", "server",
-            cn=ing_host, org=org, days=leaf_days,
-            eku="serverAuth", key_usage="digitalSignature,keyEncipherment",
-            hosts=[*common_local, cfg.platform["domain"], ing_host],
-        )
-        verify_cert_chain(ca_crt, c)
-        issued.append("ingress/server")
-
-    # Stage runtime material (public ca.crt + leaf certs/keys ONLY; root.key NEVER copied!)
-    stage_runtime_materials(cfg)
-
-    return {"issued": issued, "ca_cert": [str(pki_dir / "ca.crt")]}
+    ensure_private_dir(root, "pki.dir")
+    ca_crt, ca_key = _init_root_ca(root / "ca", cfg.pki["organization"], cfg.pki["ca_days"], force, _has_openbao_data(cfg))
+    ca_left = days_left(ca_crt)
+    if ca_left < 1:
+        raise PKIError(f"the CA certificate {ca_crt} has expired; see docs/operations.md, section Rotate")
+    write_file(root / "ca.crt", ca_crt.read_bytes(), 0o644)
+    issued, reused = [], []
+    for leaf in leaves:
+        base = root / leaf.path
+        # A pinned certificate outlives normal rotation, within the CA's own lifetime.
+        days = min(825 if leaf.pinned else cfg.pki["leaf_days"], ca_left)
+        if _still_valid(leaf, base, ca_crt, days):
+            reused.append(leaf.path)
+            continue
+        base.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        _issue(leaf, base, ca_crt, ca_key, days)
+        write_file(base.with_suffix(".json"), json.dumps(asdict(leaf), indent=1) + "\n")
+        issued.append(leaf.path)
+    return {"issued": issued, "reused": reused}
 
 
-def _ensure_secret_file(path: Path, length: int = 32) -> None:
-    if path.exists():
-        return
-    _write_private(path, secrets.token_hex(length) + "\n")
-
-
-def stage_runtime_materials(cfg: LoadedConfig) -> None:
-    """Copy ONLY public CA certs and role-scoped leaf certs/keys into runtime_dir."""
-    pki = cfg.paths.pki_dir
-    rt = cfg.paths.runtime_dir
-    ca_crt = pki / "ca.crt"
-    if not ca_crt.is_file():
-        raise PKIError(f"missing CA certificate: {ca_crt} (run `make pki-init` first)")
-
-    # Ensure root.key is never inside runtime_dir
-    _mkdir_private(rt)
-
-    # Managed PostgreSQL runtime dirs
-    for pg_name, inst in cfg.managed_pg().items():
-        d = rt / f"postgres-{pg_name}"
-        _mkdir_private(d)
-        pg_tls = pki / "postgres" / pg_name
-        if inst["version"] == "17":
-            _copy_file(pg_tls / "server.crt", d / "server.crt", 0o644)
-            _copy_file(pg_tls / "server.key", d / "server.key", 0o600)
-            _copy_file(ca_crt, d / "client-ca.crt", 0o644)
-            _ensure_secret_file(d / "bootstrap-password", 24)
-        elif pg_name == cfg.services["core"]["postgres_instance"] and cfg.services["core"]["enabled"] and not (
-            cfg.services["backend"]["enabled"] and cfg.services["backend"]["postgres_instance"] == pg_name
-        ):
-            _copy_file(pg_tls / "server.crt", d / "db.pem", 0o644)
-            _copy_file(pg_tls / "server.key", d / "db-key.pem", 0o600)
-            _copy_file(ca_crt, d / "client-ca.pem", 0o644)
-            _ensure_secret_file(d / "bootstrap-password", 24)
-        else:
-            # Backend PG18+pgvector (or shared PG18): provide both naming conventions cleanly
-            _copy_file(pg_tls / "server.crt", d / "db.crt", 0o644)
-            _copy_file(pg_tls / "server.key", d / "db.key", 0o600)
-            _copy_file(ca_crt, d / "client-ca.crt", 0o644)
-            _copy_file(pg_tls / "server.crt", d / "db.pem", 0o644)
-            _copy_file(pg_tls / "server.key", d / "db-key.pem", 0o600)
-            _copy_file(ca_crt, d / "client-ca.pem", 0o644)
-            _ensure_secret_file(d / "bootstrap-password", 24)
-
-    # Managed NATS runtime dirs + JetStream AES encryption key file
-    for nats_name in cfg.managed_nats():
-        d = rt / f"nats-{nats_name}"
-        _mkdir_private(d)
-        nt_tls = pki / "nats" / nats_name
-        _copy_file(nt_tls / "server.crt", d / "server.crt", 0o644)
-        _copy_file(nt_tls / "server.key", d / "server.key", 0o600)
-        _copy_file(ca_crt, d / "ca.crt", 0o644)
-        _ensure_secret_file(d / "jetstream.key", 32)
-
-    # Security runtime dirs
-    if cfg.services["security"]["enabled"]:
-        sec_kc = rt / "security-keycloak"
-        _mkdir_private(sec_kc)
-        _mkdir_private(sec_kc / "import")
-        _copy_file(pki / "security/keycloak/server.crt", sec_kc / "server.crt", 0o644)
-        _copy_file(pki / "security/keycloak/server.key", sec_kc / "server.key", 0o600)
-        _copy_file(pki / "security/keycloak/db-client.crt", sec_kc / "db-client.crt", 0o644)
-        _copy_file(pki / "security/keycloak/db-client.key", sec_kc / "db-client.key", 0o600)
-        _copy_file(pki / "security/keycloak/db-client.der", sec_kc / "db-client.der", 0o600)
-        _copy_file(ca_crt, sec_kc / "db-ca.crt", 0o644)
-        p12 = pki / "security/keycloak/workload-truststore.p12"
-        if p12.is_file():
-            _copy_file(p12, sec_kc / "workload-truststore.p12", 0o644)
-
-        sec_ob = rt / "security-openbao"
-        _mkdir_private(sec_ob)
-        _copy_file(pki / "security/openbao/server.crt", sec_ob / "server.crt", 0o644)
-        _copy_file(pki / "security/openbao/server.key", sec_ob / "server.key", 0o600)
-        _copy_file(ca_crt, sec_ob / "transport-ca.crt", 0o644)
-
-    # Core runtime dirs (matches booeluo-core/script/core/runtime & config/puma.rb)
-    if cfg.services["core"]["enabled"]:
-        core_cfg = cfg.services["core"]
-        db_host, db_port, _ = cfg.pg_endpoint(core_cfg["postgres_instance"])
-        pg_inst = cfg.pg_instances[core_cfg["postgres_instance"]]
-        db_name = core_cfg["database"]
-
-        cd = rt / "core/app"
-        _mkdir_private(cd)
-        _copy_file(pki / "core/server.crt", cd / "server.crt", 0o644)
-        _copy_file(pki / "core/server.key", cd / "server.key", 0o600)
-        _copy_file(pki / "core/server.crt", cd / "core_tls_cert", 0o644)
-        _copy_file(pki / "core/server.key", cd / "core_tls_key", 0o600)
-        _copy_file(pki / "core/db-runtime.crt", cd / "db-client.crt", 0o644)
-        _copy_file(pki / "core/db-runtime.key", cd / "db-client.key", 0o600)
-        _copy_file(ca_crt, cd / "core_tls_ca", 0o644)
-        _copy_file(ca_crt, cd / "db-ca.crt", 0o644)
-        _ensure_secret_file(cd / "core_session_key", 64)
-        rt_url = (
-            f"postgresql://{core_cfg['runtime_user']}@{db_host}:{db_port}/{db_name}"
-            "?sslmode=verify-full&sslrootcert=/run/core/db-ca.crt"
-            "&sslcert=/run/core/db-client.crt&sslkey=/run/core/db-client.key"
-            if pg_inst["auth_mode"] == "cert"
-            else f"postgresql://{core_cfg['runtime_user']}@{db_host}:{db_port}/{db_name}"
-            "?sslmode=verify-full&sslrootcert=/run/core/db-ca.crt"
-        )
-        _write_private(cd / "core_database_url", rt_url + "\n")
-
-        # Dedicated migrator runtime dir (avoids nested mounts; passes script/core/runtime non-strict TLS check)
-        cm = rt / "core/migrator"
-        _mkdir_private(cm)
-        _copy_file(cd / "core_session_key", cm / "core_session_key", 0o600)
-        _copy_file(pki / "core/server.crt", cm / "core_tls_cert", 0o644)
-        _copy_file(pki / "core/server.key", cm / "core_tls_key", 0o600)
-        _copy_file(ca_crt, cm / "core_tls_ca", 0o644)
-        _copy_file(ca_crt, cm / "db-ca.crt", 0o644)
-        _copy_file(pki / "core/db-migrator.crt", cm / "db-migrator.crt", 0o644)
-        _copy_file(pki / "core/db-migrator.key", cm / "db-migrator.key", 0o600)
-        mig_url = (
-            f"postgresql://{core_cfg['migrator_user']}@{db_host}:{db_port}/{db_name}"
-            "?sslmode=verify-full&sslrootcert=/run/core/db-ca.crt"
-            "&sslcert=/run/core/db-migrator.crt&sslkey=/run/core/db-migrator.key"
-            if pg_inst["auth_mode"] == "cert"
-            else f"postgresql://{core_cfg['migrator_user']}@{db_host}:{db_port}/{db_name}"
-            "?sslmode=verify-full&sslrootcert=/run/core/db-ca.crt"
-        )
-        _write_private(cm / "core_database_url", mig_url + "\n")
-
-        if core_cfg["direct_ingestion"]:
-            for sub in ("scan", "decode", "sockets/clamd", "sockets/scan", "sockets/decode"):
-                _mkdir_private(rt / "core" / sub)
-
-    # Backend runtime dirs (shared tls + secrets + per-role nats certs)
-    if cfg.services["backend"]["enabled"]:
-        bd_tls = rt / "backend/tls"
-        bd_sec = rt / "backend/secrets"
-        _mkdir_private(bd_tls)
-        _mkdir_private(bd_sec)
-        _copy_file(ca_crt, bd_tls / "db-ca.crt", 0o644)
-        _copy_file(ca_crt, bd_tls / "nats-ca.crt", 0o644)
-        _copy_file(ca_crt, bd_tls / "security-ca.crt", 0o644)
-        _copy_file(ca_crt, bd_tls / "openbao-ca.crt", 0o644)
-        _copy_file(ca_crt, bd_tls / "core-ca.crt", 0o644)
-        _copy_file(pki / "backend/api-server.crt", bd_tls / "api-server.crt", 0o644)
-        _copy_file(pki / "backend/api-server.key", bd_tls / "api-server.key", 0o600)
-        _copy_file(pki / "backend/workload.crt", bd_tls / "workload.crt", 0o644)
-        _copy_file(pki / "backend/workload.key", bd_tls / "workload.key", 0o600)
-        _copy_file(pki / "backend/db-runtime.crt", bd_tls / "db-client.crt", 0o644)
-        _copy_file(pki / "backend/db-runtime.key", bd_tls / "db-client.key", 0o600)
-        _copy_file(pki / "backend/db-migrator.crt", bd_tls / "db-migrator.crt", 0o644)
-        _copy_file(pki / "backend/db-migrator.key", bd_tls / "db-migrator.key", 0o600)
-        # Copy per-role NATS client cert/key pairs
-        for cn in NATS_CLIENT_CNS:
-            src_c = pki / "nats-clients" / f"{cn}.crt"
-            src_k = pki / "nats-clients" / f"{cn}.key"
-            if src_c.is_file() and src_k.is_file():
-                _mkdir_private(bd_tls / "nats" / cn)
-                _copy_file(src_c, bd_tls / "nats" / cn / "client.crt", 0o644)
-                _copy_file(src_k, bd_tls / "nats" / cn / "client.key", 0o600)
-        # Default client symlink/copy for tools expecting /run/tls/nats-client.*
-        if (pki / "nats-clients/nats_outbox.crt").is_file():
-            _copy_file(pki / "nats-clients/nats_outbox.crt", bd_tls / "nats-client.crt", 0o644)
-            _copy_file(pki / "nats-clients/nats_outbox.key", bd_tls / "nats-client.key", 0o600)
-        _ensure_secret_file(bd_sec / "postgres_password", 24)
-
-    # Frontend runtime dirs (owner-private socket dir — NOT tmpfs!)
-    if cfg.services["frontend"]["enabled"]:
-        fe_tls = rt / "frontend/tls"
-        fe_sec = rt / "frontend/secrets"
-        fe_sock = rt / "frontend/socket"
-        _mkdir_private(fe_tls)
-        _mkdir_private(fe_sec)
-        _mkdir_private(fe_sock)
-        _copy_file(ca_crt, fe_tls / "ca.crt", 0o644)
-        _copy_file(pki / "frontend/frontend-server.crt", fe_tls / "frontend-server.crt", 0o644)
-        _copy_file(pki / "frontend/frontend-server.key", fe_tls / "frontend-server.key", 0o600)
-        _copy_file(pki / "frontend/frontend-client.crt", fe_tls / "frontend-client.crt", 0o644)
-        _copy_file(pki / "frontend/frontend-client.key", fe_tls / "frontend-client.key", 0o600)
-        _ensure_secret_file(fe_sec / "oidc-client-secret", 24)
-
-    # Main Caddy ingress runtime dir (public ca.crt copy only)
-    if cfg.ingress["enabled"]:
-        ing_rt = rt / "ingress"
-        _mkdir_private(ing_rt)
-        _copy_file(ca_crt, ing_rt / "ca.crt", 0o644)
-        if cfg.ingress["tls_mode"] == "internal_ca":
-            _copy_file(pki / "ingress/server.crt", ing_rt / "server.crt", 0o644)
-            _copy_file(pki / "ingress/server.key", ing_rt / "server.key", 0o600)
+def export_truststore(ca_crt: Path, destination: Path, password_file: Path) -> None:
+    """Write a PKCS#12 truststore that Java accepts, with whichever tool is available."""
+    destination.unlink(missing_ok=True)
+    if shutil.which("keytool"):
+        proc = subprocess.run([
+            "keytool", "-importcert", "-noprompt", "-trustcacerts", "-alias", "booeluo-ca", "-file", str(ca_crt),
+            "-keystore", str(destination), "-storetype", "PKCS12", "-storepass:file", str(password_file),
+        ], capture_output=True, text=True, check=False)
+        if proc.returncode:
+            raise PKIError(f"keytool failed: {(proc.stderr or proc.stdout).strip()}")
+    else:
+        try:
+            run_openssl(["pkcs12", "-export", "-nokeys", "-in", str(ca_crt), "-out", str(destination),
+                         "-name", "booeluo-ca", "-jdktrust", "anyExtendedKeyUsage", "-passout", f"file:{password_file}"])
+        except PKIError as exc:
+            raise PKIError(f"cannot build the Keycloak truststore: install keytool (a JRE) or OpenSSL >= 3.2 ({exc})") from None
+    destination.chmod(0o600)

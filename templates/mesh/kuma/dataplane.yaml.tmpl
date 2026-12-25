@@ -1,0 +1,13 @@
+# STATUS: UNQUALIFIED - DO NOT USE IN PRODUCTION
+# Candidate Kuma Universal data plane: explicit proxy only, no transparent interception.
+type: Dataplane
+mesh: default
+name: @NAME@
+networking:
+  address: 127.0.0.1
+  inbound:
+    - port: 15080
+      servicePort: 15081
+      tags:
+        kuma.io/service: booeluo-egress
+        kuma.io/zone: @ZONE@

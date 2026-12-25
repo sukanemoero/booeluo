@@ -1,134 +1,148 @@
 {
   "schema_version": 1,
   "channel": "stable",
-  "release": "v0.1.0",
-  "generated_from": "booeluo-release-digests v0.1.0 artifacts (verified from /tmp/opencode/booeluo-release-digests/*-v0.1.0/digests.json)",
+  "release": "v0.2.0",
+  "generated_from": "digests.json artifacts of the runs named in source_run_id, applied by scripts/update-images-lock.py",
   "services": {
     "security-keycloak": {
       "repository": "sukanemoero/booeluo-security",
-      "commit": "78605070ae89bc1354ed4c91cf595728f790ca0f",
+      "commit": "58f1a93560130e46ca4ace7d650b624b47224d4f",
       "image": "ghcr.io/sukanemoero/booeluo-security-keycloak",
-      "tag": "v0.1.0",
-      "digest": "sha256:ca4c0d127d2ed4f26021cbd0cc31bdb788b299a5f0bb172d8707668eddde12a3",
-      "reference": "ghcr.io/sukanemoero/booeluo-security-keycloak:v0.1.0@sha256:ca4c0d127d2ed4f26021cbd0cc31bdb788b299a5f0bb172d8707668eddde12a3",
-      "status": "verified"
+      "tag": "v0.2.0",
+      "digest": "sha256:94561f54216a955c46a202e59d8de49e32141604bf49303b4b2abbc873299266",
+      "reference": "ghcr.io/sukanemoero/booeluo-security-keycloak:v0.2.0@sha256:94561f54216a955c46a202e59d8de49e32141604bf49303b4b2abbc873299266",
+      "status": "verified",
+      "source_run_id": "51757162075"
     },
     "security-step-ca": {
       "repository": "sukanemoero/booeluo-security",
-      "commit": "78605070ae89bc1354ed4c91cf595728f790ca0f",
+      "commit": "58f1a93560130e46ca4ace7d650b624b47224d4f",
       "image": "ghcr.io/sukanemoero/booeluo-security-step-ca",
-      "tag": "v0.1.0",
-      "digest": "sha256:51b8e9fee11d67917f85e924f000977ce26504c0f36540e1bab877022eb932a4",
-      "reference": "ghcr.io/sukanemoero/booeluo-security-step-ca:v0.1.0@sha256:51b8e9fee11d67917f85e924f000977ce26504c0f36540e1bab877022eb932a4",
-      "status": "verified"
+      "tag": "v0.2.0",
+      "digest": "sha256:1af0d9c6b10751893b1acb982788ce3481aa13b457854353c8d6abbe35012d16",
+      "reference": "ghcr.io/sukanemoero/booeluo-security-step-ca:v0.2.0@sha256:1af0d9c6b10751893b1acb982788ce3481aa13b457854353c8d6abbe35012d16",
+      "status": "verified",
+      "source_run_id": "51757162075"
     },
     "core": {
       "repository": "sukanemoero/booeluo-core",
-      "commit": "7bbdf2ff919250a4324741b9608b1624b8e44b4c",
+      "commit": "9275d259c48e67074d35109002104d186f208cbb",
       "image": "ghcr.io/sukanemoero/booeluo-core",
-      "tag": "v0.1.0",
-      "digest": "sha256:4d8bd287ae5191fdd4061ac0789945f4491f988d61ea18463d27006c957764a3",
-      "reference": "ghcr.io/sukanemoero/booeluo-core:v0.1.0@sha256:4d8bd287ae5191fdd4061ac0789945f4491f988d61ea18463d27006c957764a3",
-      "status": "verified"
+      "tag": "v0.2.0",
+      "digest": "sha256:12b39a7248a49256ec4b1358613079d64b8dc048de128d3db6073158c8618401",
+      "reference": "ghcr.io/sukanemoero/booeluo-core:v0.2.0@sha256:12b39a7248a49256ec4b1358613079d64b8dc048de128d3db6073158c8618401",
+      "status": "verified",
+      "source_run_id": "51757167754"
     },
     "core-ingestion": {
       "repository": "sukanemoero/booeluo-core",
-      "commit": "7bbdf2ff919250a4324741b9608b1624b8e44b4c",
+      "commit": "9275d259c48e67074d35109002104d186f208cbb",
       "image": "ghcr.io/sukanemoero/booeluo-core-ingestion",
-      "tag": "v0.1.0",
-      "digest": "sha256:a7920e2e75e0954f58f3ad1675daf58f8ee38f9fb33bbb51ef7c609d48c9207e",
-      "reference": "ghcr.io/sukanemoero/booeluo-core-ingestion:v0.1.0@sha256:a7920e2e75e0954f58f3ad1675daf58f8ee38f9fb33bbb51ef7c609d48c9207e",
-      "status": "verified"
+      "tag": "v0.2.0",
+      "digest": "sha256:0f9ab765cabb57937260d84b7d1a3567ea441812bb379e0dee78bf4b251c640f",
+      "reference": "ghcr.io/sukanemoero/booeluo-core-ingestion:v0.2.0@sha256:0f9ab765cabb57937260d84b7d1a3567ea441812bb379e0dee78bf4b251c640f",
+      "status": "verified",
+      "source_run_id": "51757167754"
     },
     "backend-api": {
       "repository": "sukanemoero/booeluo-backend",
-      "commit": "a23f68e2f7f516aa0ec6dc8a4cb39cc239869ca41d156a7e918c3e9c3c998b1a",
+      "commit": "846d8f665c6baa905a2eec1df43556400bed16354b3cfa3e7703725961a2648e",
       "image": "ghcr.io/sukanemoero/booeluo-backend/processing-api",
-      "tag": "v0.1.0",
-      "digest": "sha256:8e211bc685ac1c6be252876500bef881640fadd12a1b53028d604d37133265f0",
-      "reference": "ghcr.io/sukanemoero/booeluo-backend/processing-api:v0.1.0@sha256:8e211bc685ac1c6be252876500bef881640fadd12a1b53028d604d37133265f0",
-      "status": "verified"
+      "tag": "v0.2.0",
+      "digest": "sha256:6f6f4d2ff31071c42ef5c482a81ddc52d679cf4ed1bd543fe41dcdcd90cce8cc",
+      "reference": "ghcr.io/sukanemoero/booeluo-backend/processing-api:v0.2.0@sha256:6f6f4d2ff31071c42ef5c482a81ddc52d679cf4ed1bd543fe41dcdcd90cce8cc",
+      "status": "verified",
+      "source_run_id": "51757173553"
     },
     "backend-coordinator": {
       "repository": "sukanemoero/booeluo-backend",
-      "commit": "a23f68e2f7f516aa0ec6dc8a4cb39cc239869ca41d156a7e918c3e9c3c998b1a",
+      "commit": "846d8f665c6baa905a2eec1df43556400bed16354b3cfa3e7703725961a2648e",
       "image": "ghcr.io/sukanemoero/booeluo-backend/processing-coordinator",
-      "tag": "v0.1.0",
-      "digest": "sha256:01fdb0880ff1b9c37e8474e7d04e937a5334ba4d62686fc21c056e7ef6d2471b",
-      "reference": "ghcr.io/sukanemoero/booeluo-backend/processing-coordinator:v0.1.0@sha256:01fdb0880ff1b9c37e8474e7d04e937a5334ba4d62686fc21c056e7ef6d2471b",
-      "status": "verified"
+      "tag": "v0.2.0",
+      "digest": "sha256:79e8bd23c0336b75d34ab8e8ff2aeead1327daac92a1df3903535f4b3807d7a4",
+      "reference": "ghcr.io/sukanemoero/booeluo-backend/processing-coordinator:v0.2.0@sha256:79e8bd23c0336b75d34ab8e8ff2aeead1327daac92a1df3903535f4b3807d7a4",
+      "status": "verified",
+      "source_run_id": "51757173553"
     },
     "backend-outbox": {
       "repository": "sukanemoero/booeluo-backend",
-      "commit": "a23f68e2f7f516aa0ec6dc8a4cb39cc239869ca41d156a7e918c3e9c3c998b1a",
+      "commit": "846d8f665c6baa905a2eec1df43556400bed16354b3cfa3e7703725961a2648e",
       "image": "ghcr.io/sukanemoero/booeluo-backend/processing-outbox",
-      "tag": "v0.1.0",
-      "digest": "sha256:894c727d6b1de0d0a3445622b2a838f1346950b1709b01ecb29a942a82e0f874",
-      "reference": "ghcr.io/sukanemoero/booeluo-backend/processing-outbox:v0.1.0@sha256:894c727d6b1de0d0a3445622b2a838f1346950b1709b01ecb29a942a82e0f874",
-      "status": "verified"
+      "tag": "v0.2.0",
+      "digest": "sha256:48582df548eedaa451b479ceedc4f4a6434557811ee8e79d81ae2211cb5d7dcf",
+      "reference": "ghcr.io/sukanemoero/booeluo-backend/processing-outbox:v0.2.0@sha256:48582df548eedaa451b479ceedc4f4a6434557811ee8e79d81ae2211cb5d7dcf",
+      "status": "verified",
+      "source_run_id": "51757173553"
     },
     "backend-migrate": {
       "repository": "sukanemoero/booeluo-backend",
-      "commit": "a23f68e2f7f516aa0ec6dc8a4cb39cc239869ca41d156a7e918c3e9c3c998b1a",
+      "commit": "846d8f665c6baa905a2eec1df43556400bed16354b3cfa3e7703725961a2648e",
       "image": "ghcr.io/sukanemoero/booeluo-backend/processing-migrate",
-      "tag": "v0.1.0",
-      "digest": "sha256:1f9f8d35cfbf5ea9a05629f05b68d89ee60ccd56f20105546f82ccb1887094f1",
-      "reference": "ghcr.io/sukanemoero/booeluo-backend/processing-migrate:v0.1.0@sha256:1f9f8d35cfbf5ea9a05629f05b68d89ee60ccd56f20105546f82ccb1887094f1",
-      "status": "verified"
+      "tag": "v0.2.0",
+      "digest": "sha256:891ecaec034d3e48059550e9af7b95ea56b7dba995b2529bab212f014a6eeb60",
+      "reference": "ghcr.io/sukanemoero/booeluo-backend/processing-migrate:v0.2.0@sha256:891ecaec034d3e48059550e9af7b95ea56b7dba995b2529bab212f014a6eeb60",
+      "status": "verified",
+      "source_run_id": "51757173553"
     },
     "backend-worker-ingestion": {
       "repository": "sukanemoero/booeluo-backend",
-      "commit": "a23f68e2f7f516aa0ec6dc8a4cb39cc239869ca41d156a7e918c3e9c3c998b1a",
+      "commit": "846d8f665c6baa905a2eec1df43556400bed16354b3cfa3e7703725961a2648e",
       "image": "ghcr.io/sukanemoero/booeluo-backend/processing-worker-ingestion",
-      "tag": "v0.1.0",
-      "digest": "sha256:181c7ec172c3139251064b0c2e54b55611c8231a9971e40370b694772e2cfad0",
-      "reference": "ghcr.io/sukanemoero/booeluo-backend/processing-worker-ingestion:v0.1.0@sha256:181c7ec172c3139251064b0c2e54b55611c8231a9971e40370b694772e2cfad0",
-      "status": "verified"
+      "tag": "v0.2.0",
+      "digest": "sha256:12c6ac51a184763c41efe18c6b29856c19ccd534919c452fdfe0f661c1c0fd97",
+      "reference": "ghcr.io/sukanemoero/booeluo-backend/processing-worker-ingestion:v0.2.0@sha256:12c6ac51a184763c41efe18c6b29856c19ccd534919c452fdfe0f661c1c0fd97",
+      "status": "verified",
+      "source_run_id": "51757173553"
     },
     "backend-worker-metadata": {
       "repository": "sukanemoero/booeluo-backend",
-      "commit": "a23f68e2f7f516aa0ec6dc8a4cb39cc239869ca41d156a7e918c3e9c3c998b1a",
+      "commit": "846d8f665c6baa905a2eec1df43556400bed16354b3cfa3e7703725961a2648e",
       "image": "ghcr.io/sukanemoero/booeluo-backend/processing-worker-metadata",
-      "tag": "v0.1.0",
-      "digest": "sha256:ca02b0c822287de3847b741cdf94de216fe728712b2dac5d4abaee1905565b4a",
-      "reference": "ghcr.io/sukanemoero/booeluo-backend/processing-worker-metadata:v0.1.0@sha256:ca02b0c822287de3847b741cdf94de216fe728712b2dac5d4abaee1905565b4a",
-      "status": "verified"
+      "tag": "v0.2.0",
+      "digest": "sha256:46f4eaab220593c9e6b1e6345a36687f0b1d87199caca2015c4545472a4cf5ec",
+      "reference": "ghcr.io/sukanemoero/booeluo-backend/processing-worker-metadata:v0.2.0@sha256:46f4eaab220593c9e6b1e6345a36687f0b1d87199caca2015c4545472a4cf5ec",
+      "status": "verified",
+      "source_run_id": "51757173553"
     },
     "backend-worker-attributes": {
       "repository": "sukanemoero/booeluo-backend",
-      "commit": "a23f68e2f7f516aa0ec6dc8a4cb39cc239869ca41d156a7e918c3e9c3c998b1a",
+      "commit": "846d8f665c6baa905a2eec1df43556400bed16354b3cfa3e7703725961a2648e",
       "image": "ghcr.io/sukanemoero/booeluo-backend/processing-worker-attributes",
-      "tag": "v0.1.0",
-      "digest": "sha256:48e08a1d72a8d618e07a591ed00d9ef4c709f5010b67d3aee5d01259e14e94aa",
-      "reference": "ghcr.io/sukanemoero/booeluo-backend/processing-worker-attributes:v0.1.0@sha256:48e08a1d72a8d618e07a591ed00d9ef4c709f5010b67d3aee5d01259e14e94aa",
-      "status": "verified"
+      "tag": "v0.2.0",
+      "digest": "sha256:98fc34aa48d7e4395c3f83cb012faf54a00b7082f9c65f297ecf8da49d210443",
+      "reference": "ghcr.io/sukanemoero/booeluo-backend/processing-worker-attributes:v0.2.0@sha256:98fc34aa48d7e4395c3f83cb012faf54a00b7082f9c65f297ecf8da49d210443",
+      "status": "verified",
+      "source_run_id": "51757173553"
     },
     "backend-worker-embedding": {
       "repository": "sukanemoero/booeluo-backend",
-      "commit": "a23f68e2f7f516aa0ec6dc8a4cb39cc239869ca41d156a7e918c3e9c3c998b1a",
+      "commit": "846d8f665c6baa905a2eec1df43556400bed16354b3cfa3e7703725961a2648e",
       "image": "ghcr.io/sukanemoero/booeluo-backend/processing-worker-embedding",
-      "tag": "v0.1.0",
-      "digest": "sha256:32a5f39fc13723dcd405530c0396e7ad3b141e7f1bf1c1886df1dd4be6ba78ab",
-      "reference": "ghcr.io/sukanemoero/booeluo-backend/processing-worker-embedding:v0.1.0@sha256:32a5f39fc13723dcd405530c0396e7ad3b141e7f1bf1c1886df1dd4be6ba78ab",
-      "status": "verified"
+      "tag": "v0.2.0",
+      "digest": "sha256:6d3cee16ebc194e6126a4c07fd086b28072545b0cc4b92f3f5e2181bea52b2da",
+      "reference": "ghcr.io/sukanemoero/booeluo-backend/processing-worker-embedding:v0.2.0@sha256:6d3cee16ebc194e6126a4c07fd086b28072545b0cc4b92f3f5e2181bea52b2da",
+      "status": "verified",
+      "source_run_id": "51757173553"
     },
     "backend-worker-vision": {
       "repository": "sukanemoero/booeluo-backend",
-      "commit": "a23f68e2f7f516aa0ec6dc8a4cb39cc239869ca41d156a7e918c3e9c3c998b1a",
+      "commit": "846d8f665c6baa905a2eec1df43556400bed16354b3cfa3e7703725961a2648e",
       "image": "ghcr.io/sukanemoero/booeluo-backend/processing-worker-vision",
-      "tag": "v0.1.0",
-      "digest": "sha256:69045e1b68cead25c01de267639e5b6390dd105a3ec1933149e4666931de54e0",
-      "reference": "ghcr.io/sukanemoero/booeluo-backend/processing-worker-vision:v0.1.0@sha256:69045e1b68cead25c01de267639e5b6390dd105a3ec1933149e4666931de54e0",
-      "status": "verified"
+      "tag": "v0.2.0",
+      "digest": "sha256:b61e5b53dbbf2aad5cb07f11a1cdd71ac229544d8b91a4ce0b578720649aff72",
+      "reference": "ghcr.io/sukanemoero/booeluo-backend/processing-worker-vision:v0.2.0@sha256:b61e5b53dbbf2aad5cb07f11a1cdd71ac229544d8b91a4ce0b578720649aff72",
+      "status": "verified",
+      "source_run_id": "51757173553"
     },
     "frontend": {
       "repository": "sukanemoero/booeluo-frontend",
-      "commit": "7f159706cea03d91e1ac0ad1f4aeee3e4b22545f63b906403d1c8f16db2bcc59",
+      "commit": "cb44ed774a47fc9e34e3e26c431c415b8ce4e4d33bdfffc02aac4305b5448adb",
       "image": "ghcr.io/sukanemoero/booeluo-frontend-frontend",
-      "tag": "v0.1.0",
-      "digest": "sha256:05a25065e5ce9b13c01cef391f0e918dfbcc379c27ff5ecdf618de3d00b4fdb3",
-      "reference": "ghcr.io/sukanemoero/booeluo-frontend-frontend:v0.1.0@sha256:05a25065e5ce9b13c01cef391f0e918dfbcc379c27ff5ecdf618de3d00b4fdb3",
-      "status": "verified"
+      "tag": "v0.2.0",
+      "digest": "sha256:e2e9f3633292338c9a92fefd7190fa5c4345c2ca0a32ccf5d71bd5928bac60d3",
+      "reference": "ghcr.io/sukanemoero/booeluo-frontend-frontend:v0.2.0@sha256:e2e9f3633292338c9a92fefd7190fa5c4345c2ca0a32ccf5d71bd5928bac60d3",
+      "status": "verified",
+      "source_run_id": "51757180321"
     }
   },
   "infrastructure": {

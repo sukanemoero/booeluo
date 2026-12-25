@@ -1,19 +1,67 @@
-# Architecture & Security Boundaries
+# Architecture
 
-## Responsibilities
-- **`booeluo` (this repo)**: Cross-service configuration rendering, `@sha256` digest lockfiles, managed PostgreSQL & NATS JetStream provisioning, internal PKI bootstrap, Main Caddy single HTTPS ingress, and explicit lifecycle coordination.
-- **Child repos (`security`, `core`, `backend`, `frontend`)**: Own business logic, database migrations, container images, and CI-before-CD GHCR publishing.
+One small core renders configuration and starts units. Everything else is a module that can be switched on its own.
 
-## Network & mTLS Topology
-- All containers attach to an internal bridge network (`booeluo-internal`, `Internal=true`) and use `PodmanArgs=--network-alias=<alias>` (compatible with both Podman 4.9.3 and 6.2.1).
-- Core upload workers (`clamd`, `scan`, `decode`) run strictly with `Network=none`.
-- Only Main Caddy listens for browser HTTPS traffic (`127.0.0.1:8443` by default), proxying SPA + BFF over an owner-private bind-mounted Unix socket (`runtime/frontend/socket`, avoiding Podman tmpfs socket issues).
-- All peer calls use TLS/mTLS (`verify-full` for PostgreSQL, `verify_and_map` + `cipher: aes` + strict ACL for NATS JetStream preventing `CVE-2026-33222`, and SPIFFE SAN checks for Backend -> Core / OpenBao).
+```text
+browser ─ [cloudflared] ─ Caddy ─ unix socket ─ Frontend ─┬─ Core ──── PostgreSQL (core)
+                            │                             ├─ Backend ─ PostgreSQL (processing), NATS
+                            └─ [oidc_proxy] ─ Keycloak ───┘     └───── OpenBao
+[ ] = optional                 └── booeluo-security owns Keycloak, OpenBao and the identity database ──┘
+```
 
-## Rootless Podman Hardening Baseline
-Every generated Quadlet enforces: non-root `User=` with `UserNS=keep-id`, `ReadOnly=true`, `DropCapability=ALL`, `NoNewPrivileges=true`, `--ulimit=core=0:0`, explicit PID/memory/CPU limits, `Pull=never`, zero `podman.sock`/`docker.sock`, zero `AutoUpdate=registry`, and zero `root.key` or unseal shares mounted inside containers.
+| Module | Switch | Choices |
+| --- | --- | --- |
+| Ingress | `ingress.mode`, `ingress.tls_mode` | gateway, idle, disabled; http, internal_ca, manual, cf_dns |
+| Tunnel | `edge.cloudflared.enabled` | off by default, needs a pinned image |
+| Security | `services.security.mode` | delegated, external |
+| Certificates | `pki.provider` | openbao_pki, local_bootstrap, external |
+| PostgreSQL | `infrastructure.postgres.instances` | managed or external; cert or scram login; separate or shared |
+| NATS | `infrastructure.nats.instances` | managed or external |
+| Upload scanning | `services.core.direct_ingestion` | ClamAV, scanner and decoder without network |
+| Mesh | `mesh.enabled` | Kuma skeleton, see [Limits](#limits) |
 
-## Future Expansion Hooks (Not Enabled by Default)
-- **Mesh (Kuma / Envoy)**: Switch `platform.transport_mode: explicit_proxy` and set `explicit_proxy_url` once cross-user rootless Envoy acceptance passes.
-- **SPIFFE Workload API**: Optional `spiffe-helper` digest is pinned in `images.lock.json` (`infrastructure.spiffe-helper`).
-- **ACME Ingress**: Set `ingress.tls_mode: acme` and `ingress.tls_email` when exposing a publicly routable domain.
+## Repositories
+
+- This repository owns the ingress, the shared databases, NATS, certificates and the start order. It has the only Caddy.
+- `booeluo-security` owns the units, initialization and unseal of Keycloak and OpenBao. Booeluo prepares certificates and
+  configuration for it, then calls its scripts. It never writes into that checkout.
+- The four service repositories publish the images. No source build happens here.
+
+## Networks
+
+- `booeluo-internal` connects the containers and has no route to the Internet.
+- `booeluo-egress` exists only when a module needs it: cf_dns, cloudflared, Kuma, external services, a backend overlay.
+- Published ports bind to `127.0.0.1`. Only `ingress.bind_host` can change that, and only for Caddy.
+- Plain HTTP exists in one place: Caddy's outer listener with `tls_mode: http`. PostgreSQL rejects unencrypted
+  connections, NATS maps each client certificate to its own permissions, Core, Backend and OpenBao require client certificates.
+
+## Containers
+
+Every unit runs as a non-root user with a read-only root file system, no capabilities, no new privileges, limits for
+memory, processes and CPU, and an image pinned by digest. `make render` audits this and refuses to finish otherwise.
+Each service mounts only its own keys; the Backend roles share one workload certificate and database login, but every
+role has its own NATS identity, and only the API and the workers see provider keys. Units have no `[Install]` section, because their certificates live
+on tmpfs: after a reboot `make up` stages them first.
+
+## Certificates
+
+One bootstrap CA in `data_dir/pki` signs all internal certificates. Its key stays on the host and is never mounted.
+Security receives the same CA, so there is no second root.
+
+`pki.provider: openbao_pki` is the target design, not yet the actual one: `booeluo-security` v0.2.0 mounts the OpenBao PKI
+engine but configures no issuer and no role, and gives its operator no access to it. Until a release does, the bootstrap
+CA keeps signing, and every command prints a warning. `local_bootstrap` is the same without the warning.
+
+`make up` renews a certificate when less than a third of its lifetime is left, and restarts the containers that use it.
+With the default 90 days, run it at least every 60 days.
+
+## Image versions
+
+`images.lock.json` pins v0.2.0 of all services by digest, also where an upstream publishes `latest`. Nothing updates by
+itself: an upstream release opens a pull request that changes the lockfile.
+
+## Limits
+
+- **Kuma is UNQUALIFIED.** The unit is a candidate for tests with explicit proxies. Do not use it in production.
+- One host. No high availability for databases, NATS or OpenBao.
+- The dev lockfile is not synchronized and refuses to render until `make sync-digests CHANNEL=dev` succeeds.

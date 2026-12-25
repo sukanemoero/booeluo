@@ -1,24 +1,30 @@
-# Booeluo Distribution Orchestrator (`sukanemoero/booeluo`)
+# Booeluo
 
-Zero-`git clone` Rootless Podman + Quadlet distribution repository for the four-service Booeluo platform (`security`, `core`, `backend`, `frontend`), managed/external PostgreSQL (17 / 18 + `pgvector 0.8.7`), NATS JetStream `2.15.3`, ClamAV `1.5.5`, OpenBao `2.7.4`, and Main Caddy `2.11.9`.
+Runs the Booeluo platform (Security, Core, Backend, Frontend) on one host with rootless Podman, Quadlet and
+`systemd --user`. Every image is pinned by digest; every internal connection uses TLS or mTLS.
 
-## Quick Start (Zero Child-Repo Clones)
+## Quick start
 
 ```bash
-cp booeluo.yaml.example booeluo.yaml
-chmod 600 booeluo.yaml
-./scripts/host-bootstrap-check.sh
-
-make validate       # validate booeluo.yaml + immutable @sha256 lockfile
-make pki-init       # generate offline Root CA + leaf certs (root.key stays out of containers)
-make render         # emit configs + Quadlets + run static security baseline audit
-make install-quadlets
-make pull           # podman pull all @sha256-pinned images from GHCR / Docker Hub
-make provision      # explicit managed DB role/pgvector provisioning + NATS start
-make openbao-init   # GPG-encrypted Shamir bootstrap (requires gpg_recipient or lifecycle_command)
-make migrate        # explicit one-shot migrator containers (never executed by `make up`)
-make up             # start managed services in dependency order
-./scripts/smoke-e2e.sh
+git clone https://github.com/sukanemoero/booeluo-security.git ../booeluo-security
+cp booeluo.yaml.example booeluo.yaml && chmod 600 booeluo.yaml
+make preflight     # names whatever is still missing, for example the GPG key
+make install       # pull, render, install, provision, migrate, start, check
+make status
 ```
 
-See [docs/install.md](docs/install.md), [docs/architecture.md](docs/architecture.md), and [docs/operations.md](docs/operations.md) for details.
+## Daily use
+
+| Command | Effect |
+| --- | --- |
+| `make up` / `make down` | Start or stop everything. `down` keeps all data, `up` never migrates. |
+| `make status` / `make doctor` | Show the state, check the setup. |
+| `make backup` | Dump the managed databases. |
+
+## Documentation
+
+- [Install](docs/install.md): prerequisites, first installation, HTTPS and Cloudflare options, common errors
+- [Architecture](docs/architecture.md): modules, networks, certificates, limits
+- [Operations](docs/operations.md): reboot, lost files, backup, rotation, upgrades
+
+`make check` runs everything CI runs. It needs only Python 3.12, OpenSSL and Git.

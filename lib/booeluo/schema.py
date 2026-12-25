@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-import os
+import ipaddress
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -10,30 +11,56 @@ from urllib.parse import urlparse
 
 from .constants import (
     ALIAS_RE,
-    BACKEND_WORKER_SPECS,
+    BACKEND_WORKERS,
     CORE_MAX_UPLOAD_CEILING,
+    DEFAULT_RELEASE,
     IDENT_RE,
     MAX_NATS_BACKENDS,
+    HOST_RE,
     NAME_RE,
     ORG_RE,
+    PINNED_IMAGE_RE,
+    SCOPE_RE,
     SPIFFE_RE,
+    WORKERS_NEEDING_BOORU,
 )
 from .lockfile import ImageLock, load_lockfile
+from .paths import PathError, ResolvedPaths, expand, reject_inside_repo
 from .yaml_lite import load_config_file
+
+
+SIZE_RE = re.compile(r"[1-9][0-9]*([kKmMgGtT][bB]?)?")
+CPUS_RE = re.compile(r"[0-9]+(\.[0-9]+)?")
+COUNT_RE = re.compile(r"[1-9][0-9]*")
 
 
 class ConfigError(ValueError):
     """Raised on invalid booeluo.yaml configuration."""
 
 
-@dataclass
-class ResolvedPaths:
-    data_dir: Path
-    runtime_dir: Path
-    config_out_dir: Path
-    pki_dir: Path
-    unseal_dir: Path
-    clamav_signatures_dir: Path
+# Keys of the v0.1.0 layout and where they went.
+RENAMED_KEYS = {
+    "platform.data_dir": "moved to paths.data_dir",
+    "platform.runtime_dir": "moved to paths.runtime_dir (tmpfs only; durable secrets live in paths.secrets_dir)",
+    "platform.config_out_dir": "moved to paths.rendered_dir",
+    "pki.mode": "replaced by pki.provider (openbao_pki | external | local_bootstrap)",
+    "ingress.tls_email": "tls_mode acme was replaced by cf_dns",
+    "services.security.keycloak_public_url": "renamed to keycloak_url",
+    "services.security.unseal_dir": "unseal shares are owned by booeluo-security",
+    "services.security.enable_step_ca": "step-ca is owned by booeluo-security",
+    "services.security.openbao_cert_role": "fixed by the delegated workload role backend-provider-reader",
+    "services.security.db_user": "fixed to keycloak",
+    "services.security.database": "fixed to keycloak",
+}
+PG_KEYS = {
+    "mode", "sslmode", "auth_mode", "max_conns", "password_file", "migrator_password_file", "version", "image_ref",
+    "port", "alias", "memory", "cpus", "pids_limit", "storage", "pgvector", "host", "ca_file",
+}
+NATS_KEYS = {
+    "mode", "organization", "max_memory_store", "max_file_store", "image_ref", "port", "alias", "memory", "cpus",
+    "pids_limit", "encryption", "jetstream_key_file", "url", "ca_file",
+}
+SECTIONS = ("schema_version", "platform", "paths", "pki", "ingress", "edge", "mesh", "infrastructure", "services")
 
 
 @dataclass
@@ -56,6 +83,90 @@ class LoadedConfig:
     @property
     def ingress(self) -> dict[str, Any]:
         return self.raw["ingress"]
+
+    @property
+    def edge(self) -> dict[str, Any]:
+        return self.raw["edge"]
+
+    @property
+    def mesh(self) -> dict[str, Any]:
+        return self.raw["mesh"]
+
+    @property
+    def gateway(self) -> bool:
+        """True when Caddy fronts the Frontend socket."""
+        return self.ingress["enabled"] and self.ingress["mode"] == "gateway"
+
+    @property
+    def delegated_security(self) -> bool:
+        security = self.services["security"]
+        return security["enabled"] and security["mode"] == "delegated"
+
+    @property
+    def keycloak_internal_url(self) -> str:
+        """Keycloak as dialled by containers; see issuer for the public name."""
+        security = self.services["security"]
+        if self.delegated_security:
+            return f"https://{security['keycloak_alias']}:8443"
+        return security["keycloak_internal_url"] or security["keycloak_url"]
+
+    @property
+    def openbao_internal_url(self) -> str:
+        security = self.services["security"]
+        if self.delegated_security:
+            return f"https://{security['openbao_alias']}:8200"
+        return security["openbao_internal_url"] or security["openbao_url"]
+
+    @property
+    def issuer(self) -> str:
+        security = self.services["security"]
+        base = self.ingress["public_origin"] if self.ingress["oidc_proxy"] else security["keycloak_url"]
+        return f"{base}/realms/{security['keycloak_realm']}"
+
+    @property
+    def frontend_origin(self) -> str:
+        """The origin browsers use for the Frontend."""
+        if self.gateway:
+            return self.ingress["public_origin"]
+        return f"https://127.0.0.1:{self.services['frontend']['listen_port']}"
+
+    @property
+    def core_redirect_uri(self) -> str:
+        core = self.services["core"]
+        return f"https://{core['public_host']}:{core['port']}/core/auth/callback"
+
+    def security_db_volume(self) -> str:
+        security = self.services["security"]
+        if security["postgres_instance"]:
+            name = security["postgres_instance"]
+            return f"{self.platform['name']}-pg-{name}" if self.pg_instances[name]["mode"] == "managed" else ""
+        return f"systemd-{security['instance']}-db-data"
+
+    def host_path(self, raw: str, label: str) -> Path:
+        """Resolve a configured file path; relative paths start at the config file."""
+        refs = {k: getattr(self.paths, k) for k in ("secrets_dir", "runtime_dir", "data_dir", "rendered_dir")}
+        return expand(raw, label=label, refs=refs, base=self.source_path.resolve().parent)
+
+    def needs_egress(self, unit: str) -> bool:
+        """Which units also join the routable network. Everything else stays internal-only."""
+        if unit == "caddy":
+            return self.ingress["tls_mode"] == "cf_dns"
+        if unit in ("cloudflared", "kuma-dp"):
+            return True
+        external_security = self.services["security"]["enabled"] and not self.delegated_security
+        if external_security or self.platform["transport_mode"] == "explicit_proxy":
+            return True
+        if unit == "core":
+            return self.pg_instances[self.services["core"]["postgres_instance"]]["mode"] == "external"
+        if unit == "backend":
+            backend = self.services["backend"]
+            nats = [backend["nats_instance"], *(b["instance"] for b in backend["extra_nats_bindings"].values())]
+            return (
+                self.pg_instances[backend["postgres_instance"]]["mode"] == "external"
+                or any(self.nats_instances[n]["mode"] == "external" for n in nats)
+                or bool(backend["overlay_file"])
+            )
+        return False
 
     @property
     def pg_instances(self) -> dict[str, dict[str, Any]]:
@@ -126,6 +237,56 @@ def _require_choice(val: Any, choices: tuple[str, ...], label: str) -> str:
     return str(val)
 
 
+def _section(name: str, defaults: dict[str, Any], raw: Any) -> dict[str, Any]:
+    """Merge user values over defaults; a misspelt key must never be ignored silently."""
+    raw = raw or {}
+    if not isinstance(raw, dict):
+        raise ConfigError(f"{name} must be a mapping")
+    for key in raw:
+        if key not in defaults:
+            hint = RENAMED_KEYS.get(f"{name}.{key}")
+            raise ConfigError(f"unknown key {name}.{key}" + (f": {hint}" if hint else ""))
+    return _merge_defaults(defaults, raw)
+
+
+def _require_pinned(val: Any, label: str) -> str:
+    if not PINNED_IMAGE_RE.match(str(val or "")):
+        raise ConfigError(f"{label} must be a full image reference pinned by digest (<image>@sha256:<64 hex>)")
+    return str(val)
+
+
+def _reject_control_characters(value: Any, label: str) -> None:
+    """A line break in any value could add lines to a rendered unit, env file or OpenSSL request."""
+    if isinstance(value, dict):
+        for key, item in value.items():
+            _reject_control_characters(str(key), label)
+            _reject_control_characters(item, f"{label}.{key}" if label else str(key))
+    elif isinstance(value, list):
+        for item in value:
+            _reject_control_characters(item, label)
+    elif isinstance(value, str) and any(ord(ch) < 32 or ord(ch) == 127 for ch in value):
+        raise ConfigError(f"{label} contains a control character")
+
+
+def _require_match(pattern: re.Pattern[str], val: Any, label: str) -> None:
+    if not pattern.fullmatch(str(val)):
+        raise ConfigError(f"invalid {label}: {val!r}")
+
+
+def _check_limits(inst: dict[str, Any], label: str) -> None:
+    _require_match(SIZE_RE, inst["memory"], f"{label}.memory")
+    _require_match(CPUS_RE, inst["cpus"], f"{label}.cpus")
+    _require_match(COUNT_RE, inst["pids_limit"], f"{label}.pids_limit")
+
+
+def _env_value(val: Any, label: str) -> str:
+    """Values written into env files or Caddyfiles must stay a single harmless token."""
+    text = str(val or "")
+    if any(ch.isspace() or ch in "\"'`{}\\$" for ch in text):
+        raise ConfigError(f"{label} contains whitespace or quoting characters")
+    return text
+
+
 def _merge_defaults(defaults: dict[str, Any], raw: dict[str, Any]) -> dict[str, Any]:
     out = dict(defaults)
     for k, v in raw.items():
@@ -134,11 +295,6 @@ def _merge_defaults(defaults: dict[str, Any], raw: dict[str, Any]) -> dict[str, 
         else:
             out[k] = v
     return out
-
-
-def _detect_selinux() -> bool:
-    enforce = Path("/sys/fs/selinux/enforce")
-    return enforce.is_file() and enforce.read_text(encoding="utf-8").strip() == "1"
 
 
 def load_and_validate_config(
@@ -152,49 +308,67 @@ def load_and_validate_config(
     if raw.get("schema_version") != 1:
         raise ConfigError("schema_version must be 1")
 
+    _reject_control_characters(raw, "")
+    for key in raw:
+        if key not in SECTIONS:
+            raise ConfigError(f"unknown section {key!r}")
+
     warnings: list[str] = []
 
-    platform = _merge_defaults(
+    platform = _section(
+        "platform",
         {
             "name": "booeluo",
             "domain": "booeluo.local",
+            "release": DEFAULT_RELEASE,
             "channel": "stable",
             "lock_file": "images.lock.json",
             "network_name": "booeluo-internal",
-            "data_dir": "",
-            "runtime_dir": "",
-            "config_out_dir": "",
             "transport_mode": "native_tls",
             "explicit_proxy_url": "",
             "selinux_label_mode": "auto",
         },
-        raw.get("platform") or {},
+        raw.get("platform"),
     )
     if not NAME_RE.match(str(platform["name"])):
         raise ConfigError(f"invalid platform.name: {platform['name']!r}")
     if not NAME_RE.match(str(platform["network_name"])):
         raise ConfigError(f"invalid platform.network_name: {platform['network_name']!r}")
+    _require_match(HOST_RE, platform["domain"], "platform.domain")
     _require_choice(platform["channel"], ("stable", "dev"), "platform.channel")
     _require_choice(platform["transport_mode"], ("native_tls", "explicit_proxy"), "platform.transport_mode")
     _require_choice(platform["selinux_label_mode"], ("auto", "z", "none"), "platform.selinux_label_mode")
     if platform["transport_mode"] == "explicit_proxy":
-        proxy = str(platform["explicit_proxy_url"] or "").strip()
+        proxy = _env_value(platform["explicit_proxy_url"], "platform.explicit_proxy_url")
         u = urlparse(proxy)
         if u.scheme not in ("http", "https") or not u.hostname:
             raise ConfigError("platform.explicit_proxy_url must be a valid http(s) URL when transport_mode=explicit_proxy")
 
-    pki = _merge_defaults(
+    paths_raw = _section(
+        "paths",
         {
-            "mode": "internal_ca",
+            "secrets_dir": "${XDG_DATA_HOME:-$HOME/.local/share}/" + platform["name"] + "/secrets",
+            "runtime_dir": "${XDG_RUNTIME_DIR}/" + platform["name"],
+            "data_dir": "${XDG_DATA_HOME:-$HOME/.local/share}/" + platform["name"],
+            "rendered_dir": "rendered/" + platform["name"],
+        },
+        raw.get("paths"),
+    )
+
+    pki = _section(
+        "pki",
+        {
+            "provider": "openbao_pki",
             "organization": "booeluo-local",
             "spiffe_trust_domain": "security.example.internal",
             "ca_days": 1825,
             "leaf_days": 90,
             "dir": "",
         },
-        raw.get("pki") or {},
+        raw.get("pki"),
     )
-    _require_choice(pki["mode"], ("internal_ca", "external"), "pki.mode")
+    _require_match(HOST_RE, pki["spiffe_trust_domain"], "pki.spiffe_trust_domain")
+    _require_choice(pki["provider"], ("openbao_pki", "external", "local_bootstrap"), "pki.provider")
     if not ORG_RE.match(str(pki["organization"])):
         raise ConfigError(f"invalid pki.organization: {pki['organization']!r}")
     if not isinstance(pki["ca_days"], int) or not (30 <= pki["ca_days"] <= 3650):
@@ -202,33 +376,136 @@ def load_and_validate_config(
     if not isinstance(pki["leaf_days"], int) or not (1 <= pki["leaf_days"] <= 397):
         raise ConfigError("pki.leaf_days must be 1..397")
 
-    ingress = _merge_defaults(
+    ingress = _section(
+        "ingress",
         {
             "enabled": True,
+            "mode": "gateway",
             "bind_host": "127.0.0.1",
+            "http_port": 8080,
             "https_port": 8443,
-            "tls_mode": "internal_ca",
-            "tls_email": "",
-            "public_origin": "https://127.0.0.1:8443",
-            "publish_root_ca": True,
+            "tls_mode": "http",
+            "public_origin": "http://127.0.0.1:8080",
+            "publish_root_ca": False,
             "oidc_proxy": False,
+            "cert_file": "",
+            "key_file": "",
+            "caddy_image_override": "",
+            "cf_dns": {"env_file": ".env"},
+            "cloudflare": {"behind_proxy": False, "trusted_proxies": []},
         },
-        raw.get("ingress") or {},
+        raw.get("ingress"),
     )
-    _require_bool(ingress["enabled"], "ingress.enabled")
+    _section("ingress.cf_dns", {"env_file": ""}, ingress["cf_dns"])
+    _section("ingress.cloudflare", {"behind_proxy": False, "trusted_proxies": []}, ingress["cloudflare"])
+    for key in ("enabled", "publish_root_ca", "oidc_proxy"):
+        _require_bool(ingress[key], f"ingress.{key}")
+    _require_choice(ingress["mode"], ("disabled", "idle", "gateway"), "ingress.mode")
+    if ingress["mode"] == "disabled":
+        ingress["enabled"] = False
+    _require_port(ingress["http_port"], "ingress.http_port")
     _require_port(ingress["https_port"], "ingress.https_port")
-    _require_choice(ingress["tls_mode"], ("internal_ca", "acme", "manual"), "ingress.tls_mode")
-    ingress["public_origin"] = _require_https_url(ingress["public_origin"], "ingress.public_origin")
-    _require_bool(ingress["publish_root_ca"], "ingress.publish_root_ca")
-    _require_bool(ingress["oidc_proxy"], "ingress.oidc_proxy")
-    if ingress["tls_mode"] == "acme" and not str(ingress["tls_email"] or "").strip():
-        raise ConfigError("ingress.tls_email is required when ingress.tls_mode=acme")
+    _require_choice(ingress["tls_mode"], ("http", "internal_ca", "manual", "cf_dns"), "ingress.tls_mode")
+    try:
+        ipaddress.ip_address(str(ingress["bind_host"]))
+    except ValueError:
+        raise ConfigError("ingress.bind_host must be an IP address") from None
+    if ingress["enabled"] and ingress["tls_mode"] == "http" and not ipaddress.ip_address(str(ingress["bind_host"])).is_loopback:
+        raise ConfigError("ingress.tls_mode=http listens on loopback only; choose another tls_mode to use a different bind_host")
+    origin = urlparse(_env_value(ingress["public_origin"], "ingress.public_origin"))
+    if origin.scheme not in ("http", "https") or not origin.hostname or origin.path not in ("", "/") or origin.query:
+        raise ConfigError("ingress.public_origin must be an http(s) origin without a path")
+    ingress["public_origin"] = f"{origin.scheme}://{origin.netloc}"
+    gateway = ingress["enabled"] and ingress["mode"] == "gateway"
+    if origin.scheme == "http" and origin.hostname not in ("127.0.0.1", "localhost", "::1"):
+        raise ConfigError("ingress.public_origin may use http:// only for loopback; browsers need HTTPS elsewhere")
+    if gateway and ingress["tls_mode"] != "http" and origin.scheme != "https":
+        raise ConfigError(f"ingress.public_origin must use https:// when ingress.tls_mode={ingress['tls_mode']}")
+    if ingress["caddy_image_override"]:
+        _require_pinned(ingress["caddy_image_override"], "ingress.caddy_image_override")
+    if ingress["enabled"] and ingress["tls_mode"] == "cf_dns":
+        try:
+            ipaddress.ip_address(origin.hostname)
+        except ValueError:
+            pass
+        else:
+            raise ConfigError("ingress.tls_mode=cf_dns needs a DNS name in ingress.public_origin, not an IP address")
+        if "." not in origin.hostname:
+            raise ConfigError("ingress.tls_mode=cf_dns needs a public DNS name in ingress.public_origin")
+        if not ingress["caddy_image_override"]:
+            raise ConfigError(
+                "ingress.tls_mode=cf_dns needs a Caddy with the Cloudflare plugin: "
+                "run `make build-caddy` and set ingress.caddy_image_override"
+            )
+        if not ingress["cf_dns"]["env_file"]:
+            raise ConfigError("ingress.cf_dns.env_file is required when ingress.tls_mode=cf_dns")
+    if ingress["enabled"] and ingress["tls_mode"] == "manual" and not (ingress["cert_file"] and ingress["key_file"]):
+        raise ConfigError("ingress.cert_file and ingress.key_file are required when ingress.tls_mode=manual")
+    if ingress["oidc_proxy"] and (origin.scheme != "https" or not gateway):
+        raise ConfigError("ingress.oidc_proxy needs ingress.mode=gateway and an https:// ingress.public_origin")
+    cloudflare = ingress["cloudflare"]
+    _require_bool(cloudflare["behind_proxy"], "ingress.cloudflare.behind_proxy")
+    if not isinstance(cloudflare["trusted_proxies"], list):
+        raise ConfigError("ingress.cloudflare.trusted_proxies must be a list of CIDR ranges")
+    for cidr in cloudflare["trusted_proxies"]:
+        try:
+            net = ipaddress.ip_network(str(cidr))
+        except ValueError:
+            raise ConfigError(f"ingress.cloudflare.trusted_proxies: invalid CIDR range {cidr!r}") from None
+        if net.prefixlen == 0:
+            raise ConfigError("ingress.cloudflare.trusted_proxies must not trust every address")
+    if cloudflare["behind_proxy"] != bool(cloudflare["trusted_proxies"]):
+        raise ConfigError("ingress.cloudflare.behind_proxy and a non-empty trusted_proxies must be set together")
+
+    edge_raw = _section("edge", {"cloudflared": {}}, raw.get("edge"))
+    cloudflared = _section(
+        "edge.cloudflared", {"enabled": False, "image_digest": "", "env_file": ".env"}, edge_raw["cloudflared"]
+    )
+    _require_bool(cloudflared["enabled"], "edge.cloudflared.enabled")
+    if cloudflared["enabled"]:
+        _require_pinned(cloudflared["image_digest"], "edge.cloudflared.image_digest")
+        if not cloudflared["env_file"]:
+            raise ConfigError("edge.cloudflared.env_file is required when edge.cloudflared.enabled=true")
+        if not gateway:
+            raise ConfigError("edge.cloudflared needs ingress.enabled=true and ingress.mode=gateway as its origin")
+        if origin.scheme != "https":
+            raise ConfigError("edge.cloudflared needs the tunnel's https:// hostname in ingress.public_origin")
+
+    mesh = _section(
+        "mesh",
+        {
+            "enabled": False,
+            "provider": "none",
+            "mode": "explicit_proxy",
+            "control_plane_url": "",
+            "kuma_image_digest": "",
+            "zone": "default",
+        },
+        raw.get("mesh"),
+    )
+    _require_bool(mesh["enabled"], "mesh.enabled")
+    _require_choice(mesh["provider"], ("none", "kuma"), "mesh.provider")
+    if mesh["mode"] != "explicit_proxy":
+        raise ConfigError("mesh.mode must be explicit_proxy; transparent interception is not supported under rootless Podman")
+    if mesh["enabled"]:
+        if mesh["provider"] != "kuma":
+            raise ConfigError("mesh.enabled=true requires mesh.provider=kuma")
+        _require_pinned(mesh["kuma_image_digest"], "mesh.kuma_image_digest")
+        _require_https_url(_env_value(mesh["control_plane_url"], "mesh.control_plane_url"), "mesh.control_plane_url")
+        if not NAME_RE.match(str(mesh["zone"])):
+            raise ConfigError("invalid mesh.zone")
+        if platform["transport_mode"] != "explicit_proxy":
+            raise ConfigError("mesh.enabled=true requires platform.transport_mode=explicit_proxy")
+        warnings.append("mesh.kuma is UNQUALIFIED: do not use it in production")
 
     # Infrastructure: PostgreSQL
     infra_raw = raw.get("infrastructure") or {}
     pg_block = infra_raw.get("postgres") or {}
     pg_defaults = _merge_defaults(
-        {"mode": "managed", "sslmode": "verify-full", "auth_mode": "cert", "max_conns": 16},
+        {
+            "mode": "managed", "sslmode": "verify-full", "auth_mode": "cert", "max_conns": 16,
+            "password_file": "", "migrator_password_file": "",
+        },
         pg_block.get("defaults") or {},
     )
     pg_raw_instances = pg_block.get("instances") or {}
@@ -239,13 +516,15 @@ def load_and_validate_config(
         if not NAME_RE.match(name):
             raise ConfigError(f"invalid PostgreSQL instance name: {name!r}")
         inst = _merge_defaults(pg_defaults, body or {})
+        if unknown := set(inst) - PG_KEYS:
+            raise ConfigError(f"unknown key postgres.{name}: {', '.join(sorted(unknown))}")
         _require_choice(inst["mode"], ("managed", "external"), f"postgres.{name}.mode")
         _require_choice(str(inst.get("version", "18")), ("17", "18"), f"postgres.{name}.version")
         inst["version"] = str(inst.get("version", "18"))
         _require_choice(inst["sslmode"], ("verify-full",), f"postgres.{name}.sslmode")
-        _require_choice(inst["auth_mode"], ("cert", "password_file"), f"postgres.{name}.auth_mode")
+        _require_choice(inst["auth_mode"], ("cert", "scram"), f"postgres.{name}.auth_mode")
         if inst["mode"] == "managed":
-            _require_port(inst.get("port", 5432), f"postgres.{name}.port")
+            inst["port"] = _require_port(inst.get("port", 5432), f"postgres.{name}.port")
             default_alias = f"{platform['name']}-pg-{name}"
             inst["alias"] = str(inst.get("alias") or default_alias)
             if not ALIAS_RE.match(inst["alias"]):
@@ -256,10 +535,12 @@ def load_and_validate_config(
             inst.setdefault("memory", "1g")
             inst.setdefault("cpus", 2)
             inst.setdefault("pids_limit", 160)
+            _check_limits(inst, f"postgres.{name}")
         else:
             host = str(inst.get("host") or "").strip()
             if not host:
                 raise ConfigError(f"postgres.{name}.host is required when mode=external")
+            _require_match(HOST_RE, host, f"postgres.{name}.host")
             inst["port"] = int(inst.get("port", 5432))
             if not (1 <= inst["port"] <= 65535):
                 raise ConfigError(f"postgres.{name}.port must be 1..65535")
@@ -284,74 +565,111 @@ def load_and_validate_config(
         if not NAME_RE.match(name):
             raise ConfigError(f"invalid NATS instance name: {name!r}")
         inst = _merge_defaults(nats_defaults, body or {})
+        if unknown := set(inst) - NATS_KEYS:
+            raise ConfigError(f"unknown key nats.{name}: {', '.join(sorted(unknown))}")
         _require_choice(inst["mode"], ("managed", "external"), f"nats.{name}.mode")
         if not ORG_RE.match(str(inst["organization"])):
             raise ConfigError(f"invalid nats.{name}.organization: {inst['organization']!r}")
         if inst["mode"] == "managed":
-            _require_port(inst.get("port", 14222), f"nats.{name}.port")
-            _require_port(inst.get("monitor_port", 18222), f"nats.{name}.monitor_port")
-            if inst["port"] == inst["monitor_port"]:
-                raise ConfigError(f"nats.{name}.port and monitor_port must differ")
+            inst["port"] = _require_port(inst.get("port", 14222), f"nats.{name}.port")
             inst["alias"] = str(inst.get("alias") or f"{platform['name']}-nats-{name}")
             if not ALIAS_RE.match(inst["alias"]):
                 raise ConfigError(f"invalid nats.{name}.alias: {inst['alias']!r}")
             inst["image_ref"] = str(inst.get("image_ref") or "nats")
+            inst.setdefault("jetstream_key_file", "")
             _require_choice(inst.get("encryption", "aes"), ("aes",), f"nats.{name}.encryption")
             inst["encryption"] = "aes"
             inst.setdefault("memory", "512m")
             inst.setdefault("cpus", 1)
             inst.setdefault("pids_limit", 64)
+            _check_limits(inst, f"nats.{name}")
+            for key in ("max_memory_store", "max_file_store"):
+                _require_match(SIZE_RE, inst[key], f"nats.{name}.{key}")
         else:
             url = str(inst.get("url") or "").strip()
             u = urlparse(url)
             if u.scheme != "tls" or not u.hostname:
                 raise ConfigError(f"nats.{name}.url must use tls:// when mode=external (got {url!r})")
+            _env_value(url, f"nats.{name}.url")
             if not str(inst.get("ca_file") or "").strip():
                 raise ConfigError(f"nats.{name}.ca_file is required when mode=external")
         nats_instances[name] = inst
 
     # Services
     svc_raw = raw.get("services") or {}
-    security = _merge_defaults(
+    security = _section(
+        "services.security",
         {
             "enabled": True,
-            "postgres_instance": next(iter(pg_instances)),
-            "database": "keycloak",
-            "db_user": "keycloak",
+            "mode": "delegated",
+            "repo_dir": "../booeluo-security",
+            "lifecycle_command": "",
+            "instance": "security",
+            "postgres_instance": "",
             "keycloak_alias": "security-keycloak",
             "keycloak_port": 18443,
-            "keycloak_public_url": "https://127.0.0.1:18443",
+            "keycloak_url": "https://127.0.0.1:18443",
+            "keycloak_internal_url": "",
             "keycloak_realm": "booeluo",
-            "keycloak_client_auth": "request",
             "openbao_alias": "security-openbao",
             "openbao_port": 18200,
             "openbao_url": "https://127.0.0.1:18200",
-            "openbao_kv_mount": "secret",
-            "openbao_cert_role": "backend-provider-reader",
-            "enable_step_ca": False,
-            "step_ca_port": 19000,
-            "lifecycle_command": "",
-            "unseal_dir": "",
-            "gpg_recipient": "",
+            "openbao_internal_url": "",
+            "openbao_kv_mount": "kv",
+            "provider_secret_paths": ["providers/default"],
+            "ca_file": "",
             "gpg_home": "",
+            "gpg_recipient": "",
             "gpg_passphrase_file": "",
+            "gpg_require_tmpfs": True,
         },
-        svc_raw.get("security") or {},
+        svc_raw.get("security"),
     )
-    security["keycloak_public_url"] = _require_https_url(security["keycloak_public_url"], "services.security.keycloak_public_url")
-    security["openbao_url"] = _require_https_url(security["openbao_url"], "services.security.openbao_url")
-    _require_choice(security["keycloak_client_auth"], ("request", "none"), "services.security.keycloak_client_auth")
-    if security["enabled"]:
-        if security["postgres_instance"] not in pg_instances:
-            raise ConfigError(f"services.security.postgres_instance {security['postgres_instance']!r} not defined")
-        if not IDENT_RE.match(security["database"]) or not IDENT_RE.match(security["db_user"]):
-            raise ConfigError("services.security.database/db_user must be valid PostgreSQL identifiers")
+    _require_choice(security["mode"], ("delegated", "external"), "services.security.mode")
+    _require_bool(security["gpg_require_tmpfs"], "services.security.gpg_require_tmpfs")
+    for key in ("keycloak_url", "openbao_url", "keycloak_internal_url", "openbao_internal_url"):
+        if security[key] or not key.endswith("internal_url"):
+            security[key] = _require_https_url(_env_value(security[key], f"services.security.{key}"), f"services.security.{key}")
+    if not NAME_RE.match(str(security["keycloak_realm"])):
+        raise ConfigError("invalid services.security.keycloak_realm")
+    if security["enabled"] and security["mode"] == "delegated":
+        if not NAME_RE.match(str(security["instance"])) or security["instance"] == platform["name"]:
+            raise ConfigError("services.security.instance must be a valid name different from platform.name")
+        if security["postgres_instance"]:
+            if security["postgres_instance"] not in pg_instances:
+                raise ConfigError(f"services.security.postgres_instance {security['postgres_instance']!r} not defined")
+            if pg_instances[security["postgres_instance"]]["auth_mode"] != "cert":
+                raise ConfigError("services.security.postgres_instance must use auth_mode=cert")
+        for alias in ("keycloak_alias", "openbao_alias"):
+            if not NAME_RE.match(str(security[alias])):
+                raise ConfigError(f"invalid services.security.{alias}")
         _require_port(security["keycloak_port"], "services.security.keycloak_port")
         _require_port(security["openbao_port"], "services.security.openbao_port")
-        if security["enable_step_ca"]:
-            _require_port(security["step_ca_port"], "services.security.step_ca_port")
+        for key, port in (("keycloak_url", "keycloak_port"), ("openbao_url", "openbao_port")):
+            u = urlparse(security[key])
+            if u.hostname not in ("127.0.0.1", "localhost", "::1") or u.port != security[port]:
+                raise ConfigError(f"services.security.{key} must be the loopback URL of {port} in delegated mode")
+        if security["openbao_kv_mount"] != "kv":
+            raise ConfigError("services.security.openbao_kv_mount must be kv: booeluo-security mounts KV v2 there")
+        if security["ca_file"]:
+            raise ConfigError("services.security.ca_file is only used with mode=external")
+        secret_paths = security["provider_secret_paths"]
+        if not isinstance(secret_paths, list) or not secret_paths:
+            raise ConfigError("services.security.provider_secret_paths must list at least one exact KV path")
+    elif security["enabled"] and not security["ca_file"]:
+        raise ConfigError("services.security.ca_file is required when services.security.mode=external")
+    if ingress["oidc_proxy"] and not (security["enabled"] and security["mode"] == "delegated"):
+        raise ConfigError("ingress.oidc_proxy needs services.security.mode=delegated; an external Keycloak has its own URL")
+    if pki["provider"] == "openbao_pki":
+        if not (security["enabled"] and security["mode"] == "delegated"):
+            raise ConfigError("pki.provider=openbao_pki needs services.security.mode=delegated; use external or local_bootstrap")
+        warnings.append(
+            "pki: booeluo-security v0.2.0 has no OpenBao PKI issuer yet, so the shared bootstrap CA still signs all "
+            "certificates (docs/architecture.md#certificates)"
+        )
 
-    core = _merge_defaults(
+    core = _section(
+        "services.core",
         {
             "enabled": True,
             "postgres_instance": next(iter(pg_instances)),
@@ -360,7 +678,8 @@ def load_and_validate_config(
             "runtime_user": "core_runtime",
             "alias": "booeluo-core",
             "port": 18444,
-            "public_host": f"core.{platform['domain']}",
+            "public_host": "127.0.0.1",
+            "allowed_hosts": ["127.0.0.1", "localhost"],
             "media_mount_mode": "ro",
             "direct_ingestion": False,
             "max_upload_bytes": 16777216,
@@ -373,7 +692,7 @@ def load_and_validate_config(
             "execution_allowed_act_subs": [f"spiffe://{pki['spiffe_trust_domain']}/workload/backend"],
             "execution_require_peer_san": True,
         },
-        svc_raw.get("core") or {},
+        svc_raw.get("core"),
     )
     _require_choice(core["media_mount_mode"], ("ro", "rw"), "services.core.media_mount_mode")
     if core["enabled"]:
@@ -384,7 +703,20 @@ def load_and_validate_config(
                 raise ConfigError(f"services.core.{fld} must be a valid PostgreSQL identifier")
         if core["migrator_user"] == core["runtime_user"]:
             raise ConfigError("services.core.migrator_user and runtime_user must be distinct")
+        _require_match(ALIAS_RE, core["alias"], "services.core.alias")
         _require_port(core["port"], "services.core.port")
+        core_pg = pg_instances[core["postgres_instance"]]
+        if core_pg["mode"] == "managed":
+            # script/core/runtime accepts exactly these values in managed strict mode.
+            if core_pg["auth_mode"] != "cert":
+                raise ConfigError("Core accepts only auth_mode=cert on a managed PostgreSQL instance")
+            if core_pg["alias"] != "core-db":
+                raise ConfigError(f"postgres.{core['postgres_instance']}.alias must be core-db: Core requires that host name")
+            if (core["runtime_user"], core["migrator_user"]) != ("core_runtime", "core_migrator"):
+                raise ConfigError("Core requires the roles core_runtime and core_migrator on a managed instance")
+        for host in [core["public_host"], *core["allowed_hosts"]]:
+            if not HOST_RE.match(str(host)):
+                raise ConfigError(f"invalid host name in services.core.public_host/allowed_hosts: {host!r}")
         if not isinstance(core["max_upload_bytes"], int) or not (1 <= core["max_upload_bytes"] <= CORE_MAX_UPLOAD_CEILING):
             raise ConfigError(f"services.core.max_upload_bytes must be 1..{CORE_MAX_UPLOAD_CEILING}")
         if core["oidc_api_audience"] == core["oidc_execution_audience"]:
@@ -393,7 +725,8 @@ def load_and_validate_config(
             if not SPIFFE_RE.match(str(sub)):
                 raise ConfigError(f"invalid SPIFFE URI in core.execution_allowed_act_subs: {sub!r}")
 
-    backend = _merge_defaults(
+    backend = _section(
+        "services.backend",
         {
             "enabled": True,
             "postgres_instance": next(iter(pg_instances)),
@@ -419,9 +752,10 @@ def load_and_validate_config(
             "delegation_required_spiffe_san": f"spiffe://{pki['spiffe_trust_domain']}/workload/backend",
             "openbao_kv_prefix": "providers",
             "openbao_secret_key": "api_key",
-            "workers": list(BACKEND_WORKER_SPECS.keys()),
+            "workers": ["worker-embedding"],
+            "overlay_file": "",
         },
-        svc_raw.get("backend") or {},
+        svc_raw.get("backend"),
     )
     if backend["enabled"]:
         if backend["postgres_instance"] not in pg_instances:
@@ -442,17 +776,30 @@ def load_and_validate_config(
             raise ConfigError("services.backend.extra_nats_bindings must be a mapping")
         if 1 + len(backend["extra_nats_bindings"]) > MAX_NATS_BACKENDS:
             raise ConfigError(f"backend total NATS bindings cannot exceed {MAX_NATS_BACKENDS}")
-        for bname, inst_name in backend["extra_nats_bindings"].items():
-            if inst_name not in nats_instances:
-                raise ConfigError(f"services.backend.extra_nats_bindings.{bname} references unknown NATS instance {inst_name!r}")
+        for bname, binding in backend["extra_nats_bindings"].items():
+            label = f"services.backend.extra_nats_bindings.{bname}"
+            binding = _section(label, {"instance": "", "route_revision": 1, "steps": []}, binding)
+            if not NAME_RE.match(str(bname)) or binding["instance"] not in nats_instances:
+                raise ConfigError(f"{label} needs a valid name and a defined NATS instance, got {binding['instance']!r}")
+            if not isinstance(binding["steps"], list) or not binding["steps"]:
+                raise ConfigError(f"{label}.steps must list the job steps sent to that instance")
+            backend["extra_nats_bindings"][bname] = binding
+        _require_match(ALIAS_RE, backend["alias"], "services.backend.alias")
         _require_port(backend["port"], "services.backend.port")
         if not SPIFFE_RE.match(str(backend["delegation_required_spiffe_san"])):
             raise ConfigError("invalid services.backend.delegation_required_spiffe_san")
         for w in backend["workers"]:
-            if w not in BACKEND_WORKER_SPECS:
+            if w not in BACKEND_WORKERS:
                 raise ConfigError(f"unknown backend worker role: {w!r}")
+        if not backend["overlay_file"]:
+            for w in backend["workers"]:
+                if w in WORKERS_NEEDING_BOORU:
+                    raise ConfigError(f"{w} needs a booru: section; put it in services.backend.overlay_file")
+                if w == "worker-vision":
+                    raise ConfigError("worker-vision needs a providers: section; put it in services.backend.overlay_file")
 
-    frontend = _merge_defaults(
+    frontend = _section(
+        "services.frontend",
         {
             "enabled": True,
             "listen_mode": "socket",
@@ -465,14 +812,14 @@ def load_and_validate_config(
             ],
             "oidc_backend_audience": "backend-api",
             "oidc_backend_scopes": [
-                "openid", "backend-api-audience", "backend.jobs.read", "backend.jobs.write", "backend.admin",
+                "openid", "backend-api-audience", "backend.jobs.read", "backend.jobs.write", "backend.jobs.admin",
             ],
             "require_at_jwt": True,
             "session_idle_seconds": 900,
             "session_max_seconds": 7200,
             "web_admin_writes": False,
         },
-        svc_raw.get("frontend") or {},
+        svc_raw.get("frontend"),
     )
     _require_choice(frontend["listen_mode"], ("socket", "https"), "services.frontend.listen_mode")
     if frontend["enabled"]:
@@ -481,17 +828,39 @@ def load_and_validate_config(
             raise ConfigError("services.frontend oidc_core_audience and oidc_backend_audience must be distinct")
         if "openid" not in frontend["oidc_core_scopes"] or "openid" not in frontend["oidc_backend_scopes"]:
             raise ConfigError("services.frontend OIDC scopes must both include 'openid'")
-        if frontend["listen_mode"] == "socket" and not ingress["enabled"]:
-            warnings.append("frontend.listen_mode=socket while ingress.enabled=false; no HTTP listener will expose the UI")
+        expected = "socket" if gateway else "https"
+        if frontend["listen_mode"] != expected:
+            raise ConfigError(
+                f"services.frontend.listen_mode must be {expected} when ingress is "
+                f"{'in gateway mode' if gateway else 'disabled or idle'}"
+            )
 
-    # Cross-service drift warning: Backend admin_scopes vs Frontend requested scopes
+    for name, svc in (("backend", backend), ("frontend", frontend)):
+        if svc["enabled"] and not security["enabled"]:
+            raise ConfigError(f"services.{name} needs services.security (delegated or external) for OIDC")
+    if ingress["enabled"] and ingress["mode"] == "gateway" and not frontend["enabled"]:
+        raise ConfigError("ingress.mode=gateway needs services.frontend.enabled=true; use mode idle or disabled")
+    if ingress["enabled"] and ingress["tls_mode"] == "http" and not cloudflared["enabled"] and origin.scheme == "http":
+        warnings.append(
+            "ingress.tls_mode=http: browsers may drop the Secure/__Host- login cookies; put HTTPS in front "
+            "(cloudflared or a proxy) or set ingress.tls_mode=internal_ca"
+        )
+
+    # Backend admin scopes must be requested by the Frontend, or admin calls can never succeed
     if backend["enabled"] and frontend["enabled"]:
         missing_admin = [s for s in backend["admin_scopes"] if s not in frontend["oidc_backend_scopes"]]
         if missing_admin:
-            warnings.append(
-                f"scope drift: backend.admin_scopes {missing_admin} not requested in frontend.oidc_backend_scopes "
-                f"(upstream defaults use backend.jobs.admin vs backend.admin; align with Keycloak realm.json)"
+            raise ConfigError(
+                f"scope drift: services.backend.admin_scopes {missing_admin} are not in services.frontend.oidc_backend_scopes"
             )
+    for label, scopes in (
+        ("backend.admin_scopes", backend["admin_scopes"]),
+        ("frontend.oidc_core_scopes", frontend["oidc_core_scopes"]),
+        ("frontend.oidc_backend_scopes", frontend["oidc_backend_scopes"]),
+    ):
+        for scope in scopes:
+            if not SCOPE_RE.match(str(scope)):
+                raise ConfigError(f"services.{label}: invalid scope {scope!r}")
     if backend["enabled"] and core["enabled"]:
         if backend["delegation_expected_audience"] != core["oidc_execution_audience"]:
             raise ConfigError("backend.delegation_expected_audience must match core.oidc_execution_audience")
@@ -500,8 +869,8 @@ def load_and_validate_config(
 
     # Check shared DB name uniqueness inside any shared PostgreSQL instance
     db_owners: dict[tuple[str, str], str] = {}
-    for svc_name, svc_cfg in (("security", security), ("core", core), ("backend", backend)):
-        if not svc_cfg["enabled"]:
+    for svc_name, svc_cfg in (("security", {**security, "database": "keycloak"}), ("core", core), ("backend", backend)):
+        if not svc_cfg["enabled"] or not svc_cfg["postgres_instance"]:
             continue
         key = (svc_cfg["postgres_instance"], svc_cfg["database"])
         if key in db_owners:
@@ -518,19 +887,16 @@ def load_and_validate_config(
         used_ports[port] = owner
 
     if ingress["enabled"]:
-        _claim(ingress["https_port"], "ingress")
+        _claim(ingress["http_port" if ingress["tls_mode"] == "http" else "https_port"], "ingress")
     for name, inst in pg_instances.items():
         if inst["mode"] == "managed":
             _claim(inst["port"], f"postgres.{name}")
     for name, inst in nats_instances.items():
         if inst["mode"] == "managed":
             _claim(inst["port"], f"nats.{name}")
-            _claim(inst["monitor_port"], f"nats.{name}.monitor")
-    if security["enabled"]:
+    if security["enabled"] and security["mode"] == "delegated":
         _claim(security["keycloak_port"], "security.keycloak")
         _claim(security["openbao_port"], "security.openbao")
-        if security["enable_step_ca"]:
-            _claim(security["step_ca_port"], "security.step-ca")
     if core["enabled"]:
         _claim(core["port"], "core")
     if backend["enabled"]:
@@ -545,21 +911,33 @@ def load_and_validate_config(
     lock_path = lock_rel if lock_rel.is_absolute() else (repo_root / lock_rel)
     lock = load_lockfile(lock_path, allow_pending=allow_pending_digests)
 
-    # Resolve XDG-safe host paths
-    xdg_data = Path(os.environ.get("XDG_DATA_HOME") or (Path.home() / ".local/share"))
-    xdg_run = Path(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}")
-    data_dir = Path(platform["data_dir"]) if platform["data_dir"] else (xdg_data / platform["name"])
-    runtime_dir = Path(platform["runtime_dir"]) if platform["runtime_dir"] else (xdg_run / platform["name"])
-    config_out_dir = Path(platform["config_out_dir"]) if platform["config_out_dir"] else (repo_root / "rendered" / platform["name"])
-    pki_dir = Path(pki["dir"]) if pki["dir"] else (data_dir / "pki")
-    unseal_dir = Path(security["unseal_dir"]) if security["unseal_dir"] else (xdg_data / "booeluo/security/openbao/unseal")
-    clamav_dir = Path(core["clamav_signatures_dir"]) if core["clamav_signatures_dir"] else (data_dir / "clamav/db")
+    if platform["release"] != lock.release:
+        warnings.append(f"platform.release is {platform['release']} but {lock_path.name} pins {lock.release}")
+
+    try:
+        refs: dict[str, Path] = {}
+        for key in ("data_dir", "secrets_dir", "runtime_dir", "rendered_dir"):
+            refs[key] = expand(str(paths_raw[key]), label=f"paths.{key}", refs=refs, base=repo_root)
+        for key in ("data_dir", "secrets_dir", "runtime_dir"):
+            reject_inside_repo(refs[key], repo_root, f"paths.{key}")
+        pki_dir = expand(pki["dir"], label="pki.dir", refs=refs) if pki["dir"] else refs["data_dir"] / "pki"
+        reject_inside_repo(pki_dir, repo_root, "pki.dir")
+        clamav_dir = (
+            expand(core["clamav_signatures_dir"], label="services.core.clamav_signatures_dir", refs=refs)
+            if core["clamav_signatures_dir"] else refs["data_dir"] / "clamav/db"
+        )
+    except PathError as exc:
+        raise ConfigError(str(exc)) from None
+    if refs["secrets_dir"] == refs["runtime_dir"] or refs["runtime_dir"] in refs["secrets_dir"].parents:
+        raise ConfigError("paths.secrets_dir must not be inside paths.runtime_dir: it has to survive a reboot")
 
     normalized = {
         "schema_version": 1,
         "platform": platform,
         "pki": pki,
         "ingress": ingress,
+        "edge": {"cloudflared": cloudflared},
+        "mesh": mesh,
         "infrastructure": {
             "postgres": {"defaults": pg_defaults, "instances": pg_instances},
             "nats": {"defaults": nats_defaults, "instances": nats_instances},
@@ -572,21 +950,14 @@ def load_and_validate_config(
         },
     }
 
-    if platform["selinux_label_mode"] == "auto" and not _detect_selinux():
-        # Informative only; Podman accepts :z/:Z cleanly on AppArmor/non-SELinux hosts
-        pass
-
     return LoadedConfig(
         source_path=config_path,
         repo_root=repo_root,
         raw=normalized,
         lock=lock,
         paths=ResolvedPaths(
-            data_dir=data_dir,
-            runtime_dir=runtime_dir,
-            config_out_dir=config_out_dir,
+            **refs,
             pki_dir=pki_dir,
-            unseal_dir=unseal_dir,
             clamav_signatures_dir=clamav_dir,
         ),
         warnings=warnings,

@@ -1,0 +1,14 @@
+# Caddy with DNS plugins, built by `make build-caddy`. Same Caddy version as images.lock.json.
+# Pin every module version; separate several modules with spaces.
+ARG CADDY_PLUGINS="github.com/caddy-dns/cloudflare@v0.2.4"
+
+FROM docker.io/library/caddy:2.11.9-builder-alpine@sha256:9b3b78b3c3217d80a9c3b1ed0bef225f88a08b13b6ab49d2acb9c25236ce2d8b AS builder
+ARG CADDY_PLUGINS
+# All ports are above 1024, so the binary needs no file capability.
+ENV XCADDY_SETCAP=0
+RUN set -eu; set --; for module in ${CADDY_PLUGINS}; do set -- "$@" --with "$module"; done; \
+    xcaddy build "$CADDY_VERSION" "$@" --output /usr/bin/caddy
+
+FROM docker.io/library/caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+COPY --from=builder /usr/bin/caddy /usr/bin/caddy
+USER 1000:1000
