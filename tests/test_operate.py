@@ -1,0 +1,174 @@
+import io
+import json
+import os
+import shutil
+import socket
+import subprocess
+import unittest
+from unittest import mock
+
+from support import CF_DNS, ROOT, PlatformCase, merge
+
+from booeluo import lifecycle, operate, security
+from booeluo.schema import load_and_validate_config
+
+
+def quiet(cmd, **_kwargs):
+    """Podman and systemd that know nothing."""
+    return subprocess.CompletedProcess(cmd, 1 if "inspect" in cmd or "exists" in cmd else 0, "", "")
+
+
+class OperateCase(PlatformCase):
+    def setUp(self) -> None:
+        super().setUp()
+        for target in ("booeluo.operate._default_run", "booeluo.lifecycle._default_run"):
+            patcher = mock.patch(target, side_effect=quiet)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        for target in ("booeluo.secret_store.podman_volume_exists", "booeluo.operate.podman_volume_exists"):
+            patcher = mock.patch(target, return_value=False)
+            setattr(self, target.split(".")[1] + "_volume", patcher.start())
+            self.addCleanup(patcher.stop)
+        env = mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": str(self.tmp / "config")})
+        env.start()
+        self.addCleanup(env.stop)
+
+    def free_ports(self, extra=None):
+        """Ports that are free now, so that a platform running on this host does not matter."""
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            free = probe.getsockname()[1]
+        cfg = self.load(extra)
+        cfg.ports = {free: "core"}
+        return cfg
+
+
+class TestFirstConfiguration(OperateCase):
+    def test_created_once_and_valid(self):
+        path = self.tmp / "new.yaml"
+        self.assertTrue(operate.create_config(path, ROOT))
+        self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+        cfg = load_and_validate_config(path, ROOT)
+        self.assertEqual(cfg.frontend_origin, "https://127.0.0.1:8443")
+        self.assertTrue(security.managed_gpg(cfg) and security.managed_repo(cfg))
+        path.write_text("mine", encoding="utf-8")
+        self.assertFalse(operate.create_config(path, ROOT))
+        self.assertEqual(path.read_text(encoding="utf-8"), "mine")
+
+
+class TestConflicts(OperateCase):
+    def test_clean_host(self):
+        self.assertEqual(operate.conflicts(self.free_ports()), [])
+
+    def test_foreign_port(self):
+        cfg = self.free_ports()
+        with socket.socket() as other:
+            other.bind(("127.0.0.1", next(iter(cfg.ports))))
+            other.listen()
+            self.assertIn("is used by another program", operate.conflicts(cfg)[0])
+
+    def test_foreign_units_and_missing_image(self):
+        cfg = self.free_ports(CF_DNS)
+        lifecycle._quadlet_dest(cfg).mkdir(parents=True)
+        text = "\n".join(operate.conflicts(cfg))
+        self.assertIn("was not installed by this platform", text)
+        self.assertIn("make build-caddy", text)
+
+    def test_all_lost_keys_are_reported_together_and_nothing_is_written(self):
+        cfg = self.free_ports()
+        unseal = cfg.paths.data_dir / "security/openbao/unseal"
+        unseal.mkdir(parents=True)
+        (unseal / "share-1.gpg").touch()
+        with mock.patch("booeluo.operate.check_secrets", side_effect=lambda c: ([], ["jetstream.key is missing"])):
+            text = "\n".join([*lifecycle.preflight(cfg, will_prepare=True), *operate.conflicts(cfg)])
+        for part in ("GPG key is not in", "already trusts one", "jetstream.key is missing"):
+            self.assertIn(part, text)
+        self.assertFalse(security.gpg_dir(cfg).exists() or cfg.paths.pki_dir.exists() or cfg.paths.secrets_dir.exists())
+        with self.assertRaisesRegex(security.SecurityError, "Put backup.asc and passphrase back"):
+            security.ensure_gpg(cfg)
+
+    def test_postgres_major_change_over_data(self):
+        cfg = self.free_ports({"infrastructure": {"postgres": {"instances": {"core": {"version": "17"}}}}})
+        cfg.paths.data_dir.mkdir(parents=True)
+        operate._state_file(cfg).write_text(json.dumps({"postgres": {"core": "18"}}), encoding="utf-8")
+        self.operate_volume.return_value = True
+        self.assertIn("holds data of version 18", "\n".join(operate.conflicts(cfg)))
+
+
+class TestSync(OperateCase):
+    def test_needs_an_installation(self):
+        with self.assertRaisesRegex(RuntimeError, "run `make install`"):
+            operate.apply(self.load(), first=False)
+
+    def test_changes_are_listed_without_writing(self):
+        cfg = self.load()
+        lifecycle.render_all(cfg)
+        self.assertEqual(operate.changes(cfg), [])
+        changed = self.load({"services": {"backend": {"workers": [], "rate_limit_rpm": 5}}})
+        self.assertEqual(operate.changes(changed), ["- quadlet/booeluo-backend-worker-embedding.container", "~ configs/backend/booeluo.yaml", "~ configs/backend/migrate.yaml"])
+        self.assertEqual(operate.changes(cfg), [])
+
+
+class TestAutostart(OperateCase):
+    def test_only_when_the_key_survives_a_reboot(self):
+        cfg = self.load()
+        operate.autostart(cfg)
+        unit = operate._autostart_unit(cfg)
+        self.assertIn(f'"{cfg.source_path}" "up"', unit.read_text(encoding="utf-8"))
+        operate.autostart(self.load({"services": {"security": {"gpg_home": "/run/x", "gpg_recipient": "A" * 40}}}))
+        self.assertFalse(unit.exists())
+        operate.autostart(self.load({"platform": {"autostart": False}}))
+        self.assertFalse(unit.exists())
+
+
+class TestUninstall(OperateCase):
+    def test_purge_needs_the_exact_name(self):
+        cfg = self.load()
+        cfg.paths.secrets_dir.mkdir(parents=True)
+        for answer in ("", "yes\n", "Booeluo\n"):
+            with mock.patch("sys.stdin", io.StringIO(answer)), self.assertRaisesRegex(RuntimeError, "cancelled"):
+                operate.uninstall(cfg, purge=True)
+        self.assertTrue(cfg.paths.secrets_dir.is_dir())
+
+    def test_data_and_backups_survive(self):
+        cfg = self.load()
+        for folder in (cfg.paths.secrets_dir, cfg.paths.data_dir / "backups"):
+            folder.mkdir(parents=True)
+        operate.uninstall(cfg, purge=False)
+        self.assertTrue(cfg.paths.secrets_dir.is_dir())
+        with mock.patch("sys.stdin", io.StringIO("booeluo\n")):
+            operate.uninstall(cfg, purge=True)
+        self.assertFalse(cfg.paths.secrets_dir.exists())
+        self.assertTrue((cfg.paths.data_dir / "backups").is_dir())
+
+
+@unittest.skipUnless(shutil.which("gpg"), "needs gpg")
+class TestManagedGpg(PlatformCase):
+    def test_created_once_with_encryption_and_export(self):
+        cfg = self.load()
+        self.addCleanup(subprocess.run, ["gpgconf", "--homedir", str(security.gpg_dir(cfg) / "home"), "--kill", "all"], check=False)
+        self.assertTrue(security.ensure_gpg(cfg))
+        base = security.gpg_dir(cfg)
+        for name in ("passphrase", "fingerprint", "backup.asc"):
+            self.assertEqual((base / name).stat().st_mode & 0o777, 0o600)
+        self.assertIn("PRIVATE KEY", (base / "backup.asc").read_text(encoding="utf-8"))
+        before = (base / "fingerprint").read_text(encoding="utf-8")
+        self.assertFalse(security.ensure_gpg(cfg))
+        self.assertEqual(before, (base / "fingerprint").read_text(encoding="utf-8"))
+        self.assertFalse([p for p in security.preflight(cfg, will_prepare=True) if "GPG" in p])
+
+        # Lost folder, old agent still running: the two backed up files are enough.
+        base.rename(base.with_name("away"))
+        base.mkdir(mode=0o700)
+        for name in ("backup.asc", "passphrase"):
+            shutil.copy2(base.with_name("away") / name, base / name)
+        self.assertTrue(security.ensure_gpg(cfg))
+        self.assertEqual(before, (base / "fingerprint").read_text(encoding="utf-8"))
+        self.assertFalse([p for p in security.preflight(cfg) if "GPG" in p or "gpg" in p])
+        secret = subprocess.run(["gpg", "--homedir", str(base / "home"), "--batch", "--pinentry-mode", "loopback", "--passphrase-file",
+                                 str(base / "passphrase"), "--export-secret-keys"], capture_output=True, check=False)
+        self.assertTrue(secret.returncode == 0 and secret.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()

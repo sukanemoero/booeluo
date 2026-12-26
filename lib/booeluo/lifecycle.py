@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from . import security
-from .constants import BACKEND_CORE_ROLES
+from .constants import BACKEND_CORE_ROLES, IDENT_RE
 from .paths import PathError, check_private_dir, check_private_file, ensure_private_dir, is_tmpfs, read_env_value
 from .pki import days_left
 from .render_edge import render_cloudflared, render_mesh
@@ -111,7 +111,7 @@ def build_plan(cfg: LoadedConfig) -> dict[str, Any]:
     }
 
 
-def preflight(cfg: LoadedConfig) -> list[str]:
+def preflight(cfg: LoadedConfig, *, will_prepare: bool = False) -> list[str]:
     """Problems only the operator can fix, collected before anything is changed."""
     problems = [f"{tool} is not installed" for tool in ("podman", "systemctl", "openssl", *(["gpg"] if cfg.delegated_security else [])) if not shutil.which(tool)]
     if os.getuid() == 0:
@@ -122,7 +122,7 @@ def preflight(cfg: LoadedConfig) -> list[str]:
         problems.append(f"paths.runtime_dir must be on tmpfs: {cfg.paths.runtime_dir}")
     if problems:
         return problems
-    problems += security.preflight(cfg)
+    problems += security.preflight(cfg, will_prepare=will_prepare)
 
     def attempt(check: Callable[[], Any]) -> None:
         try:
@@ -140,7 +140,7 @@ def preflight(cfg: LoadedConfig) -> list[str]:
                                        ("TUNNEL_TOKEN", "CLOUDFLARE_TUNNEL_TOKEN"), "edge.cloudflared.env_file"))
     if cfg.services["core"]["enabled"] and cfg.services["core"]["direct_ingestion"]:
         fresh = check_clamav_freshness(cfg)
-        if not fresh["ok"]:
+        if not fresh["ok"] and not will_prepare:
             problems.append(f"ClamAV signatures are missing or stale; run `make clamav-update` ({fresh})")
     return problems
 
@@ -249,6 +249,18 @@ def _start(cfg: LoadedConfig, units: list[str], run: Runner) -> None:
             raise RuntimeError(f"{unit} did not start: {(proc.stderr or '').strip()}\n{(logs.stdout or '').strip()}")
 
 
+def _repair_networks(cfg: LoadedConfig, run: Runner) -> None:
+    """After `podman network prune` systemd still believes the networks exist and never recreates them."""
+    folders = [_quadlet_dest(cfg), *([security.installed_dir(cfg)] if cfg.delegated_security else [])]
+    for unit in [p for folder in folders for p in sorted(folder.glob("*.network"))]:
+        name = re.search(r"^NetworkName=(\S+)", unit.read_text(encoding="utf-8"), re.MULTILINE)
+        network, service = name.group(1) if name else f"systemd-{unit.stem}", f"{unit.stem}-network.service"
+        if (run(["podman", "network", "exists", network], check=False).returncode == 1
+                and run(["systemctl", "--user", "is-active", service], check=False).stdout.strip() == "active"):
+            _say(f"network {network} was deleted; creating it again")
+            run(["systemctl", "--user", "stop", service], check=False)
+
+
 def _psql(container: str, sql: str, run: Runner) -> str:
     """SQL travels on stdin: arguments would be visible in the process list."""
     return run(["podman", "exec", "-i", "-u", "postgres", container, "psql", "-X", "-q", "-tA", "-v", "ON_ERROR_STOP=1",
@@ -281,6 +293,7 @@ def scram_verifier(password: str, *, salt: bytes | None = None, iterations: int 
 def provision(cfg: LoadedConfig, *, run: Runner = _default_run) -> list[str]:
     """Start managed databases and NATS, then apply roles, databases and passwords."""
     stage_all(cfg)
+    _repair_networks(cfg, run)
     pname, done = cfg.platform["name"], []
     for pg_name in _used_pg(cfg):
         container = f"{pname}-pg-{pg_name}"
@@ -401,6 +414,7 @@ def _wait_for_core(cfg: LoadedConfig, timeout: int = 90) -> None:
 def up(cfg: LoadedConfig, *, run: Runner = _default_run) -> dict[str, Any]:
     """Stage certificates and secrets, then start infrastructure, Security and services."""
     stage_all(cfg)
+    _repair_networks(cfg, run)
     plan = build_plan(cfg)
     _start(cfg, [f"{cfg.platform['network_name']}-network"], run)
     _start(cfg, plan["infrastructure"], run)
@@ -539,25 +553,31 @@ def doctor(cfg: LoadedConfig) -> dict[str, Any]:
     return {"ok": all(c["ok"] for c in checks if not c.get("advisory")), "checks": checks}
 
 
+def _databases(cfg: LoadedConfig) -> dict[str, str]:
+    """Archive name -> container of every database server we run."""
+    pname, sec = cfg.platform["name"], cfg.services["security"]
+    out = {name: f"{pname}-pg-{name}" for name in _used_pg(cfg)}
+    if cfg.delegated_security and not sec["postgres_instance"]:
+        out["security-identity"] = f"systemd-{sec['instance']}-db"
+    return out
+
+
 def backup(cfg: LoadedConfig, dest_dir: Path) -> Path:
     """Dump managed databases with the configuration and lockfile. Keys are deliberately left out."""
     ensure_private_dir(dest_dir.absolute(), "backup directory")
-    pname = cfg.platform["name"]
-    stem = f"{pname}-{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}"
+    stem = f"{cfg.platform['name']}-{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}"
     work = dest_dir.absolute() / stem
     work.mkdir(mode=0o700)
     archive = dest_dir.absolute() / f"{stem}.tar.gz"
     try:
-        containers = {name: f"{pname}-pg-{name}" for name in _used_pg(cfg)}
-        sec = cfg.services["security"]
-        if cfg.delegated_security and not sec["postgres_instance"]:
-            containers["security-identity"] = f"systemd-{sec['instance']}-db"
-        for name, container in containers.items():
-            with os.fdopen(os.open(work / f"pg-{name}.sql", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as handle:
-                proc = subprocess.run(["podman", "exec", "-u", "postgres", container, "pg_dumpall", "--clean", "--if-exists"],
-                                      stdout=handle, stderr=subprocess.PIPE, check=False)
-            if proc.returncode:
-                raise RuntimeError(f"pg_dumpall failed on {container}: {proc.stderr.decode(errors='replace').strip()}")
+        for name, container in _databases(cfg).items():
+            names = _psql(container, "SELECT datname FROM pg_database WHERE NOT datistemplate AND datname <> 'postgres';", _default_run)
+            for database in names.split():
+                with os.fdopen(os.open(work / f"{name}.{database}.dump", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as handle:
+                    proc = subprocess.run(["podman", "exec", "-u", "postgres", container, "pg_dump", "-Fc", "-d", database],
+                                          stdout=handle, stderr=subprocess.PIPE, check=False)
+                if proc.returncode:
+                    raise RuntimeError(f"pg_dump of {database} failed on {container}: {proc.stderr.decode(errors='replace').strip()}")
         with os.fdopen(os.open(archive, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as raw, tarfile.open(fileobj=raw, mode="w:gz") as tar:
             tar.add(work, arcname=stem)
             tar.add(cfg.source_path, arcname=f"{stem}/{cfg.source_path.name}")
@@ -570,19 +590,47 @@ def backup(cfg: LoadedConfig, dest_dir: Path) -> Path:
     return archive
 
 
-def install(cfg: LoadedConfig) -> dict[str, Any]:
-    """The whole first installation, safe to run again."""
-    problems = preflight(cfg)
-    if problems:
-        raise RuntimeError("not ready:\n  - " + "\n  - ".join(problems))
-    pull_images(cfg)
-    manifest = render_all(cfg)
-    _say(f"rendered {len(manifest['units'])} units, security audit passed")
-    install_quadlets(cfg)
-    provision(cfg)
-    migrate(cfg)
-    up(cfg)
-    report = doctor(cfg)
-    if not report["ok"]:
-        raise RuntimeError("doctor found problems:\n" + json.dumps([c for c in report["checks"] if not c["ok"]], indent=2))
-    return status(cfg)
+def restore(cfg: LoadedConfig, archive: Path) -> None:
+    """Replace the content of every managed database with a backup, then migrate and start."""
+    targets = _databases(cfg)
+    with tarfile.open(archive) as tar:
+        dumps = {}
+        for member in tar.getmembers():
+            parts = Path(member.name).name.rsplit(".", 2)
+            if member.isfile() and len(parts) == 3 and parts[2] == "dump":
+                dumps[(parts[0], parts[1])] = member
+        if not dumps:
+            raise RuntimeError(f"{archive} contains no database dumps")
+        if unknown := sorted({name for name, _ in dumps} - set(targets)):
+            raise RuntimeError(f"{archive} belongs to another layout; this configuration has no database {', '.join(unknown)}")
+        for name, database in dumps:
+            if not IDENT_RE.match(database):
+                raise RuntimeError(f"unexpected database name {database!r} in {archive}")
+        # Databases stay up, everything that uses them stops.
+        plan = build_plan(cfg)
+        for unit in reversed(plan["services"]):
+            _default_run(["systemctl", "--user", "stop", f"{unit}.service"], check=False)
+        if cfg.delegated_security:
+            _default_run(["systemctl", "--user", "stop", f"{cfg.services['security']['instance']}-keycloak.service"], check=False)
+        for (name, database), member in dumps.items():
+            container = targets[name]
+            _say(f"restoring {database} on {container}")
+            owner = _psql(container, f"SELECT pg_get_userbyid(datdba) FROM pg_database WHERE datname = '{database}';", _default_run).strip()
+            if not owner:
+                raise RuntimeError(f"{container} has no database {database}; run `make install` first")
+            handle = tar.extractfile(member)
+            assert handle is not None
+            _psql(container, f'DROP DATABASE "{database}" WITH (FORCE);\nCREATE DATABASE "{database}" OWNER "{owner}" TEMPLATE template0;\n',
+                  _default_run)
+            # Everything or nothing: a failed restore leaves an empty database, never a mixture.
+            command = ["podman", "exec", "-i", "-u", "postgres", container, "pg_restore", "--exit-on-error", "--single-transaction", "-d", database]
+            proc = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+            assert proc.stdin is not None and proc.stderr is not None
+            try:
+                shutil.copyfileobj(handle, proc.stdin)
+                proc.stdin.close()
+            except BrokenPipeError:
+                pass
+            error = proc.stderr.read().decode(errors="replace").strip()
+            if proc.wait():
+                raise RuntimeError(f"pg_restore of {database} failed: {error}")

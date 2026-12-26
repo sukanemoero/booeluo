@@ -24,7 +24,8 @@ browser ─ [cloudflared] ─ Caddy ─ unix socket ─ Frontend ─┬─ Core 
 
 - This repository owns the ingress, the shared databases, NATS, certificates and the start order. It has the only Caddy.
 - `booeluo-security` owns the units, initialization and unseal of Keycloak and OpenBao. Booeluo prepares certificates and
-  configuration for it, then calls its scripts. It never writes into that checkout.
+  configuration for it, then calls its scripts. It never writes into a checkout you configure; with an
+  empty `repo_dir` it keeps its own at the locked version.
 - The four service repositories publish the images. No source build happens here.
 
 ## Networks

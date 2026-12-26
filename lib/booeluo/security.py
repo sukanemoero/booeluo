@@ -18,7 +18,7 @@ import tempfile
 from pathlib import Path
 from urllib.parse import urlparse
 
-from .paths import PathError, check_private_dir, check_private_file, ensure_private_dir, expand, is_tmpfs
+from .paths import PathError, check_private_dir, check_private_file, ensure_private_dir, expand, is_tmpfs, write_file
 from .pki import export_truststore
 from .schema import LoadedConfig
 from .secret_store import read_secret
@@ -32,11 +32,136 @@ class SecurityError(RuntimeError):
     """Raised when the delegated Security deployment cannot proceed."""
 
 
+def managed_repo(cfg: LoadedConfig) -> bool:
+    """With an empty repo_dir we keep our own checkout at the locked commit."""
+    return not cfg.services["security"]["repo_dir"]
+
+
 def repo_dir(cfg: LoadedConfig) -> Path:
+    if managed_repo(cfg):
+        return cfg.paths.data_dir / "security/source"
     return expand(cfg.services["security"]["repo_dir"], label="services.security.repo_dir", base=cfg.repo_root)
 
 
+def managed_gpg(cfg: LoadedConfig) -> bool:
+    """With empty gpg_* settings the key lives in <data_dir>/gpg and `make install` creates it."""
+    sec = cfg.services["security"]
+    return not (sec["gpg_home"] or sec["gpg_recipient"] or sec["gpg_passphrase_file"])
+
+
+def gpg_dir(cfg: LoadedConfig) -> Path:
+    return cfg.paths.data_dir / "gpg"
+
+
+def unseal_shares(cfg: LoadedConfig) -> bool:
+    directory = cfg.paths.data_dir / "security/openbao/unseal"
+    return directory.is_dir() and any(p.name != ".lock" for p in directory.iterdir())
+
+
+def _git(*args: str, cwd: Path | None = None) -> subprocess.CompletedProcess:
+    return subprocess.run(["git", *(["-C", str(cwd)] if cwd else []), *args], capture_output=True, text=True, check=False)
+
+
+def _locked(cfg: LoadedConfig) -> tuple[str, str]:
+    entry = cfg.lock.services["security-keycloak"]
+    return f"https://github.com/{entry['repository']}.git", entry["commit"]
+
+
+def ensure_source(cfg: LoadedConfig) -> bool:
+    """Bring our own checkout to the locked commit. A configured repo_dir is never changed."""
+    if not managed_repo(cfg):
+        return False
+    url, commit = _locked(cfg)
+    repo = repo_dir(cfg)
+    if (repo / ".git").is_dir() and _git("rev-parse", "HEAD", cwd=repo).stdout.strip() == commit:
+        return False
+    if not (repo / ".git").is_dir():
+        ensure_private_dir(repo, "Security checkout")
+        _git("init", "--quiet", cwd=repo)
+    for args in (("fetch", "--quiet", "--depth=1", url, commit), ("checkout", "--quiet", "--detach", "--force", commit)):
+        proc = _git(*args, cwd=repo)
+        if proc.returncode:
+            raise SecurityError(f"cannot get booeluo-security {commit[:12]} from {url}: {proc.stderr.strip()}")
+    return True
+
+
+def version_drift(cfg: LoadedConfig) -> str:
+    """A warning when a configured checkout deploys something else than the locked commit."""
+    repo, (_, commit) = repo_dir(cfg), _locked(cfg)
+    if managed_repo(cfg) or not (repo / ".git").exists():
+        return ""
+    proc = _git("diff", "--quiet", commit, "--", "scripts", "deploy", "Makefile", cwd=repo)
+    return "" if proc.returncode == 0 else (
+        f"{repo} differs from the locked commit {commit[:12]}; update it, or leave services.security.repo_dir empty")
+
+
+def _gpg_complete(cfg: LoadedConfig) -> bool:
+    return (gpg_dir(cfg) / "fingerprint").is_file() and (gpg_dir(cfg) / "home").is_dir()
+
+
+def _gpg_recoverable(cfg: LoadedConfig) -> bool:
+    return all((gpg_dir(cfg) / name).is_file() for name in ("backup.asc", "passphrase"))
+
+
+def ensure_gpg(cfg: LoadedConfig) -> bool:
+    """Create the key that encrypts the unseal shares, once, with a passphrase and an export for backup.
+
+    With only backup.asc and passphrase present, the key ring is rebuilt from them."""
+    base = gpg_dir(cfg)
+    if not managed_gpg(cfg) or _gpg_complete(cfg):
+        return False
+    recover = _gpg_recoverable(cfg)
+    if unseal_shares(cfg) and not recover:
+        raise SecurityError(_lost_gpg(cfg))
+    home, passphrase = base / "home", base / "passphrase"
+    ensure_private_dir(base, "GPG directory")
+    ensure_private_dir(home, "GPG home")
+    # An agent of a folder that was moved away would still answer for this path.
+    subprocess.run(["gpgconf", "--homedir", str(home), "--kill", "all"], capture_output=True, check=False)
+    for name in ("backup.asc", "passphrase"):
+        if (base / name).exists():
+            check_private_file(base / name, f"GPG {name}")
+    if not passphrase.exists():
+        write_file(passphrase, secrets.token_urlsafe(32) + "\n")
+    gpg = ["gpg", "--homedir", str(home), "--batch", "--no-tty", "--pinentry-mode", "loopback", "--passphrase-file", str(passphrase)]
+
+    def run(*args: str) -> str:
+        proc = subprocess.run([*gpg, *args], capture_output=True, text=True, check=False)
+        if proc.returncode:
+            raise SecurityError(f"gpg failed: {proc.stderr.strip()}")
+        return proc.stdout
+
+    def fingerprint() -> str:
+        return next((line.split(":")[9] for line in run("--with-colons", "--list-secret-keys").splitlines()
+                     if line.startswith("fpr:")), "")
+
+    if recover:
+        run("--import", str(base / "backup.asc"))
+    if not fingerprint():
+        run("--quick-gen-key", f"booeluo {cfg.platform['name']} unseal shares", "rsa3072", "cert,sign", "never")
+    key = fingerprint()
+    if "ssb:" not in run("--with-colons", "--list-secret-keys", key):
+        run("--quick-add-key", key, "rsa3072", "encr", "never")
+    if not recover:
+        write_file(base / "backup.asc", run("--armor", "--export-secret-keys", key))
+    write_file(base / "fingerprint", key + "\n")  # last: marks the key as complete
+    return True
+
+
+def require_tmpfs(cfg: LoadedConfig) -> bool:
+    return cfg.services["security"]["gpg_require_tmpfs"] and not managed_gpg(cfg)
+
+
+def _lost_gpg(cfg: LoadedConfig) -> str:
+    return (f"OpenBao is initialized but its GPG key is not in {gpg_dir(cfg)}. Put backup.asc and passphrase back there; "
+            "a new key cannot open the existing unseal shares")
+
+
 def _gpg_paths(cfg: LoadedConfig) -> tuple[Path, str, Path | None]:
+    if managed_gpg(cfg):
+        base = gpg_dir(cfg)
+        check_private_file(base / "fingerprint", "GPG fingerprint")
+        return base / "home", (base / "fingerprint").read_text(encoding="utf-8").strip(), base / "passphrase"
     sec = cfg.services["security"]
     home = cfg.host_path(sec["gpg_home"], "services.security.gpg_home")
     passphrase = sec["gpg_passphrase_file"]
@@ -47,17 +172,27 @@ def _gpg_paths(cfg: LoadedConfig) -> tuple[Path, str, Path | None]:
     )
 
 
-def preflight(cfg: LoadedConfig) -> list[str]:
-    """Everything the operator must supply before OpenBao can be initialized or unsealed."""
+def preflight(cfg: LoadedConfig, *, will_prepare: bool = False) -> list[str]:
+    """What stops OpenBao from being initialized or unsealed. `make install` creates what will_prepare skips."""
     if not cfg.delegated_security:
         return []
     sec = cfg.services["security"]
     problems = []
     repo = repo_dir(cfg)
     if not all((repo / "scripts" / name).is_file() for name in ("securityctl.py", "render-quadlets.py")):
-        problems.append(f"booeluo-security not found at {repo}: clone it there or set services.security.repo_dir")
-    if not sec["gpg_home"] or not sec["gpg_recipient"]:
-        problems.append("set services.security.gpg_home and gpg_recipient: OpenBao unseal shares are GPG-encrypted")
+        if not managed_repo(cfg):
+            problems.append(f"booeluo-security not found at {repo}: clone it there, or leave services.security.repo_dir empty")
+        elif not will_prepare:
+            problems.append("booeluo-security is not downloaded yet; run `make install`")
+    if managed_gpg(cfg):
+        if not _gpg_complete(cfg):
+            if unseal_shares(cfg) and not _gpg_recoverable(cfg):
+                problems.append(_lost_gpg(cfg))
+            elif not will_prepare:
+                problems.append("there is no GPG key yet; run `make install`")
+            return problems
+    elif not sec["gpg_home"] or not sec["gpg_recipient"]:
+        problems.append("set both services.security.gpg_home and gpg_recipient, or neither to let Booeluo manage the key")
         return problems
     home, fingerprint, passphrase = _gpg_paths(cfg)
     if not FINGERPRINT_RE.match(fingerprint):
@@ -73,7 +208,7 @@ def preflight(cfg: LoadedConfig) -> list[str]:
             hint = " (tmpfs is empty after a reboot: provide it again from your key store)" if not path.exists() else ""
             problems.append(f"{exc}{hint}")
             continue
-        if sec["gpg_require_tmpfs"] and not is_tmpfs(path):
+        if require_tmpfs(cfg) and not is_tmpfs(path):
             problems.append(f"{label} must be on tmpfs, for example below $XDG_RUNTIME_DIR: {path}")
     if not problems:
         listing = subprocess.run(
@@ -201,7 +336,7 @@ def stage_security(s: Stage) -> None:
         "SECURITY_GPG_HOME": home,
         "SECURITY_GPG_FINGERPRINT": fingerprint,
         "SECURITY_GPG_PUBLIC_KEY": root / "client/gpg-public.key",
-        "SECURITY_GPG_REQUIRE_TMPFS": "1" if sec["gpg_require_tmpfs"] else "0",
+        "SECURITY_GPG_REQUIRE_TMPFS": "1" if require_tmpfs(cfg) else "0",
         "SECURITY_OIDC_ISSUER": cfg.issuer,
         "SECURITY_OIDC_CA": root / "client/ca.crt",
         "SECURITY_READY_TIMEOUT": "240",
@@ -218,7 +353,8 @@ def _environment(cfg: LoadedConfig) -> dict[str, str]:
     # DOCKER_HOST is for Docker clients; Podman ignores it but booeluo-security refuses it.
     env = {k: v for k, v in os.environ.items() if not k.startswith("SECURITY_") and k != "DOCKER_HOST"}
     # No bytecode cache: we never write into the Security checkout.
-    return env | {"SECURITY_CONFIG": str(config_path(cfg)), "PYTHONDONTWRITEBYTECODE": "1"}
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    return env | ({"SECURITY_CONFIG": str(config_path(cfg))} if config_path(cfg).is_file() else {})
 
 
 def _call(cfg: LoadedConfig, argv: list[str], *, capture: bool = False) -> subprocess.CompletedProcess:
@@ -238,13 +374,18 @@ def require(cfg: LoadedConfig, action: str) -> None:
         raise SecurityError(f"booeluo-security `{action}` failed; its message is above")
 
 
-def _installed_dir(cfg: LoadedConfig) -> Path:
+def installed_dir(cfg: LoadedConfig) -> Path:
     base = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
     return base / "containers/systemd" / cfg.services["security"]["instance"]
 
 
+def foreign_units(cfg: LoadedConfig) -> bool:
+    directory = installed_dir(cfg)
+    return directory.is_dir() and any(directory.iterdir()) and not (directory / MARKER).is_file()
+
+
 def unit_files(cfg: LoadedConfig) -> list[Path]:
-    return sorted(_installed_dir(cfg).glob("*.container"))
+    return sorted(installed_dir(cfg).glob("*.container"))
 
 
 def _contents(directory: Path) -> dict[str, bytes]:
@@ -275,10 +416,18 @@ def install_units(cfg: LoadedConfig) -> bool:
         argv += ["--external-db"] if sec["postgres_instance"] else ["--db-runtime", str(root / "db")]
         if _call(cfg, argv).returncode:
             raise SecurityError("booeluo-security could not render its Quadlets; its message is above")
-        if _contents(Path(output)) == _contents(_installed_dir(cfg)):
+        if _contents(Path(output)) == _contents(installed_dir(cfg)):
             return False
         if _call(cfg, [sys.executable, "-B", str(repo / "scripts/securityctl.py"), "install-quadlets",
                        "--instance", sec["instance"], "--from", output]).returncode:
             raise SecurityError("booeluo-security could not install its Quadlets; its message is above")
     return True
 
+
+
+def uninstall_units(cfg: LoadedConfig) -> None:
+    script = repo_dir(cfg) / "scripts/securityctl.py"
+    if installed_dir(cfg).is_dir() and script.is_file():
+        if _call(cfg, [sys.executable, "-B", str(script), "uninstall-quadlets", "--instance",
+                       cfg.services["security"]["instance"]]).returncode:
+            raise SecurityError("booeluo-security could not remove its units; its message is above")

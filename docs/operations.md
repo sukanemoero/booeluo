@@ -1,30 +1,24 @@
 # Operations
 
-| Command | Effect |
-| --- | --- |
-| `make up` | Stage keys, start everything, restart what changed, unseal OpenBao |
-| `make down` | Stop everything; volumes, secrets and certificates stay |
-| `make status`, `make doctor` | State of all units; permissions, audit and configuration |
-| `make security-status`, `security-unseal`, `security-logs` | Passed on to `booeluo-security` |
-| `journalctl --user -u booeluo-core-app` | Logs of one unit |
+`make help` lists the daily commands, `make help-all` also the single steps.
 
 ## After a reboot
 
-tmpfs is empty and nothing starts by itself. Provide the GPG home and passphrase file again, then:
+Everything starts by itself. Switch that off with `platform.autostart: false`. With your own GPG key on tmpfs, supply home
+and passphrase file again and run `make up`.
 
-```bash
-make up
-```
-
-*Verify:* `make status` ends with `"ready": true`.
+*Verify:* `make status` says `READY`. If not: `journalctl --user -u booeluo-autostart`.
 
 ## Where files live
 
 ```text
 ~/.local/share/booeluo/            survives a reboot
 ├── secrets/                       every durable secret (0700, files 0600)
+├── gpg/                           GPG key that encrypts the unseal shares
+├── backups/                       from `make backup` and before every version change
 ├── pki/ca/root.key                CA key
 ├── pki/                           certificates, reissued when needed
+├── security/source/               managed checkout of booeluo-security
 ├── security/openbao/unseal/       encrypted unseal shares, written by booeluo-security
 ├── security/openbao/raft/         OpenBao data
 ├── core/media/  backend/          media and derived files
@@ -46,20 +40,29 @@ A missing secret is generated only while the data it protects does not exist yet
 | `secrets/core_session_key` | Core sessions end | Restore it, or write 128 new hex digits: users sign in again. |
 | `secrets/frontend-oidc-client-secret` | login fails | Restore it, or copy the value from the Keycloak client `frontend-gateway`. |
 | `secrets/keycloak-*.password` | see `make doctor` | Restore them. The truststore password may be any new value. |
+| `gpg/` | OpenBao stays sealed | See [The GPG key](#the-gpg-key). |
 | `security/openbao/unseal/` | OpenBao stays sealed | Restore it. Without shares or the GPG key, OpenBao data is lost. |
 | `pki/ca/root.key` | no new certificates | Restore it. A new CA is refused while OpenBao data exists; see Rotate. |
 | volume `booeluo-caddy-data` | certificates are requested again | None, but Let's Encrypt limits repeated requests. |
 
 Write a new value with `(umask 077; openssl rand -hex 32 > file)`.
 
-## Backup
+## The GPG key
+
+`gpg/` holds the key ring `home/`, its `fingerprint`, and the two files to back up: `backup.asc`, an export of the key, and
+`passphrase`, which opens it. Keep them in different places, for example `backup.asc` offline and `passphrase` in a password
+manager. If the folder is lost, create it again with mode 0700, put both files back with mode 0600 and run `make sync`.
+
+## Backup and restore
 
 ```bash
-make backup BACKUP_DEST=/srv/backup/booeluo
+make backup                       # or BACKUP_DEST=/srv/backup/booeluo
+make restore FROM=<archive>       # asks first, and saves the current content before
 ```
 
-This dumps all managed databases, including Keycloak's. It leaves out every key on purpose. Back these up separately and
-encrypted: `secrets/`, `pki/`, `security/openbao/`, the GPG key. Copy `security/openbao/raft` only after `make down`.
+The archive holds all managed databases, including Keycloak's users, but no keys and no uploaded media. Back these up
+separately and encrypted: `secrets/`, `pki/`, `gpg/`, `security/openbao/`, `core/media/`. Copy `security/openbao/raft` only
+after `make down`. On a new host, put these folders back, run `make install`, then `make restore`.
 
 ## Rotate
 
@@ -74,9 +77,8 @@ encrypted: `secrets/`, `pki/`, `security/openbao/`, the GPG key. Copy `security/
 
 ## Change the public address
 
-Keycloak imports the realm once, on its first start. When `ingress.public_origin`, `oidc_proxy` or the Frontend port
-changes later, also update *Valid redirect URIs*, *Web origins* and *Valid post logout redirect URIs* of the client
-`frontend-gateway` in the Keycloak administration console. Then run `make render && make install-quadlets && make up`.
+Edit `ingress.public_origin` and run `make sync`. It updates the Keycloak clients through `bootstrap-admin`. If you deleted
+that account, it prints the fields to change by hand.
 
 ## Scan uploads
 
@@ -84,20 +86,21 @@ changes later, also update *Valid redirect URIs*, *Web origins* and *Valid post 
 make clamav-update     # at least every 48 hours
 ```
 
-Set `services.core.direct_ingestion: true` and run `make install`. `make clamav-check` reports the signature age.
-
-## Switch modules off
-
-Change `booeluo.yaml`, then run `make render && make install-quadlets && make up`. Units that are no longer configured are
-stopped. Before you turn off delegated Security, run `make down` with the old configuration.
+Set `services.core.direct_ingestion: true` and run `make sync`. `make clamav-check` reports the signature age.
 
 ## Upgrade
 
-1. Run `make backup` and read the release notes.
-2. Update this repository and `booeluo-security` to the same release.
-3. Run `make install`. It pulls, migrates and restarts only what changed.
+```bash
+make upgrade
+```
 
-*Verify:* `make doctor` reports `"ok": true` and `./scripts/smoke-e2e.sh` passes.
+It pulls this repository (fast-forward only) and syncs: databases are saved, images pulled, migrations run, and only what
+changed restarts. Migrations cannot be undone; go back with the previous Git version and `make restore`.
+
+## Change the PostgreSQL version
+
+A new major version cannot read the old files. Run `make backup` and `make down`, remove the volume
+(`podman volume rm booeluo-pg-<instance>`), change `version`, then `make install` and `make restore FROM=<archive>`.
 
 Releases of this repository that are not marked as pre-release carry GitHub's *Latest* badge. The lockfile always pins
 digests, never `latest`. Maintainers refresh it with `make sync-digests`; the four service repositories can also trigger

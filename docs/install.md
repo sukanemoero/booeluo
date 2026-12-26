@@ -3,62 +3,61 @@
 ## Prerequisites
 
 - Linux with rootless Podman 5 or later, `systemd --user` and cgroup v2. Tested with Podman 6.2.1.
-- Python 3.12 or later, `openssl` 3.2 or later (or `keytool`), `gpg`, `make`, `curl`, `jq`.
-- A checkout of `booeluo-security` next to this repository, or its path in `services.security.repo_dir`.
-- A GPG key that can encrypt. It protects the OpenBao unseal shares. Its home directory and its passphrase file
-  must be on tmpfs, so copy them there from your key store after every boot.
+- Python 3.12 or later, `openssl` 3.2 or later (or `keytool`), `gpg`, `git`, `make`, `curl`, `jq`.
 
-```bash
-./scripts/host-bootstrap-check.sh
-loginctl enable-linger     # keep services running after logout
-```
+`./scripts/host-bootstrap-check.sh` shows what the host has.
 
-## 1. Configure
-
-```bash
-cp booeluo.yaml.example booeluo.yaml
-chmod 600 booeluo.yaml
-```
-
-Set these keys under `services.security`:
-
-| Key | Value |
-| --- | --- |
-| `gpg_home` | GPG home on tmpfs, mode 0700, for example `/run/user/1000/booeluo-gpg` |
-| `gpg_recipient` | Full fingerprint of the key |
-| `gpg_passphrase_file` | File on tmpfs, mode 0600; omit it for a key without passphrase |
-
-*Verify:* `make validate` and `make preflight` print `OK`.
-
-## 2. Install
+## 1. Install
 
 ```bash
 make install
 ```
 
-It can be repeated at any time: existing secrets, certificates and data are kept.
+| Step | Done for you |
+| --- | --- |
+| Configuration | `booeluo.yaml` for this host with local HTTPS, only if the file does not exist |
+| Security | `booeluo-security` at the locked version in `~/.local/share/booeluo/security/source` |
+| Keys | passwords, certificates and the GPG key for the OpenBao unseal shares |
+| Services | images, databases, migrations, start, health checks, start at boot |
 
-*Verify:* the output ends with `"ready": true`. Then run the end-to-end checks:
+It stops before the first change and lists every conflict: used ports, foreign containers or units, or data whose keys are
+missing. `make preflight` runs only this check. Repeating `make install` keeps all secrets, certificates and data.
+
+*Verify:* the output says `READY`. Then run `./scripts/smoke-e2e.sh https://127.0.0.1:8443`.
+
+**Back up the folders it prints.** Without them the data cannot be opened again.
+
+## 2. Create the first user
+
+Import the printed CA file into the browser. Open the printed *Users* address and sign in as `bootstrap-admin`. Create
+your own administrator, then delete `bootstrap-admin`. Create platform users in the realm `booeluo`.
+
+## 3. Change something
+
+Edit `booeluo.yaml`, then:
 
 ```bash
-./scripts/smoke-e2e.sh
+make sync DRY=1    # show the changes
+make sync
 ```
 
-## 3. Create the first user
+## Production: your own GPG key
 
-Open `https://127.0.0.1:18443/admin` and sign in as `bootstrap-admin` with the password in
-`~/.local/share/booeluo/secrets/keycloak-bootstrap-admin.password`. Create your own administrator, then delete
-`bootstrap-admin`. Create platform users in the realm `booeluo`.
+By default the GPG key is in `~/.local/share/booeluo/gpg`, on the same disk as the unseal shares it encrypts. Whoever
+copies the whole disk can open OpenBao. To avoid that, set these keys under `services.security` before the first
+installation, and keep home and passphrase on tmpfs. You then have to supply them after every boot, so start at boot is off.
 
-## 4. Choose how browsers connect
+| Key | Value |
+| --- | --- |
+| `gpg_home` | GPG home on tmpfs, mode 0700, for example `/run/user/1000/booeluo-gpg` |
+| `gpg_recipient` | Full fingerprint of a key that can encrypt |
+| `gpg_passphrase_file` | File on tmpfs, mode 0600; omit it for a key without passphrase |
 
-The default serves plain HTTP on `127.0.0.1:8080`, meant for an HTTPS proxy in front. Login cookies are `Secure`, so
-browsers may drop them on plain HTTP. Choose one of the options below, ideally before the first `make install`
-([why](operations.md#change-the-public-address)), then apply it:
+## Choose how browsers connect
 
-```bash
-make render && make install-quadlets && make up
-```
+The file that `make install` creates uses local HTTPS. `booeluo.yaml.example` itself uses plain HTTP on
+`127.0.0.1:8080`, meant for an HTTPS proxy in front: browsers may drop the `Secure` login cookies on plain HTTP. Choose one
+of these and run `make sync`; it also updates the addresses in Keycloak.
 
 **Local HTTPS.** Import `~/.local/share/booeluo/pki/ca.crt` into the browser.
 
@@ -103,6 +102,8 @@ Other layouts: [one shared database](../templates/examples/booeluo.shared-pg.yam
 
 | Message | Fix |
 | --- | --- |
+| `port ... is used by another program` | Stop that program or change the port in `booeluo.yaml`. |
+| `its GPG key is not in ...` | Restore `gpg/` from backup, see [Operations](operations.md#the-gpg-key). |
 | `gpg_passphrase_file does not exist` | tmpfs was cleared by a reboot. Provide the file again. |
 | `the configured GPG key cannot encrypt` | Add an encryption subkey: `gpg --quick-add-key <fingerprint> rsa3072 encr` |
 | `is missing ... but volume ... already exists` | Restore the file from backup, see [Operations](operations.md#recover-a-lost-file). |

@@ -71,6 +71,7 @@ class LoadedConfig:
     lock: ImageLock
     paths: ResolvedPaths
     warnings: list[str] = field(default_factory=list)
+    ports: dict[int, str] = field(default_factory=dict)  # published host port -> owner
 
     @property
     def platform(self) -> dict[str, Any]:
@@ -323,6 +324,7 @@ def load_and_validate_config(
             "release": DEFAULT_RELEASE,
             "channel": "stable",
             "lock_file": "images.lock.json",
+            "autostart": True,
             "network_name": "booeluo-internal",
             "transport_mode": "native_tls",
             "explicit_proxy_url": "",
@@ -335,6 +337,7 @@ def load_and_validate_config(
     if not NAME_RE.match(str(platform["network_name"])):
         raise ConfigError(f"invalid platform.network_name: {platform['network_name']!r}")
     _require_match(HOST_RE, platform["domain"], "platform.domain")
+    _require_bool(platform["autostart"], "platform.autostart")
     _require_choice(platform["channel"], ("stable", "dev"), "platform.channel")
     _require_choice(platform["transport_mode"], ("native_tls", "explicit_proxy"), "platform.transport_mode")
     _require_choice(platform["selinux_label_mode"], ("auto", "z", "none"), "platform.selinux_label_mode")
@@ -602,7 +605,7 @@ def load_and_validate_config(
         {
             "enabled": True,
             "mode": "delegated",
-            "repo_dir": "../booeluo-security",
+            "repo_dir": "",
             "lifecycle_command": "",
             "instance": "security",
             "postgres_instance": "",
@@ -960,5 +963,5 @@ def load_and_validate_config(
             pki_dir=pki_dir,
             clamav_signatures_dir=clamav_dir,
         ),
-        warnings=warnings,
+        warnings=warnings, ports=used_ports,
     )

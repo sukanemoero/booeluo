@@ -11,6 +11,7 @@ platform:
   network_name: booeluo-internal
   transport_mode: native_tls          # native_tls | explicit_proxy
   explicit_proxy_url: ""
+  autostart: true                     # start at boot; not possible with a GPG key on tmpfs
 
 paths:
   # Must survive a reboot. Mode 0700, outside Git. Back it up separately.
@@ -85,7 +86,7 @@ infrastructure:
 services:
   security:
     mode: delegated                   # delegated | external
-    repo_dir: ../booeluo-security
+    repo_dir: ""                      # empty: `make install` downloads the locked version itself
     lifecycle_command: ""             # default: make -C <repo_dir>
     instance: security
     keycloak_port: 18443
@@ -94,7 +95,8 @@ services:
     openbao_url: https://127.0.0.1:18200
     provider_secret_paths:            # exact KV paths Backend may read
       - providers/default
-    # GPG key that encrypts the OpenBao unseal shares. Home and passphrase on tmpfs.
+    # GPG key that encrypts the OpenBao unseal shares. Empty: `make install` creates one in
+    # <data_dir>/gpg. For production bring your own, with home and passphrase on tmpfs.
     gpg_home: ""
     gpg_recipient: ""
     gpg_passphrase_file: ""

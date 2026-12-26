@@ -167,6 +167,13 @@ class TestPki(PlatformCase):
         self.assertFalse((cfg.paths.pki_dir / "ca/root.key").exists())
         self.assertTrue(init_pki(cfg, force=True)["issued"])
 
+    def test_leftover_lock_file_is_not_openbao_data(self):
+        cfg = self.load()
+        unseal = cfg.paths.data_dir / "security/openbao/unseal"
+        unseal.mkdir(parents=True)
+        (unseal / ".lock").touch()
+        self.assertTrue(init_pki(cfg)["issued"])
+
     def test_interrupted_renewal_is_repaired(self):
         cfg = self.load()
         init_pki(cfg)
@@ -238,7 +245,8 @@ class TestDelegation(PlatformCase):
     def test_preflight_names_what_is_missing(self):
         text = "\n".join(security.preflight(self.delegated()))
         self.assertIn("booeluo-security not found", text)
-        self.assertIn("gpg_recipient", text)
+        self.assertIn("no GPG key yet", text)
+        self.assertIn("neither to let Booeluo manage", "\n".join(security.preflight(self.delegated(gpg_recipient="A" * 40))))
         home = self.tmp / "gpg"
         home.mkdir(mode=0o700)
         text = "\n".join(security.preflight(self.delegated(
@@ -249,7 +257,10 @@ class TestDelegation(PlatformCase):
         old = dict(os.environ)
         self.addCleanup(lambda: (os.environ.clear(), os.environ.update(old)))
         os.environ.update({"SECURITY_VAULT_URL": "https://attacker.example", "DOCKER_HOST": "unix:///x"})
-        env = security._environment(self.delegated())
+        cfg = self.delegated()
+        security.config_path(cfg).parent.mkdir(parents=True)
+        security.config_path(cfg).touch()
+        env = security._environment(cfg)
         self.assertEqual([k for k in env if k.startswith("SECURITY_")], ["SECURITY_CONFIG"])
         self.assertNotIn("DOCKER_HOST", env)
         self.assertEqual(env["PYTHONDONTWRITEBYTECODE"], "1")

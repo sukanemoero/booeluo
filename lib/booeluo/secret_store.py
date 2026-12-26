@@ -96,14 +96,11 @@ def durable_secrets(cfg: LoadedConfig) -> dict[str, DurableSecret]:
     return out
 
 
-def ensure_secrets(cfg: LoadedConfig, *, volume_exists: VolumeProbe = podman_volume_exists) -> dict[str, Path]:
-    """Validate every durable secret and create the missing ones on a fresh installation."""
-    reject_inside_repo(cfg.paths.secrets_dir, cfg.repo_root, "paths.secrets_dir")
-    ensure_private_dir(cfg.paths.secrets_dir, "paths.secrets_dir")
-    specs = durable_secrets(cfg)
+def check_secrets(cfg: LoadedConfig, *, volume_exists: VolumeProbe = podman_volume_exists) -> tuple[list[DurableSecret], list[str]]:
+    """Return (secrets that may be generated, problems) without writing anything."""
     missing: list[DurableSecret] = []
     problems: list[str] = []
-    for spec in specs.values():
+    for spec in durable_secrets(cfg).values():
         reject_inside_repo(spec.path, cfg.repo_root, spec.name)
         if spec.path.is_symlink() or spec.path.exists():
             check_private_file(spec.path, spec.name)
@@ -118,6 +115,14 @@ def ensure_secrets(cfg: LoadedConfig, *, volume_exists: VolumeProbe = podman_vol
             problems.append(f"{spec.path} is missing ({spec.purpose}); create it with mode 0600")
         else:
             missing.append(spec)
+    return missing, problems
+
+
+def ensure_secrets(cfg: LoadedConfig, *, volume_exists: VolumeProbe = podman_volume_exists) -> dict[str, Path]:
+    """Validate every durable secret and create the missing ones on a fresh installation."""
+    reject_inside_repo(cfg.paths.secrets_dir, cfg.repo_root, "paths.secrets_dir")
+    ensure_private_dir(cfg.paths.secrets_dir, "paths.secrets_dir")
+    missing, problems = check_secrets(cfg, volume_exists=volume_exists)
     if problems:  # decide before writing anything, so a failed run leaves no new keys behind
         raise SecretError("durable secrets are incomplete:\n  - " + "\n  - ".join(problems))
     for spec in missing:
@@ -126,7 +131,7 @@ def ensure_secrets(cfg: LoadedConfig, *, volume_exists: VolumeProbe = podman_vol
             handle.write(secrets.token_hex(spec.nbytes) + "\n")
             handle.flush()
             os.fsync(handle.fileno())
-    return {name: spec.path for name, spec in specs.items()}
+    return {name: spec.path for name, spec in durable_secrets(cfg).items()}
 
 
 def read_secret(cfg: LoadedConfig, name: str) -> str:

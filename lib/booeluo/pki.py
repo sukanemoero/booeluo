@@ -127,23 +127,31 @@ def _public_key(path: Path, *, certificate: bool = False, der: bool = False) -> 
     return run_openssl(["pkey", "-in", str(path), "-pubout", *(["-inform", "DER"] if der else [])])
 
 
+def ca_problem(cfg: LoadedConfig) -> str:
+    """Why a CA may not be created now, or an empty string."""
+    ca_dir = cfg.paths.pki_dir / "ca"
+    if cfg.pki["provider"] == "external" or (ca_dir / "root.key").exists() or (ca_dir / "root.crt").exists():
+        return ""
+    trusted_by = _has_openbao_data(cfg)
+    return trusted_by and (f"no CA in {ca_dir}, but {trusted_by} already trusts one. Restore the directory from backup, "
+                           "or run `pki-init --force` to accept a new CA that OpenBao does not know")
+
+
 def _has_openbao_data(cfg: LoadedConfig) -> str:
     base = cfg.paths.data_dir / "security/openbao"
     for path in (base / "raft", base / "unseal"):
         try:
-            if path.is_dir() and any(path.iterdir()):
+            # booeluo-security leaves an empty .lock behind even when nothing was initialized.
+            if path.is_dir() and any(p.name != ".lock" for p in path.iterdir()):
                 return str(path)
         except PermissionError:
             return str(path)
     return ""
 
 
-def _init_root_ca(ca_dir: Path, org: str, days: int, force: bool, trusted_by: str) -> tuple[Path, Path]:
+def _init_root_ca(ca_dir: Path, org: str, days: int, force: bool) -> tuple[Path, Path]:
     ensure_private_dir(ca_dir, "CA directory")
     key, crt = ca_dir / "root.key", ca_dir / "root.crt"
-    if trusted_by and not force and not key.exists() and not crt.exists():
-        raise PKIError(f"no CA in {ca_dir}, but {trusted_by} already trusts one. Restore the directory from backup, "
-                       "or run `pki-init --force` to accept a new CA that OpenBao does not know")
     if key.is_symlink() or crt.is_symlink():
         raise PKIError(f"symlink rejected in CA directory {ca_dir}")
     if not force and (key.exists() or crt.exists()):
@@ -234,8 +242,10 @@ def init_pki(cfg: LoadedConfig, *, force: bool = False) -> dict[str, list[str]]:
             raise PKIError(f"pki.provider=external: supply these files under {root}:\n  - " + "\n  - ".join(missing))
         return {"issued": [], "reused": [leaf.path for leaf in leaves]}
 
+    if not force and (problem := ca_problem(cfg)):
+        raise PKIError(problem)
     ensure_private_dir(root, "pki.dir")
-    ca_crt, ca_key = _init_root_ca(root / "ca", cfg.pki["organization"], cfg.pki["ca_days"], force, _has_openbao_data(cfg))
+    ca_crt, ca_key = _init_root_ca(root / "ca", cfg.pki["organization"], cfg.pki["ca_days"], force)
     ca_left = days_left(ca_crt)
     if ca_left < 1:
         raise PKIError(f"the CA certificate {ca_crt} has expired; see docs/operations.md, section Rotate")
