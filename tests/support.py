@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import copy
+import os
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "lib"))
@@ -30,6 +32,10 @@ class PlatformCase(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.tmp = Path(tmp.name)
+        # Never look at the units of a platform that is installed on this host.
+        env = mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": str(self.tmp / "config")})
+        env.start()
+        self.addCleanup(env.stop)
 
     def load(self, extra: dict | None = None, *, example: str = "booeluo.yaml.example") -> LoadedConfig:
         data = merge(load_config_file(self._plain(example)), extra or {})

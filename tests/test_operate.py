@@ -1,6 +1,5 @@
 import io
 import json
-import os
 import shutil
 import socket
 import subprocess
@@ -25,13 +24,9 @@ class OperateCase(PlatformCase):
             patcher = mock.patch(target, side_effect=quiet)
             patcher.start()
             self.addCleanup(patcher.stop)
-        for target in ("booeluo.secret_store.podman_volume_exists", "booeluo.operate.podman_volume_exists"):
-            patcher = mock.patch(target, return_value=False)
-            setattr(self, target.split(".")[1] + "_volume", patcher.start())
-            self.addCleanup(patcher.stop)
-        env = mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": str(self.tmp / "config")})
-        env.start()
-        self.addCleanup(env.stop)
+        patcher = mock.patch("booeluo.operate.podman_volume_exists", return_value=False)
+        self.volume_exists = patcher.start()
+        self.addCleanup(patcher.stop)
 
     def free_ports(self, extra=None):
         """Ports that are free now, so that a platform running on this host does not matter."""
@@ -79,7 +74,7 @@ class TestConflicts(OperateCase):
         unseal = cfg.paths.data_dir / "security/openbao/unseal"
         unseal.mkdir(parents=True)
         (unseal / "share-1.gpg").touch()
-        with mock.patch("booeluo.operate.check_secrets", side_effect=lambda c: ([], ["jetstream.key is missing"])):
+        with mock.patch("booeluo.operate.check_secrets", side_effect=lambda c, **_: ([], ["jetstream.key is missing"])):
             text = "\n".join([*lifecycle.preflight(cfg, will_prepare=True), *operate.conflicts(cfg)])
         for part in ("GPG key is not in", "already trusts one", "jetstream.key is missing"):
             self.assertIn(part, text)
@@ -91,7 +86,7 @@ class TestConflicts(OperateCase):
         cfg = self.free_ports({"infrastructure": {"postgres": {"instances": {"core": {"version": "17"}}}}})
         cfg.paths.data_dir.mkdir(parents=True)
         operate._state_file(cfg).write_text(json.dumps({"postgres": {"core": "18"}}), encoding="utf-8")
-        self.operate_volume.return_value = True
+        self.volume_exists.return_value = True
         self.assertIn("holds data of version 18", "\n".join(operate.conflicts(cfg)))
 
 

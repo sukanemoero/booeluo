@@ -287,9 +287,6 @@ class TestLifecycle(PlatformCase):
             calls.append(" ".join(cmd))
             return subprocess.CompletedProcess(cmd, 0, "", "")
 
-        old = os.environ.get("XDG_CONFIG_HOME")
-        self.addCleanup(lambda: os.environ.pop("XDG_CONFIG_HOME") if old is None else os.environ.update(XDG_CONFIG_HOME=old))
-        os.environ["XDG_CONFIG_HOME"] = str(self.tmp / "config")
         cfg = self.load()
         lifecycle.render_all(cfg)
         lifecycle.install_quadlets(cfg, run=run)

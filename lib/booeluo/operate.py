@@ -123,7 +123,7 @@ def conflicts(cfg: LoadedConfig) -> list[str]:
             problems.append(f"a container named {name} already exists and is not ours")
 
     try:
-        problems += check_secrets(cfg)[1]
+        problems += check_secrets(cfg, volume_exists=podman_volume_exists)[1]
     except (PathError, SecretError) as exc:
         problems.append(str(exc))
     if problem := ca_problem(cfg):

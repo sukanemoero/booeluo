@@ -118,10 +118,10 @@ def preflight(cfg: LoadedConfig, *, will_prepare: bool = False) -> list[str]:
         problems.append("run as a normal user: rootless Podman only")
     if remote := [k for k in ("CONTAINER_HOST", "CONTAINER_CONNECTION") if os.environ.get(k)]:
         problems.append(f"unset {' and '.join(remote)}: only the local rootless Podman is supported")
+    if problems:  # the checks below need these tools
+        return problems
     if not is_tmpfs(cfg.paths.runtime_dir):
         problems.append(f"paths.runtime_dir must be on tmpfs: {cfg.paths.runtime_dir}")
-    if problems:
-        return problems
     problems += security.preflight(cfg, will_prepare=will_prepare)
 
     def attempt(check: Callable[[], Any]) -> None:
