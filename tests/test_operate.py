@@ -3,6 +3,7 @@ import json
 import shutil
 import socket
 import subprocess
+import sys
 import unittest
 from unittest import mock
 
@@ -189,6 +190,15 @@ class TestBootstrapApplication(OperateCase):
         second = operate.bootstrap_application(cfg, run=fake_run)
         self.assertEqual(second["state"], "active")
         self.assertEqual(len(calls), 2)
+
+
+class TestDefaultRunEnv(unittest.TestCase):
+    def test_default_run_accepts_env(self):
+        proc = lifecycle._default_run(
+            [sys.executable, "-c", "import os; print(os.environ['BOOELUO_TEST_ENV'])"],
+            env={"BOOELUO_TEST_ENV": "env-passed-ok"},
+        )
+        self.assertEqual(proc.stdout.strip(), "env-passed-ok")
 
 
 if __name__ == "__main__":

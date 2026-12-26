@@ -39,8 +39,14 @@ from .verify import verify_rendered_dir
 Runner = Callable[..., subprocess.CompletedProcess]
 
 
-def _default_run(cmd: list[str], *, check: bool = True, input_text: str | None = None) -> subprocess.CompletedProcess:
-    proc = subprocess.run(cmd, input=input_text, check=False, text=True, capture_output=True)
+def _default_run(
+    cmd: list[str],
+    *,
+    check: bool = True,
+    input_text: str | None = None,
+    env: dict[str, str] | None = None,
+) -> subprocess.CompletedProcess:
+    proc = subprocess.run(cmd, input=input_text, env=env, check=False, text=True, capture_output=True)
     if check and proc.returncode != 0:
         detail = proc.stderr.strip() or proc.stdout.strip() or "(no output)"
         raise RuntimeError(f"command failed ({proc.returncode}): {' '.join(cmd)}\n{detail}")
