@@ -586,7 +586,8 @@ def backup(cfg: LoadedConfig, dest_dir: Path) -> Path:
         with os.fdopen(os.open(archive, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as raw, tarfile.open(fileobj=raw, mode="w:gz") as tar:
             tar.add(work, arcname=stem)
             tar.add(cfg.source_path, arcname=f"{stem}/{cfg.source_path.name}")
-            tar.add(cfg.lock.path, arcname=f"{stem}/{cfg.lock.path.name}")
+            if cfg.lock is not None:
+                tar.add(cfg.lock.path, arcname=f"{stem}/{cfg.lock.path.name}")
             dep_state = cfg.paths.data_dir / "deployment-state.json"
             if dep_state.is_file():
                 tar.add(dep_state, arcname=f"{stem}/deployment-state.json")

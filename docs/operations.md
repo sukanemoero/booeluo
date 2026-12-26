@@ -107,16 +107,12 @@ never automatically rolled back; go back by pinning previous image digests and r
 A new major version cannot read the old files. Run `make backup` and `make down`, remove the volume
 (`podman volume rm booeluo-pg-<instance>`), change `version`, then `make install` and `make restore FROM=<archive>`.
 
-Releases of this repository that are not marked as pre-release carry GitHub's *Latest* badge. The lockfile always pins
-digests, never `latest`. Maintainers refresh it with `make sync-digests`; the four service repositories can also trigger
-`update-images-lock.yml`, which opens a pull request and never merges it.
+## Image versions without lockfile sync
 
-Every successful push to `dev` of a service repository publishes `:dev` and `:sha-<commit>` images. Its pull request changes
-only `images.lock.dev.json` on `dev`; a run older than the pinned one is refused. The service repositories start the workflow
-themselves only if they have the secret `BOOELUO_DISPATCH_TOKEN` (a token that may run Actions in this repository). Without
-it, use `make sync-digests CHANNEL=dev`, or:
+`booeluo.yaml` is the single declarative source of truth for images and pull policies. Built-in defaults cover both
+`channel: stable` (pinned v0.2.0 + infrastructure digests) and `channel: dev` (GHCR `:dev` service tags + pinned
+infrastructure digests), so no lockfile, `BOOELUO_DISPATCH_TOKEN`, or cross-repository PR is required.
 
-```bash
-gh workflow run update-images-lock.yml --repo sukanemoero/booeluo --ref dev \
-  -f source_repository=sukanemoero/booeluo-core -f source_run_id=<run ID>
-```
+Service repositories publish `<tag>` and `sha-<12>` images to GHCR with OCI provenance labels and a `digests.json`
+artifact independently. To pin an exact release in `booeluo.yaml`, set the component's `image` to the published
+`@sha256:` reference (or pass an optional preset with `--lock-file` / `platform.lock_file`) and run `make sync`.

@@ -20,7 +20,7 @@ COMMANDS = {
     "up": "start everything in dependency order",
     "down": "stop everything; data and keys stay",
     "restart": "down, then up",
-    "validate": "check the configuration and the image lockfile",
+    "validate": "check the configuration",
     "preflight": "list conflicts and what the operator must supply",
     "plan": "show units, images and excluded external instances",
     "pull": "pull every image by digest",
@@ -39,7 +39,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="booeluo-ctl", description="Booeluo on rootless Podman and Quadlet")
     parser.add_argument("--version", action="version", version=f"booeluo-ctl {__version__}")
     parser.add_argument("-c", "--config", default="booeluo.yaml", help="configuration file")
-    parser.add_argument("--lock-file", default=None, help="use another image lockfile")
+    parser.add_argument("--lock-file", default=None, help="optional release preset lockfile")
     sub = parser.add_subparsers(dest="command", required=True)
     for name, text in COMMANDS.items():
         p = sub.add_parser(name, help=text)

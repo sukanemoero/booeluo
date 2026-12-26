@@ -64,6 +64,7 @@ def _git(*args: str, cwd: Path | None = None) -> subprocess.CompletedProcess:
 
 def _locked(cfg: LoadedConfig) -> tuple[str, str]:
     """Return (git_url, commit) matching the resolved security-keycloak image provenance."""
+    from .constants import STABLE_SERVICE_IMAGES
     from .images import load_deployed_resolved_images, load_resolved_state
     for source in (cfg.resolved_images, load_resolved_state(cfg), load_deployed_resolved_images(cfg)):
         res = source.get("security-keycloak")
@@ -71,7 +72,7 @@ def _locked(cfg: LoadedConfig) -> tuple[str, str]:
             repo = res.source_repository
             url = repo if "://" in repo else f"https://github.com/{repo}.git"
             return url, res.source_commit
-    entry = cfg.lock.services["security-keycloak"]
+    entry = cfg.lock.services["security-keycloak"] if cfg.lock is not None else STABLE_SERVICE_IMAGES["security-keycloak"]
     return f"https://github.com/{entry['repository']}.git", entry["commit"]
 
 

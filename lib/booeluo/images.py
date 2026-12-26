@@ -26,12 +26,14 @@ from .constants import (
     BACKEND_CORE_ROLES,
     COMMIT_SHA1_RE,
     COMMIT_SHA256_RE,
+    DEFAULT_INFRA_IMAGES,
     DEV_SERVICE_IMAGES,
     DIGEST_RE,
     IMAGE_REF_RE,
     LOCAL_IMAGE_ID_RE,
     PULL_POLICIES,
     SERVICE_EXPECTED_REPOS,
+    STABLE_SERVICE_IMAGES,
 )
 
 if TYPE_CHECKING:
@@ -274,7 +276,9 @@ def build_image_specs(cfg: "LoadedConfig") -> dict[str, ImageSpec]:
     def default_service_ref(key: str) -> str:
         if channel == "dev":
             return DEV_SERVICE_IMAGES[key]
-        return lock.service_ref(key)
+        if lock is not None:
+            return lock.service_ref(key)
+        return STABLE_SERVICE_IMAGES[key]["reference"]
 
     def add_booeluo(key: str, override_img: str, *policies: str) -> None:
         requested = override_img.strip() if override_img else default_service_ref(key)
@@ -292,7 +296,12 @@ def build_image_specs(cfg: "LoadedConfig") -> dict[str, ImageSpec]:
         )
 
     def add_infra(key: str, lock_key: str, override_img: str, *policies: str) -> None:
-        requested = override_img.strip() if override_img else lock.infra_ref(lock_key)
+        if override_img:
+            requested = override_img.strip()
+        elif lock is not None:
+            requested = lock.infra_ref(lock_key)
+        else:
+            requested = DEFAULT_INFRA_IMAGES[lock_key]
         if not IMAGE_REF_RE.match(requested):
             raise ImageResolutionError(f"invalid image reference for {key}: {requested!r}")
         policy = effective_pull_policy(requested, *policies, plat_policy)
@@ -525,8 +534,12 @@ def _resolve_one(
                 )
             provenance_verified = True
         else:
-            # Backward compatibility: allow missing labels ONLY when resolved digest matches verified images.lock.json.
-            lock_entry = cfg.lock.services.get(spec.lock_key or "")
+            # Backward compatibility: allow missing labels ONLY when resolved digest matches verified preset.
+            lock_entry = (
+                cfg.lock.services.get(spec.lock_key or "")
+                if cfg.lock is not None
+                else STABLE_SERVICE_IMAGES.get(spec.lock_key or "")
+            )
             if (
                 lock_entry
                 and lock_entry.get("status", "verified") == "verified"

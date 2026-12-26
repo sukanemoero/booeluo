@@ -37,10 +37,11 @@ make install CHANNEL=dev
 
 With `CHANNEL=dev` (or on a fresh `dev` branch clone), the generated `booeluo.yaml` sets `platform.channel: dev` and
 `platform.release: dev`. Service images default to the `:dev` GHCR tags published by each service repository with
-`imagePullPolicy: Always`, while infrastructure defaults come from the stable `images.lock.json` preset with
-`imagePullPolicy: IfNotPresent`. During `install`, `pull`, and `sync`, Booeluo resolves every tag to an immutable digest,
+`imagePullPolicy: Always`, while infrastructure defaults use built-in pinned references with
+`imagePullPolicy: IfNotPresent` (every component can also be overridden directly in `booeluo.yaml`).
+During `install`, `pull`, and `sync`, Booeluo resolves every tag to an immutable digest,
 verifies OCI provenance labels and cross-role commit consistency, and persists the exact resolved deployment in
-`<data_dir>/deployment-state.json`. Nothing is built on this host, and no cross-repository dispatch token, lockfile PR,
+`<data_dir>/deployment-state.json`. Nothing is built on this host, and no lockfile, cross-repository dispatch token,
 or GitHub CLI (`gh`) is required.
 
 `CHANNEL` only applies when creating a brand-new `booeluo.yaml`; it never overrides an existing configuration file.

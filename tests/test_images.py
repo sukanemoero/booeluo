@@ -285,6 +285,7 @@ class TestDeclarativeImages(PlatformCase):
 
     def test_stable_preset_backward_compatibility(self):
         cfg = self.load()
+        self.assertIsNone(cfg.lock)  # booeluo.yaml works with ZERO lockfile
         self.assertEqual(cfg.platform["channel"], "stable")
         specs = build_image_specs(cfg)
         self.assertIn("@sha256:", specs["core"].requested)
@@ -292,6 +293,10 @@ class TestDeclarativeImages(PlatformCase):
         self.assertEqual(cfg.resolved_ref("core"), specs["core"].requested)
         cmp = compare_requested_vs_deployed(cfg)
         self.assertEqual(cmp["core"]["status"], "not_deployed")
+        # Explicit lockfile preset remains supported for backward compatibility
+        cfg_with_lock = self.load({"platform": {"lock_file": str(ROOT / "images.lock.json")}})
+        self.assertIsNotNone(cfg_with_lock.lock)
+        self.assertEqual(cfg_with_lock.resolved_ref("core"), specs["core"].requested)
 
 
 if __name__ == "__main__":

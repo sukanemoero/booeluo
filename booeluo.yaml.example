@@ -7,7 +7,8 @@ platform:
   name: booeluo                       # prefix of every unit, container and volume
   domain: booeluo.example.com
   release: v0.2.0
-  channel: stable                     # stable: images.lock.json preset | dev: GHCR :dev defaults
+  channel: stable                     # stable: built-in v0.2.0 defaults | dev: GHCR :dev defaults
+  # lock_file: ""                     # optional release preset lockfile (not required)
   # imagePullPolicy: ""               # optional default: Always | IfNotPresent | Never
   network_name: booeluo-internal
   transport_mode: native_tls          # native_tls | explicit_proxy

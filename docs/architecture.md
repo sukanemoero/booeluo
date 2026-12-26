@@ -61,9 +61,12 @@ With the default 90 days, run it at least every 60 days.
 `booeluo.yaml` uses declarative Kubernetes-inspired image configuration (`image` and `imagePullPolicy`: `Always`,
 `IfNotPresent`, `Never`) per service, Backend role, Core ingestion/ClamAV, Security component, and infrastructure instance.
 
-- `channel: stable` (default) uses `images.lock.json` as its release preset.
-- `channel: dev` uses GHCR `:dev` defaults for Booeluo services (`imagePullPolicy: Always`) and `images.lock.json` for
-  infrastructure defaults (`imagePullPolicy: IfNotPresent`).
+- `channel: stable` (default) uses built-in v0.2.0 pinned defaults (an explicit `platform.lock_file` / `--lock-file` is
+  optional for backward compatibility).
+- `channel: dev` uses GHCR `:dev` defaults for Booeluo services (`imagePullPolicy: Always`) and built-in pinned defaults
+  for infrastructure (`imagePullPolicy: IfNotPresent`).
+- `booeluo.yaml` can override `image` and `imagePullPolicy` for any service, Backend role, Core ingestion/ClamAV,
+  Security component, or infrastructure instance without any lockfile.
 - During `install`, `pull`, and `sync`, the centralized resolver resolves every mutable tag to an immutable `@sha256:`
   digest (or local `sha256:` image ID for `imagePullPolicy: Never`), verifies OCI provenance labels
   (`org.opencontainers.image.source`, `org.opencontainers.image.revision`), enforces cross-role commit consistency across

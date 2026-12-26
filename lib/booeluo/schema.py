@@ -74,7 +74,7 @@ class LoadedConfig:
     source_path: Path
     repo_root: Path
     raw: dict[str, Any]
-    lock: ImageLock
+    lock: ImageLock | None
     paths: ResolvedPaths
     warnings: list[str] = field(default_factory=list)
     ports: dict[int, str] = field(default_factory=dict)  # published host port -> owner
@@ -375,7 +375,7 @@ def load_and_validate_config(
             "domain": "booeluo.local",
             "release": DEFAULT_RELEASE,
             "channel": "stable",
-            "lock_file": "images.lock.json",
+            "lock_file": "",
             "imagePullPolicy": "",
             "autostart": True,
             "network_name": "booeluo-internal",
@@ -1021,15 +1021,16 @@ def load_and_validate_config(
     if frontend["enabled"] and frontend["listen_mode"] == "https":
         _claim(frontend["listen_port"], "frontend")
 
-    # Load stable release preset lockfile (infrastructure defaults + stable service presets).
-    # For `channel: dev`, Booeluo service defaults come from DEV_SERVICE_IMAGES without needing
-    # a pre-generated images.lock.dev.json manifest.
-    lock_rel = lock_override or Path(platform["lock_file"])
-    lock_path = lock_rel if lock_rel.is_absolute() else (repo_root / lock_rel)
-    lock = load_lockfile(lock_path, allow_pending=allow_pending_digests)
-
-    if platform["channel"] == "stable" and platform["release"] != lock.release:
-        warnings.append(f"platform.release is {platform['release']} but {lock_path.name} pins {lock.release}")
+    # Optional release preset lockfile: only loaded when explicitly specified via
+    # --lock-file or platform.lock_file. By default booeluo.yaml + built-in defaults
+    # are completely self-sufficient with no lockfile required.
+    lock: ImageLock | None = None
+    if lock_override is not None or str(platform["lock_file"]).strip():
+        lock_rel = lock_override or Path(str(platform["lock_file"]).strip())
+        lock_path = lock_rel if lock_rel.is_absolute() else (repo_root / lock_rel)
+        lock = load_lockfile(lock_path, allow_pending=allow_pending_digests)
+        if platform["channel"] == "stable" and platform["release"] != lock.release:
+            warnings.append(f"platform.release is {platform['release']} but {lock_path.name} pins {lock.release}")
 
     try:
         refs: dict[str, Path] = {}
