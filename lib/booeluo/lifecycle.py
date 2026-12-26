@@ -548,8 +548,15 @@ def doctor(cfg: LoadedConfig) -> dict[str, Any]:
     drift = [f"{k}: requested {v['requested']} ({v['pull_policy']}), deployed {v['deployed_reference']}"
              for k, v in image_plan.items() if v["status"] == "changed"]
     add("image_drift", not drift, "; ".join(drift) or "requested images match deployed state", advisory=True)
+    def _image_present_locally(img: Any) -> bool:
+        if subprocess.run(["podman", "image", "exists", img.resolved_reference], check=False).returncode == 0:
+            return True
+        if img.image_id:
+            return subprocess.run(["podman", "image", "exists", img.image_id], check=False).returncode == 0
+        return False
+
     missing_local = [f"{k}: {img.resolved_reference}" for k, img in sorted(deployed_images.items())
-                     if subprocess.run(["podman", "image", "exists", img.resolved_reference], check=False).returncode != 0]
+                     if not _image_present_locally(img)]
     add("deployed_images_present", not missing_local,
         f"missing locally: {', '.join(missing_local)}; run `make pull` or `make sync`" if missing_local else "all deployed images present locally",
         advisory=not deployed_images)

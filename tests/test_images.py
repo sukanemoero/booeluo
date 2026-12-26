@@ -298,6 +298,48 @@ class TestDeclarativeImages(PlatformCase):
         self.assertIsNotNone(cfg_with_lock.lock)
         self.assertEqual(cfg_with_lock.resolved_ref("core"), specs["core"].requested)
 
+    def test_apply_saves_deployment_state_before_doctor(self):
+        from unittest import mock
+
+        cfg = self.load({
+            "platform": {"channel": "dev", "release": "dev"},
+            "pki": {"provider": "external"},
+            "services": {
+                "security": {"mode": "external", "ca_file": str(self.tmp / "ca.crt"), "keycloak_url": "https://kc.example.test", "openbao_url": "https://bao.example.test"},
+                "core": {"direct_ingestion": False},
+                "frontend": {"enabled": False},
+                "backend": {"enabled": False},
+            },
+            "ingress": {"mode": "disabled"},
+        })
+        events: list[str] = []
+
+        def fake_save(*_args, **_kwargs):
+            events.append("save_deployment_state")
+            return deployment_state_path(cfg)
+
+        def fake_doctor(_cfg):
+            events.append("doctor")
+            return {"ok": True, "checks": []}
+
+        with mock.patch.object(operate, "_state", return_value={"images": {}, "origin": cfg.frontend_origin}), \
+             mock.patch.object(operate, "conflicts", return_value=[]), \
+             mock.patch.object(operate, "_prepare"), \
+             mock.patch.object(operate, "changes", return_value=[]), \
+             mock.patch.object(operate, "autostart"), \
+             mock.patch.object(operate, "save_deployment_state", side_effect=fake_save), \
+             mock.patch.object(lifecycle, "preflight", return_value=[]), \
+             mock.patch.object(lifecycle, "pull_images", return_value={}), \
+             mock.patch.object(lifecycle, "render_all"), \
+             mock.patch.object(lifecycle, "install_quadlets"), \
+             mock.patch.object(lifecycle, "provision"), \
+             mock.patch.object(lifecycle, "migrate"), \
+             mock.patch.object(lifecycle, "up"), \
+             mock.patch.object(lifecycle, "doctor", side_effect=fake_doctor):
+            operate.apply(cfg, first=False)
+
+        self.assertEqual(events, ["save_deployment_state", "doctor"])
+
 
 if __name__ == "__main__":
     unittest.main()

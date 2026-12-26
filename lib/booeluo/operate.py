@@ -263,15 +263,15 @@ def apply(cfg: LoadedConfig, *, first: bool) -> None:
                 "resolve the failure and re-run `make install` or `make up`"
             )
     autostart(cfg)
-    report = lifecycle.doctor(cfg)
-    if not report["ok"]:
-        raise RuntimeError("doctor found problems:\n" + "\n".join(f"  - {c['check']}: {c['detail']}" for c in report["checks"] if not c["ok"]))
     save_deployment_state(
         cfg,
         resolved,
         postgres_versions=now["postgres"],
         origin=now["origin"],
     )
+    report = lifecycle.doctor(cfg)
+    if not report["ok"]:
+        raise RuntimeError("doctor found problems:\n" + "\n".join(f"  - {c['check']}: {c['detail']}" for c in report["checks"] if not c["ok"]))
     # After an address change nobody can log in until this is done, so it comes last and stands out.
     if manual and before.get("origin", now["origin"]) != now["origin"]:
         print("\nACTION NEEDED: " + "\n  ".join(manual))
