@@ -53,6 +53,14 @@ installation, and keep home and passphrase on tmpfs. You then have to supply the
 | `gpg_recipient` | Full fingerprint of a key that can encrypt |
 | `gpg_passphrase_file` | File on tmpfs, mode 0600; omit it for a key without passphrase |
 
+## Integrated application plane defaults
+
+Fresh integrated installs enable Core direct upload scanning (`services.core.direct_ingestion: true`) and allow
+`worker-vision` to start idle without a static `providers:` overlay file. Client synchronization uses the scoped
+`booeluo-realm-sync` service account when `<secrets_dir>/keycloak-realm-sync-client.secret` is present, and AI
+providers (Connections, Models, Profiles, credentials, TLS, and ACLs) are managed dynamically from the **AI Providers**
+workspace in the Frontend sidebar without requiring `services.frontend.web_admin_writes`.
+
 ## Choose how browsers connect
 
 The file that `make install` creates uses local HTTPS. `booeluo.yaml.example` itself uses plain HTTP on

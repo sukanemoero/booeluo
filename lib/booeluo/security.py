@@ -241,6 +241,10 @@ def _realm(cfg: LoadedConfig, source: Path) -> str:
             frontend["webOrigins"] = [origin]
             frontend["attributes"]["post.logout.redirect.uris"] = f"{origin}/posts"
             frontend["secret"] = read_secret(cfg, "frontend-oidc-client-secret")
+        if "booeluo-realm-sync" in clients:
+            realm_sync_secret = cfg.paths.secrets_dir / "keycloak-realm-sync-client.secret"
+            if realm_sync_secret.is_file():
+                clients["booeluo-realm-sync"]["secret"] = read_secret(cfg, "keycloak-realm-sync-client.secret")
     except KeyError as exc:
         raise SecurityError(f"client or attribute {exc} is not in {source}; check the services.*.oidc_client_id settings") from None
     return json.dumps(realm, indent=1) + "\n"
@@ -311,12 +315,22 @@ def stage_security(s: Stage) -> None:
 
     s.pair("security/operator", "security/client/operator.crt", "security/client/operator.key")
     s.put("security/client/ca.crt", s.ca)
-    s.put("security/client/workloads.json", json.dumps({"workloads": [{
-        "name": "backend-provider-reader",
-        "uri_san": cfg.services["backend"]["delegation_required_spiffe_san"],
-        "ca_file": str(root / "client/ca.crt"),
-        "secret_paths": list(sec["provider_secret_paths"]),
-    }]}, indent=1) + "\n")
+    s.put("security/client/workloads.json", json.dumps({"workloads": [
+        {
+            "name": "backend-provider-reader",
+            "uri_san": cfg.services["backend"]["delegation_required_spiffe_san"],
+            "ca_file": str(root / "client/ca.crt"),
+            "access": "read",
+            "secret_paths": list(sec["provider_secret_paths"]),
+        },
+        {
+            "name": "backend-credential-writer",
+            "uri_san": cfg.services["backend"]["delegation_required_spiffe_san"],
+            "ca_file": str(root / "client/ca.crt"),
+            "access": "write_only",
+            "secret_paths": list(sec["provider_secret_paths"]),
+        },
+    ]}, indent=1) + "\n")
 
     home, fingerprint, passphrase = _gpg_paths(cfg)
     exported = subprocess.run(["gpg", "--homedir", str(home), "--batch", "--no-tty", "--export", fingerprint],

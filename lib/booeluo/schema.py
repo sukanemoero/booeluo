@@ -619,7 +619,7 @@ def load_and_validate_config(
             "openbao_url": "https://127.0.0.1:18200",
             "openbao_internal_url": "",
             "openbao_kv_mount": "kv",
-            "provider_secret_paths": ["providers/default"],
+            "provider_secret_paths": ["providers/+"],
             "ca_file": "",
             "gpg_home": "",
             "gpg_recipient": "",
@@ -684,7 +684,7 @@ def load_and_validate_config(
             "public_host": "127.0.0.1",
             "allowed_hosts": ["127.0.0.1", "localhost"],
             "media_mount_mode": "ro",
-            "direct_ingestion": False,
+            "direct_ingestion": True,
             "max_upload_bytes": 16777216,
             "clamav_signatures_dir": "",
             "oidc_client_id": "core-browser",
@@ -798,8 +798,6 @@ def load_and_validate_config(
             for w in backend["workers"]:
                 if w in WORKERS_NEEDING_BOORU:
                     raise ConfigError(f"{w} needs a booru: section; put it in services.backend.overlay_file")
-                if w == "worker-vision":
-                    raise ConfigError("worker-vision needs a providers: section; put it in services.backend.overlay_file")
 
     frontend = _section(
         "services.frontend",
@@ -811,7 +809,9 @@ def load_and_validate_config(
             "oidc_core_audience": "core-api",
             "oidc_core_scopes": [
                 "openid", "core-api-audience", "core.library.read", "core.library.write",
-                "core.favorites.write", "core.registry.read", "core.registry.use", "core.uploads.write",
+                "core.favorites.write", "core.registry.read", "core.registry.use",
+                "core.registry.write", "core.uploads.write", "core.execution.delegate",
+                "core.accounts.admin",
             ],
             "oidc_backend_audience": "backend-api",
             "oidc_backend_scopes": [

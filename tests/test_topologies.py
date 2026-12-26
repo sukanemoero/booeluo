@@ -165,8 +165,13 @@ class TestTopologies(PlatformCase):
         self.assertIn("/core/app/scan:/run/worker:rw,z", files["booeluo-core-scan.container"])
 
     def test_workers_need_their_overlay(self):
+        # Integrated mode allows worker-vision to start idle without a static overlay.
+        self.assertIn("booeluo-backend-worker-vision.container",
+                      self.render({"services": {"backend": {"workers": ["worker-vision"]}}}))
+        # Legacy booru workers still require an explicit overlay_file.
+        legacy = {"services": {"backend": {"workers": ["worker-ingestion"]}}}
+        self.rejected("overlay_file", legacy)
         workers = {"services": {"backend": {"workers": ["worker-vision"]}}}
-        self.rejected("overlay_file", workers)
         overlay = self.tmp / "overlay.yaml"
         overlay.write_text("providers:\n  main:\n    kind: test\n", encoding="utf-8")
         workers["services"]["backend"]["overlay_file"] = str(overlay)

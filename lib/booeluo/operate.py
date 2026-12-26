@@ -250,21 +250,37 @@ def sync_keycloak(cfg: LoadedConfig) -> list[str]:
             body = answer.read()
             return json.loads(body) if body else None
 
-    try:
-        token = call("/realms/master/protocol/openid-connect/token", urllib.parse.urlencode({
-            "grant_type": "password", "client_id": "admin-cli", "username": "bootstrap-admin",
-            "password": read_secret(cfg, "keycloak-bootstrap-admin.password")}).encode())["access_token"]
-    except urllib.error.HTTPError as exc:
-        if exc.code not in (400, 401):
-            raise RuntimeError(f"Keycloak administration answered {exc.code}") from None
-        lines = [f"bootstrap-admin is gone, so set these fields yourself at {base}/admin (realm {sec['keycloak_realm']}):"]
-        for name in clients:
-            client = wanted[name]
-            lines += [f"client {name}: Valid redirect URIs = {' '.join(client['redirectUris'])}",
-                      f"client {name}: Valid post logout redirect URIs = {client['attributes']['post.logout.redirect.uris']}"]
-            if client.get("webOrigins"):
-                lines.append(f"client {name}: Web origins = {' '.join(client['webOrigins'])}")
-        return lines
+    token = None
+    realm_sync_secret_path = cfg.paths.secrets_dir / "keycloak-realm-sync-client.secret"
+    if realm_sync_secret_path.is_file():
+        try:
+            token = call(
+                f"/realms/{sec['keycloak_realm']}/protocol/openid-connect/token",
+                urllib.parse.urlencode({
+                    "grant_type": "client_credentials",
+                    "client_id": "booeluo-realm-sync",
+                    "client_secret": read_secret(cfg, "keycloak-realm-sync-client.secret"),
+                }).encode(),
+            )["access_token"]
+        except urllib.error.HTTPError as exc:
+            if exc.code not in (400, 401):
+                raise RuntimeError(f"Keycloak realm sync answered {exc.code}") from None
+    if token is None:
+        try:
+            token = call("/realms/master/protocol/openid-connect/token", urllib.parse.urlencode({
+                "grant_type": "password", "client_id": "admin-cli", "username": "bootstrap-admin",
+                "password": read_secret(cfg, "keycloak-bootstrap-admin.password")}).encode())["access_token"]
+        except urllib.error.HTTPError as exc:
+            if exc.code not in (400, 401):
+                raise RuntimeError(f"Keycloak administration answered {exc.code}") from None
+            lines = [f"bootstrap-admin is gone, so set these fields yourself at {base}/admin (realm {sec['keycloak_realm']}):"]
+            for name in clients:
+                client = wanted[name]
+                lines += [f"client {name}: Valid redirect URIs = {' '.join(client['redirectUris'])}",
+                          f"client {name}: Valid post logout redirect URIs = {client['attributes']['post.logout.redirect.uris']}"]
+                if client.get("webOrigins"):
+                    lines.append(f"client {name}: Web origins = {' '.join(client['webOrigins'])}")
+            return lines
     auth = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
     root = f"/admin/realms/{sec['keycloak_realm']}/clients"
     for name in clients:
