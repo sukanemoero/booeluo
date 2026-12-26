@@ -310,7 +310,7 @@ def bootstrap_application(
         return state
 
     install_id = existing.get("installation_id") or f"inst-{cfg.platform['name']}-{subject[:8]}"
-    core_container = f"systemd-{cfg.platform['name']}-core-app"
+    core_container = f"{cfg.platform['name']}-core-app"
     core_proc = run(
         [
             "podman", "exec",

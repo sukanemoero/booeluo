@@ -209,6 +209,7 @@ class TestBootstrapApplication(OperateCase):
         first = operate.bootstrap_application(cfg, run=fake_run)
         self.assertEqual(first["state"], "active")
         self.assertEqual(len(calls), 2)
+        self.assertIn("booeluo-core-app", calls[1])  # the ContainerName of the rendered unit
         # Repeat run must NOT re-invoke Keycloak or Core!
         second = operate.bootstrap_application(cfg, run=fake_run)
         self.assertEqual(second["state"], "active")
