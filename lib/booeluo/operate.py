@@ -267,6 +267,11 @@ def _load_bootstrap_state(cfg: LoadedConfig) -> dict[str, Any]:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+def _show_failure(proc: Any) -> None:
+    for line in (proc.stderr or "").strip().splitlines()[:5]:
+        print(f"  {line}", file=sys.stderr)
+
+
 def bootstrap_application(
     cfg: LoadedConfig,
     *,
@@ -298,6 +303,7 @@ def bootstrap_application(
         env=sec_env,
     )
     if kc_proc.returncode != 0:
+        _show_failure(kc_proc)
         state = {"state": "failed", "step": "keycloak_provision_admin"}
         write_file(bootstrap_state_path(cfg), json.dumps(state, indent=2) + "\n")
         return state
@@ -323,11 +329,13 @@ def bootstrap_application(
             "-e", f"CORE_VERIFIED_ISSUER={cfg.issuer}",
             "-e", f"CORE_VERIFIED_SUBJECT={subject}",
             core_container,
+            "/app/script/core/runtime",  # `podman exec` skips the entrypoint, which sets the database connection
             "bundle", "exec", "rails", "core:account:provision_admin",
         ],
         check=False,
     )
     if core_proc.returncode != 0:
+        _show_failure(core_proc)
         state = {
             "state": "failed",
             "step": "core_provision_admin",
