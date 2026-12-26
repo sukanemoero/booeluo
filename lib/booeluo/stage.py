@@ -106,6 +106,7 @@ def _backend(s: Stage) -> None:
     bound = [be["nats_instance"], *(b["instance"] for b in be["extra_nats_bindings"].values())]
     s.put("backend/tls/nats-ca.crt", b"".join(dict.fromkeys(s.ca_for(s.cfg.nats_instances[n]) for n in bound)))
     s.pair("backend/workload", "backend/tls/workload.crt", "backend/tls/workload.key")
+    s.pair("backend/credential-writer", "backend/api-writer/workload.crt", "backend/api-writer/workload.key")
     s.pair("backend/api-server", "backend/api/server.crt", "backend/api/server.key")
     # The coordinator and outbox never need the overlay's provider and booru keys.
     s.mkdir("backend/secrets")

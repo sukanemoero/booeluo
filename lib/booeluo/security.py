@@ -315,6 +315,7 @@ def stage_security(s: Stage) -> None:
 
     s.pair("security/operator", "security/client/operator.crt", "security/client/operator.key")
     s.put("security/client/ca.crt", s.ca)
+    writer_san = f"spiffe://{cfg.pki['spiffe_trust_domain']}/workload/backend-writer"
     s.put("security/client/workloads.json", json.dumps({"workloads": [
         {
             "name": "backend-provider-reader",
@@ -325,7 +326,7 @@ def stage_security(s: Stage) -> None:
         },
         {
             "name": "backend-credential-writer",
-            "uri_san": cfg.services["backend"]["delegation_required_spiffe_san"],
+            "uri_san": writer_san,
             "ca_file": str(root / "client/ca.crt"),
             "access": "write_only",
             "secret_paths": list(sec["provider_secret_paths"]),

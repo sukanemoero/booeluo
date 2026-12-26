@@ -220,8 +220,15 @@ def apply(cfg: LoadedConfig, *, first: bool) -> None:
     lifecycle.migrate(cfg)
     lifecycle.up(cfg)
     manual = sync_keycloak(cfg) if cfg.delegated_security and cfg.services["frontend"]["enabled"] else []
+    bootstrap_result: dict[str, Any] = {}
     if cfg.delegated_security and cfg.services["core"]["enabled"]:
-        bootstrap_application(cfg)
+        bootstrap_result = bootstrap_application(cfg)
+        if bootstrap_result.get("state") not in ("active", "already_active"):
+            reason = bootstrap_result.get("step") or bootstrap_result.get("reason") or "unknown"
+            raise RuntimeError(
+                f"application bootstrap did not complete (state={bootstrap_result.get('state')}, reason={reason}); "
+                "resolve the failure and re-run `make install` or `make up`"
+            )
     autostart(cfg)
     report = lifecycle.doctor(cfg)
     if not report["ok"]:

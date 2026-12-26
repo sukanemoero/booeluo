@@ -88,6 +88,9 @@ def required_leaves(cfg: LoadedConfig) -> list[Leaf]:
         server("backend/api-server", be["alias"])
         # Keycloak compares the whole subject with "CN=<client id>", so there is no O=.
         out.append(Leaf("backend/workload", be["delegation_client_id"], uris=(be["delegation_required_spiffe_san"],)))
+        # Separate OpenBao cert-auth identity for API credential writer vs worker reader (C04).
+        writer_san = f"spiffe://{cfg.pki['spiffe_trust_domain']}/workload/backend-writer"
+        out.append(Leaf("backend/credential-writer", "backend-credential-writer", uris=(writer_san,)))
         if cfg.pg_instances[be["postgres_instance"]]["auth_mode"] == "cert":
             out += [Leaf("backend/db-migrator", be["migrator_user"], org), Leaf("backend/db-runtime", be["runtime_user"], org)]
     if svc["core"]["enabled"]:

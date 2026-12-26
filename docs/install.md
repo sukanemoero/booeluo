@@ -29,8 +29,15 @@ missing. `make preflight` runs only this check. Repeating `make install` keeps a
 
 ## 2. Create the first user
 
-Import the printed CA file into the browser. Open the printed *Users* address and sign in as `bootstrap-admin`. Create
-your own administrator, then delete `bootstrap-admin`. Create platform users in the realm `booeluo`.
+Import the printed CA file into the browser. During installation, Booeluo provisions the initial application-realm administrator (`admin`) in Keycloak (marked as bootstrap-managed) and links it to a native Core admin account. Read its generated temporary password from `secrets/initial-admin.password` (mode `0600`; never printed to logs):
+
+```bash
+cat "$DATA_DIR/secrets/initial-admin.password"
+```
+
+Open the printed Frontend origin in your browser, sign in as `admin` with the temporary password, and complete the required password change immediately. Remove the temporary password file once password and MFA are configured. If bootstrap stops partway through, `make install` fails explicitly; re-run `make install` or `make up` after fixing the cause to reconcile missing role mappings without resetting passwords or adopting an unrelated same-name user.
+
+For low-level realm administration only, you can open the printed *Users* address as `bootstrap-admin` (it is not an application user account). Create additional platform users in the realm `booeluo`.
 
 ## 3. Change something
 

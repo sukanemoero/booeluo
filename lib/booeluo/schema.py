@@ -166,6 +166,7 @@ class LoadedConfig:
                 self.pg_instances[backend["postgres_instance"]]["mode"] == "external"
                 or any(self.nats_instances[n]["mode"] == "external" for n in nats)
                 or bool(backend["overlay_file"])
+                or "worker-vision" in backend["workers"]
             )
         return False
 
@@ -755,7 +756,7 @@ def load_and_validate_config(
             "delegation_required_spiffe_san": f"spiffe://{pki['spiffe_trust_domain']}/workload/backend",
             "openbao_kv_prefix": "providers",
             "openbao_secret_key": "api_key",
-            "workers": ["worker-embedding"],
+            "workers": ["worker-embedding", "worker-vision"],
             "overlay_file": "",
         },
         svc_raw.get("backend"),

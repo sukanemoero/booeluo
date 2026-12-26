@@ -101,7 +101,15 @@ class TestSync(OperateCase):
         lifecycle.render_all(cfg)
         self.assertEqual(operate.changes(cfg), [])
         changed = self.load({"services": {"backend": {"workers": [], "rate_limit_rpm": 5}}})
-        self.assertEqual(operate.changes(changed), ["- quadlet/booeluo-backend-worker-embedding.container", "~ configs/backend/booeluo.yaml", "~ configs/backend/migrate.yaml"])
+        self.assertEqual(
+            operate.changes(changed),
+            [
+                "- quadlet/booeluo-backend-worker-embedding.container",
+                "~ configs/backend/api.yaml",
+                "~ configs/backend/booeluo.yaml",
+                "~ configs/backend/migrate.yaml",
+            ],
+        )
         self.assertEqual(operate.changes(cfg), [])
 
 
