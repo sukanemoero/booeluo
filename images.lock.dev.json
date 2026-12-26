@@ -136,13 +136,13 @@
     },
     "frontend": {
       "repository": "sukanemoero/booeluo-frontend",
-      "commit": "97461c75ce0fdcbc4e29517969f489a23cda75ba5fe798399d4e40f096a8dc2a",
+      "commit": "7134e671a717cc68c385c537325dfbd5d167dccf9e43c0e2635928e1fdfb70fe",
       "image": "ghcr.io/sukanemoero/booeluo-frontend-frontend",
-      "tag": "v0.1.0-dev.1",
-      "digest": null,
-      "reference": null,
-      "source_run_id": "51372740816",
-      "status": "pending_sync"
+      "tag": "dev",
+      "digest": "sha256:65a592178e872c45408df1e3322a7bd8d3664ed478b3eef24564c5815ef826d8",
+      "reference": "ghcr.io/sukanemoero/booeluo-frontend-frontend:dev@sha256:65a592178e872c45408df1e3322a7bd8d3664ed478b3eef24564c5815ef826d8",
+      "source_run_id": "51985689435",
+      "status": "verified"
     }
   },
   "infrastructure": {
