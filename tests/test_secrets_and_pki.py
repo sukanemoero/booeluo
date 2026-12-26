@@ -32,7 +32,8 @@ class TestSecrets(PlatformCase):
         paths = ensure_secrets(cfg, volume_exists=fresh)
         self.assertEqual(
             {"pg-processing.password", "pg-processing-migrator.password", "core_session_key", "jetstream.key",
-             "keycloak-truststore.password", "keycloak-bootstrap-admin.password", "frontend-oidc-client-secret"}, set(paths))
+             "keycloak-truststore.password", "keycloak-bootstrap-admin.password",
+             "keycloak-realm-sync-client.secret", "frontend-oidc-client-secret"}, set(paths))
         self.assertEqual(cfg.paths.secrets_dir.stat().st_mode & 0o777, 0o700)
         before = {n: p.read_bytes() for n, p in paths.items()}
         self.assertTrue(all(p.stat().st_mode & 0o777 == 0o600 for p in paths.values()))

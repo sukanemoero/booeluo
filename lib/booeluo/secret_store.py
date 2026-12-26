@@ -87,6 +87,7 @@ def durable_secrets(cfg: LoadedConfig) -> dict[str, DurableSecret]:
         volume = cfg.security_db_volume()
         add("keycloak-truststore.password", 24, "Keycloak client-CA truststore")
         add("keycloak-bootstrap-admin.password", 24, "temporary Keycloak administrator", volume=volume)
+        add("keycloak-realm-sync-client.secret", 32, "booeluo-realm-sync OIDC service account secret", volume=volume)
     if cfg.services["frontend"]["enabled"]:
         # Keycloak imports the realm, and with it this secret, only once.
         add("frontend-oidc-client-secret", 32, "OIDC client frontend-gateway",

@@ -220,6 +220,8 @@ def apply(cfg: LoadedConfig, *, first: bool) -> None:
     lifecycle.migrate(cfg)
     lifecycle.up(cfg)
     manual = sync_keycloak(cfg) if cfg.delegated_security and cfg.services["frontend"]["enabled"] else []
+    if cfg.delegated_security and cfg.services["core"]["enabled"]:
+        bootstrap_application(cfg)
     autostart(cfg)
     report = lifecycle.doctor(cfg)
     if not report["ok"]:
@@ -231,6 +233,101 @@ def apply(cfg: LoadedConfig, *, first: bool) -> None:
 
 
 # --- Keycloak -----------------------------------------------------------------------------
+
+
+def bootstrap_state_path(cfg: LoadedConfig) -> Path:
+    return cfg.paths.data_dir / "bootstrap-state.json"
+
+
+def _load_bootstrap_state(cfg: LoadedConfig) -> dict[str, Any]:
+    path = bootstrap_state_path(cfg)
+    if not path.is_file():
+        return {}
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def bootstrap_application(
+    cfg: LoadedConfig,
+    *,
+    run: Any = _default_run,
+    username: str = "admin",
+) -> dict[str, Any]:
+    """Idempotently provision the initial app-realm admin in Keycloak and bind it in Core.
+
+    Never resets passwords, MFA, ACLs, or suspended accounts once state == 'active'.
+    """
+    existing = _load_bootstrap_state(cfg)
+    if existing.get("state") == "active":
+        return existing
+
+    realm_sync_secret = cfg.paths.secrets_dir / "keycloak-realm-sync-client.secret"
+    if not realm_sync_secret.is_file():
+        return {"state": "pending", "reason": "keycloak-realm-sync-client.secret missing"}
+
+    sec_env = os.environ.copy()
+    sec_env["SECURITY_CONFIG"] = str(security.config_path(cfg))
+    pw_file = cfg.paths.secrets_dir / "initial-admin.password"
+    sec_ctl = security.repo_dir(cfg) / "scripts/securityctl.py"
+    kc_proc = run(
+        [sys.executable, "-B", str(sec_ctl), "provision-admin",
+         "--username", username,
+         "--password-file", str(pw_file),
+         "--client-secret-file", str(realm_sync_secret)],
+        check=False,
+        env=sec_env,
+    )
+    if kc_proc.returncode != 0:
+        state = {"state": "failed", "step": "keycloak_provision_admin"}
+        write_file(bootstrap_state_path(cfg), json.dumps(state, indent=2) + "\n")
+        return state
+
+    kc_result = json.loads(kc_proc.stdout.strip() or "{}")
+    subject = str(kc_result.get("subject", "")).strip()
+    if not subject:
+        state = {"state": "failed", "step": "keycloak_subject_missing"}
+        write_file(bootstrap_state_path(cfg), json.dumps(state, indent=2) + "\n")
+        return state
+
+    install_id = existing.get("installation_id") or f"inst-{cfg.platform['name']}-{subject[:8]}"
+    core_container = f"systemd-{cfg.platform['name']}-core-app"
+    core_proc = run(
+        [
+            "podman", "exec",
+            "-e", "CORE_ACCOUNT_OPERATOR=enabled",
+            "-e", f"CORE_ACCOUNT_OPERATOR_ROLE={cfg.services['core']['runtime_user']}",
+            "-e", "CORE_ACCOUNT_OPERATOR_REF=booeluo-bootstrap",
+            "-e", f"CORE_ACCOUNT_EVIDENCE_REF={install_id}",
+            "-e", f"CORE_INSTALLATION_ID={install_id}",
+            "-e", f"CORE_NATIVE_NAME={username}",
+            "-e", f"CORE_VERIFIED_ISSUER={cfg.issuer}",
+            "-e", f"CORE_VERIFIED_SUBJECT={subject}",
+            core_container,
+            "bundle", "exec", "rails", "core:account:provision_admin",
+        ],
+        check=False,
+    )
+    if core_proc.returncode != 0:
+        state = {
+            "state": "failed",
+            "step": "core_provision_admin",
+            "installation_id": install_id,
+            "admin_username": username,
+            "admin_subject": subject,
+        }
+        write_file(bootstrap_state_path(cfg), json.dumps(state, indent=2) + "\n")
+        return state
+
+    state = {
+        "state": "active",
+        "installation_id": install_id,
+        "admin_username": username,
+        "admin_subject": subject,
+        "admin_issuer": cfg.issuer,
+        "created_in_keycloak": bool(kc_result.get("created")),
+    }
+    write_file(bootstrap_state_path(cfg), json.dumps(state, indent=2) + "\n")
+    _say(f"bootstrapped initial application admin '{username}'")
+    return state
 
 
 def sync_keycloak(cfg: LoadedConfig) -> list[str]:
@@ -414,8 +511,13 @@ def welcome(cfg: LoadedConfig) -> str:
     if cfg.services["frontend"]["enabled"]:
         lines.append(f"Open:         {cfg.frontend_origin}")
     if cfg.delegated_security:
-        lines += [f"Users:        {sec['keycloak_url']}/admin  (user bootstrap-admin)",
-                  f"  password:   {cfg.paths.secrets_dir / 'keycloak-bootstrap-admin.password'}"]
+        bs = _load_bootstrap_state(cfg)
+        if bs.get("state") == "active":
+            lines += [f"App admin:    {bs.get('admin_username', 'admin')}  (realm {sec['keycloak_realm']})",
+                      f"  password:   {cfg.paths.secrets_dir / 'initial-admin.password'} (change on first login)"]
+        else:
+            lines += [f"Users:        {sec['keycloak_url']}/admin  (user bootstrap-admin)",
+                      f"  password:   {cfg.paths.secrets_dir / 'keycloak-bootstrap-admin.password'}"]
     if cfg.pki["provider"] != "external":
         lines.append(f"Browser CA:   import {cfg.paths.pki_dir / 'ca.crt'}")
     keys = [str(cfg.paths.secrets_dir), str(cfg.paths.pki_dir)]

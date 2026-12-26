@@ -165,5 +165,31 @@ class TestManagedGpg(PlatformCase):
         self.assertTrue(secret.returncode == 0 and secret.stdout)
 
 
+class TestBootstrapApplication(OperateCase):
+    def test_bootstrap_idempotent_after_active(self):
+        cfg = self.load()
+        secret_path = cfg.paths.secrets_dir / "keycloak-realm-sync-client.secret"
+        secret_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        secret_path.write_text("dummy-sync-secret\n", encoding="utf-8")
+        secret_path.chmod(0o600)
+        calls = []
+
+        def fake_run(argv, **kwargs):
+            calls.append(list(argv))
+            if "provision-admin" in argv:
+                return subprocess.CompletedProcess(argv, 0, stdout='{"subject":"11111111-2222-3333-4444-555555555555","created":true}\n', stderr="")
+            if "core:account:provision_admin" in argv:
+                return subprocess.CompletedProcess(argv, 0, stdout="user_id=1 state=active\n", stderr="")
+            raise AssertionError(f"unexpected command: {argv}")
+
+        first = operate.bootstrap_application(cfg, run=fake_run)
+        self.assertEqual(first["state"], "active")
+        self.assertEqual(len(calls), 2)
+        # Repeat run must NOT re-invoke Keycloak or Core!
+        second = operate.bootstrap_application(cfg, run=fake_run)
+        self.assertEqual(second["state"], "active")
+        self.assertEqual(len(calls), 2)
+
+
 if __name__ == "__main__":
     unittest.main()
