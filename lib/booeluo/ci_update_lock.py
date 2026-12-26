@@ -48,7 +48,14 @@ def update_lock_from_manifest(
     if not isinstance(images, list) or not images:
         raise UpdateLockError("digests.json contains no images")
 
-    # One entry per image, preferring a version tag over latest and sha-*
+    # One entry per image, preferring a version tag over dev, and dev over sha-*
+    def _tag_rank(t: str) -> int:
+        if VERSION_TAG_RE.match(t):
+            return 3
+        if t == "dev":
+            return 2
+        return 1
+
     by_image: dict[str, dict[str, str]] = {}
     for entry in images:
         if not isinstance(entry, dict):
@@ -64,7 +71,7 @@ def update_lock_from_manifest(
         expected_ref = f"{img}:{tag}@{digest}"
         if ref != expected_ref:
             raise UpdateLockError(f"reference {ref!r} does not match canonical {expected_ref!r}")
-        if img not in by_image or (VERSION_TAG_RE.match(tag) and not VERSION_TAG_RE.match(by_image[img]["tag"])):
+        if img not in by_image or _tag_rank(tag) > _tag_rank(by_image[img]["tag"]):
             by_image[img] = {"image": img, "tag": tag, "digest": digest, "reference": ref}
 
     # Fail-closed channel separation: never write dev/prerelease tags into stable lockfile
@@ -75,6 +82,7 @@ def update_lock_from_manifest(
         if channel == "stable" and is_dev_tag:
             raise UpdateLockError(f"refusing to write non-stable tag {meta['tag']!r} into stable lockfile {lock_path}")
 
+    incoming_run_id = int(source_run_id) if source_run_id and str(source_run_id).isdigit() else None
     updated_keys: list[str] = []
     for key, svc in lock.get("services", {}).items():
         if svc.get("repository") != repo:
@@ -82,6 +90,13 @@ def update_lock_from_manifest(
         img_name = svc.get("image")
         if img_name not in by_image:
             continue
+        if incoming_run_id is not None and svc.get("status") == "verified":
+            prev_raw = str(svc.get("source_run_id", ""))
+            if prev_raw.isdigit() and incoming_run_id < int(prev_raw):
+                raise UpdateLockError(
+                    f"refusing stale run {incoming_run_id} for {key}: "
+                    f"existing verified pin is from newer run {prev_raw}"
+                )
         chosen = by_image[img_name]
         svc["commit"] = commit
         svc["tag"] = chosen["tag"]

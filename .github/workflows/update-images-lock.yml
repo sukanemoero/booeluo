@@ -48,16 +48,28 @@ jobs:
         id: update
         run: |
           set -euo pipefail
-          # Only a release run counts. It dispatches us before it ends, so its conclusion may still be empty.
+          # Accept successful (or still-finishing dispatching) release runs and dev branch runs.
           RUN="$(gh api "repos/$SOURCE_REPOSITORY/actions/runs/$SOURCE_RUN_ID")"
-          jq -e '.event == "push" and (.conclusion == null or .conclusion == "success")
-            and (.head_branch | test("^v[0-9]+\\.[0-9]+\\.[0-9]+"))' <<<"$RUN" >/dev/null || {
-            echo "::error::Run $SOURCE_RUN_ID is not a successful release run"; exit 1; }
+          if jq -e '.event == "push" and (.conclusion == null or .conclusion == "success")
+            and (.head_branch | test("^v[0-9]+\\.[0-9]+\\.[0-9]+"))' <<<"$RUN" >/dev/null; then
+            TARGET_LOCK="images.lock.json"
+            BASE_BRANCH="main"
+          elif jq -e '(.event == "push" or .event == "workflow_dispatch") and (.conclusion == null or .conclusion == "success")
+            and .head_branch == "dev"' <<<"$RUN" >/dev/null; then
+            TARGET_LOCK="images.lock.dev.json"
+            BASE_BRANCH="dev"
+          else
+            echo "::error::Run $SOURCE_RUN_ID is neither a successful release run nor a successful dev run"
+            exit 1
+          fi
+          git fetch origin "$BASE_BRANCH"
+          git checkout "$BASE_BRANCH"
           DIR="$RUNNER_TEMP/digests"
           mkdir -p "$DIR"
           gh run download "$SOURCE_RUN_ID" -R "$SOURCE_REPOSITORY" -n digests -D "$DIR"
           OUT="$(python3 -B scripts/update-images-lock.py \
             --manifest "$DIR/digests.json" \
+            --lock-file "$TARGET_LOCK" \
             --expected-repo "$SOURCE_REPOSITORY" \
             --source-run-id "$SOURCE_RUN_ID")"
           echo "$OUT"
@@ -67,12 +79,14 @@ jobs:
             echo "::error::digests.json names another commit than the run"; exit 1
           fi
           echo "lock_file=$LOCK_FILE" >> "$GITHUB_OUTPUT"
+          echo "base_branch=$BASE_BRANCH" >> "$GITHUB_OUTPUT"
           echo "short_sha=${COMMIT_SHA:0:12}" >> "$GITHUB_OUTPUT"
       - name: Run all checks
         run: ./scripts/check.sh
       - name: Open PR with updated digest pins
         env:
           LOCK_FILE: ${{ steps.update.outputs.lock_file }}
+          BASE_BRANCH: ${{ steps.update.outputs.base_branch }}
           SHORT_SHA: ${{ steps.update.outputs.short_sha }}
         run: |
           set -euo pipefail
@@ -82,7 +96,7 @@ jobs:
           fi
           REPO_SHORT="${SOURCE_REPOSITORY#*/}"
           # The run ID makes the branch unique, so an earlier branch is never overwritten.
-          BRANCH="chore/bump-${REPO_SHORT}-${SHORT_SHA}-${SOURCE_RUN_ID}"
+          BRANCH="chore/bump-${BASE_BRANCH}-${REPO_SHORT}-${SHORT_SHA}-${SOURCE_RUN_ID}"
           if git ls-remote --exit-code --heads origin "$BRANCH" >/dev/null; then
             echo "::error::Branch $BRANCH already exists; review its pull request first."
             exit 1
@@ -91,11 +105,11 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git switch -c "$BRANCH"
           git add -- "$LOCK_FILE"
-          git commit -m "chore(images): bump ${REPO_SHORT} (${SHORT_SHA})"
+          git commit -m "chore(images): bump ${REPO_SHORT} (${SHORT_SHA}) on ${BASE_BRANCH}"
           git push -u origin "$BRANCH"
           # GitHub starts no CI for pull requests opened with this token, so link the checks that ran here.
           printf 'Digests from https://github.com/%s/actions/runs/%s\n\nAll checks passed in %s. Close and reopen this pull request to run CI on it.\n' \
             "$SOURCE_REPOSITORY" "$SOURCE_RUN_ID" "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
             > "$RUNNER_TEMP/body.md"
-          gh pr create --base main --head "$BRANCH" \
-            --title "chore(images): bump ${REPO_SHORT} (${SHORT_SHA})" --body-file "$RUNNER_TEMP/body.md"
+          gh pr create --base "$BASE_BRANCH" --head "$BRANCH" \
+            --title "chore(images): bump ${REPO_SHORT} (${SHORT_SHA}) on ${BASE_BRANCH}" --body-file "$RUNNER_TEMP/body.md"
