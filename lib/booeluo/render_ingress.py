@@ -106,7 +106,7 @@ def render_ingress(cfg: LoadedConfig, out_dir: Path) -> dict[str, list[str]]:
     out.unit(f"{pname}-caddy.container", container_unit(
         cfg, f"{pname}-caddy",
         description=f"Booeluo Caddy ingress ({mode})",
-        image=ing["caddy_image_override"] or cfg.lock.infra_ref("caddy"), service="ingress",
+        image=cfg.resolved_ref("caddy"), service="ingress",
         nets=networks(cfg, "caddy"), after=[f"{pname}-frontend.service"] if cfg.gateway else [],
         alias="booeluo-ingress", memory="256m", pids=64, cpus=1, body=body,
     ))

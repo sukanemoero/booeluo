@@ -104,7 +104,7 @@ class TestTopologies(PlatformCase):
             self.assertIn("Exec=tunnel --no-autoupdate run --token-file /run/cloudflared/token\n", unit)
             self.assertNotIn("EnvironmentFile", unit)
             self.assertNotIn("PublishPort", unit)
-        self.rejected("pinned by digest", merge(TUNNEL, {"edge": {"cloudflared": {"image_digest": ""}}}))
+        self.rejected("image_digest", merge(TUNNEL, {"edge": {"cloudflared": {"image_digest": ""}}}))
         self.rejected("https:// hostname", {"edge": TUNNEL["edge"]})
         self.rejected("needs ingress", merge(NO_CADDY, {"edge": TUNNEL["edge"]}))
 
@@ -114,7 +114,7 @@ class TestTopologies(PlatformCase):
             self.assertIn("STATUS: UNQUALIFIED", files[name].splitlines()[0])
         self.assertIn("proxy_url: http://booeluo-kuma-dp:15080", files["backend/booeluo.yaml"])
         self.assertTrue(any("UNQUALIFIED" in w for w in self.load(KUMA).warnings))
-        self.rejected("pinned by digest", merge(KUMA, {"mesh": {"kuma_image_digest": ""}}))
+        self.rejected("kuma_image_digest", merge(KUMA, {"mesh": {"kuma_image_digest": ""}}))
         self.rejected("transport_mode=explicit_proxy", {"mesh": KUMA["mesh"]})
         self.rejected("transparent", {"mesh": {"mode": "transparent"}})
 

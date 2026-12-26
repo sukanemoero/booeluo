@@ -58,11 +58,24 @@ With the default 90 days, run it at least every 60 days.
 
 ## Image versions
 
-`images.lock.json` pins v0.2.0 of all services by digest, also where an upstream publishes `latest`. Nothing updates by
-itself: an upstream release opens a pull request that changes the lockfile.
+`booeluo.yaml` uses declarative Kubernetes-inspired image configuration (`image` and `imagePullPolicy`: `Always`,
+`IfNotPresent`, `Never`) per service, Backend role, Core ingestion/ClamAV, Security component, and infrastructure instance.
+
+- `channel: stable` (default) uses `images.lock.json` as its release preset.
+- `channel: dev` uses GHCR `:dev` defaults for Booeluo services (`imagePullPolicy: Always`) and `images.lock.json` for
+  infrastructure defaults (`imagePullPolicy: IfNotPresent`).
+- During `install`, `pull`, and `sync`, the centralized resolver resolves every mutable tag to an immutable `@sha256:`
+  digest (or local `sha256:` image ID for `imagePullPolicy: Never`), verifies OCI provenance labels
+  (`org.opencontainers.image.source`, `org.opencontainers.image.revision`), enforces cross-role commit consistency across
+  Backend roles and Core/ingestion, fetches `booeluo-security` at the matching commit, and persists
+  `<data_dir>/deployment-state.json` atomically.
+- Every rendered Quadlet keeps `Pull=never` so `make up`, `make restart`, and automatic `systemd --user` restarts always
+  reuse the deployed immutable image without silently upgrading.
+- Upstream CI publishes GHCR images, OCI provenance labels, and `digests.json` artifacts independently—no
+  `BOOELUO_DISPATCH_TOKEN`, cross-repository workflow dispatch, or automated lockfile PRs are required.
 
 ## Limits
 
 - **Kuma is UNQUALIFIED.** The unit is a candidate for tests with explicit proxies. Do not use it in production.
 - One host. No high availability for databases, NATS or OpenBao.
-- `images.lock.dev.json` pins untested combinations of `dev` commits. An entry that is `pending_sync` refuses to render.
+- OCI provenance labels verify build metadata consistency, not cryptographic signatures.

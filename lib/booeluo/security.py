@@ -63,6 +63,14 @@ def _git(*args: str, cwd: Path | None = None) -> subprocess.CompletedProcess:
 
 
 def _locked(cfg: LoadedConfig) -> tuple[str, str]:
+    """Return (git_url, commit) matching the resolved security-keycloak image provenance."""
+    from .images import load_deployed_resolved_images, load_resolved_state
+    for source in (cfg.resolved_images, load_resolved_state(cfg), load_deployed_resolved_images(cfg)):
+        res = source.get("security-keycloak")
+        if res and res.source_repository and res.source_commit:
+            repo = res.source_repository
+            url = repo if "://" in repo else f"https://github.com/{repo}.git"
+            return url, res.source_commit
     entry = cfg.lock.services["security-keycloak"]
     return f"https://github.com/{entry['repository']}.git", entry["commit"]
 
@@ -411,7 +419,7 @@ def install_units(cfg: LoadedConfig) -> bool:
     """Render and install Security's units. Returns False when they are already current."""
     sec, repo, root = cfg.services["security"], repo_dir(cfg), cfg.paths.runtime_dir / "security"
     image = subprocess.run(
-        ["podman", "image", "inspect", "--format", "{{.Id}}", cfg.lock.service_ref("security-keycloak")],
+        ["podman", "image", "inspect", "--format", "{{.Id}}", cfg.resolved_ref("security-keycloak")],
         capture_output=True, text=True, check=False)
     if image.returncode:
         raise SecurityError("the pinned Keycloak image is not present; run `make pull` first")

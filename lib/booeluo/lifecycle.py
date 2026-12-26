@@ -25,6 +25,13 @@ from typing import Any, Callable
 
 from . import security
 from .constants import BACKEND_CORE_ROLES, IDENT_RE
+from .images import (
+    ResolvedImage,
+    build_image_specs,
+    compare_requested_vs_deployed,
+    load_deployed_resolved_images,
+    resolve_images,
+)
 from .paths import PathError, check_private_dir, check_private_file, ensure_private_dir, is_tmpfs, read_env_value
 from .pki import days_left
 from .render_edge import render_cloudflared, render_mesh
@@ -70,49 +77,37 @@ def _used_pg(cfg: LoadedConfig) -> list[str]:
 
 
 def build_plan(cfg: LoadedConfig) -> dict[str, Any]:
-    pname, svc, lock = cfg.platform["name"], cfg.services, cfg.lock
+    pname, svc = cfg.platform["name"], cfg.services
     infra = [f"{pname}-pg-{n}" for n in _used_pg(cfg)] + [f"{pname}-nats-{n}" for n in cfg.managed_nats()]
-    images = [lock.infra_ref(cfg.pg_instances[n]["image_ref"]) for n in _used_pg(cfg)]
-    images += [lock.infra_ref(inst["image_ref"]) for inst in cfg.managed_nats().values()]
+    specs = build_image_specs(cfg)
+    image_plan = compare_requested_vs_deployed(cfg)
     apps: list[str] = []
-    if cfg.delegated_security:
-        images += [lock.service_ref("security-keycloak"), lock.infra_ref("openbao")]
-        if not svc["security"]["postgres_instance"]:
-            images.append(lock.infra_ref("postgres-17"))
     if svc["core"]["enabled"]:
         if svc["core"]["direct_ingestion"]:
             apps += [f"{pname}-core-{role}" for role in ("clamd", "scan", "decode")]
-            images += [lock.infra_ref("clamav"), lock.service_ref("core-ingestion")]
         apps.append(f"{pname}-core-app")
-        images.append(lock.service_ref("core"))
     if svc["backend"]["enabled"]:
         roles = [*BACKEND_CORE_ROLES, *svc["backend"]["workers"]]
         apps += [f"{pname}-backend-{role}" for role in roles]
-        images += [lock.service_ref(f"backend-{role}") for role in (*roles, "migrate")]
     if svc["frontend"]["enabled"]:
         apps.append(f"{pname}-frontend")
-        images.append(lock.service_ref("frontend"))
     if cfg.ingress["enabled"]:
         apps.append(f"{pname}-caddy")
-        # An override is a locally built image, so there is nothing to pull for it.
-        if not cfg.ingress["caddy_image_override"]:
-            images.append(lock.infra_ref("caddy"))
     if cfg.edge["cloudflared"]["enabled"]:
         apps.append(f"{pname}-cloudflared")
-        images.append(cfg.edge["cloudflared"]["image_digest"])
     if cfg.mesh["enabled"]:
         apps.insert(0, f"{pname}-kuma-dp")
-        images.append(cfg.mesh["kuma_image_digest"])
     return {
         "platform": pname,
-        "channel": lock.channel,
-        "release": lock.release,
+        "channel": cfg.platform["channel"],
+        "release": cfg.platform["release"],
         "infrastructure": infra,
         "security": svc["security"]["mode"] if svc["security"]["enabled"] else "disabled",
         "services": apps,
         "external_postgres_excluded": sorted(k for k, v in cfg.pg_instances.items() if v["mode"] == "external"),
         "external_nats_excluded": sorted(k for k, v in cfg.nats_instances.items() if v["mode"] == "external"),
-        "images": list(dict.fromkeys(images)),
+        "images": list(dict.fromkeys(s.requested for s in specs.values())),
+        "image_plan": image_plan,
         "warnings": cfg.warnings,
     }
 
@@ -162,8 +157,8 @@ def render_all(cfg: LoadedConfig, out_dir: Path | None = None) -> dict[str, Any]
         render_infra, render_core, render_backend, render_frontend, render_ingress, render_cloudflared, render_mesh)]
     manifest = {
         "platform": cfg.platform["name"],
-        "channel": cfg.lock.channel,
-        "release": cfg.lock.release,
+        "channel": cfg.platform["channel"],
+        "release": cfg.platform["release"],
         "output_dir": str(target),
         "units": [u for r in results for u in r["units"]],
         "configs": [c for r in results for c in r["configs"]],
@@ -214,16 +209,9 @@ def install_quadlets(cfg: LoadedConfig, *, run: Runner = _default_run) -> Path:
     return dest
 
 
-def pull_images(cfg: LoadedConfig) -> list[str]:
-    images = build_plan(cfg)["images"]
-    for number, ref in enumerate(images, start=1):
-        if subprocess.run(["podman", "image", "exists", ref], check=False).returncode == 0:
-            print(f"[{number}/{len(images)}] present {ref}", flush=True)
-            continue
-        print(f"[{number}/{len(images)}] podman pull {ref}", flush=True)
-        if subprocess.run(["podman", "pull", "--quiet", ref], check=False).returncode:
-            raise RuntimeError(f"podman pull failed: {ref}")
-    return images
+def pull_images(cfg: LoadedConfig, *, run: Runner = _default_run) -> dict[str, ResolvedImage]:
+    """Resolve, pull (per imagePullPolicy), inspect, verify provenance, and persist resolved-images.json."""
+    return resolve_images(cfg, run=run, persist=True)
 
 
 # --- provision and migrate ----------------------------------------------------------------
@@ -340,7 +328,7 @@ def migrate(cfg: LoadedConfig, *, run: Runner = _default_run) -> list[str]:
     priv, shared = cfg.label_flag(), cfg.label_flag(shared=True)
     if cfg.services["backend"]["enabled"]:
         _say("migrating Backend and creating its JetStream topology")
-        _oneshot(cfg, cfg.lock.service_ref("backend-migrate"), [
+        _oneshot(cfg, cfg.resolved_ref("backend-migrate"), [
             "-e=BOOELUO_CONFIG=/etc/booeluo/config.yaml",
             f"-v={configs}/backend/migrate.yaml:/etc/booeluo/config.yaml:ro{priv}",
             f"-v={rt}/backend/tls:/run/tls:ro{shared}",
@@ -352,7 +340,7 @@ def migrate(cfg: LoadedConfig, *, run: Runner = _default_run) -> list[str]:
     if cfg.services["core"]["enabled"]:
         _say("migrating Core")
         core = cfg.services["core"]
-        _oneshot(cfg, cfg.lock.service_ref("core"), [
+        _oneshot(cfg, cfg.resolved_ref("core"), [
             f"-e=CORE_DB_MODE={cfg.pg_instances[core['postgres_instance']]['mode']}",
             "--tmpfs=/app/tmp:rw,nosuid,nodev,noexec,size=64m,mode=1777",
             "--tmpfs=/app/log:rw,nosuid,nodev,noexec,size=32m,mode=1777",
@@ -468,6 +456,7 @@ def status(cfg: LoadedConfig, *, run: Runner = _default_run) -> dict[str, Any]:
         "platform": plan["platform"], "channel": plan["channel"], "release": plan["release"],
         "units": {u: run(["systemctl", "--user", "is-active", f"{u}.service"], check=False).stdout.strip()
                   for u in [*plan["infrastructure"], *plan["services"]]},
+        "images": plan["image_plan"],
         "external": [*plan["external_postgres_excluded"], *plan["external_nats_excluded"]],
         "warnings": cfg.warnings,
     }
@@ -504,7 +493,7 @@ def update_clamav(cfg: LoadedConfig) -> None:
         "--pids-limit=64", "--memory=4g", "--tmpfs=/tmp:rw,nosuid,nodev,noexec,size=64m,mode=1777",
         f"-v={conf}:/etc/clamav/freshclam.conf:ro{cfg.label_flag(shared=True)}",
         f"-v={db_dir}:/var/lib/clamav:rw{cfg.label_flag(shared=True)}",
-        "--entrypoint=freshclam", cfg.lock.infra_ref("clamav"), "--config-file=/etc/clamav/freshclam.conf", "--stdout",
+        "--entrypoint=freshclam", cfg.resolved_ref("clamav"), "--config-file=/etc/clamav/freshclam.conf", "--stdout",
     ], check=False)
     if proc.returncode:
         raise RuntimeError("freshclam failed")
@@ -554,6 +543,16 @@ def doctor(cfg: LoadedConfig) -> dict[str, Any]:
     linger = subprocess.run(["loginctl", "show-user", str(os.getuid()), "-p", "Linger", "--value"],
                             capture_output=True, text=True, check=False).stdout.strip() if shutil.which("loginctl") else ""
     add("linger", linger == "yes", "enabled" if linger == "yes" else "services stop at logout; run `loginctl enable-linger`", advisory=True)
+    deployed_images = load_deployed_resolved_images(cfg)
+    image_plan = compare_requested_vs_deployed(cfg)
+    drift = [f"{k}: requested {v['requested']} ({v['pull_policy']}), deployed {v['deployed_reference']}"
+             for k, v in image_plan.items() if v["status"] == "changed"]
+    add("image_drift", not drift, "; ".join(drift) or "requested images match deployed state", advisory=True)
+    missing_local = [f"{k}: {img.resolved_reference}" for k, img in sorted(deployed_images.items())
+                     if subprocess.run(["podman", "image", "exists", img.resolved_reference], check=False).returncode != 0]
+    add("deployed_images_present", not missing_local,
+        f"missing locally: {', '.join(missing_local)}; run `make pull` or `make sync`" if missing_local else "all deployed images present locally",
+        advisory=not deployed_images)
     for warning in cfg.warnings:
         add("configuration", False, warning, advisory=True)
     return {"ok": all(c["ok"] for c in checks if not c.get("advisory")), "checks": checks}
@@ -588,6 +587,9 @@ def backup(cfg: LoadedConfig, dest_dir: Path) -> Path:
             tar.add(work, arcname=stem)
             tar.add(cfg.source_path, arcname=f"{stem}/{cfg.source_path.name}")
             tar.add(cfg.lock.path, arcname=f"{stem}/{cfg.lock.path.name}")
+            dep_state = cfg.paths.data_dir / "deployment-state.json"
+            if dep_state.is_file():
+                tar.add(dep_state, arcname=f"{stem}/deployment-state.json")
     except BaseException:
         archive.unlink(missing_ok=True)
         raise

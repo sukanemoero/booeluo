@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from .constants import FORBIDDEN_QUADLET_SUBSTRINGS
+from .constants import FORBIDDEN_QUADLET_SUBSTRINGS, LOCAL_IMAGE_ID_RE
 
 ALLOWED_PODMAN_ARGS = {
     "--network-alias", "--read-only-tmpfs", "--ulimit", "--pids-limit", "--memory", "--memory-swap", "--cpus",
@@ -52,8 +52,8 @@ def verify_rendered_dir(rendered_dir: Path, *, allow_non_loopback_ingress: bool 
         c = unit.get("Container", {})
 
         images = c.get("Image", [])
-        if len(images) != 1 or "@sha256:" not in images[0]:
-            errors.append(f"{name}: Image must be single @sha256-pinned reference, got {images!r}")
+        if len(images) != 1 or ("@sha256:" not in images[0] and not LOCAL_IMAGE_ID_RE.match(images[0])):
+            errors.append(f"{name}: Image must be single immutable @sha256 digest or local sha256 image ID, got {images!r}")
 
         if c.get("Pull") != ["never"]:
             errors.append(f"{name}: expected Pull=never for digest-pinned deterministic startup")

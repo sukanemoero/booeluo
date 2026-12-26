@@ -17,7 +17,7 @@ def render_cloudflared(cfg: LoadedConfig, out_dir: Path) -> dict[str, list[str]]
         name = f"{cfg.platform['name']}-cloudflared"
         out.unit(f"{name}.container", container_unit(
             cfg, name,
-            description="Booeluo Cloudflare Tunnel connector", image=conf["image_digest"], service="cloudflared",
+            description="Booeluo Cloudflare Tunnel connector", image=cfg.resolved_ref("cloudflared"), service="cloudflared",
             nets=networks(cfg, "cloudflared"), after=[f"{cfg.platform['name']}-caddy.service"],
             memory="128m", pids=64, cpus=1,
             body=[
@@ -41,7 +41,7 @@ def render_mesh(cfg: LoadedConfig, out_dir: Path) -> dict[str, list[str]]:
             {"NAME": name, "ZONE": str(mesh["zone"])}))
         out.unit(f"{name}.container", container_unit(
             cfg, name, header=UNQUALIFIED,
-            description="Booeluo Kuma data plane (UNQUALIFIED)", image=mesh["kuma_image_digest"], service="kuma-dp",
+            description="Booeluo Kuma data plane (UNQUALIFIED)", image=cfg.resolved_ref("kuma-dp"), service="kuma-dp",
             nets=networks(cfg, "kuma-dp"), alias="booeluo-kuma-dp", memory="256m", pids=128, cpus=1,
             body=[
                 "Tmpfs=/tmp:rw,nosuid,nodev,noexec,size=32m,mode=1777",

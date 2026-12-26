@@ -12,7 +12,9 @@ IDENT_RE = re.compile(r"^[a-z_][a-z0-9_]{0,62}$")
 DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
 COMMIT_SHA1_RE = re.compile(r"^[0-9a-f]{40}$")
 COMMIT_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+LOCAL_IMAGE_ID_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
 IMAGE_REF_RE = re.compile(r"^[a-zA-Z0-9._/:@-]{1,320}$")
+PULL_POLICIES = ("Always", "IfNotPresent", "Never")
 SPIFFE_RE = re.compile(r"^spiffe://[a-zA-Z0-9._-]+/[a-zA-Z0-9._/-]+$")
 ORG_RE = re.compile(r"^[a-zA-Z0-9._-]{1,64}$")
 HOST_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9.-]{0,252}$")
@@ -31,6 +33,27 @@ ALLOWED_SOURCE_REPOS = {
 # Backend roles: memory, pids, cpus
 BACKEND_CORE_ROLES = ("api", "coordinator", "outbox")
 BACKEND_WORKERS = ("worker-ingestion", "worker-metadata", "worker-attributes", "worker-embedding", "worker-vision")
+BACKEND_ALL_ROLES = ("api", "coordinator", "outbox", "migrate", *BACKEND_WORKERS)
+
+# Default GHCR image references for `channel: dev` (no dev digest lockfile required)
+DEV_SERVICE_IMAGES = {
+    "security-keycloak": "ghcr.io/sukanemoero/booeluo-security-keycloak:dev",
+    "security-step-ca": "ghcr.io/sukanemoero/booeluo-security-step-ca:dev",
+    "core": "ghcr.io/sukanemoero/booeluo-core:dev",
+    "core-ingestion": "ghcr.io/sukanemoero/booeluo-core-ingestion:dev",
+    **{f"backend-{role}": f"ghcr.io/sukanemoero/booeluo-backend/processing-{role}:dev" for role in BACKEND_ALL_ROLES},
+    "frontend": "ghcr.io/sukanemoero/booeluo-frontend-frontend:dev",
+}
+
+# Expected upstream GitHub repository for OCI provenance label verification
+SERVICE_EXPECTED_REPOS = {
+    "security-keycloak": "sukanemoero/booeluo-security",
+    "security-step-ca": "sukanemoero/booeluo-security",
+    "core": "sukanemoero/booeluo-core",
+    "core-ingestion": "sukanemoero/booeluo-core",
+    **{f"backend-{role}": "sukanemoero/booeluo-backend" for role in BACKEND_ALL_ROLES},
+    "frontend": "sukanemoero/booeluo-frontend",
+}
 BACKEND_ROLE_LIMITS = {
     "api": ("512m", 256, 2),
     "coordinator": ("256m", 128, 1),

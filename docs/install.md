@@ -32,13 +32,46 @@ missing. `make preflight` runs only this check. Repeating `make install` keeps a
 ```bash
 git clone --branch dev https://github.com/sukanemoero/booeluo.git
 cd booeluo
-make install
+make install CHANNEL=dev
 ```
 
-On the branch `dev`, the created `booeluo.yaml` has `platform.channel: dev`, which uses `images.lock.dev.json`: images that
-the four service repositories published from their own `dev` branch, pinned by digest. Nothing is built on this host.
-On any other branch, and in an existing `booeluo.yaml`, the channel stays as it is. To change an existing file, set
-`platform.channel: dev` and `platform.release: dev`; migrations cannot be undone, so do not do this with data you need.
+With `CHANNEL=dev` (or on a fresh `dev` branch clone), the generated `booeluo.yaml` sets `platform.channel: dev` and
+`platform.release: dev`. Service images default to the `:dev` GHCR tags published by each service repository with
+`imagePullPolicy: Always`, while infrastructure defaults come from the stable `images.lock.json` preset with
+`imagePullPolicy: IfNotPresent`. During `install`, `pull`, and `sync`, Booeluo resolves every tag to an immutable digest,
+verifies OCI provenance labels and cross-role commit consistency, and persists the exact resolved deployment in
+`<data_dir>/deployment-state.json`. Nothing is built on this host, and no cross-repository dispatch token, lockfile PR,
+or GitHub CLI (`gh`) is required.
+
+`CHANNEL` only applies when creating a brand-new `booeluo.yaml`; it never overrides an existing configuration file.
+
+### Declarative image overrides and pull policies
+
+Every service, Backend role, Core ingestion/ClamAV, Security component, and infrastructure instance accepts optional
+`image` and `imagePullPolicy` fields (`Always`, `IfNotPresent`, `Never`):
+
+```yaml
+services:
+  core:
+    image: ghcr.io/sukanemoero/booeluo-core:dev
+    imagePullPolicy: Always
+  frontend:
+    image: ghcr.io/sukanemoero/booeluo-frontend-frontend:dev
+    imagePullPolicy: Always
+  backend:
+    imagePullPolicy: Always
+    images:
+      api: ghcr.io/sukanemoero/booeluo-backend/processing-api:dev
+      migrate: ghcr.io/sukanemoero/booeluo-backend/processing-migrate:dev
+```
+
+- `Always`: always pulls from the registry during `install` / `pull` / `sync`; fails closed if the pull fails.
+- `IfNotPresent`: pulls only when absent locally (default for immutable `@sha256:` or `sha256:` references).
+- `Never`: uses locally built OCI images only without contacting any registry; pins the immutable local image ID.
+
+`make up`, `make restart`, and automatic `systemd --user` restarts always run with `Pull=never` and reuse the
+already-deployed immutable image without silently upgrading. Note that OCI labels (`org.opencontainers.image.source` /
+`.revision`) verify build metadata consistency; they do not by themselves prove cryptographic authenticity.
 
 ## 2. Create the first user
 

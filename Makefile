@@ -1,12 +1,12 @@
 PYTHON ?= python3
 CONFIG ?= booeluo.yaml
-CHANNEL ?= stable
+CHANNEL ?=
 CTL := $(PYTHON) -B bin/booeluo-ctl -c $(CONFIG)
-SIMPLE := install up down restart status doctor validate preflight plan pull render pki-init install-quadlets \
+SIMPLE := up down restart status doctor validate preflight plan pull render pki-init install-quadlets \
 	stage provision migrate clamav-check clamav-update
 
-.PHONY: help help-all $(SIMPLE) sync upgrade logs backup restore uninstall security-status security-unseal \
-	security-logs build-caddy sync-digests test check
+.PHONY: help help-all install $(SIMPLE) sync upgrade logs backup restore uninstall security-status security-unseal \
+	security-logs build-caddy test check
 .DEFAULT_GOAL := help
 
 help:
@@ -28,7 +28,10 @@ help-all: help
 	@echo "Security:     security-status security-unseal security-logs"
 	@echo "ClamAV:       clamav-update clamav-check"
 	@echo "Caddy:        build-caddy (Cloudflare DNS plugin, for tls_mode cf_dns)"
-	@echo "Maintainers:  test check sync-digests (CHANNEL=stable|dev)"
+	@echo "Maintainers:  test check"
+
+install:
+	@$(CTL) install $(if $(CHANNEL),--channel $(CHANNEL))
 
 $(SIMPLE):
 	@$(CTL) $@
@@ -57,9 +60,6 @@ security-status security-unseal security-logs:
 
 build-caddy:
 	@./scripts/build-caddy.sh
-
-sync-digests:
-	@./scripts/sync-digests.sh --channel $(CHANNEL)
 
 test:
 	@$(PYTHON) -B -m unittest discover -s tests

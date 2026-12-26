@@ -82,7 +82,7 @@ def render_infra(cfg: LoadedConfig, out_dir: Path) -> dict[str, list[str]]:
         out.unit(f"{base}.container", container_unit(
             cfg, base,
             description=f"Booeluo PostgreSQL {ver} ({pg_name})",
-            image=cfg.lock.infra_ref(inst["image_ref"]), service="postgres",
+            image=cfg.resolved_ref(f"postgres-{pg_name}"), service="postgres",
             labels=["io.booeluo.role=postgres", f"io.booeluo.instance={pg_name}"],
             uid=999, nets=[net], alias=inst["alias"],
             memory=inst["memory"], pids=inst["pids_limit"], cpus=inst["cpus"],
@@ -118,7 +118,7 @@ def render_infra(cfg: LoadedConfig, out_dir: Path) -> dict[str, list[str]]:
         out.unit(f"{base}.container", container_unit(
             cfg, base,
             description=f"Booeluo NATS JetStream ({nats_name})",
-            image=cfg.lock.infra_ref(inst["image_ref"]), service="nats",
+            image=cfg.resolved_ref(f"nats-{nats_name}"), service="nats",
             labels=["io.booeluo.role=nats", f"io.booeluo.instance={nats_name}"],
             nets=[net], alias=inst["alias"],
             memory=inst["memory"], pids=inst["pids_limit"], cpus=inst["cpus"],

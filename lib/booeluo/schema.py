@@ -11,19 +11,24 @@ from urllib.parse import urlparse
 
 from .constants import (
     ALIAS_RE,
+    BACKEND_ALL_ROLES,
     BACKEND_WORKERS,
     CORE_MAX_UPLOAD_CEILING,
     DEFAULT_RELEASE,
+    DEV_SERVICE_IMAGES,
     IDENT_RE,
+    IMAGE_REF_RE,
     MAX_NATS_BACKENDS,
     HOST_RE,
     NAME_RE,
     ORG_RE,
     PINNED_IMAGE_RE,
+    PULL_POLICIES,
     SCOPE_RE,
     SPIFFE_RE,
     WORKERS_NEEDING_BOORU,
 )
+from .images import ImageResolutionError, ImageSpec, ResolvedImage, build_image_specs, is_immutable_ref, load_deployed_resolved_images, load_resolved_state
 from .lockfile import ImageLock, load_lockfile
 from .paths import PathError, ResolvedPaths, expand, reject_inside_repo
 from .yaml_lite import load_config_file
@@ -54,11 +59,12 @@ RENAMED_KEYS = {
 }
 PG_KEYS = {
     "mode", "sslmode", "auth_mode", "max_conns", "password_file", "migrator_password_file", "version", "image_ref",
+    "image", "imagePullPolicy",
     "port", "alias", "memory", "cpus", "pids_limit", "storage", "pgvector", "host", "ca_file",
 }
 NATS_KEYS = {
-    "mode", "organization", "max_memory_store", "max_file_store", "image_ref", "port", "alias", "memory", "cpus",
-    "pids_limit", "encryption", "jetstream_key_file", "url", "ca_file",
+    "mode", "organization", "max_memory_store", "max_file_store", "image_ref", "image", "imagePullPolicy",
+    "port", "alias", "memory", "cpus", "pids_limit", "encryption", "jetstream_key_file", "url", "ca_file",
 }
 SECTIONS = ("schema_version", "platform", "paths", "pki", "ingress", "edge", "mesh", "infrastructure", "services")
 
@@ -72,6 +78,35 @@ class LoadedConfig:
     paths: ResolvedPaths
     warnings: list[str] = field(default_factory=list)
     ports: dict[int, str] = field(default_factory=dict)  # published host port -> owner
+    resolved_images: dict[str, ResolvedImage] = field(default_factory=dict)
+
+    def image_specs(self) -> dict[str, ImageSpec]:
+        return build_image_specs(self)
+
+    def resolved_ref(self, key: str) -> str:
+        """Return an immutable image reference for rendering/starting.
+
+        Order:
+        1. In-memory resolved image (from `resolve_images` in current invocation).
+        2. Persisted `deployment-state.json` / `resolved-images.json` matching the requested ref.
+        3. The requested ref directly ONLY if it is already immutable (`@sha256:` or `sha256:`).
+        Otherwise fails closed with ImageResolutionError.
+        """
+        if key in self.resolved_images:
+            return self.resolved_images[key].resolved_reference
+        spec = self.image_specs().get(key)
+        if spec is None:
+            raise ImageResolutionError(f"unknown image key {key!r}")
+        for source in (load_deployed_resolved_images(self), load_resolved_state(self)):
+            entry = source.get(key)
+            if entry and entry.requested == spec.requested and is_immutable_ref(entry.resolved_reference):
+                return entry.resolved_reference
+        if is_immutable_ref(spec.requested):
+            return spec.requested
+        raise ImageResolutionError(
+            f"image {key!r} ({spec.requested}) is not yet resolved to an immutable digest or local image ID; "
+            "run `make pull` or `make sync`"
+        )
 
     @property
     def platform(self) -> dict[str, Any]:
@@ -299,6 +334,22 @@ def _merge_defaults(defaults: dict[str, Any], raw: dict[str, Any]) -> dict[str, 
     return out
 
 
+def _validate_image_spec(image: Any, policy: Any, label: str) -> tuple[str, str]:
+    img = str(image or "").strip()
+    pol = str(policy or "").strip()
+    if img and not IMAGE_REF_RE.match(img):
+        raise ConfigError(f"{label}.image: invalid image reference {img!r}")
+    if pol and pol not in PULL_POLICIES:
+        raise ConfigError(f"{label}.imagePullPolicy must be one of {', '.join(PULL_POLICIES)}, got {pol!r}")
+    return img, pol
+
+
+def _validate_image_block(label: str, raw_block: Any) -> dict[str, str]:
+    block = _section(label, {"image": "", "imagePullPolicy": ""}, raw_block)
+    img, pol = _validate_image_spec(block["image"], block["imagePullPolicy"], label)
+    return {"image": img, "imagePullPolicy": pol}
+
+
 def load_and_validate_config(
     config_path: Path,
     repo_root: Path,
@@ -325,6 +376,7 @@ def load_and_validate_config(
             "release": DEFAULT_RELEASE,
             "channel": "stable",
             "lock_file": "images.lock.json",
+            "imagePullPolicy": "",
             "autostart": True,
             "network_name": "booeluo-internal",
             "transport_mode": "native_tls",
@@ -340,6 +392,7 @@ def load_and_validate_config(
     _require_match(HOST_RE, platform["domain"], "platform.domain")
     _require_bool(platform["autostart"], "platform.autostart")
     _require_choice(platform["channel"], ("stable", "dev"), "platform.channel")
+    _, platform["imagePullPolicy"] = _validate_image_spec("", platform["imagePullPolicy"], "platform")
     _require_choice(platform["transport_mode"], ("native_tls", "explicit_proxy"), "platform.transport_mode")
     _require_choice(platform["selinux_label_mode"], ("auto", "z", "none"), "platform.selinux_label_mode")
     if platform["transport_mode"] == "explicit_proxy":
@@ -394,6 +447,8 @@ def load_and_validate_config(
             "oidc_proxy": False,
             "cert_file": "",
             "key_file": "",
+            "image": "",
+            "imagePullPolicy": "",
             "caddy_image_override": "",
             "cf_dns": {"env_file": ".env"},
             "cloudflare": {"behind_proxy": False, "trusted_proxies": []},
@@ -427,6 +482,7 @@ def load_and_validate_config(
         raise ConfigError(f"ingress.public_origin must use https:// when ingress.tls_mode={ingress['tls_mode']}")
     if ingress["caddy_image_override"]:
         _require_pinned(ingress["caddy_image_override"], "ingress.caddy_image_override")
+    ingress["image"], ingress["imagePullPolicy"] = _validate_image_spec(ingress["image"], ingress["imagePullPolicy"], "ingress")
     if ingress["enabled"] and ingress["tls_mode"] == "cf_dns":
         try:
             ipaddress.ip_address(origin.hostname)
@@ -436,10 +492,10 @@ def load_and_validate_config(
             raise ConfigError("ingress.tls_mode=cf_dns needs a DNS name in ingress.public_origin, not an IP address")
         if "." not in origin.hostname:
             raise ConfigError("ingress.tls_mode=cf_dns needs a public DNS name in ingress.public_origin")
-        if not ingress["caddy_image_override"]:
+        if not (ingress["caddy_image_override"] or ingress["image"]):
             raise ConfigError(
                 "ingress.tls_mode=cf_dns needs a Caddy with the Cloudflare plugin: "
-                "run `make build-caddy` and set ingress.caddy_image_override"
+                "run `make build-caddy` and set ingress.image (or ingress.caddy_image_override)"
             )
         if not ingress["cf_dns"]["env_file"]:
             raise ConfigError("ingress.cf_dns.env_file is required when ingress.tls_mode=cf_dns")
@@ -463,11 +519,19 @@ def load_and_validate_config(
 
     edge_raw = _section("edge", {"cloudflared": {}}, raw.get("edge"))
     cloudflared = _section(
-        "edge.cloudflared", {"enabled": False, "image_digest": "", "env_file": ".env"}, edge_raw["cloudflared"]
+        "edge.cloudflared",
+        {"enabled": False, "image": "", "imagePullPolicy": "", "image_digest": "", "env_file": ".env"},
+        edge_raw["cloudflared"],
     )
     _require_bool(cloudflared["enabled"], "edge.cloudflared.enabled")
+    cloudflared["image"], cloudflared["imagePullPolicy"] = _validate_image_spec(
+        cloudflared["image"], cloudflared["imagePullPolicy"], "edge.cloudflared"
+    )
     if cloudflared["enabled"]:
-        _require_pinned(cloudflared["image_digest"], "edge.cloudflared.image_digest")
+        if cloudflared["image_digest"]:
+            _require_pinned(cloudflared["image_digest"], "edge.cloudflared.image_digest")
+        if not (cloudflared["image"] or cloudflared["image_digest"]):
+            raise ConfigError("edge.cloudflared.image (or image_digest) is required when edge.cloudflared.enabled=true")
         if not cloudflared["env_file"]:
             raise ConfigError("edge.cloudflared.env_file is required when edge.cloudflared.enabled=true")
         if not gateway:
@@ -482,6 +546,8 @@ def load_and_validate_config(
             "provider": "none",
             "mode": "explicit_proxy",
             "control_plane_url": "",
+            "image": "",
+            "imagePullPolicy": "",
             "kuma_image_digest": "",
             "zone": "default",
         },
@@ -489,12 +555,16 @@ def load_and_validate_config(
     )
     _require_bool(mesh["enabled"], "mesh.enabled")
     _require_choice(mesh["provider"], ("none", "kuma"), "mesh.provider")
+    mesh["image"], mesh["imagePullPolicy"] = _validate_image_spec(mesh["image"], mesh["imagePullPolicy"], "mesh")
     if mesh["mode"] != "explicit_proxy":
         raise ConfigError("mesh.mode must be explicit_proxy; transparent interception is not supported under rootless Podman")
     if mesh["enabled"]:
         if mesh["provider"] != "kuma":
             raise ConfigError("mesh.enabled=true requires mesh.provider=kuma")
-        _require_pinned(mesh["kuma_image_digest"], "mesh.kuma_image_digest")
+        if mesh["kuma_image_digest"]:
+            _require_pinned(mesh["kuma_image_digest"], "mesh.kuma_image_digest")
+        if not (mesh["image"] or mesh["kuma_image_digest"]):
+            raise ConfigError("mesh.image (or kuma_image_digest) is required when mesh.enabled=true")
         _require_https_url(_env_value(mesh["control_plane_url"], "mesh.control_plane_url"), "mesh.control_plane_url")
         if not NAME_RE.match(str(mesh["zone"])):
             raise ConfigError("invalid mesh.zone")
@@ -523,6 +593,9 @@ def load_and_validate_config(
         if unknown := set(inst) - PG_KEYS:
             raise ConfigError(f"unknown key postgres.{name}: {', '.join(sorted(unknown))}")
         _require_choice(inst["mode"], ("managed", "external"), f"postgres.{name}.mode")
+        inst["image"], inst["imagePullPolicy"] = _validate_image_spec(
+            inst.get("image", ""), inst.get("imagePullPolicy", ""), f"postgres.{name}"
+        )
         _require_choice(str(inst.get("version", "18")), ("17", "18"), f"postgres.{name}.version")
         inst["version"] = str(inst.get("version", "18"))
         _require_choice(inst["sslmode"], ("verify-full",), f"postgres.{name}.sslmode")
@@ -572,6 +645,9 @@ def load_and_validate_config(
         if unknown := set(inst) - NATS_KEYS:
             raise ConfigError(f"unknown key nats.{name}: {', '.join(sorted(unknown))}")
         _require_choice(inst["mode"], ("managed", "external"), f"nats.{name}.mode")
+        inst["image"], inst["imagePullPolicy"] = _validate_image_spec(
+            inst.get("image", ""), inst.get("imagePullPolicy", ""), f"nats.{name}"
+        )
         if not ORG_RE.match(str(inst["organization"])):
             raise ConfigError(f"invalid nats.{name}.organization: {inst['organization']!r}")
         if inst["mode"] == "managed":
@@ -626,9 +702,17 @@ def load_and_validate_config(
             "gpg_recipient": "",
             "gpg_passphrase_file": "",
             "gpg_require_tmpfs": True,
+            "imagePullPolicy": "",
+            "keycloak": {},
+            "step_ca": {},
+            "openbao": {},
+            "postgres": {},
         },
         svc_raw.get("security"),
     )
+    _, security["imagePullPolicy"] = _validate_image_spec("", security["imagePullPolicy"], "services.security")
+    for comp in ("keycloak", "step_ca", "openbao", "postgres"):
+        security[comp] = _validate_image_block(f"services.security.{comp}", security[comp])
     _require_choice(security["mode"], ("delegated", "external"), "services.security.mode")
     _require_bool(security["gpg_require_tmpfs"], "services.security.gpg_require_tmpfs")
     for key in ("keycloak_url", "openbao_url", "keycloak_internal_url", "openbao_internal_url"):
@@ -695,9 +779,16 @@ def load_and_validate_config(
             "oidc_execution_clients": ["core-backend-execution"],
             "execution_allowed_act_subs": [f"spiffe://{pki['spiffe_trust_domain']}/workload/backend"],
             "execution_require_peer_san": True,
+            "image": "",
+            "imagePullPolicy": "",
+            "ingestion": {},
+            "clamav": {},
         },
         svc_raw.get("core"),
     )
+    core["image"], core["imagePullPolicy"] = _validate_image_spec(core["image"], core["imagePullPolicy"], "services.core")
+    core["ingestion"] = _validate_image_block("services.core.ingestion", core["ingestion"])
+    core["clamav"] = _validate_image_block("services.core.clamav", core["clamav"])
     _require_choice(core["media_mount_mode"], ("ro", "rw"), "services.core.media_mount_mode")
     if core["enabled"]:
         if core["postgres_instance"] not in pg_instances:
@@ -758,9 +849,26 @@ def load_and_validate_config(
             "openbao_secret_key": "api_key",
             "workers": ["worker-embedding", "worker-vision"],
             "overlay_file": "",
+            "imagePullPolicy": "",
+            "images": {},
         },
         svc_raw.get("backend"),
     )
+    _, backend["imagePullPolicy"] = _validate_image_spec("", backend["imagePullPolicy"], "services.backend")
+    if not isinstance(backend["images"], dict):
+        raise ConfigError("services.backend.images must be a mapping of role -> image reference or {image, imagePullPolicy}")
+    norm_be_images: dict[str, dict[str, str]] = {}
+    for role, val in backend["images"].items():
+        if role not in BACKEND_ALL_ROLES:
+            raise ConfigError(f"services.backend.images: unknown role {role!r} (allowed: {', '.join(BACKEND_ALL_ROLES)})")
+        if isinstance(val, str):
+            img, pol = _validate_image_spec(val, "", f"services.backend.images.{role}")
+            norm_be_images[role] = {"image": img, "imagePullPolicy": pol}
+        elif isinstance(val, dict):
+            norm_be_images[role] = _validate_image_block(f"services.backend.images.{role}", val)
+        else:
+            raise ConfigError(f"services.backend.images.{role} must be a string or mapping")
+    backend["images"] = norm_be_images
     if backend["enabled"]:
         if backend["postgres_instance"] not in pg_instances:
             raise ConfigError(f"services.backend.postgres_instance {backend['postgres_instance']!r} not defined")
@@ -822,8 +930,13 @@ def load_and_validate_config(
             "session_idle_seconds": 900,
             "session_max_seconds": 7200,
             "web_admin_writes": False,
+            "image": "",
+            "imagePullPolicy": "",
         },
         svc_raw.get("frontend"),
+    )
+    frontend["image"], frontend["imagePullPolicy"] = _validate_image_spec(
+        frontend["image"], frontend["imagePullPolicy"], "services.frontend"
     )
     _require_choice(frontend["listen_mode"], ("socket", "https"), "services.frontend.listen_mode")
     if frontend["enabled"]:
@@ -908,14 +1021,14 @@ def load_and_validate_config(
     if frontend["enabled"] and frontend["listen_mode"] == "https":
         _claim(frontend["listen_port"], "frontend")
 
-    # Resolve lockfile
-    lock_rel = lock_override or Path(
-        "images.lock.dev.json" if platform["channel"] == "dev" and platform["lock_file"] == "images.lock.json" else platform["lock_file"]
-    )
+    # Load stable release preset lockfile (infrastructure defaults + stable service presets).
+    # For `channel: dev`, Booeluo service defaults come from DEV_SERVICE_IMAGES without needing
+    # a pre-generated images.lock.dev.json manifest.
+    lock_rel = lock_override or Path(platform["lock_file"])
     lock_path = lock_rel if lock_rel.is_absolute() else (repo_root / lock_rel)
     lock = load_lockfile(lock_path, allow_pending=allow_pending_digests)
 
-    if platform["release"] != lock.release:
+    if platform["channel"] == "stable" and platform["release"] != lock.release:
         warnings.append(f"platform.release is {platform['release']} but {lock_path.name} pins {lock.release}")
 
     try:

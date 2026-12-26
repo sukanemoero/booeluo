@@ -114,10 +114,10 @@ class TestSync(OperateCase):
     def test_changes_are_listed_without_writing(self):
         cfg = self.load()
         lifecycle.render_all(cfg)
-        self.assertEqual(operate.changes(cfg), [])
+        self.assertEqual([line for line in operate.changes(cfg) if not line.startswith("+ image ")], [])
         changed = self.load({"services": {"backend": {"workers": [], "rate_limit_rpm": 5}}})
         self.assertEqual(
-            operate.changes(changed),
+            [line for line in operate.changes(changed) if not line.startswith("+ image ")],
             [
                 "- quadlet/booeluo-backend-worker-embedding.container",
                 "~ configs/backend/api.yaml",
@@ -125,7 +125,7 @@ class TestSync(OperateCase):
                 "~ configs/backend/migrate.yaml",
             ],
         )
-        self.assertEqual(operate.changes(cfg), [])
+        self.assertEqual([line for line in operate.changes(cfg) if not line.startswith("+ image ")], [])
 
 
 class TestAutostart(OperateCase):

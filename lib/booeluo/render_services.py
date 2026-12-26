@@ -62,7 +62,7 @@ def render_core(cfg: LoadedConfig, out_dir: Path) -> dict[str, list[str]]:
     workers = [f"{pname}-core-scan.service", f"{pname}-core-decode.service"] if ingestion else []
     out.unit(f"{pname}-core-app.container", container_unit(
         cfg, f"{pname}-core-app",
-        description="Booeluo Core", image=cfg.lock.service_ref("core"), service="core",
+        description="Booeluo Core", image=cfg.resolved_ref("core"), service="core",
         nets=networks(cfg, "core"), after=[*_deps(cfg, core["postgres_instance"]), *workers],
         alias=core["alias"], args="--stop-timeout=30 --stop-signal=SIGINT",
         memory="768m", pids=128, cpus=2,
@@ -83,7 +83,7 @@ def render_core(cfg: LoadedConfig, out_dir: Path) -> dict[str, list[str]]:
     clamd = out.config("core/clamd.conf", (cfg.repo_root / "templates/clamav/clamd.conf").read_text(encoding="utf-8"))
     out.unit(f"{pname}-core-clamd.container", container_unit(
         cfg, f"{pname}-core-clamd",
-        description="Booeluo Core offline ClamAV scanner", image=cfg.lock.infra_ref("clamav"), service="core-clamd",
+        description="Booeluo Core offline ClamAV scanner", image=cfg.resolved_ref("clamav"), service="core-clamd",
         args="--entrypoint=clamd --image-volume=ignore", memory="4g", pids=32, cpus=2,
         body=[
             "Environment=TZ=UTC",
@@ -101,7 +101,7 @@ def render_core(cfg: LoadedConfig, out_dir: Path) -> dict[str, list[str]]:
         out.unit(f"{pname}-core-{role}.container", container_unit(
             cfg, f"{pname}-core-{role}",
             description=f"Booeluo Core upload worker ({role})",
-            image=cfg.lock.service_ref("core-ingestion"), service=f"core-{role}",
+            image=cfg.resolved_ref("core-ingestion"), service=f"core-{role}",
             after=after, memory=memory, pids=8, cpus=1,
             body=[
                 f"Volume={rt}/{role}:/run/identity:ro{priv}",
@@ -275,7 +275,7 @@ def render_backend(cfg: LoadedConfig, out_dir: Path) -> dict[str, list[str]]:
         name = f"{pname}-backend-{role}"
         out.unit(f"{name}.container", container_unit(
             cfg, name,
-            description=f"Booeluo Backend {role}", image=cfg.lock.service_ref(f"backend-{role}"), service="backend",
+            description=f"Booeluo Backend {role}", image=cfg.resolved_ref(f"backend-{role}"), service="backend",
             labels=[f"io.booeluo.role={role}"], nets=networks(cfg, "backend"),
             after=_deps(cfg, be["postgres_instance"], nats_deps),
             alias=be["alias"] if is_api else "", args="--stop-timeout=45",
@@ -343,7 +343,7 @@ def render_frontend(cfg: LoadedConfig, out_dir: Path) -> dict[str, list[str]]:
     rt = cfg.paths.runtime_dir / "frontend"
     out.unit(f"{pname}-frontend.container", container_unit(
         cfg, f"{pname}-frontend",
-        description="Booeluo Frontend (SPA and BFF)", image=cfg.lock.service_ref("frontend"), service="frontend",
+        description="Booeluo Frontend (SPA and BFF)", image=cfg.resolved_ref("frontend"), service="frontend",
         nets=networks(cfg, "frontend"), alias="booeluo-frontend", memory="512m", pids=256, cpus=1,
         body=[
             *([f"PublishPort=127.0.0.1:{fe['listen_port']}:{fe['listen_port']}"] if https else []),

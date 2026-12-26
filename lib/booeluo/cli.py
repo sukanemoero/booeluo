@@ -42,7 +42,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--lock-file", default=None, help="use another image lockfile")
     sub = parser.add_subparsers(dest="command", required=True)
     for name, text in COMMANDS.items():
-        sub.add_parser(name, help=text)
+        p = sub.add_parser(name, help=text)
+        if name == "install":
+            p.add_argument("--channel", choices=("stable", "dev"), default=None,
+                           help="image channel for fresh config creation only (never overrides existing config)")
     sync = sub.add_parser("sync", help="apply the current configuration and locked versions")
     sync.add_argument("--dry-run", action="store_true", help="only show what would change")
     for name, text in (("status", "report unit and Security state"), ("doctor", "check host, permissions, units and configuration")):
@@ -86,8 +89,10 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"OK: {args.dir} passes the security audit")
             return 1 if errors else 0
 
-        if args.command == "install" and operate.create_config(source, repo_root):
+        if args.command == "install" and operate.create_config(source, repo_root, channel=args.channel):
             print(f"==> created {source}")
+        elif args.command == "install" and args.channel:
+            print(f"NOTE: {source} already exists; CHANNEL={args.channel} does not override existing configuration", file=sys.stderr)
         elif not source.is_file():
             raise RuntimeError(f"{source} does not exist; `make install` creates it")
         cfg = load_and_validate_config(
@@ -138,7 +143,7 @@ def main(argv: list[str] | None = None) -> int:
             case "logs":
                 return operate.logs(cfg, args.service, follow=args.follow)
             case "validate":
-                print(f"OK: {cfg.source_path} ({cfg.lock.channel} {cfg.lock.release})")
+                print(f"OK: {cfg.source_path} ({cfg.platform['channel']} {cfg.platform['release']})")
             case "preflight":
                 problems = [*lifecycle.preflight(cfg, will_prepare=True), *operate.conflicts(cfg)]
                 for problem in problems:
@@ -160,7 +165,7 @@ def main(argv: list[str] | None = None) -> int:
             case "install-quadlets":
                 print(f"OK: installed {lifecycle.install_quadlets(cfg)}")
             case "pull":
-                print(f"OK: {len(lifecycle.pull_images(cfg))} images present")
+                print(f"OK: {len(lifecycle.pull_images(cfg))} images resolved and present")
             case "provision":
                 return show({"provisioned": lifecycle.provision(cfg)})
             case "migrate":

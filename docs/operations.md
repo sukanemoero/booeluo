@@ -91,11 +91,16 @@ Set `services.core.direct_ingestion: true` and run `make sync`. `make clamav-che
 ## Upgrade
 
 ```bash
-make upgrade
+make pull              # optional: resolve and pull images without touching running services
+make plan              # read-only requested vs deployed image summary
+make sync DRY=1        # preview changes without modifying state
+make upgrade           # git pull --ff-only, then make sync
 ```
 
-It pulls this repository (fast-forward only) and syncs: databases are saved, images pulled, migrations run, and only what
-changed restarts. Migrations cannot be undone; go back with the previous Git version and `make restore`.
+`make sync` resolves every configured image according to `imagePullPolicy`, verifies OCI provenance labels and
+cross-role commit consistency, fetches `booeluo-security` at the matching commit, backs up databases when any deployed
+image changes, runs migrations, restarts changed units, and atomically writes `deployment-state.json`. Migrations are
+never automatically rolled back; go back by pinning previous image digests and running `make restore`.
 
 ## Change the PostgreSQL version
 

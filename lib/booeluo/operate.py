@@ -24,6 +24,12 @@ from typing import Any
 
 from . import lifecycle, security
 from .constants import DEFAULT_RELEASE
+from .images import (
+    ResolvedImage,
+    compare_requested_vs_deployed,
+    load_deployed_state,
+    save_deployment_state,
+)
 from .lifecycle import _databases, _default_run, _quadlet_dest, _say, _used_pg
 from .paths import PathError, write_file
 from .pki import ca_problem
@@ -41,14 +47,15 @@ def on_dev_branch(repo_root: Path) -> bool:
     return proc.stdout.strip() == "dev"
 
 
-def create_config(path: Path, repo_root: Path) -> bool:
+def create_config(path: Path, repo_root: Path, *, channel: str | None = None) -> bool:
     """A first configuration that works in a local browser. An existing file is never touched."""
     if path.exists() or path.is_symlink():
         return False
     text = (repo_root / "booeluo.yaml.example").read_text(encoding="utf-8")
+    use_dev = channel == "dev" if channel is not None else on_dev_branch(repo_root)
     changes = [("tls_mode: http ", "tls_mode: internal_ca "),
                ("public_origin: http://127.0.0.1:8080", "public_origin: https://127.0.0.1:8443")]
-    if on_dev_branch(repo_root):
+    if use_dev:
         changes += [(f"release: {DEFAULT_RELEASE}\n", "release: dev\n"), ("channel: stable ", "channel: dev ")]
     for old, new in changes:
         if text.count(old) != 1:
@@ -62,24 +69,22 @@ def create_config(path: Path, repo_root: Path) -> bool:
 
 
 def _state_file(cfg: LoadedConfig) -> Path:
-    return cfg.paths.data_dir / "state.json"
+    return cfg.paths.data_dir / "deployment-state.json"
 
 
 def _state(cfg: LoadedConfig) -> dict[str, Any]:
-    path = _state_file(cfg)
-    return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+    return load_deployed_state(cfg)
 
 
-def _current(cfg: LoadedConfig) -> dict[str, Any]:
-    lock, svc = cfg.lock, cfg.services
-    images = {name: lock.infra_ref(cfg.pg_instances[name]["image_ref"]) for name in _used_pg(cfg)}
-    for service, key in (("core", "core"), ("backend", "backend-migrate")):
-        if svc[service]["enabled"]:
-            images[key] = lock.service_ref(key)
-    if cfg.delegated_security:
-        images["keycloak"] = lock.service_ref("security-keycloak")
+def _current(cfg: LoadedConfig, resolved: dict[str, ResolvedImage] | None = None) -> dict[str, Any]:
+    if resolved is not None:
+        images = {k: v.resolved_reference for k, v in sorted(resolved.items())}
+    else:
+        plan = compare_requested_vs_deployed(cfg)
+        images = {k: (v["resolved"] or v["requested"]) for k, v in sorted(plan.items())}
     return {
-        "release": lock.release,
+        "release": cfg.platform["release"],
+        "channel": cfg.platform["channel"],
         "images": images,
         "postgres": {name: str(cfg.pg_instances[name]["version"]) for name in _used_pg(cfg)},
         "origin": cfg.frontend_origin,
@@ -171,17 +176,28 @@ def _files(root: Path) -> dict[str, str]:
 
 
 def changes(cfg: LoadedConfig) -> list[str]:
-    """What a render would change, without touching the rendered directory."""
+    """What a render/sync would change, without touching the rendered directory or state."""
     target = cfg.paths.rendered_dir
-    with tempfile.TemporaryDirectory() as td:
-        lifecycle.render_all(cfg, Path(td))
-        new = {name: text.replace(td, str(target)) for name, text in _files(Path(td)).items()}
-    old = _files(target) if target.is_dir() else {}
-    out = [f"+ {name}" for name in sorted(new.keys() - old.keys())]
-    out += [f"- {name}" for name in sorted(old.keys() - new.keys())]
-    out += [f"~ {name}" for name in sorted(new.keys() & old.keys()) if new[name] != old[name]]
-    before = _state(cfg).get("images", {})
-    out += [f"~ version of {key}" for key, ref in _current(cfg)["images"].items() if before.get(key, ref) != ref]
+    image_plan = compare_requested_vs_deployed(cfg)
+    out: list[str] = []
+    # Only render to temp dir when every image already has an immutable reference
+    try:
+        with tempfile.TemporaryDirectory() as td:
+            lifecycle.render_all(cfg, Path(td))
+            new = {name: text.replace(td, str(target)) for name, text in _files(Path(td)).items()}
+        old = _files(target) if target.is_dir() else {}
+        out += [f"+ {name}" for name in sorted(new.keys() - old.keys())]
+        out += [f"- {name}" for name in sorted(old.keys() - new.keys())]
+        out += [f"~ {name}" for name in sorted(new.keys() & old.keys()) if new[name] != old[name]]
+    except RuntimeError:
+        pass
+    for key, info in sorted(image_plan.items()):
+        if info["status"] == "not_deployed":
+            out.append(f"+ image {key}: {info['requested']} ({info['pull_policy']})")
+        elif info["status"] == "changed":
+            out.append(f"~ image {key}: {info['deployed_reference']} -> {info['requested']} ({info['pull_policy']})")
+        elif info["status"] == "mutable_always_pull":
+            out.append(f"~ pull/resolve {key}: {info['requested']} (Always; deployed {info['deployed_reference']})")
     return out
 
 
@@ -214,17 +230,20 @@ def _backup_before_update(cfg: LoadedConfig) -> None:
 
 
 def apply(cfg: LoadedConfig, *, first: bool) -> None:
-    """Bring the host to the state described by the configuration and the lockfile."""
-    before, now = _state(cfg), _current(cfg)
+    """Bring the host to the state described by the declarative configuration."""
+    before = _state(cfg)
     if not first and not before:
         raise RuntimeError("this platform is not installed yet; run `make install`")
     _stop_on([*lifecycle.preflight(cfg, will_prepare=True), *conflicts(cfg)])
+    # Resolve, pull (per imagePullPolicy), inspect provenance, and verify consistency
+    # BEFORE touching booeluo-security source, rendered files, or running containers.
+    resolved = lifecycle.pull_images(cfg)
+    now = _current(cfg, resolved)
     _prepare(cfg)
     _stop_on(lifecycle.preflight(cfg))
     found = changes(cfg)
     if before:
         print("\n".join(["Changes:", *(f"  {line}" for line in found)]) if found else "The rendered configuration is already current.")
-    lifecycle.pull_images(cfg)
     common = before.get("images", {}).keys() & now["images"].keys()
     if any(before["images"][key] != now["images"][key] for key in common):
         _backup_before_update(cfg)
@@ -247,7 +266,12 @@ def apply(cfg: LoadedConfig, *, first: bool) -> None:
     report = lifecycle.doctor(cfg)
     if not report["ok"]:
         raise RuntimeError("doctor found problems:\n" + "\n".join(f"  - {c['check']}: {c['detail']}" for c in report["checks"] if not c["ok"]))
-    write_file(_state_file(cfg), json.dumps(now, indent=2) + "\n")
+    save_deployment_state(
+        cfg,
+        resolved,
+        postgres_versions=now["postgres"],
+        origin=now["origin"],
+    )
     # After an address change nobody can log in until this is done, so it comes last and stands out.
     if manual and before.get("origin", now["origin"]) != now["origin"]:
         print("\nACTION NEEDED: " + "\n  ".join(manual))
@@ -563,6 +587,10 @@ def status_text(result: dict[str, Any], cfg: LoadedConfig) -> str:
         lines.append(f"  {'ok  ' if sec['ready'] else 'DOWN'} Security (Keycloak, OpenBao)")
         if not sec["ready"]:
             lines += [f"         {line}" for line in sec["detail"]]
+    if imgs := result.get("images"):
+        drift = [f"{k} ({v['status']})" for k, v in sorted(imgs.items()) if v.get("status") in ("changed", "not_deployed")]
+        if drift:
+            lines.append(f"  images out of sync: {', '.join(drift)}; run `make sync`")
     if result["ready"]:
         if cfg.services["frontend"]["enabled"]:
             lines.append(f"Open {cfg.frontend_origin}")

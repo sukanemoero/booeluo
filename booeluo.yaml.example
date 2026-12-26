@@ -7,7 +7,8 @@ platform:
   name: booeluo                       # prefix of every unit, container and volume
   domain: booeluo.example.com
   release: v0.2.0
-  channel: stable                     # stable: images.lock.json | dev: images.lock.dev.json
+  channel: stable                     # stable: images.lock.json preset | dev: GHCR :dev defaults
+  # imagePullPolicy: ""               # optional default: Always | IfNotPresent | Never
   network_name: booeluo-internal
   transport_mode: native_tls          # native_tls | explicit_proxy
   explicit_proxy_url: ""
@@ -106,6 +107,14 @@ services:
     port: 18444
     public_host: 127.0.0.1
     direct_ingestion: false           # true: ClamAV and decoder, see docs/operations.md
+    # image: ghcr.io/sukanemoero/booeluo-core:dev
+    # imagePullPolicy: Always         # Always | IfNotPresent | Never
+    # ingestion:
+    #   image: ""
+    #   imagePullPolicy: ""
+    # clamav:
+    #   image: ""
+    #   imagePullPolicy: ""
 
   backend:
     postgres_instance: processing
@@ -113,7 +122,13 @@ services:
     workers:
       - worker-embedding
     overlay_file: ""                  # booru: and providers: for the other workers
+    # imagePullPolicy: Always
+    # images:
+    #   api: ghcr.io/sukanemoero/booeluo-backend/processing-api:dev
+    #   migrate: ghcr.io/sukanemoero/booeluo-backend/processing-migrate:dev
 
   frontend:
     listen_mode: socket               # socket | https (required when ingress is disabled or idle)
     listen_port: 18446
+    # image: ghcr.io/sukanemoero/booeluo-frontend-frontend:dev
+    # imagePullPolicy: Always
