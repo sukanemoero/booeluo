@@ -27,6 +27,19 @@ missing. `make preflight` runs only this check. Repeating `make install` keeps a
 
 **Back up the folders it prints.** Without them the data cannot be opened again.
 
+### Development version
+
+```bash
+git clone --branch dev https://github.com/sukanemoero/booeluo.git
+cd booeluo
+make install
+```
+
+On the branch `dev`, the created `booeluo.yaml` has `platform.channel: dev`, which uses `images.lock.dev.json`: images that
+the four service repositories published from their own `dev` branch, pinned by digest. Nothing is built on this host.
+On any other branch, and in an existing `booeluo.yaml`, the channel stays as it is. To change an existing file, set
+`platform.channel: dev` and `platform.release: dev`; migrations cannot be undone, so do not do this with data you need.
+
 ## 2. Create the first user
 
 Import the printed CA file into the browser. During installation, Booeluo provisions the initial application-realm administrator (`admin`) in Keycloak (marked as bootstrap-managed) and links it to a native Core admin account. Read its generated temporary password from `secrets/initial-admin.password` (mode `0600`; never printed to logs):

@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any
 
 from . import lifecycle, security
+from .constants import DEFAULT_RELEASE
 from .lifecycle import _databases, _default_run, _quadlet_dest, _say, _used_pg
 from .paths import PathError, write_file
 from .pki import ca_problem
@@ -30,13 +31,26 @@ from .schema import LoadedConfig
 from .secret_store import SecretError, check_secrets, podman_volume_exists, read_secret
 
 
+def on_dev_branch(repo_root: Path) -> bool:
+    """Decided by the checkout and not by the example file, so merging dev never moves main to development images."""
+    try:
+        proc = subprocess.run(["git", "-C", str(repo_root), "symbolic-ref", "--quiet", "--short", "HEAD"],
+                              capture_output=True, text=True, check=False)
+    except OSError:
+        return False
+    return proc.stdout.strip() == "dev"
+
+
 def create_config(path: Path, repo_root: Path) -> bool:
     """A first configuration that works in a local browser. An existing file is never touched."""
     if path.exists() or path.is_symlink():
         return False
     text = (repo_root / "booeluo.yaml.example").read_text(encoding="utf-8")
-    for old, new in (("tls_mode: http ", "tls_mode: internal_ca "),
-                     ("public_origin: http://127.0.0.1:8080", "public_origin: https://127.0.0.1:8443")):
+    changes = [("tls_mode: http ", "tls_mode: internal_ca "),
+               ("public_origin: http://127.0.0.1:8080", "public_origin: https://127.0.0.1:8443")]
+    if on_dev_branch(repo_root):
+        changes += [(f"release: {DEFAULT_RELEASE}\n", "release: dev\n"), ("channel: stable ", "channel: dev ")]
+    for old, new in changes:
         if text.count(old) != 1:
             raise RuntimeError(f"booeluo.yaml.example no longer contains {old!r}")
         text = text.replace(old, new)

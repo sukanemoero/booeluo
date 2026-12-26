@@ -10,7 +10,9 @@ from unittest import mock
 from support import CF_DNS, ROOT, PlatformCase, merge
 
 from booeluo import lifecycle, operate, security
+from booeluo.constants import DEFAULT_RELEASE
 from booeluo.schema import load_and_validate_config
+from booeluo.yaml_lite import load_config_file
 
 
 def quiet(cmd, **_kwargs):
@@ -42,7 +44,8 @@ class OperateCase(PlatformCase):
 class TestFirstConfiguration(OperateCase):
     def test_created_once_and_valid(self):
         path = self.tmp / "new.yaml"
-        self.assertTrue(operate.create_config(path, ROOT))
+        with mock.patch("booeluo.operate.on_dev_branch", return_value=False):
+            self.assertTrue(operate.create_config(path, ROOT))
         self.assertEqual(path.stat().st_mode & 0o777, 0o600)
         cfg = load_and_validate_config(path, ROOT)
         self.assertEqual(cfg.frontend_origin, "https://127.0.0.1:8443")
@@ -50,6 +53,18 @@ class TestFirstConfiguration(OperateCase):
         path.write_text("mine", encoding="utf-8")
         self.assertFalse(operate.create_config(path, ROOT))
         self.assertEqual(path.read_text(encoding="utf-8"), "mine")
+
+    def test_new_config_follows_the_branch(self):
+        repo = self.tmp / "clone"
+        repo.mkdir()
+        (repo / "booeluo.yaml.example").write_text((ROOT / "booeluo.yaml.example").read_text(encoding="utf-8"), encoding="utf-8")
+        subprocess.run(["git", "init", "--quiet", str(repo)], check=True)
+        for branch, channel, release in (("main", "stable", DEFAULT_RELEASE), ("dev", "dev", "dev")):
+            subprocess.run(["git", "-C", str(repo), "symbolic-ref", "HEAD", f"refs/heads/{branch}"], check=True)
+            path = self.tmp / f"{branch}.yaml"
+            self.assertTrue(operate.create_config(path, repo))
+            platform = load_config_file(path)["platform"]
+            self.assertEqual((platform["channel"], platform["release"]), (channel, release))
 
 
 class TestConflicts(OperateCase):

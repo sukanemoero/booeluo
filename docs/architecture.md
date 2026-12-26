@@ -65,4 +65,4 @@ itself: an upstream release opens a pull request that changes the lockfile.
 
 - **Kuma is UNQUALIFIED.** The unit is a candidate for tests with explicit proxies. Do not use it in production.
 - One host. No high availability for databases, NATS or OpenBao.
-- The dev lockfile is not synchronized and refuses to render until `make sync-digests CHANNEL=dev` succeeds.
+- `images.lock.dev.json` pins untested combinations of `dev` commits. An entry that is `pending_sync` refuses to render.

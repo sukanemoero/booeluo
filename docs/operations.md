@@ -105,3 +105,13 @@ A new major version cannot read the old files. Run `make backup` and `make down`
 Releases of this repository that are not marked as pre-release carry GitHub's *Latest* badge. The lockfile always pins
 digests, never `latest`. Maintainers refresh it with `make sync-digests`; the four service repositories can also trigger
 `update-images-lock.yml`, which opens a pull request and never merges it.
+
+Every successful push to `dev` of a service repository publishes `:dev` and `:sha-<commit>` images. Its pull request changes
+only `images.lock.dev.json` on `dev`; a run older than the pinned one is refused. The service repositories start the workflow
+themselves only if they have the secret `BOOELUO_DISPATCH_TOKEN` (a token that may run Actions in this repository). Without
+it, use `make sync-digests CHANNEL=dev`, or:
+
+```bash
+gh workflow run update-images-lock.yml --repo sukanemoero/booeluo --ref dev \
+  -f source_repository=sukanemoero/booeluo-core -f source_run_id=<run ID>
+```

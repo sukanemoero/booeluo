@@ -12,6 +12,9 @@ make install
 This creates `booeluo.yaml` if there is none, downloads `booeluo-security`, creates all keys, starts everything and prints
 the address, the administrator account and what to back up. It stops before the first change if something is in the way.
 
+On the branch `dev` the same command installs the newest development images, see
+[Install](docs/install.md#development-version).
+
 ## Daily use
 
 | Command | Effect |

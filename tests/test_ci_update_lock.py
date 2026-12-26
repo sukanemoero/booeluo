@@ -45,6 +45,30 @@ class TestCiUpdateLock(unittest.TestCase):
             self.assertEqual(updated["services"]["backend-api"]["commit"], new_sha)
             self.assertEqual(updated["services"]["backend-api"]["digest"], new_digest)
 
+    def test_dev_run_updates_dev_lock_and_older_run_is_refused(self):
+        repo, image = "sukanemoero/booeluo-frontend", "ghcr.io/sukanemoero/booeluo-frontend-frontend"
+        with tempfile.TemporaryDirectory() as td:
+            lock_copy = Path(td) / "images.lock.dev.json"
+            shutil.copy2(ROOT / "images.lock.dev.json", lock_copy)
+            manifest = Path(td) / "digests.json"
+
+            def update(char: str, run_id: str) -> dict:
+                digest = "sha256:" + char * 64
+                manifest.write_text(json.dumps({"repository": repo, "commit": char * 64, "images": [
+                    {"image": image, "tag": tag, "digest": digest, "reference": f"{image}:{tag}@{digest}"}
+                    for tag in ("dev", f"sha-{char * 12}")]}), encoding="utf-8")
+                update_lock_from_manifest(lock_copy, manifest, expected_repo=repo, source_run_id=run_id)
+                return json.loads(lock_copy.read_text(encoding="utf-8"))
+
+            newest = 10 ** 15  # above every real run ID
+            lock = update("a", str(newest))
+            self.assertEqual((lock["release"], lock["services"]["frontend"]["tag"]), ("dev", "dev"))
+            before = lock_copy.read_bytes()
+            with self.assertRaisesRegex(UpdateLockError, "stale run"):
+                update("b", str(newest - 1))
+            self.assertEqual(lock_copy.read_bytes(), before)
+            self.assertEqual(update("c", str(newest + 1))["services"]["frontend"]["commit"], "c" * 64)
+
     def test_rejects_dev_tag_into_stable_lockfile(self):
         with tempfile.TemporaryDirectory() as td:
             lock_copy = Path(td) / "images.lock.json"

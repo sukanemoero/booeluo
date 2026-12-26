@@ -45,9 +45,9 @@ trap 'rm -rf "$TMP_DIR"' EXIT
 
 for repo in booeluo-security booeluo-core booeluo-backend booeluo-frontend; do
   repo="sukanemoero/$repo"
-  # The newest release of the channel, then the successful run of its tag that has the artifact.
+  # dev: the newest successful run of the dev branch. stable: the run of the newest release's tag.
   if [[ "$CHANNEL" == "dev" ]]; then
-    tag="$(gh release list -R "$repo" --limit 50 --json tagName,isPrerelease,isDraft --jq '[.[] | select(.isPrerelease and (.isDraft | not))][0].tagName // empty')"
+    tag=dev
   else
     tag="$(gh release view -R "$repo" --json tagName --jq .tagName)"
   fi

@@ -3,6 +3,7 @@ name: Update Images Lock
 # Dispatched by the 4 upstream Booeluo repos' CD workflows after CI passes:
 #   gh workflow run update-images-lock.yml --repo sukanemoero/booeluo \
 #     -f source_repository="$GITHUB_REPOSITORY" -f source_run_id="$GITHUB_RUN_ID"
+# A release run updates images.lock.json on main; a dev run (dispatched with --ref dev) images.lock.dev.json on dev.
 on:
   workflow_dispatch:
     inputs:
@@ -80,7 +81,29 @@ jobs:
           fi
           echo "lock_file=$LOCK_FILE" >> "$GITHUB_OUTPUT"
           echo "base_branch=$BASE_BRANCH" >> "$GITHUB_OUTPUT"
+          echo "commit=$COMMIT_SHA" >> "$GITHUB_OUTPUT"
           echo "short_sha=${COMMIT_SHA:0:12}" >> "$GITHUB_OUTPUT"
+      - name: Verify the pinned development images in GHCR
+        if: steps.update.outputs.base_branch == 'dev'
+        env:
+          LOCK_FILE: ${{ steps.update.outputs.lock_file }}
+          COMMIT_SHA: ${{ steps.update.outputs.commit }}
+        run: |
+          set -euo pipefail
+          jq -r --arg repo "$SOURCE_REPOSITORY" --arg run "$SOURCE_RUN_ID" \
+            '.services[] | select(.repository == $repo and .source_run_id == $run) | "\(.image)@\(.digest)"' \
+            "$LOCK_FILE" > "$RUNNER_TEMP/pins"
+          test -s "$RUNNER_TEMP/pins"
+          while IFS= read -r pin; do
+            # Fetching by digest proves that it exists; the labels prove what it was built from.
+            skopeo inspect --no-tags "docker://$pin" </dev/null > "$RUNNER_TEMP/image.json"
+            jq -e --arg digest "${pin#*@}" --arg commit "$COMMIT_SHA" \
+              --arg source "$GITHUB_SERVER_URL/$SOURCE_REPOSITORY" '.Digest == $digest
+              and .Labels["org.opencontainers.image.revision"] == $commit
+              and .Labels["org.opencontainers.image.source"] == $source' "$RUNNER_TEMP/image.json" >/dev/null || {
+              echo "::error::$pin was not built from $SOURCE_REPOSITORY at $COMMIT_SHA"; exit 1; }
+            echo "OK: $pin"
+          done < "$RUNNER_TEMP/pins"
       - name: Run all checks
         run: ./scripts/check.sh
       - name: Open PR with updated digest pins

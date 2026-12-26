@@ -90,7 +90,8 @@ def update_lock_from_manifest(
         img_name = svc.get("image")
         if img_name not in by_image:
             continue
-        if incoming_run_id is not None and svc.get("status") == "verified":
+        # Every push to dev publishes, so an older run may arrive late. Releases are chosen by their tag.
+        if channel == "dev" and incoming_run_id is not None and svc.get("status") == "verified":
             prev_raw = str(svc.get("source_run_id", ""))
             if prev_raw.isdigit() and incoming_run_id < int(prev_raw):
                 raise UpdateLockError(
@@ -110,11 +111,11 @@ def update_lock_from_manifest(
     if not updated_keys:
         raise UpdateLockError(f"no matching service entries found in {lock_path} for repository {repo}")
 
-    # Update release field only if all entries in this manifest share a semver release tag
+    # Update release field only if all entries in this manifest share a semver release tag or come from dev
     tags = {by_image[lock["services"][k]["image"]]["tag"] for k in updated_keys}
     if len(tags) == 1:
         only_tag = next(iter(tags))
-        if re.match(r"^v[0-9]+\.[0-9]+\.[0-9]+", only_tag):
+        if VERSION_TAG_RE.match(only_tag) or only_tag == "dev":
             lock["release"] = only_tag
 
     lock["generated_from"] = "digests.json artifacts of the runs named in source_run_id, applied by scripts/update-images-lock.py"
