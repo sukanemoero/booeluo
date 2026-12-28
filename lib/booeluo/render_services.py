@@ -217,7 +217,15 @@ def backend_config(cfg: LoadedConfig) -> dict:
             name: {**nats(b["instance"]), "route_revision": b["route_revision"], "steps": list(b["steps"])}
             for name, b in be["extra_nats_bindings"].items()
         }
-    return conf | _backend_overlay(cfg)
+    # Integrated workers can start without a legacy provider registry, but
+    # still require the derivative root shared with worker-attributes.
+    overlay = _backend_overlay(cfg)
+    providers = overlay.get("providers", {})
+    if not isinstance(providers, dict):
+        raise ConfigError("services.backend.overlay_file providers: must be a mapping")
+    return conf | overlay | {
+        "providers": {"artifact_root": conf["attributes"]["artifact_root"], **providers},
+    }
 
 
 def render_backend(cfg: LoadedConfig, out_dir: Path) -> dict[str, list[str]]:

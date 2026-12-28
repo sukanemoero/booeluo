@@ -122,7 +122,7 @@ services:
     port: 18445
     workers:
       - worker-embedding
-    overlay_file: ""                  # optional legacy booru: and providers:; dev installer adds native workers
+    overlay_file: ""                  # optional legacy booru: and providers:; derivative root supplied automatically
     # imagePullPolicy: Always
     # images:
     #   api: ghcr.io/sukanemoero/booeluo-backend/processing-api:dev

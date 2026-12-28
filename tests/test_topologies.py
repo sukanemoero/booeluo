@@ -6,6 +6,7 @@ from support import CF_DNS, HTTPS, KUMA, NO_CADDY, PIN, ROOT, TUNNEL, PlatformCa
 from booeluo.constants import BACKEND_CORE_ROLES
 from booeluo.lifecycle import build_plan
 from booeluo.lockfile import LockfileError, load_lockfile
+from booeluo.render_services import backend_config
 from booeluo.schema import ConfigError
 
 EXAMPLES = ROOT / "templates/examples"
@@ -186,10 +187,27 @@ class TestTopologies(PlatformCase):
                          "services": {"backend": {"workers": workers}}})
         self.assertEqual(cfg.services["backend"]["workers"], workers)
         self.assertFalse(cfg.services["backend"]["uploads_enabled"])
+        generated = backend_config(cfg)
+        self.assertEqual(generated["providers"]["artifact_root"], "/var/lib/booeluo/artifacts")
+        self.assertEqual(generated["providers"]["artifact_root"], generated["attributes"]["artifact_root"])
+        self.assertNotIn("config_file", generated["providers"])
+        self.assertNotIn("managed", generated["providers"])
         self.rejected("overlay_file", {"platform": {"channel": "dev", "release": "dev"},
                                        "services": {"backend": {"workers": ["worker-metadata"]}}})
         self.rejected("overlay_file", {"platform": {"channel": "dev", "release": "dev"},
                                        "services": {"backend": {"workers": workers, "uploads_enabled": True}}})
+
+    def test_backend_provider_overlay_preserves_derivative_root_default(self):
+        overlay = self.tmp / "provider-overlay.yaml"
+        overlay.write_text("providers:\n  config_file: /run/secrets/providers.yaml\n", encoding="utf-8")
+        cfg = self.load({"services": {"backend": {"overlay_file": str(overlay)}}})
+        generated = backend_config(cfg)
+        self.assertEqual(generated["providers"], {
+            "artifact_root": "/var/lib/booeluo/artifacts",
+            "config_file": "/run/secrets/providers.yaml",
+        })
+        overlay.write_text("providers:\n  artifact_root: /var/lib/booeluo/artifacts\n  enabled: false\n", encoding="utf-8")
+        self.assertIs(backend_config(cfg)["providers"]["enabled"], False)
 
     # --- configuration errors ---
 
