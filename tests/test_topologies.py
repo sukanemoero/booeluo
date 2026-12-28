@@ -180,6 +180,17 @@ class TestTopologies(PlatformCase):
         with self.assertRaisesRegex(ConfigError, "may only contain"):
             self.render(workers)
 
+    def test_native_dev_workers_without_booru_overlay(self):
+        workers = ["worker-embedding", "worker-vision", "worker-ingestion", "worker-attributes"]
+        cfg = self.load({"platform": {"channel": "dev", "release": "dev"},
+                         "services": {"backend": {"workers": workers}}})
+        self.assertEqual(cfg.services["backend"]["workers"], workers)
+        self.assertFalse(cfg.services["backend"]["uploads_enabled"])
+        self.rejected("overlay_file", {"platform": {"channel": "dev", "release": "dev"},
+                                       "services": {"backend": {"workers": ["worker-metadata"]}}})
+        self.rejected("overlay_file", {"platform": {"channel": "dev", "release": "dev"},
+                                       "services": {"backend": {"workers": workers, "uploads_enabled": True}}})
+
     # --- configuration errors ---
 
     def test_unknown_and_renamed_keys(self):

@@ -847,7 +847,8 @@ def load_and_validate_config(
             "delegation_required_spiffe_san": f"spiffe://{pki['spiffe_trust_domain']}/workload/backend",
             "openbao_kv_prefix": "providers",
             "openbao_secret_key": "api_key",
-            "workers": ["worker-embedding", "worker-vision"],
+            "workers": (["worker-embedding", "worker-vision", "worker-ingestion", "worker-attributes"]
+                        if platform["channel"] == "dev" and core["enabled"] else ["worker-embedding", "worker-vision"]),
             "overlay_file": "",
             "imagePullPolicy": "",
             "images": {},
@@ -904,8 +905,9 @@ def load_and_validate_config(
             if w not in BACKEND_WORKERS:
                 raise ConfigError(f"unknown backend worker role: {w!r}")
         if not backend["overlay_file"]:
+            native_only = platform["channel"] == "dev" and core["enabled"] and not backend["uploads_enabled"] and not backend["booru_enabled"]
             for w in backend["workers"]:
-                if w in WORKERS_NEEDING_BOORU:
+                if w in WORKERS_NEEDING_BOORU and not (native_only and w in ("worker-ingestion", "worker-attributes")):
                     raise ConfigError(f"{w} needs a booru: section; put it in services.backend.overlay_file")
 
     frontend = _section(

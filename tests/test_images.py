@@ -258,6 +258,8 @@ class TestDeclarativeImages(PlatformCase):
         self.assertIn("release: dev", text)
         loaded = load_and_validate_config(cfg_path, ROOT)
         self.assertEqual(loaded.platform["channel"], "dev")
+        self.assertEqual(set(loaded.services["backend"]["workers"]),
+                         {"worker-embedding", "worker-vision", "worker-ingestion", "worker-attributes"})
         # Calling create_config again with channel=stable must NOT touch existing file.
         self.assertFalse(operate.create_config(cfg_path, ROOT, channel="stable"))
         self.assertEqual(cfg_path.read_text(encoding="utf-8"), text)

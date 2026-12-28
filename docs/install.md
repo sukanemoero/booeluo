@@ -115,6 +115,22 @@ Fresh integrated installs enable Core direct upload scanning (`services.core.dir
 providers (Connections, Models, Profiles, credentials, TLS, and ACLs) are managed dynamically from the **AI Providers**
 workspace in the Frontend sidebar without requiring `services.frontend.web_admin_writes`.
 
+### Native Core image analysis on dev
+
+New dev configurations include the four Backend workers required by targeted Profile Apply:
+`worker-embedding`, `worker-vision`, `worker-ingestion` (verified-source consumer), and
+`worker-attributes` (job-bound original reads and snapshot fusion).
+When using the native Core library without a legacy Booru overlay, keep
+`services.backend.uploads_enabled` and `services.backend.booru_enabled` false.
+The Backend ingestion worker then operates in verify-only mode; Core continues to own and scan originals.
+
+Existing configuration files are not rewritten by install or update. For an existing dev deployment,
+explicitly add the four roles to `services.backend.workers` before resolving and applying a compatible
+set of dev images. Keep the old stable preset unchanged; it predates native Profile execution.
+An explicit worker list remains authoritative. Native-only mode does not implement legacy uploads or
+region crops. Provider execution also requires the operator-owned cumulative budget account
+`core-conn-<connection resource ID>`, an active profile, and explicit owner transfer consent.
+
 ## Choose how browsers connect
 
 The file that `make install` creates uses local HTTPS. `booeluo.yaml.example` itself uses plain HTTP on

@@ -56,7 +56,9 @@ def create_config(path: Path, repo_root: Path, *, channel: str | None = None) ->
     changes = [("tls_mode: http ", "tls_mode: internal_ca "),
                ("public_origin: http://127.0.0.1:8080", "public_origin: https://127.0.0.1:8443")]
     if use_dev:
-        changes += [(f"release: {DEFAULT_RELEASE}\n", "release: dev\n"), ("channel: stable ", "channel: dev ")]
+        changes += [(f"release: {DEFAULT_RELEASE}\n", "release: dev\n"), ("channel: stable ", "channel: dev "),
+                    ("    workers:\n      - worker-embedding\n",
+                     "    workers:\n      - worker-embedding\n      - worker-vision\n      - worker-ingestion\n      - worker-attributes\n")]
     for old, new in changes:
         if text.count(old) != 1:
             raise RuntimeError(f"booeluo.yaml.example no longer contains {old!r}")
