@@ -128,6 +128,72 @@ class TestSync(OperateCase):
         self.assertEqual([line for line in operate.changes(cfg) if not line.startswith("+ image ")], [])
 
 
+class TestMigrationNetworks(PlatformCase):
+    def test_direct_migration_starts_required_networks_before_podman(self):
+        cfg = self.load()
+        internal = cfg.platform["network_name"]
+        egress = f"{cfg.platform['name']}-egress"
+        dest = lifecycle._quadlet_dest(cfg)
+        dest.mkdir(parents=True)
+        for net in (internal, egress):
+            (dest / f"{net}.network").write_text(f"[Network]\nNetworkName={net}\n", encoding="utf-8")
+        for use_egress, stale in ((False, False), (True, False), (True, True)):
+            with self.subTest(egress=use_egress, stale=stale):
+                present = {internal}
+                active = {f"{internal}-network.service"}
+                if stale:
+                    active.add(f"{egress}-network.service")
+                calls = []
+
+                def run(cmd, *, check=True, **kwargs):
+                    calls.append(cmd)
+                    code, stdout = 0, ""
+                    if cmd[:3] == ["podman", "network", "exists"]:
+                        code = int(cmd[3] not in present)
+                    elif cmd[:2] == ["podman", "inspect"]:
+                        code = 1
+                    elif cmd[:3] == ["systemctl", "--user", "is-active"]:
+                        stdout = "active" if cmd[3] in active else "inactive"
+                    elif cmd[:3] == ["systemctl", "--user", "stop"]:
+                        active.discard(cmd[3])
+                    elif cmd[:3] == ["systemctl", "--user", "start"]:
+                        active.add(cmd[3])
+                        present.add(cmd[3].removesuffix("-network.service"))
+                    elif cmd[:2] == ["podman", "run"]:
+                        expected = [internal, egress] if use_egress else [internal]
+                        self.assertTrue(set(expected) <= present)
+                        self.assertIn("--network=" + ",".join(expected), cmd)
+                        self.assertTrue(all(["systemctl", "--user", "start", f"{net}-network.service"] in calls for net in expected))
+                    if check and code:
+                        raise RuntimeError("required network does not exist")
+                    return subprocess.CompletedProcess(cmd, code, stdout, "")
+
+                with mock.patch.object(security, "installed_dir", return_value=self.tmp / "security-units"):
+                    lifecycle._oneshot(cfg, "fixture/image:dev", [], [], run, egress=use_egress)
+                self.assertEqual(calls[-1][:2], ["podman", "run"])
+                self.assertEqual(["systemctl", "--user", "start", f"{egress}-network.service"] in calls, use_egress)
+                if stale:
+                    self.assertLess(calls.index(["systemctl", "--user", "stop", f"{egress}-network.service"]),
+                                    calls.index(["systemctl", "--user", "start", f"{egress}-network.service"]))
+
+    def test_missing_network_fails_before_starting_migration(self):
+        cfg = self.load()
+        calls = []
+
+        def run(cmd, *, check=True, **kwargs):
+            calls.append(cmd)
+            if cmd[:3] == ["podman", "network", "exists"]:
+                if check:
+                    raise RuntimeError("required network does not exist")
+                return subprocess.CompletedProcess(cmd, 1, "", "")
+            return subprocess.CompletedProcess(cmd, 0 if cmd[:2] == ["systemctl", "--user"] else 1, "", "")
+
+        with mock.patch.object(security, "installed_dir", return_value=self.tmp / "security-units"):
+            with self.assertRaisesRegex(RuntimeError, "required network"):
+                lifecycle._oneshot(cfg, "fixture/image:dev", [], [], run, egress=True)
+        self.assertFalse(any(cmd[:2] == ["podman", "run"] for cmd in calls))
+
+
 class TestAutostart(OperateCase):
     def test_only_when_the_key_survives_a_reboot(self):
         cfg = self.load()

@@ -99,7 +99,8 @@ make upgrade           # git pull --ff-only, then make sync
 
 `make sync` resolves every configured image according to `imagePullPolicy`, verifies OCI provenance labels and
 cross-role commit consistency, fetches `booeluo-security` at the matching commit, backs up databases when any deployed
-image changes, runs migrations, restarts changed units, and atomically writes `deployment-state.json`. Migrations are
+image changes, runs migrations, restarts changed units, and atomically writes `deployment-state.json`. Before running a migration container directly, the lifecycle starts and verifies the required managed Quadlet networks,
+including egress when configured. Migrations are
 never automatically rolled back; go back by pinning previous image digests and running `make restore`.
 
 ## Change the PostgreSQL version

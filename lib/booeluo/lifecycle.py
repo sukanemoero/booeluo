@@ -311,6 +311,13 @@ def provision(cfg: LoadedConfig, *, run: Runner = _default_run) -> list[str]:
 
 def _oneshot(cfg: LoadedConfig, image: str, options: list[str], args: list[str], run: Runner, *, egress: bool) -> None:
     nets = [cfg.platform["network_name"]] + ([f"{cfg.platform['name']}-egress"] if egress else [])
+    # Unlike a .container Quadlet, this direct Podman invocation does not
+    # automatically start its .network dependencies. A sync may have just
+    # introduced egress, or the operator may have pruned an idle network.
+    _repair_networks(cfg, run)
+    _start(cfg, [f"{net}-network" for net in nets], run)
+    for net in nets:
+        run(["podman", "network", "exists", net])
     run([
         "podman", "run", "--rm", "--pull=never", f"--network={','.join(nets)}",
         "--user=1000:1000", "--userns=keep-id:uid=1000,gid=1000",
