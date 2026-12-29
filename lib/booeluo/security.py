@@ -372,7 +372,7 @@ def stage_security(s: Stage) -> None:
     s.put("security/security.env", "".join(f"{key}={value}\n" for key, value in env.items()))
 
 
-def _environment(cfg: LoadedConfig) -> dict[str, str]:
+def _environment(cfg: LoadedConfig, *, allow_reconcile: bool = True) -> dict[str, str]:
     # SECURITY_CONFIG never overrides the environment, so inherited SECURITY_* must go.
     # DOCKER_HOST is for Docker clients; Podman ignores it but booeluo-security refuses it.
     env = {k: v for k, v in os.environ.items() if not k.startswith("SECURITY_") and k != "DOCKER_HOST"}
@@ -382,29 +382,30 @@ def _environment(cfg: LoadedConfig) -> dict[str, str]:
     # recognized legacy migration. The Security source verifies the exact
     # previous workload digest, identity, and encrypted share set.
     # Never silently expand an explicitly configured exact-path allowlist.
-    if cfg.delegated_security and cfg.services["security"]["provider_secret_paths"] == ["providers/+"]:
+    if allow_reconcile and cfg.delegated_security and cfg.services["security"]["provider_secret_paths"] == ["providers/+"]:
         env["SECURITY_RECONCILE_PROVIDER_PATHS"] = "1"
     return env | ({"SECURITY_CONFIG": str(config_path(cfg))} if config_path(cfg).is_file() else {})
 
 
-def _call(cfg: LoadedConfig, argv: list[str], *, capture: bool = False) -> subprocess.CompletedProcess:
-    return subprocess.run(argv, env=_environment(cfg), text=True, capture_output=capture, check=False)
+def _call(cfg: LoadedConfig, argv: list[str], *, capture: bool = False, allow_reconcile: bool = True) -> subprocess.CompletedProcess:
+    return subprocess.run(argv, env=_environment(cfg, allow_reconcile=allow_reconcile), text=True, capture_output=capture, check=False)
 
 
-def lifecycle(cfg: LoadedConfig, action: str, *, capture: bool = False) -> subprocess.CompletedProcess:
+def lifecycle(cfg: LoadedConfig, action: str, *, capture: bool = False, allow_reconcile: bool | None = None) -> subprocess.CompletedProcess:
     """Run `<lifecycle_command> <action>`; the default is make in the Security repository."""
     if not config_path(cfg).is_file():
         raise SecurityError(f"{config_path(cfg)} is missing; run `make up` first")
     command = cfg.services["security"]["lifecycle_command"] or f"make --no-print-directory -C {repo_dir(cfg)}"
-    return _call(cfg, [*shlex.split(command), action], capture=capture)
+    reconcile = (action in ("up", "restart", "reconcile-workloads")) if allow_reconcile is None else allow_reconcile
+    return _call(cfg, [*shlex.split(command), action], capture=capture, allow_reconcile=reconcile)
 
 
-def require(cfg: LoadedConfig, action: str) -> None:
+def require(cfg: LoadedConfig, action: str, *, allow_reconcile: bool | None = None) -> None:
     if action in ("up", "restart") and cfg.services["security"]["provider_secret_paths"] == ["providers/default"]:
         print("WARNING: OpenBao grants only providers/default; new Core-owned Connection credentials require "
               "services.security.provider_secret_paths: [providers/+] and workload reconciliation. "
               "Exact-path policies are not expanded automatically.", file=sys.stderr)
-    if lifecycle(cfg, action).returncode:
+    if lifecycle(cfg, action, allow_reconcile=allow_reconcile).returncode:
         raise SecurityError(f"booeluo-security `{action}` failed; its message is above")
 
 

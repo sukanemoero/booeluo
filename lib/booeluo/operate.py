@@ -154,7 +154,7 @@ def conflicts(cfg: LoadedConfig) -> list[str]:
         if inst and inst["mode"] == "managed" and str(inst["version"]) != version and podman_volume_exists(f"{pname}-pg-{name}"):
             problems.append(f"postgres.{name} holds data of version {version}, the configuration asks for {inst['version']}; "
                             "see docs/operations.md, section Change the PostgreSQL version")
-    if not cfg.delegated_security and "keycloak" in _state(cfg).get("images", {}):
+    if not cfg.delegated_security and ({"security-keycloak", "keycloak"} & set(_state(cfg).get("images", {}))):
         unit = f"{cfg.services['security']['instance']}-keycloak.service"
         if _default_run(["systemctl", "--user", "is-active", unit], check=False).stdout.strip() == "active":
             problems.append("the delegated Security still runs; put services.security back, run `make down`, then change it again")
@@ -226,7 +226,7 @@ def _backup_before_update(cfg: LoadedConfig) -> None:
         for name in _used_pg(cfg):
             lifecycle._wait_for_postgres(f"{cfg.platform['name']}-pg-{name}", _default_run)
         if cfg.delegated_security:
-            security.require(cfg, "up")
+            security.require(cfg, "up", allow_reconcile=False)
     archive = lifecycle.backup(cfg, cfg.paths.data_dir / "backups")
     _say(f"the version changes, so the databases were saved to {archive}")
 
@@ -252,14 +252,30 @@ def apply(cfg: LoadedConfig, *, first: bool) -> None:
     lifecycle.render_all(cfg)
     lifecycle.install_quadlets(cfg)
     lifecycle.provision(cfg)
-    lifecycle.migrate(cfg)
-    lifecycle.up(cfg)
+    apply_status_path = cfg.paths.data_dir / "apply-status.json"
+    def _record_apply(stage: str, ok: bool, detail: str = "") -> None:
+        apply_status_path.parent.mkdir(parents=True, exist_ok=True)
+        apply_status_path.write_text(
+            json.dumps({"stage": stage, "ok": ok, "detail": _redact_log_text(detail)}, indent=2) + "\n",
+            encoding="utf-8",
+        )
+    try:
+        lifecycle.migrate(cfg)
+    except Exception as exc:
+        _record_apply("migrate", False, str(exc))
+        raise
+    try:
+        lifecycle.up(cfg)
+    except Exception as exc:
+        _record_apply("up", False, str(exc))
+        raise
     manual = sync_keycloak(cfg) if cfg.delegated_security and cfg.services["frontend"]["enabled"] else []
     bootstrap_result: dict[str, Any] = {}
     if cfg.delegated_security and cfg.services["core"]["enabled"]:
         bootstrap_result = bootstrap_application(cfg)
         if bootstrap_result.get("state") not in ("active", "already_active"):
             reason = bootstrap_result.get("step") or bootstrap_result.get("reason") or "unknown"
+            _record_apply("bootstrap", False, str(reason))
             raise RuntimeError(
                 f"application bootstrap did not complete (state={bootstrap_result.get('state')}, reason={reason}); "
                 "resolve the failure and re-run `make install` or `make up`"
@@ -273,7 +289,10 @@ def apply(cfg: LoadedConfig, *, first: bool) -> None:
     )
     report = lifecycle.doctor(cfg)
     if not report["ok"]:
+        detail = "; ".join(f"{c['check']}: {c['detail']}" for c in report["checks"] if not c["ok"])
+        _record_apply("doctor", False, detail)
         raise RuntimeError("doctor found problems:\n" + "\n".join(f"  - {c['check']}: {c['detail']}" for c in report["checks"] if not c["ok"]))
+    _record_apply("applied", True)
     # After an address change nobody can log in until this is done, so it comes last and stands out.
     if manual and before.get("origin", now["origin"]) != now["origin"]:
         print("\nACTION NEEDED: " + "\n  ".join(manual))
@@ -293,8 +312,26 @@ def _load_bootstrap_state(cfg: LoadedConfig) -> dict[str, Any]:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+_LOG_SECRET_PATTERNS = (
+    (re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----", re.S),
+     "[REDACTED PRIVATE KEY]"),
+    (re.compile(r"(?i)(authorization\s*[:=]\s*bearer\s+)[^\s\"']+"), r"\1[REDACTED]"),
+    (re.compile(r"(?i)(x-vault-token\s*[:=]\s*)[^\s\"']+"), r"\1[REDACTED]"),
+    (re.compile(r"\b(?:hvs|hvb|hvr)\.[A-Za-z0-9._-]{8,}\b"), "[REDACTED VAULT TOKEN]"),
+    (re.compile(r"(?i)((?:client_secret|password|passphrase|api_key|refresh_token|access_token|root_token)\s*[:=]\s*\"?)[^\s\"',;&]+"),
+     r"\1[REDACTED]"),
+)
+
+
+def _redact_log_text(text: str) -> str:
+    redacted = text
+    for pattern, repl in _LOG_SECRET_PATTERNS:
+        redacted = pattern.sub(repl, redacted)
+    return redacted
+
+
 def _show_failure(proc: Any) -> None:
-    for line in (proc.stderr or "").strip().splitlines()[:5]:
+    for line in _redact_log_text((proc.stderr or "").strip()).splitlines()[:5]:
         print(f"  {line}", file=sys.stderr)
 
 
@@ -557,8 +594,24 @@ def logs(cfg: LoadedConfig, service: str, *, follow: bool) -> int:
     chosen = [u for u in units if service in u]
     if not chosen:
         raise RuntimeError(f"no service matches {service!r}; choose from: {', '.join(units)}")
-    return subprocess.run(["journalctl", "--user", "-o", "short", *(["-f"] if follow else ["--no-pager"]), "-n", "100",
-                           *(a for u in chosen for a in ("-u", f"{u}.service"))], check=False).returncode
+    argv = ["journalctl", "--user", "-o", "short", *(["-f"] if follow else ["--no-pager"]), "-n", "100",
+            *(a for u in chosen for a in ("-u", f"{u}.service"))]
+    if follow:
+        proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        assert proc.stdout is not None
+        try:
+            for line in proc.stdout:
+                sys.stdout.write(_redact_log_text(line))
+                sys.stdout.flush()
+        finally:
+            proc.stdout.close()
+        return proc.wait()
+    proc = subprocess.run(argv, capture_output=True, text=True, check=False)
+    if proc.stdout:
+        sys.stdout.write(_redact_log_text(proc.stdout))
+    if proc.stderr:
+        sys.stderr.write(_redact_log_text(proc.stderr))
+    return proc.returncode
 
 
 def welcome(cfg: LoadedConfig) -> str:
@@ -590,7 +643,7 @@ def status_text(result: dict[str, Any], cfg: LoadedConfig) -> str:
         if not sec["ready"]:
             lines += [f"         {line}" for line in sec["detail"]]
     if imgs := result.get("images"):
-        drift = [f"{k} ({v['status']})" for k, v in sorted(imgs.items()) if v.get("status") in ("changed", "not_deployed")]
+        drift = [f"{k} ({v['status']})" for k, v in sorted(imgs.items()) if v.get("status") in ("changed", "not_deployed", "pending_apply")]
         if drift:
             lines.append(f"  images out of sync: {', '.join(drift)}; run `make sync`")
     if result["ready"]:

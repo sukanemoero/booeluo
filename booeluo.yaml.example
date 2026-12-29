@@ -107,7 +107,7 @@ services:
     postgres_instance: core
     port: 18444
     public_host: 127.0.0.1
-    direct_ingestion: false           # true: ClamAV and decoder, see docs/operations.md
+    direct_ingestion: true            # true: ClamAV and decoder, see docs/operations.md
     # image: ghcr.io/sukanemoero/booeluo-core:dev
     # imagePullPolicy: Always         # Always | IfNotPresent | Never
     # ingestion:

@@ -97,7 +97,7 @@ class LoadedConfig:
         spec = self.image_specs().get(key)
         if spec is None:
             raise ImageResolutionError(f"unknown image key {key!r}")
-        for source in (load_deployed_resolved_images(self), load_resolved_state(self)):
+        for source in (load_resolved_state(self), load_deployed_resolved_images(self)):
             entry = source.get(key)
             if entry and entry.requested == spec.requested and is_immutable_ref(entry.resolved_reference):
                 return entry.resolved_reference
@@ -744,6 +744,16 @@ def load_and_validate_config(
         secret_paths = security["provider_secret_paths"]
         if not isinstance(secret_paths, list) or not secret_paths:
             raise ConfigError("services.security.provider_secret_paths must list at least one exact KV path")
+        seen_paths: set[str] = set()
+        for sp in secret_paths:
+            if not isinstance(sp, str) or not (sp == "providers/+" or re.fullmatch(r"[a-zA-Z0-9_-]{1,64}(?:/[a-zA-Z0-9_-]{1,64})*", sp)):
+                raise ConfigError(
+                    f"invalid services.security.provider_secret_paths entry {sp!r}: "
+                    "use exact relative KV paths or 'providers/+' without wildcards or traversal"
+                )
+            if sp in seen_paths:
+                raise ConfigError(f"duplicate services.security.provider_secret_paths entry: {sp!r}")
+            seen_paths.add(sp)
     elif security["enabled"] and not security["ca_file"]:
         raise ConfigError("services.security.ca_file is required when services.security.mode=external")
     if ingress["oidc_proxy"] and not (security["enabled"] and security["mode"] == "delegated"):

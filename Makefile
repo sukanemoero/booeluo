@@ -55,7 +55,7 @@ restore:
 uninstall:
 	@$(CTL) uninstall $(if $(PURGE),--purge)
 
-security-status security-unseal security-logs:
+security-status security-unseal security-logs security-reconcile-workloads:
 	@$(CTL) security $(@:security-%=%)
 
 build-caddy:

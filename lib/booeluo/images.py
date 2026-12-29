@@ -630,12 +630,15 @@ def compare_requested_vs_deployed(cfg: "LoadedConfig") -> dict[str, dict[str, An
         dep_ref = dep.resolved_reference if dep else legacy_images.get(key)
         dep_req = dep.requested if dep else None
         dep_commit = dep.source_commit if dep else None
+        res_ref = res.resolved_reference if res else (spec.requested if is_immutable_ref(spec.requested) else None)
         if dep_ref is None:
             st = "not_deployed"
         elif dep_req is not None and dep_req != spec.requested:
             st = "changed"
         elif dep_req is None and dep_ref != spec.requested and not is_immutable_ref(spec.requested):
             st = "changed"
+        elif res_ref is not None and res_ref != dep_ref:
+            st = "pending_apply"
         elif spec.pull_policy == "Always":
             st = "mutable_always_pull"
         else:
@@ -643,7 +646,7 @@ def compare_requested_vs_deployed(cfg: "LoadedConfig") -> dict[str, dict[str, An
         report[key] = {
             "requested": spec.requested,
             "pull_policy": spec.pull_policy,
-            "resolved": res.resolved_reference if res else (spec.requested if is_immutable_ref(spec.requested) else None),
+            "resolved": res_ref,
             "deployed_reference": dep_ref,
             "deployed_requested": dep_req,
             "deployed_commit": dep_commit,

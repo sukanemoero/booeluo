@@ -67,7 +67,7 @@ def main(argv: list[str] | None = None) -> int:
     uninstall = sub.add_parser("uninstall", help="remove containers and units; data and keys stay")
     uninstall.add_argument("--purge", action="store_true", help="also delete all data and keys")
     delegated = sub.add_parser("security", help="pass one action to booeluo-security")
-    delegated.add_argument("action", choices=("status", "unseal", "logs"))
+    delegated.add_argument("action", choices=("status", "unseal", "logs", "reconcile-workloads"))
     clamav = sub.add_parser("clamav-check", help="check the age of the ClamAV signatures")
     clamav.add_argument("--max-age-hours", type=int, default=48)
     args = parser.parse_args(argv)

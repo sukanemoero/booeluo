@@ -360,7 +360,7 @@ def dump_yaml(data: Any, indent: int = 0) -> str:
                     lines.append(f"{pad}{key}:")
                     for item in v:
                         if isinstance(item, (dict, list)) and item:
-                            rendered = dump_yaml(item, indent + 2).splitlines()
+                            rendered = dump_yaml(item, indent + 4).splitlines()
                             lines.append(f"{pad}  - {rendered[0].lstrip()}")
                             lines.extend(rendered[1:])
                         else:

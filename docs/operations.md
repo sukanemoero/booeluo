@@ -61,7 +61,7 @@ make restore FROM=<archive>       # asks first, and saves the current content be
 ```
 
 The archive holds all managed databases, including Keycloak's users, but no keys and no uploaded media. Back these up
-separately and encrypted: `secrets/`, `pki/`, `gpg/`, `security/openbao/`, `core/media/`. Copy `security/openbao/raft` only
+separately and encrypted: `secrets/`, `pki/`, `gpg/`, `security/openbao/`, `core/media/`, `backend/` artifacts, and `bootstrap-state.json`. Copy `security/openbao/raft` only
 after `make down`. On a new host, put these folders back, run `make install`, then `make restore`.
 
 ## Rotate
@@ -77,8 +77,7 @@ after `make down`. On a new host, put these folders back, run `make install`, th
 
 ## Change the public address
 
-Edit `ingress.public_origin` and run `make sync`. It updates the Keycloak clients through `bootstrap-admin`. If you deleted
-that account, it prints the fields to change by hand.
+Edit `ingress.public_origin` and run `make sync`. It updates the Keycloak clients via the scoped `booeluo-realm-sync` service account (falling back to `bootstrap-admin` only if needed). If neither is available, it prints the fields to change by hand.
 
 ## Scan uploads
 
@@ -120,4 +119,35 @@ artifact independently. To pin an exact release in `booeluo.yaml`, set the compo
 
 ### Upgrading legacy provider credential policies
 
-The Core Registry allocates an owned credential name per Connection. A legacy explicit `services.security.provider_secret_paths: [providers/default]` is not sufficient for UI-created Connections and is not silently expanded. If the operator intends to enable dynamic Registry credentials, set the list to `[providers/+]` and run `make sync` with the matching dev Security image/source. The Security lifecycle automatically reconciles only the recognized transition from the original two-role default policy to this namespace, after validating the previous workload digest, persisted encrypted shares and OpenBao cluster identity. Reader and writer privileges remain separate. Other policy changes require explicit operator reconciliation; external Security is the operator's responsibility. No OpenBao data, unseal keys or existing credential versions are recreated.
+The Core Registry allocates an owned credential name per Connection. A legacy explicit `services.security.provider_secret_paths: [providers/default]` is not sufficient for UI-created Connections and is not silently expanded. If the operator intends to enable dynamic Registry credentials, set the list to `[providers/+]` and run `make sync` with the matching dev Security image/source (or explicitly run `make security-reconcile-workloads`). The Security lifecycle automatically reconciles only the recognized transition from the original two-role default policy to this namespace, after validating the previous workload digest, persisted encrypted shares and OpenBao cluster identity. Reader and writer privileges remain separate. Pre-v0.2.0 single-role OpenBao instances whose `security-operator` policy lacks `sys/policies/acl/workload-*` and `auth/cert/certs/*` require operator recovery rather than in-place reconciliation. Other policy changes require explicit operator reconciliation; external Security is the operator's responsibility. No OpenBao data, unseal keys or existing credential versions are recreated.
+
+### Budget accounts (`core-conn-<connection_id>`)
+
+Backend is the sole budget authority. Each Core Connection uses the cumulative account `core-conn-<connection resource ID>` (never the revision ID). Connection `edit` or `use` grants in Core do **not** grant permission to create or modify spend caps.
+
+Configure budget accounts either:
+
+1. **Via the operator-scoped Backend Budget API** (requires Keycloak role `backend-admin` / scope `backend.jobs.admin`): `GET/PUT /v1/admin/budgets/core-conn-<id>` supports cumulative `cap_usd`, optional secondary UTC `daily_cap_usd`, `max_attempts`, `max_logical_attempts`, and `max_concurrent_paid` with transactional audit history and without resetting historical spend.
+2. **Via Backend deployment overlay YAML** (`services.backend.overlay_file`):
+   ```yaml
+   providers:
+     managed:
+       budget_accounts:
+         core-conn-7:
+           cap_usd: "10.00"
+           max_attempts: 500
+           max_logical_attempts: 5
+           max_concurrent_paid: 2
+   ```
+
+### Coordinated upgrade checklist
+
+Before running `make sync` on an existing instance:
+
+1. Verify `make status` and back up databases (`make backup`) plus encrypted `secrets/`, `pki/`, `gpg/`, `security/openbao/`, and `core/media/`.
+2. Inspect `booeluo.yaml`:
+   - Confirm whether `services.security.provider_secret_paths: [providers/+]` is explicitly intended.
+   - Enable `services.core.direct_ingestion: true` (and run `make clamav-update`) if native uploads are required.
+   - Ensure all four native Backend workers (`worker-ingestion`, `worker-attributes`, `worker-vision`, `worker-embedding`) are listed under `services.backend.workers` when running native analysis.
+3. Preview with `make pull && make plan && make sync DRY=1`.
+4. Run `make sync`. If migration or health checks fail, **do not blindly repeat `make sync`** — inspect `<data_dir>/apply-status.json`, `make doctor`, and `make logs S=<service>` (which redacts secrets) first.
