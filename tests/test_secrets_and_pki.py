@@ -262,7 +262,9 @@ class TestDelegation(PlatformCase):
         security.config_path(cfg).parent.mkdir(parents=True)
         security.config_path(cfg).touch()
         env = security._environment(cfg)
-        self.assertEqual([k for k in env if k.startswith("SECURITY_")], ["SECURITY_CONFIG"])
+        self.assertEqual({k for k in env if k.startswith("SECURITY_")},
+                         {"SECURITY_CONFIG", "SECURITY_RECONCILE_PROVIDER_PATHS"})
+        self.assertEqual(env["SECURITY_RECONCILE_PROVIDER_PATHS"], "1")
         self.assertNotIn("DOCKER_HOST", env)
         self.assertEqual(env["PYTHONDONTWRITEBYTECODE"], "1")
 
