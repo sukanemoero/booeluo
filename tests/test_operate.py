@@ -1,4 +1,5 @@
 import io
+import os
 import json
 import shutil
 import socket
@@ -126,6 +127,18 @@ class TestSync(OperateCase):
             ],
         )
         self.assertEqual([line for line in operate.changes(cfg) if not line.startswith("+ image ")], [])
+
+
+class TestSecurityProviderPolicy(PlatformCase):
+    def test_explicit_namespace_enables_only_managed_path_migration(self):
+        for paths, enabled in ((["providers/+"], True), (["providers/default"], False),
+                               (["providers/another"], False)):
+            with self.subTest(paths=paths):
+                cfg = self.load({"services": {"security": {"provider_secret_paths": paths}}})
+                with mock.patch.dict(os.environ, {"SECURITY_RECONCILE_PROVIDER_PATHS": "inherited"}):
+                    env = security._environment(cfg)
+                self.assertEqual(env.get("SECURITY_RECONCILE_PROVIDER_PATHS"), "1" if enabled else None)
+                self.assertEqual(cfg.services["security"]["provider_secret_paths"], paths)
 
 
 class TestMigrationNetworks(PlatformCase):

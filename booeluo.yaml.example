@@ -95,8 +95,8 @@ services:
     keycloak_url: https://127.0.0.1:18443
     openbao_port: 18200
     openbao_url: https://127.0.0.1:18200
-    provider_secret_paths:            # exact KV paths Backend may read
-      - providers/default
+    provider_secret_paths:            # managed Connection paths, or explicitly restricted exact paths
+      - providers/+
     # GPG key that encrypts the OpenBao unseal shares. Empty: `make install` creates one in
     # <data_dir>/gpg. For production bring your own, with home and passphrase on tmpfs.
     gpg_home: ""

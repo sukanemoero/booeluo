@@ -117,3 +117,7 @@ infrastructure digests), so no lockfile, `BOOELUO_DISPATCH_TOKEN`, or cross-repo
 Service repositories publish `<tag>` and `sha-<12>` images to GHCR with OCI provenance labels and a `digests.json`
 artifact independently. To pin an exact release in `booeluo.yaml`, set the component's `image` to the published
 `@sha256:` reference (or pass an optional preset with `--lock-file` / `platform.lock_file`) and run `make sync`.
+
+### Upgrading legacy provider credential policies
+
+The Core Registry allocates an owned credential name per Connection. A legacy explicit `services.security.provider_secret_paths: [providers/default]` is not sufficient for UI-created Connections and is not silently expanded. If the operator intends to enable dynamic Registry credentials, set the list to `[providers/+]` and run `make sync` with the matching dev Security image/source. The Security lifecycle automatically reconciles only the recognized transition from the original two-role default policy to this namespace, after validating the previous workload digest, persisted encrypted shares and OpenBao cluster identity. Reader and writer privileges remain separate. Other policy changes require explicit operator reconciliation; external Security is the operator's responsibility. No OpenBao data, unseal keys or existing credential versions are recreated.

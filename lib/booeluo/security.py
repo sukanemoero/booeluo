@@ -378,6 +378,12 @@ def _environment(cfg: LoadedConfig) -> dict[str, str]:
     env = {k: v for k, v in os.environ.items() if not k.startswith("SECURITY_") and k != "DOCKER_HOST"}
     # No bytecode cache: we never write into the Security checkout.
     env["PYTHONDONTWRITEBYTECODE"] = "1"
+    # Only the declared managed two-role provider namespace may undergo the
+    # recognized legacy migration. The Security source verifies the exact
+    # previous workload digest, identity, and encrypted share set.
+    # Never silently expand an explicitly configured exact-path allowlist.
+    if cfg.delegated_security and cfg.services["security"]["provider_secret_paths"] == ["providers/+"]:
+        env["SECURITY_RECONCILE_PROVIDER_PATHS"] = "1"
     return env | ({"SECURITY_CONFIG": str(config_path(cfg))} if config_path(cfg).is_file() else {})
 
 
@@ -394,6 +400,10 @@ def lifecycle(cfg: LoadedConfig, action: str, *, capture: bool = False) -> subpr
 
 
 def require(cfg: LoadedConfig, action: str) -> None:
+    if action in ("up", "restart") and cfg.services["security"]["provider_secret_paths"] == ["providers/default"]:
+        print("WARNING: OpenBao grants only providers/default; new Core-owned Connection credentials require "
+              "services.security.provider_secret_paths: [providers/+] and workload reconciliation. "
+              "Exact-path policies are not expanded automatically.", file=sys.stderr)
     if lifecycle(cfg, action).returncode:
         raise SecurityError(f"booeluo-security `{action}` failed; its message is above")
 
