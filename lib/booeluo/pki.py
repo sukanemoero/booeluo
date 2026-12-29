@@ -42,6 +42,7 @@ class Leaf:
     org: str = ""
     hosts: tuple[str, ...] = ()  # non-empty: server certificate; empty: client certificate
     uris: tuple[str, ...] = ()
+    dns: tuple[str, ...] = ()  # client-cert DNS SANs (does not flip EKU to serverAuth)
     der: bool = False
     pinned: bool = False  # a peer stores this exact certificate, so it is never reissued
 
@@ -65,7 +66,7 @@ def _san(leaf: Leaf) -> str:
             entries.append(f"IP:{host}")
         except ValueError:
             entries.append(f"DNS:{host}")
-    return ",".join(dict.fromkeys([*entries, *(f"URI:{u}" for u in leaf.uris)]))
+    return ",".join(dict.fromkeys([*entries, *(f"DNS:{d}" for d in leaf.dns), *(f"URI:{u}" for u in leaf.uris)]))
 
 
 def required_leaves(cfg: LoadedConfig) -> list[Leaf]:
@@ -101,7 +102,7 @@ def required_leaves(cfg: LoadedConfig) -> list[Leaf]:
         if core["direct_ingestion"]:
             server("core/scan", "scan.core.internal")
             server("core/decode", "decode.core.internal")
-            out.append(Leaf("core/ingestion-client", "core-ingestion", org))
+            out.append(Leaf("core/ingestion-client", "core-ingestion", org, dns=("rails.core.internal",)))
     if svc["frontend"]["enabled"]:
         server("frontend/frontend-server", "booeluo-frontend", urlparse(cfg.frontend_origin).hostname or "")
         out.append(Leaf("frontend/frontend-client", "frontend-gateway", org,
@@ -214,11 +215,18 @@ def _issue(leaf: Leaf, base: Path, ca_crt: Path, ca_key: Path, days: int) -> Non
         new_crt.replace(crt)
 
 
+def _leaf_meta(leaf: Leaf) -> dict[str, object]:
+    data = json.loads(json.dumps(asdict(leaf)))
+    if not data.get("dns"):
+        data.pop("dns", None)
+    return data
+
+
 def _still_valid(leaf: Leaf, base: Path, ca_crt: Path, days: int) -> bool:
     key, crt, meta = (base.with_suffix(s) for s in (".key", ".crt", ".json"))
     if not (key.is_file() and crt.is_file() and meta.is_file()) or (leaf.der and not base.with_suffix(".der").is_file()):
         return False
-    if json.loads(meta.read_text(encoding="utf-8")) != json.loads(json.dumps(asdict(leaf))):
+    if json.loads(meta.read_text(encoding="utf-8")) != _leaf_meta(leaf):
         return False
     try:
         run_openssl(["verify", "-CAfile", str(ca_crt), str(crt)])
@@ -263,7 +271,7 @@ def init_pki(cfg: LoadedConfig, *, force: bool = False) -> dict[str, list[str]]:
             continue
         base.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         _issue(leaf, base, ca_crt, ca_key, days)
-        write_file(base.with_suffix(".json"), json.dumps(asdict(leaf), indent=1) + "\n")
+        write_file(base.with_suffix(".json"), json.dumps(_leaf_meta(leaf), indent=1) + "\n")
         issued.append(leaf.path)
     return {"issued": issued, "reused": reused}
 

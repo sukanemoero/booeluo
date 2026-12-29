@@ -133,6 +133,14 @@ class TestPki(PlatformCase):
         self.assertRegex(self.x509(pki / "nats-clients/nats_outbox.crt", "-subject", "-nameopt", "RFC2253"), "CN=nats_outbox,O=booeluo-local")
         self.assertEqual((pki / "security/keycloak-db.der").stat().st_mode & 0o777, 0o600)
 
+    def test_direct_ingestion_client_cert_has_rails_san(self):
+        cfg = self.load({"services": {"core": {"direct_ingestion": True}}})
+        init_pki(cfg)
+        cert = self.x509(cfg.paths.pki_dir / "core/ingestion-client.crt", "-ext", "subjectAltName,extendedKeyUsage")
+        self.assertIn("DNS:rails.core.internal", cert)
+        self.assertIn("TLS Web Client Authentication", cert)
+        self.assertNotIn("Server Authentication", cert)
+
     def test_reissues_only_what_changed(self):
         cfg = self.load()
         init_pki(cfg)
