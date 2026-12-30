@@ -340,8 +340,10 @@ def render_frontend(cfg: LoadedConfig, out_dir: Path) -> dict[str, list[str]]:
         ("BOOELUO_WEB_ADMIN_WRITES", "1" if fe["web_admin_writes"] else "0"),
     ]
     if core["enabled"]:
+        pairs.append(("BOOELUO_CORE_MAX_UPLOAD_BYTES", str(core["max_upload_bytes"])))
         pairs.append(("BOOELUO_CORE_URL", f"https://{core['alias']}:8443"))
     if be["enabled"]:
+        pairs.append(("BOOELUO_BACKEND_ROLES", ",".join([*BACKEND_CORE_ROLES, *be["workers"]])))
         pairs.append(("BOOELUO_BACKEND_URL", f"https://{be['alias']}:8080"))
     if https:
         pairs += [
