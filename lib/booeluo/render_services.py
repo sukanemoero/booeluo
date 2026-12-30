@@ -80,7 +80,12 @@ def render_core(cfg: LoadedConfig, out_dir: Path) -> dict[str, list[str]]:
     if not ingestion:
         return out.result()
 
-    clamd = out.config("core/clamd.conf", (cfg.repo_root / "templates/clamav/clamd.conf").read_text(encoding="utf-8"))
+    limit = core["max_upload_bytes"]
+    template = (cfg.repo_root / "templates/clamav/clamd.conf").read_text(encoding="utf-8")
+    # ClamAV counts extracted content as well as the original against MaxScanSize.
+    clamd = out.config("core/clamd.conf", template.format(
+        upload_limit=limit, scan_limit=max(16 << 20, 2 * limit),
+    ))
     out.unit(f"{pname}-core-clamd.container", container_unit(
         cfg, f"{pname}-core-clamd",
         description="Booeluo Core offline ClamAV scanner", image=cfg.resolved_ref("clamav"), service="core-clamd",
@@ -95,7 +100,7 @@ def render_core(cfg: LoadedConfig, out_dir: Path) -> dict[str, list[str]]:
         ],
     ))
     for role, memory, extra, after in (
-        ("scan", "128m", [f"Volume={rt}/clamd:/run/clamd:ro{shared}"], [f"{pname}-core-clamd.service"]),
+        ("scan", "256m" if limit > (32 << 20) else "128m", [f"Volume={rt}/clamd:/run/clamd:ro{shared}"], [f"{pname}-core-clamd.service"]),
         ("decode", "512m", [], []),
     ):
         out.unit(f"{pname}-core-{role}.container", container_unit(
@@ -104,6 +109,7 @@ def render_core(cfg: LoadedConfig, out_dir: Path) -> dict[str, list[str]]:
             image=cfg.resolved_ref("core-ingestion"), service=f"core-{role}",
             after=after, memory=memory, pids=8, cpus=1,
             body=[
+                f"Environment=CORE_MAX_UPLOAD_BYTES={limit}",
                 f"Volume={rt}/{role}:/run/identity:ro{priv}",
                 f"Volume={rt}/app/{role}:/run/worker:rw{shared}",
                 *extra, f"Exec={role}",
