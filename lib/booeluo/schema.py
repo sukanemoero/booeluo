@@ -822,8 +822,8 @@ def load_and_validate_config(
         for host in [core["public_host"], *core["allowed_hosts"]]:
             if not HOST_RE.match(str(host)):
                 raise ConfigError(f"invalid host name in services.core.public_host/allowed_hosts: {host!r}")
-        if not isinstance(core["max_upload_bytes"], int) or not (1 <= core["max_upload_bytes"] <= CORE_MAX_UPLOAD_CEILING):
-            raise ConfigError(f"services.core.max_upload_bytes must be 1..{CORE_MAX_UPLOAD_CEILING}")
+        if type(core["max_upload_bytes"]) is not int or not (1048576 <= core["max_upload_bytes"] <= CORE_MAX_UPLOAD_CEILING):
+            raise ConfigError(f"services.core.max_upload_bytes must be 1048576..{CORE_MAX_UPLOAD_CEILING}")
         if core["oidc_api_audience"] == core["oidc_execution_audience"]:
             raise ConfigError("services.core.oidc_execution_audience must differ from oidc_api_audience")
         for sub in core["execution_allowed_act_subs"]:

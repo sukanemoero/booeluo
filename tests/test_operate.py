@@ -124,6 +124,7 @@ class TestSync(OperateCase):
                 "~ configs/backend/api.yaml",
                 "~ configs/backend/booeluo.yaml",
                 "~ configs/backend/migrate.yaml",
+                "~ configs/frontend/frontend.env",
             ],
         )
         self.assertEqual([line for line in operate.changes(cfg) if not line.startswith("+ image ")], [])

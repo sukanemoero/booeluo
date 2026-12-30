@@ -165,6 +165,32 @@ class TestTopologies(PlatformCase):
             self.assertIn("Network=none\n", files[f"booeluo-core-{role}.container"])
         self.assertIn("/core/app/scan:/run/worker:rw,z", files["booeluo-core-scan.container"])
 
+    def test_upload_limits_reach_all_ingestion_stages(self):
+        for limit in (1048576, 16777216, 33554433, 67108864):
+            with self.subTest(limit=limit):
+                files = self.render({"services": {
+                    "core": {"max_upload_bytes": limit},
+                    "backend": {"workers": ["worker-embedding", "worker-vision"]},
+                }})
+                variable = f"CORE_MAX_UPLOAD_BYTES={limit}"
+                frontend = files["frontend/frontend.env"].splitlines()
+                self.assertIn("BOOELUO_" + variable, frontend)
+                roles = next(line for line in frontend if line.startswith("BOOELUO_BACKEND_ROLES="))
+                self.assertNotIn("worker-metadata", roles)
+                self.assertIn("worker-vision", roles)
+                self.assertIn(variable, files["core/core.env"].splitlines())
+                for role in ("scan", "decode"):
+                    self.assertIn(f"Environment={variable}", files[f"booeluo-core-{role}.container"].splitlines())
+                conf = dict(line.split() for line in files["core/clamd.conf"].splitlines() if line)
+                self.assertEqual(conf["StreamMaxLength"], str(limit))
+                self.assertEqual(conf["MaxFileSize"], str(limit))
+                self.assertGreater(int(conf["MaxScanSize"]), limit)
+                self.assertEqual(conf["AlertExceedsMax"], "yes")
+
+    def test_invalid_upload_limits_fail_configuration(self):
+        for invalid in (True, 0, 1048575, 67108865):
+            self.rejected("max_upload_bytes", {"services": {"core": {"max_upload_bytes": invalid}}})
+
     def test_workers_need_their_overlay(self):
         # Integrated mode allows worker-vision to start idle without a static overlay.
         self.assertIn("booeluo-backend-worker-vision.container",
